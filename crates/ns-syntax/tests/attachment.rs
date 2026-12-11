@@ -332,19 +332,46 @@ fn a_comment_between_a_type_name_and_its_arguments_is_inner_on_the_type() {
     assert_eq!(expression.comments[0].anchor, Anchor::Inner(1));
 }
 
+// spec: syntax.pattern
 #[test]
-fn a_comment_inside_a_pattern_literal_stays_in_its_text() {
+fn a_comment_inside_a_pattern_literal_is_the_pattern_s() {
     let module = parsed(indoc! {"
         class A = () (
             public m = ( ^<at: (* any *) 1> )
         )
     "});
     let value = returned_expression(&module);
-    let ExpressionKind::Literal(Literal::Pattern { text, .. }) = &value.kind else {
+    let ExpressionKind::Literal(Literal::Pattern(pattern)) = &value.kind else {
         panic!("a pattern");
     };
-    assert_eq!(text, "<at: (* any *) 1>");
     assert!(value.comments.is_empty());
+    assert_eq!(pattern.comments.len(), 1);
+    // `<` and `at:` stand before it.
+    assert_eq!(pattern.comments[0].anchor, Anchor::Inner(2));
+}
+
+// spec: syntax.pattern
+#[test]
+fn a_comment_inside_a_pattern_s_tuple_stays_in_its_text() {
+    let module = parsed(indoc! {"
+        class A = () (
+            public m = ( ^<at: { 1. (* any *) 2 }> )
+        )
+    "});
+    let value = returned_expression(&module);
+    let ExpressionKind::Literal(Literal::Pattern(pattern)) = &value.kind else {
+        panic!("a pattern");
+    };
+    assert!(pattern.comments.is_empty());
+    let PatternBody::Keywords(keywords) = &pattern.body else {
+        panic!("a keyword pattern");
+    };
+    let Some(PatternValue::Literal(PatternLiteral::Tuple { tuple, text })) = &keywords[0].value
+    else {
+        panic!("a tuple");
+    };
+    assert_eq!(text, "{ 1. (* any *) 2 }");
+    assert!(tuple.comments.is_empty());
 }
 
 #[test]

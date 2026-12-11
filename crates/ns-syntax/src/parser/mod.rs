@@ -86,16 +86,10 @@ pub struct Parser<'a> {
     /// the depth guard cut short depends on the depth it was asked at, so
     /// `member_ends` does not keep it.
     depth_refusals: usize,
-    /// The empty parts and pattern literals parsed so far, for the
+    /// The empty parts and patterns' tuples parsed so far, for the
     /// attachment of a parse without an error (`attach::Exclusions`);
     /// rolled back with the cursor by [`Parser::restore`].
     exclusions: crate::attach::Exclusions,
-    /// How many pattern literals the parse is inside. A pattern's tuple
-    /// holds expressions, so pattern literals and blocks are parsed inside
-    /// one, but all of it is the outer literal's text, which the tree keeps
-    /// as text: nothing inside is recorded. Balanced by construction, so no
-    /// checkpoint keeps it.
-    pattern_depth: u32,
     /// The closing `>`s split off a binary selector
     /// ([`Parser::take_closing_angle`]), in the order split, so that
     /// [`Parser::restore`] puts back the token a speculative parse split.
@@ -115,14 +109,13 @@ pub(crate) struct Checkpoint {
     pub(crate) diagnostics: usize,
     empty_bars: usize,
     empty_class_sides: usize,
-    patterns: usize,
+    pattern_tuples: usize,
     splits: usize,
 }
 
 /// A token the parser split -- a binary selector into a closing `>` and
-/// the tokens of the rest of its characters, a pattern literal's run of
-/// `>` into its first and the rest, or a negative number into `-` and the
-/// number -- recorded so that `restore` undoes it: the token at
+/// the tokens of the rest of its characters, or a negative number into `-`
+/// and the number -- recorded so that `restore` undoes it: the token at
 /// `index` was `original`, and the `inserted` tokens after it are the
 /// split's. Every change to the token vector is one, so the splits are
 /// undone newest first and each index is exact.
@@ -150,7 +143,6 @@ impl<'a> Parser<'a> {
             class_readings: std::collections::HashMap::new(),
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
-            pattern_depth: 0,
             splits: Vec::new(),
             #[cfg(test)]
             steps: 0,
@@ -430,7 +422,7 @@ impl<'a> Parser<'a> {
             diagnostics: self.diagnostics.len(),
             empty_bars: self.exclusions.empty_bars.len(),
             empty_class_sides: self.exclusions.empty_class_sides.len(),
-            patterns: self.exclusions.patterns.len(),
+            pattern_tuples: self.exclusions.pattern_tuples.len(),
             splits: self.splits.len(),
         }
     }
@@ -446,7 +438,9 @@ impl<'a> Parser<'a> {
         self.exclusions
             .empty_class_sides
             .truncate(checkpoint.empty_class_sides);
-        self.exclusions.patterns.truncate(checkpoint.patterns);
+        self.exclusions
+            .pattern_tuples
+            .truncate(checkpoint.pattern_tuples);
         while self.splits.len() > checkpoint.splits {
             let Some(split) = self.splits.pop() else {
                 break;
@@ -461,15 +455,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Records an exclusion, unless the parse is inside a pattern literal,
-    /// whose text holds whatever it parses.
+    /// Records an exclusion: an empty part, or a pattern's tuple, whose
+    /// text the formatter keeps. One inside a pattern's tuple is recorded
+    /// too, as the prepass records it (`attach::Parts::sorted` keeps the
+    /// outermost tuple only).
     pub(crate) fn record_exclusion(&mut self, record: impl FnOnce(&mut crate::attach::Exclusions)) {
-        if self.pattern_depth == 0 {
-            record(&mut self.exclusions);
-        }
+        record(&mut self.exclusions);
     }
 
-    /// The empty parts and pattern literals recorded so far, for the
+    /// The empty parts and patterns' tuples recorded so far, for the
     /// attachment of a parse without an error.
     pub(crate) fn take_exclusions(&mut self) -> crate::attach::Exclusions {
         std::mem::take(&mut self.exclusions)
@@ -1065,7 +1059,7 @@ mod tests {
         assert!(
             matches!(
                 send.message.arguments[0].kind,
-                ExpressionKind::Literal(Literal::Pattern { .. })
+                ExpressionKind::Literal(Literal::Pattern(_))
             ),
             "{:?}",
             send.message.arguments[0]

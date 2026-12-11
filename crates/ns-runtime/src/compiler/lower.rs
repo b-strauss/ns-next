@@ -4441,7 +4441,7 @@ pub(super) fn lower_literal(literal: &ast::Literal) -> BytecodeLiteral {
         ast::Literal::Nil { .. } => BytecodeLiteral::Nil,
         // Pattern matching is not built: the literal raises the error that
         // names the gap when it is evaluated (`semantics.gap.pattern`).
-        ast::Literal::Pattern { .. } => BytecodeLiteral::Unbuilt(Unbuilt::PatternLiteral),
+        ast::Literal::Pattern(_) => BytecodeLiteral::Unbuilt(Unbuilt::PatternLiteral),
     }
 }
 

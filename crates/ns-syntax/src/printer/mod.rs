@@ -4,6 +4,7 @@ mod comments;
 mod declarations;
 mod document;
 mod expressions;
+mod patterns;
 mod types;
 
 use crate::ast::Module;

@@ -139,16 +139,6 @@ impl<'comments> OwnTokens<'comments> {
         self.counted(true, Written::Token)
     }
 
-    /// The comments before `tokens` own tokens written as one text (a
-    /// pattern literal), each counted.
-    pub(super) fn skip(&mut self, tokens: u32) -> Document {
-        let mut parts = Vec::new();
-        for _ in 0..tokens {
-            parts.push(self.next());
-        }
-        concat(parts)
-    }
-
     /// A child node was written.
     pub(super) fn child(&mut self) {
         self.last = Written::Child;

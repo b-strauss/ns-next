@@ -13,7 +13,7 @@ use crate::token::{Token, TokenKind};
 const TYPE: &str = "syntax.type";
 const TYPE_PARAMETERS: &str = "syntax.type-parameters";
 const WHERE_CLAUSE: &str = "syntax.where-clause";
-const NESTING_LIMIT: &str = "syntax.nesting-limit";
+pub(super) const NESTING_LIMIT: &str = "syntax.nesting-limit";
 
 impl<'a> Parser<'a> {
     /// `type → "<" typeExpr ">"` when the cursor is at a `<`, else `None`

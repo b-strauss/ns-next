@@ -266,6 +266,9 @@ fn erase_expression<'tree>(expression: &'tree mut Expression, pending: &mut Vec<
     *span = NOWHERE;
     match kind {
         ExpressionKind::Identifier(identifier) => identifier.span = NOWHERE,
+        ExpressionKind::Literal(Literal::Pattern(pattern)) => {
+            erase_pattern_literal(pattern, pending)
+        }
         ExpressionKind::Literal(literal) => erase_literal(literal),
         ExpressionKind::Send(send) => {
             let Send {
@@ -313,8 +316,46 @@ fn erase_literal(literal: &mut Literal) {
         | Literal::String { span, .. }
         | Literal::Symbol { span, .. }
         | Literal::Boolean { span, .. }
-        | Literal::Nil { span }
-        | Literal::Pattern { span, .. } => *span = NOWHERE,
+        | Literal::Nil { span } => *span = NOWHERE,
+        // A pattern's expressions are `erase_pattern_literal`'s.
+        Literal::Pattern(pattern) => pattern.span = NOWHERE,
+    }
+}
+
+/// A pattern literal's positions; its nesting is bounded by the parser's
+/// depth limit, so the recursion is too. Its tuples' expressions go to
+/// `pending`.
+fn erase_pattern_literal<'tree>(pattern: &'tree mut Pattern, pending: &mut Vec<Pending<'tree>>) {
+    let Pattern {
+        body,
+        delimiters,
+        comments,
+        span,
+    } = pattern;
+    *span = NOWHERE;
+    delimiters.open = NOWHERE;
+    delimiters.close = delimiters.close.map(|_| NOWHERE);
+    erase_comments(comments);
+    let literal =
+        |literal: &'tree mut PatternLiteral, pending: &mut Vec<Pending<'tree>>| match literal {
+            PatternLiteral::Literal(literal) => erase_literal(literal),
+            PatternLiteral::Tuple { tuple, .. } => pending.push(Pending::Expression(tuple)),
+        };
+    match body {
+        PatternBody::Wildcard(span) => *span = NOWHERE,
+        PatternBody::Literal(value) => literal(value, pending),
+        PatternBody::Keywords(keywords) => {
+            for keyword in keywords {
+                keyword.keyword.span = NOWHERE;
+                match &mut keyword.value {
+                    None => {}
+                    Some(PatternValue::Wildcard(span)) => *span = NOWHERE,
+                    Some(PatternValue::Literal(value)) => literal(value, pending),
+                    Some(PatternValue::Binding(name)) => name.span = NOWHERE,
+                    Some(PatternValue::Nested(nested)) => erase_pattern_literal(nested, pending),
+                }
+            }
+        }
     }
 }
 

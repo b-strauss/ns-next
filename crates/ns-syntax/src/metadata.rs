@@ -16,10 +16,10 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    AttachedComment, ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind, Member,
-    MessagePattern, MessageSend, MethodDeclaration, Module, Parameter, SlotDeclaration, Statement,
-    StatementKind, SuperclassClause, TypeAnnotation, TypeArguments, TypeExpression,
-    TypeExpressionKind, WhereClause,
+    AttachedComment, ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind, Literal,
+    Member, MessagePattern, MessageSend, MethodDeclaration, Module, Parameter, Pattern,
+    PatternBody, PatternValue, SlotDeclaration, Statement, StatementKind, SuperclassClause,
+    TypeAnnotation, TypeArguments, TypeExpression, TypeExpressionKind, WhereClause,
 };
 use crate::comment::CommentKind;
 use crate::span::Span;
@@ -361,6 +361,10 @@ enum Node<'tree> {
     /// A type, whose comments the gaps between tokens hold too, though no
     /// metadata comment inside a type has a target.
     Type(&'tree TypeExpression),
+    /// A pattern literal, as a type: no metadata comment inside it has a
+    /// target. A comment inside its tuple stays in the tuple's text,
+    /// attached nowhere (`attach.rs`).
+    Pattern(&'tree Pattern),
 }
 
 /// The type `annotation` holds, if any, still to visit.
@@ -530,6 +534,9 @@ fn collect(module: &Module, targets: &mut Targets) {
                 }
                 push_arguments(&mut pending, expression.type_arguments.as_ref());
                 match &expression.kind {
+                    ExpressionKind::Literal(Literal::Pattern(pattern)) => {
+                        pending.push(Node::Pattern(pattern));
+                    }
                     ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
                     ExpressionKind::Send(send) => {
                         pending.push(Node::Expression(&send.receiver));
@@ -587,6 +594,15 @@ fn collect(module: &Module, targets: &mut Targets) {
                         pending.extend(elements.iter().map(Node::Type));
                     }
                     TypeExpressionKind::Parenthesized(inner) => pending.push(Node::Type(inner)),
+                }
+            }
+            Node::Pattern(pattern) => {
+                targets.comments(&pattern.comments);
+                if let PatternBody::Keywords(keywords) = &pattern.body {
+                    pending.extend(keywords.iter().filter_map(|keyword| match &keyword.value {
+                        Some(PatternValue::Nested(nested)) => Some(Node::Pattern(nested)),
+                        _ => None,
+                    }));
                 }
             }
         }
@@ -1107,6 +1123,32 @@ mod tests {
             )
         "};
         assert_eq!(targets(source), []);
+    }
+
+    /// A pattern's values are no expressions: a metadata comment among a
+    /// pattern's tokens, or in its tuple's text, belongs to nothing, and
+    /// one before the pattern to the pattern literal.
+    // spec: syntax.metadata
+    // spec: syntax.pattern
+    #[test]
+    fn a_metadata_inside_a_pattern_belongs_to_nothing() {
+        let source = indoc! {"
+            class Patterned = () (
+              run = (
+                ^(* :whole: *) <x: (* :inside: *) 1 y: { (* :tuple: *) 2 }>
+              )
+            )
+        "};
+        let start = source.find("<x:").expect("the pattern");
+        let end = source.find("}>").expect("the end") + 2;
+        assert_eq!(
+            targets(source),
+            [entry(
+                MetadataTarget::Expression(Span::from_offsets(start, end)),
+                "whole",
+                ""
+            )]
+        );
     }
 
     // spec: syntax.metadata

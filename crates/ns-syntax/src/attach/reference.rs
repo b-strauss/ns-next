@@ -32,7 +32,7 @@ pub(super) fn attach_comments(
     let mut tree = Tree::build(module, tokens, comments);
     tree.measure();
     for (index, comment) in comments.iter().enumerate() {
-        if tree.inside_a_pattern(comment.span) {
+        if tree.inside_a_pattern_tuple(comment.span) {
             continue;
         }
         let (owner, anchor) = tree.place(comment.span, source);
@@ -104,13 +104,15 @@ enum Pending<'tree> {
     Message(&'tree mut MessageSend),
     Block(&'tree mut BlockExpression),
     Type(&'tree mut TypeExpression),
+    Pattern(&'tree mut Pattern),
 }
 
 struct Tree<'tree> {
     nodes: Vec<Node<'tree>>,
     tokens: Tokens,
-    /// The spans of the pattern literals, in source order.
-    patterns: Vec<Span>,
+    /// The spans of the patterns' tuples, in source order, none inside
+    /// another.
+    pattern_tuples: Vec<Span>,
 }
 
 impl<'tree> Tree<'tree> {
@@ -120,7 +122,7 @@ impl<'tree> Tree<'tree> {
             nodes: Vec::new(),
             pending: Vec::new(),
             dropped: Vec::new(),
-            patterns: Vec::new(),
+            pattern_tuples: Vec::new(),
             tokens,
             comments,
         };
@@ -143,11 +145,18 @@ impl<'tree> Tree<'tree> {
         let Builder {
             nodes,
             mut dropped,
-            mut patterns,
+            pattern_tuples: mut all_tuples,
             ..
         } = builder;
         dropped.sort_by_key(|span| span.start);
-        patterns.sort_by_key(|span| span.start);
+        // A tuple inside another's text is part of it.
+        all_tuples.sort_by_key(|span| span.start);
+        let mut pattern_tuples: Vec<Span> = Vec::new();
+        for tuple in all_tuples {
+            if !pattern_tuples.iter().any(|outer| outer.end >= tuple.end) {
+                pattern_tuples.push(tuple);
+            }
+        }
         let mut kept = Tokens {
             starts: Vec::with_capacity(tokens.len()),
             ends: Vec::with_capacity(tokens.len()),
@@ -168,7 +177,7 @@ impl<'tree> Tree<'tree> {
         Tree {
             nodes,
             tokens: kept,
-            patterns,
+            pattern_tuples,
         }
     }
 
@@ -229,13 +238,10 @@ impl<'tree> Tree<'tree> {
         }
     }
 
-    fn inside_a_pattern(&self, span: Span) -> bool {
-        let before = self
-            .patterns
-            .partition_point(|pattern| pattern.start <= span.start);
-        before
-            .checked_sub(1)
-            .is_some_and(|index| span.end <= self.patterns[index].end)
+    fn inside_a_pattern_tuple(&self, span: Span) -> bool {
+        self.pattern_tuples
+            .iter()
+            .any(|tuple| tuple.start <= span.start && span.end <= tuple.end)
     }
 
     /// The node a comment at `span` belongs to, and where on it.
@@ -348,7 +354,7 @@ struct Builder<'tree, 'input> {
     pending: Vec<(Pending<'tree>, usize)>,
     /// The tokens of the empty parts.
     dropped: Vec<Span>,
-    patterns: Vec<Span>,
+    pattern_tuples: Vec<Span>,
     tokens: &'input [Token],
     comments: &'input [Comment],
 }
@@ -570,6 +576,45 @@ impl<'tree> Builder<'tree, '_> {
                     }
                 }
             }
+            Pending::Pattern(pattern) => {
+                let Pattern {
+                    body,
+                    delimiters,
+                    comments,
+                    span,
+                } = pattern;
+                let mut known = None;
+                widen(&mut known, *span);
+                widen_delimiters(&mut known, Some(*delimiters));
+                let index = self.add(parent, comments, Shape::Plain, known);
+                match body {
+                    PatternBody::Wildcard(_) => {}
+                    PatternBody::Literal(literal) => self.pattern_literal(literal, index),
+                    PatternBody::Keywords(keywords) => {
+                        for keyword in keywords {
+                            match &mut keyword.value {
+                                Some(PatternValue::Literal(literal)) => {
+                                    self.pattern_literal(literal, index);
+                                }
+                                Some(PatternValue::Nested(nested)) => {
+                                    self.pending.push((Pending::Pattern(nested), index));
+                                }
+                                Some(PatternValue::Wildcard(_) | PatternValue::Binding(_))
+                                | None => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A pattern's literal: a tuple is a child of the pattern at
+    /// `parent`, its comments left in its text.
+    fn pattern_literal(&mut self, literal: &'tree mut PatternLiteral, parent: usize) {
+        if let PatternLiteral::Tuple { tuple, .. } = literal {
+            self.pattern_tuples.push(tuple.span);
+            self.pending.push((Pending::Expression(tuple), parent));
         }
     }
 
@@ -740,13 +785,7 @@ impl<'tree> Builder<'tree, '_> {
         }
         match &*kind {
             ExpressionKind::Identifier(identifier) => widen(&mut known, identifier.span),
-            ExpressionKind::Literal(literal) => {
-                let span = literal_span(literal);
-                widen(&mut known, span);
-                if matches!(literal, Literal::Pattern { .. }) {
-                    self.patterns.push(span);
-                }
-            }
+            ExpressionKind::Literal(literal) => widen(&mut known, literal_span(literal)),
             ExpressionKind::Assign { target, .. } => widen(&mut known, target.span),
             ExpressionKind::DynamicArray { span, .. } => widen(&mut known, *span),
             ExpressionKind::Send(_) | ExpressionKind::Cascade(_) | ExpressionKind::Block(_) => {}
@@ -754,6 +793,9 @@ impl<'tree> Builder<'tree, '_> {
         let index = self.add(parent, comments, Shape::Plain, known);
         self.arguments(type_arguments, index);
         match kind {
+            ExpressionKind::Literal(Literal::Pattern(pattern)) => {
+                self.pending.push((Pending::Pattern(pattern), index));
+            }
             ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
             ExpressionKind::Send(send) => {
                 let Send {
@@ -826,7 +868,7 @@ mod tests {
 
     /// Over every module the repository holds: a node's children lie
     /// inside it and apart from each other, and every comment but those a
-    /// pattern literal holds is attached exactly once.
+    /// pattern's tuple holds is attached exactly once.
     #[test]
     fn the_reference_attaches_every_comment_once_to_a_tree_of_disjoint_extents() {
         for path in every_source() {
@@ -862,12 +904,12 @@ mod tests {
                 }
             }
             let attached: usize = tree.nodes.iter().map(|node| node.comments.len()).sum();
-            let in_patterns = lexed
+            let in_tuples = lexed
                 .comments
                 .iter()
-                .filter(|comment| tree.inside_a_pattern(comment.span))
+                .filter(|comment| tree.inside_a_pattern_tuple(comment.span))
                 .count();
-            assert_eq!(attached, lexed.comments.len() - in_patterns, "{name}");
+            assert_eq!(attached, lexed.comments.len() - in_tuples, "{name}");
         }
     }
 }

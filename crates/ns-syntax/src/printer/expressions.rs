@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::comments::{OwnTokens, after, before, on_its_line};
 use super::declarations::{code_body, parameter};
 use super::document::{Document, concat, group, hard_line, indent, line, soft_line, text};
-use super::types;
+use super::{patterns, types};
 use crate::ast::{
     Anchor, AttachedComment, BlockExpression, Cascade, Expression, ExpressionKind, Literal,
     MessageSend, Placement, Selector, Send, Statement, StatementKind,
@@ -87,9 +87,16 @@ fn expression_alone(expression: &Expression) -> Document {
         ExpressionKind::Identifier(identifier) => {
             concat(vec![tokens.next(), text(&identifier.name)])
         }
-        ExpressionKind::Literal(value) => {
-            concat(vec![tokens.skip(literal_tokens(value)), literal(value)])
+        ExpressionKind::Literal(Literal::Pattern(pattern)) => {
+            let written = concat(vec![
+                before(&pattern.comments),
+                patterns::pattern(pattern),
+                after(&pattern.comments),
+            ]);
+            tokens.child();
+            written
         }
+        ExpressionKind::Literal(value) => concat(vec![tokens.next(), literal(value)]),
         ExpressionKind::Send(send) => {
             let chain = send_chain(send);
             tokens.child();
@@ -117,18 +124,6 @@ fn expression_alone(expression: &Expression) -> Document {
         }
         ExpressionKind::DynamicArray { elements, .. } => tuple(elements, tokens),
     })
-}
-
-/// The own tokens a literal is written in: a pattern literal's are as many
-/// as the lexer finds in its text.
-fn literal_tokens(literal: &Literal) -> u32 {
-    match literal {
-        Literal::Pattern { text: written, .. } => {
-            let (tokens, _) = crate::lexer::Lexer::new(written).run();
-            u32::try_from(tokens.len().saturating_sub(1)).unwrap_or(u32::MAX)
-        }
-        _ => 1,
-    }
 }
 
 /// The shape `write` lowers, with what surrounds it in `expression`: each
@@ -973,9 +968,10 @@ fn literal(literal: &Literal) -> Document {
         Literal::Integer { text: written, .. } | Literal::Float { text: written, .. } => {
             text(written)
         }
-        Literal::String { text: written, .. }
-        | Literal::Symbol { text: written, .. }
-        | Literal::Pattern { text: written, .. } => as_written(written),
+        Literal::String { text: written, .. } | Literal::Symbol { text: written, .. } => {
+            as_written(written)
+        }
+        Literal::Pattern(pattern) => patterns::pattern(pattern),
         Literal::Boolean { value, .. } => text(if *value { "true" } else { "false" }),
         Literal::Nil { .. } => text("nil"),
     }

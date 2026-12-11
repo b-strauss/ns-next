@@ -2,6 +2,9 @@ use super::Parser;
 use crate::ast::*;
 use crate::token::TokenKind;
 
+/// The rule a pattern literal none of its forms is refused under.
+const PATTERN: &str = "syntax.pattern";
+
 impl<'a> Parser<'a> {
     /// Recursion-depth-guarded entry to `primary`. Deeply nested input
     /// (`((((…`, `[[[[…`, …) would otherwise recurse until the
@@ -145,13 +148,7 @@ impl<'a> Parser<'a> {
                 let identifier = self.identifier();
                 self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)))
             }
-            TokenKind::LessThan => {
-                let literal = self.parse_pattern_literal();
-                if let Literal::Pattern { span, .. } = &literal {
-                    self.record_exclusion(|exclusions| exclusions.patterns.push(*span));
-                }
-                bare(ExpressionKind::Literal(literal))
-            }
+            TokenKind::LessThan => bare(ExpressionKind::Literal(self.parse_pattern_literal())),
             _ => {
                 let token = self.current();
                 self.diagnostics.push(crate::diagnostic::Diagnostic::error(
@@ -235,142 +232,145 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// §5.1.9's pattern literal, kept as its source text:
+    /// §5.1.9's pattern literal (`r[syntax.pattern]`):
     ///
     /// ```text
-    /// pattern → "<" patternLiteral ">"
-    /// patternLiteral → wildcardPattern | literalPattern | keywordPattern
-    /// wildcardPattern → "_"
-    /// literalPattern → number | symbol | characterConstant | string | tuple
-    /// keywordPattern → kwPatternPair+
-    /// kwPatternPair → keyword [kwPatternValue]
-    /// kwPatternValue → wildcardPattern | literalPattern | variablePattern | nestedPatternLiteral
-    /// variablePattern → "?" id
+    /// pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+) ">"
+    /// patternLiteral → number | symbol | string | tuple
+    /// patternValue → "_" | patternLiteral | "?" name | pattern
     /// ```
+    ///
+    /// Patterns nest under the depth limit (`r[syntax.nesting-limit]`).
     fn parse_pattern_literal(&mut self) -> Literal {
+        let span = self.current().span;
+        match self.parse_guarded_pattern() {
+            Some(pattern) => Literal::Pattern(Box::new(pattern)),
+            None => Literal::Nil { span },
+        }
+    }
+
+    /// A pattern at the cursor's `<`, or `None` past the depth limit,
+    /// refused.
+    fn parse_guarded_pattern(&mut self) -> Option<Pattern> {
         if !self.enter() {
             self.leave();
             let token = self.current();
-            self.push_error(token.span, "pattern nested too deeply");
+            self.push_refusal(
+                token.span,
+                "pattern nested too deeply",
+                super::types::NESTING_LIMIT,
+            );
             self.skip_to_structural();
-            return Literal::Nil { span: token.span };
+            return None;
         }
-        self.pattern_depth += 1;
-        let literal = self.parse_pattern_literal_inner();
-        self.pattern_depth -= 1;
+        let pattern = self.parse_pattern();
         self.leave();
-        literal
+        Some(pattern)
     }
 
-    fn parse_pattern_literal_inner(&mut self) -> Literal {
-        let start = self.bump(); // `<`
-        if self.at_kind(TokenKind::Keyword) {
-            // `kwPatternPair → keyword [kwPatternValue]`: a keyword's value
-            // is optional before the next keyword too, `<x: y: 1>`.
+    fn parse_pattern(&mut self) -> Pattern {
+        let open = self.bump().span; // `<`
+        let body = if self.at_kind(TokenKind::Keyword) {
+            // `keyword [patternValue]`: a keyword's value is optional
+            // before the next keyword too, `<x: y: 1>`.
+            let mut keywords = Vec::new();
             while self.at_kind(TokenKind::Keyword) {
-                self.bump();
-                if !self.at_pattern_end() && !self.at_kind(TokenKind::Keyword) {
-                    self.parse_pattern_value();
-                }
+                let keyword = self.identifier();
+                let value = if self.at_closing_angle() || self.at_kind(TokenKind::Keyword) {
+                    None
+                } else {
+                    self.parse_pattern_value()
+                };
+                keywords.push(PatternKeyword { keyword, value });
             }
-        } else if !self.parse_wildcard_or_literal_pattern() {
-            self.push_error(
+            PatternBody::Keywords(keywords)
+        } else if let Some(span) = self.take_wildcard() {
+            PatternBody::Wildcard(span)
+        } else if let Some(literal) = self.parse_pattern_literal_value() {
+            PatternBody::Literal(literal)
+        } else {
+            self.push_refusal(
                 self.current().span,
                 "expected `_`, a literal or a keyword in a pattern (§5.1.9)",
+                PATTERN,
             );
+            PatternBody::Keywords(Vec::new())
+        };
+        let close = self.take_closing_angle();
+        if close.is_none() {
+            self.expect(TokenKind::GreaterThan);
         }
-        let end = self.expect_pattern_end().unwrap_or(start.span);
-        let span = start.span.merge(end);
-        Literal::Pattern {
-            text: span.text(self.source).to_string(),
+        let span = open.merge(close.unwrap_or_else(|| self.previous_span()));
+        Pattern {
+            body,
+            delimiters: Delimiters { open, close },
+            comments: Vec::new(),
             span,
         }
     }
 
-    /// `kwPatternValue`.
-    fn parse_pattern_value(&mut self) {
+    /// `patternValue`, or `None` after refusing what stands there.
+    fn parse_pattern_value(&mut self) -> Option<PatternValue> {
         if self.at_kind(TokenKind::LessThan) {
-            let _ = self.parse_pattern_literal();
-            return;
+            return self
+                .parse_guarded_pattern()
+                .map(|nested| PatternValue::Nested(Box::new(nested)));
         }
-        // `variablePattern`: `?` and a name, which whitespace may separate
-        // and which may be any word that names (`docs/spec/`, the rules
+        // `"?" name`, which whitespace may separate and which may be any
+        // word that names (`docs/spec/`, the rules
         // `syntax.whitespace-free` and `syntax.unreserved-word`).
         if self.at_kind(TokenKind::BinarySelector)
             && self.text(self.current()) == "?"
             && super::is_name(self.peek2())
         {
             self.bump();
-            self.bump();
-            return;
+            return Some(PatternValue::Binding(self.identifier()));
         }
-        if !self.parse_wildcard_or_literal_pattern() {
-            self.push_error(
-                self.current().span,
-                "expected `_`, a literal, `?name` or a nested pattern (§5.1.9)",
-            );
-            if !self.at_pattern_end() && !self.at_kind(TokenKind::EndOfInput) {
-                self.bump();
-            }
+        if let Some(span) = self.take_wildcard() {
+            return Some(PatternValue::Wildcard(span));
+        }
+        if let Some(literal) = self.parse_pattern_literal_value() {
+            return Some(PatternValue::Literal(literal));
+        }
+        self.push_refusal(
+            self.current().span,
+            "expected `_`, a literal, `?name` or a nested pattern (§5.1.9)",
+            PATTERN,
+        );
+        if !self.at_closing_angle() && !self.at_kind(TokenKind::EndOfInput) {
+            self.bump();
+        }
+        None
+    }
+
+    /// `"_"`, consumed, at its span.
+    fn take_wildcard(&mut self) -> Option<crate::span::Span> {
+        if self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_" {
+            Some(self.bump().span)
+        } else {
+            None
         }
     }
 
-    /// `wildcardPattern | literalPattern`, answering whether one was there.
-    fn parse_wildcard_or_literal_pattern(&mut self) -> bool {
+    /// `patternLiteral`, consumed, or `None` with nothing consumed.
+    fn parse_pattern_literal_value(&mut self) -> Option<PatternLiteral> {
         match self.peek() {
-            TokenKind::Identifier if self.text(self.current()) == "_" => {
-                self.bump();
-                true
-            }
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
-                let _ = self.parse_literal();
-                true
+                Some(PatternLiteral::Literal(self.parse_literal()))
             }
             TokenKind::LeftBrace => {
-                let _ = self.parse_dynamic_array();
-                true
+                let tuple = self.parse_dynamic_array();
+                // The formatter writes the tuple back as written, so the
+                // attachment leaves the comments inside it in its text.
+                let span = tuple.span;
+                self.record_exclusion(|exclusions| exclusions.pattern_tuples.push(span));
+                Some(PatternLiteral::Tuple {
+                    text: span.text(self.source).to_string(),
+                    tuple: Box::new(tuple),
+                })
             }
-            _ => false,
+            _ => None,
         }
-    }
-
-    /// Whether the cursor is at a pattern's closing `>`, which the lexer may
-    /// have joined with a nested pattern's (`<a: <b: 1>>` ends in `>>`).
-    fn at_pattern_end(&self) -> bool {
-        self.at_kind(TokenKind::GreaterThan)
-            || (self.at_kind(TokenKind::BinarySelector)
-                && self.text(self.current()).bytes().all(|byte| byte == b'>'))
-    }
-
-    /// Consumes one `>`, splitting it off a run of them, and answers its span.
-    fn expect_pattern_end(&mut self) -> Option<crate::span::Span> {
-        if self.at_kind(TokenKind::GreaterThan) {
-            return Some(self.bump().span);
-        }
-        if self.at_pattern_end() {
-            let token = self.current();
-            let start = token.span.start;
-            let rest = crate::token::Token {
-                kind: if token.span.end - start == 2 {
-                    TokenKind::GreaterThan
-                } else {
-                    TokenKind::BinarySelector
-                },
-                span: crate::span::Span::new(start + 1, token.span.end),
-            };
-            // A split like every other change to the tokens, so that a
-            // restore puts the run back for a reading that parses it anew.
-            self.split_current(
-                crate::token::Token {
-                    kind: TokenKind::GreaterThan,
-                    span: crate::span::Span::new(start, start + 1),
-                },
-                vec![rest],
-            );
-            return Some(self.bump().span);
-        }
-        self.expect(TokenKind::GreaterThan);
-        None
     }
 
     fn parse_block(&mut self) -> Expression {

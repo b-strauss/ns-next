@@ -644,9 +644,9 @@ impl ExpressionKind {
                 | Literal::String { span, .. }
                 | Literal::Symbol { span, .. }
                 | Literal::Boolean { span, .. }
-                | Literal::Nil { span }
-                | Literal::Pattern { span, .. },
+                | Literal::Nil { span },
             ) => *span,
+            ExpressionKind::Literal(Literal::Pattern(pattern)) => pattern.span,
             ExpressionKind::Send(send) => send.span,
             ExpressionKind::Cascade(cascade) => cascade.span,
             ExpressionKind::Assign { span, .. } => *span,
@@ -828,10 +828,71 @@ pub enum Literal {
     Nil {
         span: Span,
     },
-    /// §5.1.9's pattern literal, `<...>`, kept as its source text
-    Pattern {
+    /// §5.1.9's pattern literal, `<...>` (`r[syntax.pattern]`).
+    Pattern(Box<Pattern>),
+}
+
+/// A pattern literal, `<`, a pattern and `>` (`r[syntax.pattern]`). What
+/// it evaluates to is the semantics' to say; the runtime does not build
+/// it yet. Its `<`, `>`, keywords, `_`, literals, `?` and names are its own
+/// tokens; a nested pattern and a tuple are its children.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub body: PatternBody,
+    /// The `<` and the `>`, which may be the first character of a binary
+    /// selector the parser split (`r[syntax.closing-angle]`); `close` is
+    /// `None` when recovery found none.
+    pub delimiters: Delimiters,
+    /// The comments attached to the pattern, in source order (the rule is
+    /// `attach.rs`'s).
+    pub comments: Vec<AttachedComment>,
+    pub span: Span,
+}
+
+/// What stands between a pattern's angles.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternBody {
+    /// `_`, at its span.
+    Wildcard(Span),
+    Literal(PatternLiteral),
+    /// One or more keywords, each with an optional value; none only in a
+    /// pattern the parser refused.
+    Keywords(Vec<PatternKeyword>),
+}
+
+/// A keyword of a keyword pattern and its value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternKeyword {
+    /// The keyword with its colon, `x:`.
+    pub keyword: Identifier,
+    /// Left out before `>` and before the next keyword, `<x: y: 1>`.
+    pub value: Option<PatternValue>,
+}
+
+/// A keyword's value in a pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternValue {
+    /// `_`, at its span.
+    Wildcard(Span),
+    Literal(PatternLiteral),
+    /// `?` and a name, which whitespace may separate.
+    Binding(Identifier),
+    Nested(Box<Pattern>),
+}
+
+/// A pattern's literal: a number, a symbol or a string, each spelled as
+/// written, or a tuple.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternLiteral {
+    Literal(Literal),
+    /// A tuple, its elements parsed into `tuple` (a
+    /// `ExpressionKind::DynamicArray`) and written back as `text`, its
+    /// source text from `{` through `}`: the formatter keeps a pattern's
+    /// tuple as written, comments inside included, which the attachment
+    /// therefore leaves in the text (`attach.rs`).
+    Tuple {
+        tuple: Box<Expression>,
         text: String,
-        span: Span,
     },
 }
 

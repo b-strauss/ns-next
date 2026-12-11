@@ -6,13 +6,14 @@
 > document and its layout), `declarations.rs` (the module, classes, slots,
 > methods, patterns, type annotations), `expressions.rs` (statements,
 > chains of messages, keyword messages, cascades, blocks, tuples, literals),
+> `types.rs` (types), `patterns.rs` (pattern literals),
 > `comments.rs` (the comments where the attachment put them); the AST it
 > reads in `ast.rs`, the comment attachment in `attach.rs`, the comparison
 > without positions in `positions.rs` ([frontend.md](frontend.md), "AST",
 > "Comments"); the command in `crates/ns-analyzer/src/commands/fmt.rs`, the
 > `textDocument/formatting` answer in `crates/ns-analyzer/src/server.rs`.
 > **Tests:** `crates/ns-syntax/tests/format_rules.rs`, `format_properties.rs`,
-> `attachment.rs`, `document.rs`'s unit tests;
+> `attachment.rs`, `patterns.rs`, `document.rs`'s unit tests;
 > `crates/ns-analyzer/tests/formatting_gate.rs`, `fmt_command.rs`,
 > `protocol.rs`.
 
@@ -256,7 +257,17 @@ asks for nothing to be decided (a long line left long).
 18. **Literals exactly as written** -- numbers, strings, symbols, characters
     (`16r1F`, `'it''s'`, `"a"`, `#at:put:`). A multi-line string is never
     re-indented, its line breaks kept byte for byte, and a literal is never
-    broken. A string's line breaks and spaces are its value.
+    broken. A string's line breaks and spaces are its value. A pattern
+    literal is never broken and is written from its structure: nothing
+    inside its angles, a space after each keyword and between the pairs,
+    `?` touching its name -- `<_>`, `<x:>`, `<x: ?y z: <w: 1>>` -- its
+    literals as written and a tuple as it stood, comments inside it
+    included; a `>` is kept apart from a token it would join, `<#+ >`, but
+    for a nested pattern's, so `>>` closes two (`r[syntax.closing-angle]`).
+    A comment elsewhere in a pattern stays where it stood among its tokens.
+    *Why:* a pattern's tuple stays as written, so that no formatted
+    source changes; the rest is decided from the structure, as a type is
+    (rule 20).
 19. **Setters** `count:: value`, no space before `::`; slot initializers
     `name = value`, `name ::= value`. Never broken right after `::` or `=`:
     a long value breaks inside itself.
