@@ -1,14 +1,16 @@
 //! The lexer's tokens as JSON, for the JetBrains plugin's comparison of its
 //! own lexer against this one (`docs/design/editor-support.md`, "Testing").
 
-use ns_syntax::TokenKind;
+use ns_syntax::{CommentKind, Metadata, Span, TokenKind};
 
 /// `text`'s tokens with UTF-16 offsets and UTF-8 byte offsets, `EndOfInput`
-/// left out, the number of lexer diagnostics, and the refusals: each lexer
-/// diagnostic's rule and the byte offset it stands at. The plugin's
-/// comparison reads the UTF-16 offsets, its editor's; the formal model's
-/// runner reads the bytes and the refusals, since the model's lexer counts
-/// bytes and refuses under the book's rules. The caller adds the file name.
+/// left out, its comments the same way, each with its kind and whether
+/// `ns-syntax` reads it as a metadata comment (`Metadata::read`), the
+/// number of lexer diagnostics, and the refusals: each lexer diagnostic's
+/// rule and the byte offset it stands at. The plugin's comparison reads
+/// the UTF-16 offsets, its editor's; the formal model's runner reads the
+/// bytes and the refusals, since the model's lexer counts bytes and
+/// refuses under the book's rules. The caller adds the file name.
 /// A source longer than a span can address is refused with the message of
 /// the diagnostic `ns_syntax::lex` would answer, before it is lexed: its
 /// offsets would wrap. The lexer is run directly rather than through
@@ -16,7 +18,8 @@ use ns_syntax::TokenKind;
 /// plugin's comparison needs them.
 pub fn dump(text: &str) -> Result<serde_json::Value, String> {
     check_length(text.len())?;
-    let (tokens, diagnostics) = ns_syntax::lexer::Lexer::new(text).run();
+    let lexed = ns_syntax::lexer::Lexer::new(text).run_keeping_comments();
+    let (tokens, diagnostics) = (lexed.tokens, lexed.diagnostics);
     // UTF-16 offsets of every byte offset a token starts or ends at, by one
     // pass over the text rather than one per token.
     let mut utf16_at = vec![0u32; text.len() + 1];
@@ -45,6 +48,20 @@ pub fn dump(text: &str) -> Result<serde_json::Value, String> {
             })
         })
         .collect();
+    let comments: Vec<serde_json::Value> = lexed
+        .comments
+        .iter()
+        .flat_map(|comment| comment_entries(text, comment.kind, comment.span))
+        .map(|(kind, start, end, metadata)| {
+            serde_json::json!({
+                "kind": kind,
+                "start": utf16_at[start],
+                "end": utf16_at[end],
+                "bytes": [start, end],
+                "metadata": metadata,
+            })
+        })
+        .collect();
     let refusals: Vec<serde_json::Value> = diagnostics
         .iter()
         .filter_map(|diagnostic| {
@@ -54,9 +71,60 @@ pub fn dump(text: &str) -> Result<serde_json::Value, String> {
         .collect();
     Ok(serde_json::json!({
         "tokens": entries,
+        "comments": comments,
         "diagnostics": diagnostics.len(),
         "refusals": refusals,
     }))
+}
+
+/// The entries of one of `ns-syntax`'s comments: its kind's name, its
+/// byte offsets and whether it is a metadata comment. A block comment is
+/// one entry, its metadata bit `Metadata::read`'s. A line comment the
+/// lexer merged with the `///` lines after it into one block
+/// (`continues_line_block`) is one entry a line, each from its `///` to
+/// its line break, as the lexer read the lines before merging them: the
+/// formal model and the plugin's lexer read a `///` line as a comment of
+/// its own, so that each line's bytes are compared rather than only the
+/// block's ends. A line that does not begin with `///` past its
+/// indentation is dumped as it stands, so that a merge across anything
+/// but whitespace shows as a difference instead of being hidden.
+fn comment_entries(
+    text: &str,
+    kind: CommentKind,
+    span: Span,
+) -> Vec<(&'static str, usize, usize, bool)> {
+    let (start, end) = (span.start as usize, span.end as usize);
+    match kind {
+        CommentKind::Block => vec![("Block", start, end, Metadata::read(span, text).is_some())],
+        CommentKind::Line => {
+            let bytes = text.as_bytes();
+            let mut entries = Vec::new();
+            let mut line_start = start;
+            while line_start <= end {
+                let line_end = bytes[line_start..end]
+                    .iter()
+                    .position(|&byte| byte == b'\n' || byte == b'\r')
+                    .map_or(end, |length| line_start + length);
+                let indentation = bytes[line_start..line_end]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_whitespace())
+                    .count();
+                entries.push(("Line", line_start + indentation, line_end, false));
+                if line_end == end {
+                    break;
+                }
+                // Past the line break, a carriage return and a line feed
+                // together one.
+                line_start = if bytes[line_end] == b'\r' && bytes.get(line_end + 1) == Some(&b'\n')
+                {
+                    line_end + 2
+                } else {
+                    line_end + 1
+                };
+            }
+            entries
+        }
+    }
 }
 
 /// `dump`'s refusal of a source of `length` bytes, apart so that it can be
@@ -96,9 +164,55 @@ mod tests {
                     {"kind": "String", "start": 0, "end": 3, "bytes": [0, 4]},
                     {"kind": "Keyword", "start": 4, "end": 8, "bytes": [5, 9]},
                 ],
+                "comments": [],
                 "diagnostics": 0,
                 "refusals": [],
             })
+        );
+    }
+
+    /// Every comment is dumped with its kind, its offsets and whether
+    /// `Metadata::read` reads it as metadata: a block of `///` lines one
+    /// entry a line, each from its `///` past the indentation to its line
+    /// break; and a block comment a metadata comment only where its tag
+    /// follows `lex.whitespace`'s characters, a no-break space being
+    /// none of them but a tag's character.
+    // spec: lex.comment.block
+    // spec: lex.comment.line
+    // spec: lex.comment.metadata
+    // spec: lex.whitespace
+    #[test]
+    fn comments_are_dumped_with_their_metadata_bit() {
+        let dumped = dump("/// a \n  /// é\r\n(* :t: x *) (*\u{a0}:t: x*) (*:t\u{a0}u: x*)")
+            .expect("dumped");
+        let comments: Vec<(String, u64, u64, u64, bool)> = dumped["comments"]
+            .as_array()
+            .expect("the comments")
+            .iter()
+            .map(|comment| {
+                let offset =
+                    |index: usize| comment["bytes"][index].as_u64().expect("a byte offset");
+                (
+                    comment["kind"].as_str().expect("a kind").to_string(),
+                    offset(0),
+                    offset(1),
+                    comment["start"].as_u64().expect("a UTF-16 offset"),
+                    comment["metadata"].as_bool().expect("a metadata bit"),
+                )
+            })
+            .collect();
+        let entry = |kind: &str, start, end, utf16_start, metadata| {
+            (kind.to_string(), start, end, utf16_start, metadata)
+        };
+        assert_eq!(
+            comments,
+            [
+                entry("Line", 0, 6, 0, false),
+                entry("Line", 9, 15, 9, false),
+                entry("Block", 17, 28, 16, true),
+                entry("Block", 29, 40, 28, false),
+                entry("Block", 41, 53, 39, true),
+            ]
         );
     }
 

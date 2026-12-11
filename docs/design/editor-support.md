@@ -207,11 +207,14 @@ Modules:
   command. With no command, an unknown one or arguments after `lsp` it prints
   its usage on stderr and exits with status 2; it never starts the server
   without `lsp`. `lsp` speaks LSP on stdin and stdout. `dump-tokens <files…>`
-  prints each file's tokens as JSON (`token_dump.rs`), for the lexer
-  comparison: UTF-16 offsets, the unit the plugin's documents use, and the
-  UTF-8 byte offsets (`bytes`) beside them, with the lexer's refusals, each
-  the book's rule its diagnostic names and its byte offset, the two the
-  formal model's runner compares (`formal-model.md`). It refuses
+  prints each file's tokens and comments as JSON (`token_dump.rs`), for
+  the lexer comparison: UTF-16 offsets, the unit the plugin's documents
+  use, and the UTF-8 byte offsets (`bytes`) beside them; each comment
+  with its kind, `Block` or `Line`, a block of `///` lines one entry a
+  line, and whether `Metadata::read` reads it as a metadata comment; and
+  the lexer's refusals, each the book's rule its diagnostic names and its
+  byte offset, which the formal model's runner compares with the bytes
+  (`formal-model.md`). It refuses
   a file longer than a span can address (`ns_syntax::source_too_long`) on
   stderr with a failing exit status, as it does an unreadable one.
 - `server.rs` — the message loop over `lsp-server`, synchronous on one thread.
@@ -2267,8 +2270,10 @@ The server's own tests are described under its section, above ("Testing").
   `generate-lexical` writes and its gate checks current
   (`formal-model.md`, "The differential run"), so that Gradle needs no
   Lean: kind and span of every token must agree, the tokens of a refused
-  text included, and the Kotlin lexer's whitespace and comment tokens must
-  fill exactly the gaps between the Rust tokens. `dump-tokens` runs in
+  text included; kind, span and metadata bit of every comment, the
+  Kotlin side's `NewspeakDocComments.isMetadataText` held to
+  `Metadata::read`; and the Kotlin lexer's whitespace and comment tokens
+  must fill exactly the gaps between the Rust tokens. `dump-tokens` runs in
   batches of 100 files, which keeps each command line under Windows'
   length limit.
   It is a test task of its own, `lexerComparisonTest`, which `check`

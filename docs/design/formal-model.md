@@ -250,13 +250,17 @@ What the first batch decided, beside the design above:
   stated by a named theorem.
 - **`warningAsError` covers the library and the executables**, so that
   a `sorry` or an unused variable fails `lake build` in either.
-- **What the comparison found in Rust**, each fixed in `ns-syntax` and
-  in the plugin's lexer to the book: a symbol's keyword ends
-  only in a keyword's colon, one that no `:` and no `=` follows, so
-  that `#at:=` is `#at` and the refused `:=`, and `#at::` is `#at`
-  and two `:`; a symbol's further keyword begins as an identifier, so that
-  `#at:1x:` is `#at:`, `1` and `x:`; and a metadata comment's
-  whitespace is `r[lex.whitespace]`'s five characters, not Unicode's.
+- **What the batch found in Rust**, each fixed in `ns-syntax` and in
+  the plugin's lexer to the book. The comparison found that a symbol's
+  keyword ends only in a keyword's colon, one that no `:` and no `=`
+  follows, so that `#at:=` is `#at` and the refused `:=`, and `#at::`
+  is `#at` and two `:`; and that a symbol's further keyword begins as an
+  identifier, so that `#at:1x:` is `#at:`, `1` and `x:`. The review of
+  the model's lexical rules found that a metadata comment's whitespace
+  is `r[lex.whitespace]`'s five characters, not Unicode's, which no
+  comparison then held; the run now compares every comment's metadata
+  bit, so a return to Unicode's whitespace fails it (the fixtures
+  `text-163` and `text-164`).
 
 ## The reference parser
 
@@ -346,13 +350,21 @@ and the tokens before it: the model's reading ends at its first refusal,
 while `ns-syntax` reads on and may report several, and what it reads
 past its first refusal -- a token reaching past it among them, such as
 the symbol of an unterminated `#'` -- is recovery, which the book does
-not state. Comments are not compared: `ns-syntax` merges consecutive
-`///` lines into one comment, which the model keeps apart, and neither
-reading changes a token. A radix number's digits beyond its radix are
+not state. The comments are compared the same way, each by its kind,
+block or line, its bytes and whether it is a metadata comment: the dump
+gives `ns-syntax`'s, the bit decided by its own `Metadata::read`, and
+the runner reads the model's comment pieces, each with the bit
+`isMetadataComment` gives it. `ns-syntax`'s lexer merges consecutive
+`///` lines into one comment; the dump gives them one entry a line, each
+from its `///` to its line break, which is how the model and the
+plugin's lexer read them, so that every line's bytes are compared rather
+than only the block's ends -- a line that does not begin with `///`
+past its indentation is dumped as it stands, so that a merge across
+anything but whitespace shows as a difference. A radix number's digits beyond its radix are
 the grammar's (`syntax.literal.number`) and refused by neither lexer.
 Every disagreement is printed with the file, the byte and both sides,
-and any fails the gate; the last line counts the files, tokens and
-refusals compared. No module of the repository has a lexical error, so
+and any fails the gate; the last line counts the files, tokens,
+comments and refusals compared. No module of the repository has a lexical error, so
 `formal-model/fixtures/lexical` holds short texts that do -- every
 lexical refusal -- beside the book's near ties, `a:=`, `#at:1x:`,
 `16rZZ`, `""""` and their like, a byte-order mark, a carriage return

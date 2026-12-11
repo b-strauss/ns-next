@@ -298,3 +298,13 @@ holds this list to the files, one entry a file in their order.
   (`lex.symbol`).
 - `text-162.ns`, `!!x`: a selector of two `!` before an identifier
   (`lex.binary-selector`).
+- `text-163.ns`, `(*\u{00a0}:t: x*)`: a no-break space before a
+  comment's colon: no `lex.whitespace`, so no metadata comment
+  (`lex.comment.metadata`).
+- `text-164.ns`, `(*:t\u{00a0}u: x*)`: a no-break space inside a
+  comment's tag: a tag's character, so a metadata comment
+  (`lex.comment.metadata`).
+- `text-165.ns`, `/// a \n  /// b\r\n/// c\rx /// d`: a block of `///`
+  lines, indented, ended by a line feed, a carriage return and a line
+  feed, and a carriage return, then a `///` after code: one comment a
+  line (`lex.comment.line`).

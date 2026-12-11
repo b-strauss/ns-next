@@ -80,16 +80,20 @@ object NewspeakDocComments {
         }
     }
 
+    /** Whether `element` is a block comment that is a metadata comment ([isMetadataText]). */
+    private fun isMetadata(element: PsiElement): Boolean =
+        element.node.elementType == Types.COMMENT && isMetadataText(element.text)
+
     /**
-     * Whether `element` is a metadata comment, `(* :tag: payload *)`, as
-     * `ns-syntax`'s `Metadata::read` reads one: the text inside opens, past
-     * whitespace, with `:`, then a tag of no whitespace that is never
-     * empty, then a second `:`. Whitespace is `lex.whitespace`'s five
-     * characters, not Unicode's.
+     * Whether the block comment `text`, `(*` through `*)`, is a metadata
+     * comment, `(* :tag: payload *)`, as `ns-syntax`'s `Metadata::read`
+     * reads one: the text inside opens, past whitespace, with `:`, then a
+     * tag of no whitespace that is never empty, then a second `:`.
+     * Whitespace is `lex.whitespace`'s five characters, not Unicode's. The
+     * lexer comparison holds it to `Metadata::read` over every comment the
+     * repository's sources and the formal model's texts hold.
      */
-    private fun isMetadata(element: PsiElement): Boolean {
-        if (element.node.elementType != Types.COMMENT) return false
-        val text = element.text
+    internal fun isMetadataText(text: String): Boolean {
         if (text.length < 4 || !text.startsWith("(*") || !text.endsWith("*)")) return false
         val inside = text.substring(2, text.length - 2).trimStart(::isLexicalWhitespace)
         if (!inside.startsWith(':')) return false

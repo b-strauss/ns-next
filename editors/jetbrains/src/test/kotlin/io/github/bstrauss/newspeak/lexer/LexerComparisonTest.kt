@@ -2,6 +2,7 @@ package io.github.bstrauss.newspeak.lexer
 
 import com.google.gson.JsonParser
 import com.intellij.psi.TokenType
+import io.github.bstrauss.newspeak.editor.NewspeakDocComments
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,11 +14,19 @@ import kotlin.io.path.isRegularFile
 
 private data class ComparedToken(val kind: String, val start: Int, val end: Int)
 
+/** A comment as both lexers give it: its kind (`Block` or `Line`), its span and its metadata bit. */
+private data class ComparedComment(val kind: String, val start: Int, val end: Int, val metadata: Boolean)
+
+/** What `dump-tokens` answers of one file: its tokens, its comments and how many diagnostics it has. */
+private data class Dumped(val tokens: List<ComparedToken>, val comments: List<ComparedComment>, val diagnostics: Int)
+
 /**
  * The Kotlin lexer against `ns-syntax`'s, over every module the repository
- * holds: every significant token must agree in kind and span, and the tokens
- * only the Kotlin lexer has -- whitespace and comments -- must fill exactly
- * the gaps between them. This is what keeps the second lexer honest
+ * holds: every significant token must agree in kind and span, every comment
+ * in kind, span and whether it is a metadata comment -- the Kotlin side's
+ * [NewspeakDocComments.isMetadataText] against `ns-syntax`'s
+ * `Metadata::read` -- and whitespace and comments must fill exactly the
+ * gaps between the tokens. This is what keeps the second lexer honest
  * (`docs/design/editor-support.md`, "Why a Kotlin lexer").
  */
 class LexerComparisonTest {
@@ -40,7 +49,7 @@ class LexerComparisonTest {
      * limit -- the repository holds more than 600 `.ns` files, well past the
      * couple of hundred a single command line can safely carry.
      */
-    private fun rustTokensBatch(files: List<Path>): Map<String, Pair<List<ComparedToken>, Int>> {
+    private fun rustTokensBatch(files: List<Path>): Map<String, Dumped> {
         val output = Files.createTempFile("dump-tokens", ".jsonl")
         try {
             val process = ProcessBuilder(listOf(languageServer.toString(), "dump-tokens") + files.map { file -> file.toString() })
@@ -55,15 +64,24 @@ class LexerComparisonTest {
                     val token = element.asJsonObject
                     ComparedToken(token.get("kind").asString, token.get("start").asInt, token.get("end").asInt)
                 }
-                entry.get("file").asString to (tokens to entry.get("diagnostics").asInt)
+                val comments = entry.getAsJsonArray("comments").map { element ->
+                    val comment = element.asJsonObject
+                    ComparedComment(
+                        comment.get("kind").asString,
+                        comment.get("start").asInt,
+                        comment.get("end").asInt,
+                        comment.get("metadata").asBoolean,
+                    )
+                }
+                entry.get("file").asString to Dumped(tokens, comments, entry.get("diagnostics").asInt)
             }
         } finally {
             Files.deleteIfExists(output)
         }
     }
 
-    private fun rustTokens(files: List<Path>): Map<String, Pair<List<ComparedToken>, Int>> {
-        val merged = mutableMapOf<String, Pair<List<ComparedToken>, Int>>()
+    private fun rustTokens(files: List<Path>): Map<String, Dumped> {
+        val merged = mutableMapOf<String, Dumped>()
         for (batch in files.chunked(BATCH_SIZE)) {
             merged.putAll(rustTokensBatch(batch))
         }
@@ -78,10 +96,11 @@ class LexerComparisonTest {
         for (file in files) {
             // Read exactly as the Rust lexer reads it: no line-ending conversion.
             val text = Files.readString(file)
-            val (rustTokens, diagnostics) = expected.getValue(file.toString())
+            val (rustTokens, rustComments, diagnostics) = expected.getValue(file.toString())
             val lexer = NewspeakLexer()
             lexer.start(text, 0, text.length, 0)
             val significant = mutableListOf<ComparedToken>()
+            val comments = mutableListOf<ComparedComment>()
             var badCharacters = 0
             var covered = 0
             while (true) {
@@ -92,10 +111,16 @@ class LexerComparisonTest {
                 when {
                     type == TokenType.WHITE_SPACE ->
                         assertTrue("$file: whitespace at ${lexer.tokenStart}", tokenText.all { character -> character in " \t\n\u000C\r" })
-                    type == NewspeakTokenTypes.COMMENT ->
+                    type == NewspeakTokenTypes.COMMENT -> {
                         assertTrue("$file: comment at ${lexer.tokenStart}", tokenText.startsWith("(*"))
-                    type == NewspeakTokenTypes.LINE_COMMENT ->
+                        comments.add(
+                            ComparedComment("Block", lexer.tokenStart, lexer.tokenEnd, NewspeakDocComments.isMetadataText(tokenText)),
+                        )
+                    }
+                    type == NewspeakTokenTypes.LINE_COMMENT -> {
                         assertTrue("$file: line comment at ${lexer.tokenStart}", tokenText.startsWith("///") && '\n' !in tokenText && '\r' !in tokenText)
+                        comments.add(ComparedComment("Line", lexer.tokenStart, lexer.tokenEnd, false))
+                    }
                     type == TokenType.BAD_CHARACTER -> badCharacters += 1
                     else -> significant.add(ComparedToken((type as NewspeakTokenType).rustKind!!, lexer.tokenStart, lexer.tokenEnd))
                 }
@@ -103,6 +128,7 @@ class LexerComparisonTest {
             }
             assertEquals("$file: the whole text is covered", text.length, covered)
             assertEquals("$file", rustTokens, significant)
+            assertEquals("$file: comments", rustComments, comments)
             if (diagnostics == 0) {
                 assertEquals("$file: no bad character where ns-syntax reports nothing", 0, badCharacters)
             }

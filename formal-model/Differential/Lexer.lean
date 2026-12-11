@@ -8,22 +8,25 @@ import FormalModel.Lexical.Projection
 the proved lexer `lex` (`docs/design/formal-model.md`, "The differential
 run"). It reads the lines `ns-next-analyzer dump-tokens` prints, one JSON
 document a file: the file's name, its tokens with their UTF-8 byte
-offsets (`"bytes": [start, end]`, `EndOfInput` left out) and its
-refusals, each lexer diagnostic's rule and byte offset. It reads the
+offsets (`"bytes": [start, end]`, `EndOfInput` left out), its comments
+with their kinds, bytes and metadata bits -- a block of `///` lines one
+comment a line, as the model reads them -- and its refusals, each lexer
+diagnostic's rule and byte offset. It reads the
 named file itself, a name relative to the directory it runs in, reads it
 with `lexReading` -- `lex`, the pieces before a refusal kept
 (`lexReading_result`) -- projects the pieces onto `ns-syntax`'s tokens
 (`projectToRust`, which hides no token: `lexReading_projection_covers`)
 and compares:
 
-- where the model accepts the text: every token, kind and bytes, and
-  that `ns-syntax` refuses nothing;
+- where the model accepts the text: every token, kind and bytes, every
+  comment, kind (block or line), bytes and whether it is a metadata
+  comment, and that `ns-syntax` refuses nothing;
 - that every lexer diagnostic `ns-syntax` reports names its rule, the
   dump's `diagnostics` count the length of its `refusals`;
 - where the model refuses it: the first refusal, by its rule's
-  identifier and its byte, and the tokens before it -- the model's
-  every token before its refusal, `ns-syntax`'s every token that ends
-  at or before its first refusal. The model's reading ends at the first
+  identifier and its byte, and the tokens and comments before it -- the
+  model's every token and comment before its refusal, `ns-syntax`'s
+  every one that ends at or before its first refusal. The model's reading ends at the first
   refusal; what `ns-syntax` reads after it is its recovery, which the
   book does not state. A token of `ns-syntax`'s that reaches past its
   refusal is recovery too: it stands for the refused text.
@@ -33,8 +36,8 @@ dump leaves `ns-syntax`'s out: both stand at the text's end. Each
 disagreement is printed with the file, the byte and both sides -- the
 model's side as its kinds by `TokenKind.name`, then the `ns-syntax` kind
 they project to, `binarySelector+decimalNumber→Number [2, 4]` -- and any
-disagreement fails the run; the last line counts the files, the tokens
-and the refusals compared.
+disagreement fails the run; the last line counts the files, the tokens,
+the comments and the refusals compared.
 -/
 
 open Lean FormalModel.Lexical
@@ -46,6 +49,9 @@ structure Dumped where
   file : String
   tokens : Array (String × Nat × Nat)
   refusals : Array (String × Nat)
+  /-- The comments, each its kind (`Block` or `Line`), its bytes and
+  whether `ns-syntax` reads it as a metadata comment. -/
+  comments : Array (String × Nat × Nat × Bool)
   /-- How many diagnostics the lexer reported, a rule or none. -/
   diagnostics : Nat
 
@@ -66,8 +72,12 @@ def readDumped (line : String) : Except String Dumped := do
     return (kind, start, stop)
   let refusals ← (← (← document.getObjVal? "refusals").getArr?).mapM fun refusal => do
     return (← refusal.getObjValAs? String "rule", ← refusal.getObjValAs? Nat "bytes")
+  let comments ← (← (← document.getObjVal? "comments").getArr?).mapM fun comment => do
+    let kind ← comment.getObjValAs? String "kind"
+    let (start, stop) ← readBytes (← comment.getObjVal? "bytes")
+    return (kind, start, stop, ← comment.getObjValAs? Bool "metadata")
   let diagnostics ← document.getObjValAs? Nat "diagnostics"
-  return { file, tokens, refusals, diagnostics }
+  return { file, tokens, refusals, comments, diagnostics }
 
 /-- A token as both sides print it. -/
 def showToken (kind : String) (start stop : Nat) : String :=
@@ -112,10 +122,45 @@ def firstTokenDifference (model : List (String × String × Nat × Nat))
           ns-syntax {showToken rustKind rustStart rustStop}"
   walk model rust
 
+/-- A comment as both sides print it. -/
+def showComment : String × Nat × Nat × Bool → String
+  | (kind, start, stop, metadata) =>
+    s!"{kind} comment [{start}, {stop}]{if metadata then " metadata" else ""}"
+
+/-- The model's comments among `pieces`, each its kind -- `Block` where
+it begins with `(`, `Line` where with `/`, read from the text's bytes,
+which a comment's start indexes directly -- its bytes and its metadata
+bit. -/
+def modelComments (bytes : ByteArray) (pieces : List Piece) : List (String × Nat × Nat × Bool) :=
+  pieces.filterMap fun piece =>
+    match piece with
+    | .comment start stop metadata =>
+      some (if bytes.get! start == '('.toUInt8 then "Block" else "Line", start, stop, metadata)
+    | _ => none
+
+/-- The first comment at which the model's and `ns-syntax`'s comments
+differ, in kind, bytes or metadata bit, as a line naming the byte and
+both sides, none when they agree. -/
+def firstCommentDifference (model rust : List (String × Nat × Nat × Bool)) : Option String :=
+  let rec walk : List (String × Nat × Nat × Bool) → List (String × Nat × Nat × Bool) →
+      Option String
+    | [], [] => none
+    | comment :: _, [] =>
+      some s!"byte {comment.2.1}: model {showComment comment}, ns-syntax no comment"
+    | [], comment :: _ =>
+      some s!"byte {comment.2.1}: model no comment, ns-syntax {showComment comment}"
+    | modelComment :: modelRest, rustComment :: rustRest =>
+      if modelComment == rustComment then walk modelRest rustRest
+      else
+        some s!"byte {min modelComment.2.1 rustComment.2.1}: model {showComment modelComment}, \
+          ns-syntax {showComment rustComment}"
+  walk model rust
+
 /-- What one file's comparison found. -/
 structure Outcome where
   disagreements : List String
   tokens : Nat
+  comments : Nat
   refusals : Nat
 
 /-- One file compared. -/
@@ -134,6 +179,12 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
   let rust := match rustRefused with
     | some (_, position) => dumped.tokens.toList.filter fun (_, _, stop) => stop ≤ position
     | none => dumped.tokens.toList
+  -- The comments likewise: the model's before its refusal, `ns-syntax`'s
+  -- that end at or before its first refusal.
+  let rustComments := match rustRefused with
+    | some (_, position) => dumped.comments.toList.filter fun (_, _, stop, _) => stop ≤ position
+    | none => dumped.comments.toList
+  let comments := modelComments text.toUTF8 reading.pieces
   let refusalDifference :=
     if modelRefused == rustRefused then none
     else some s!"model {showRefusal modelRefused}, ns-syntax {showRefusal rustRefused}"
@@ -145,9 +196,11 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
     else some s!"ns-syntax reported {dumped.diagnostics} lexer diagnostics, \
       {dumped.refusals.size} of them under a rule"
   let disagreements :=
-    [firstTokenDifference model rust, refusalDifference, unnamed].filterMap id
+    [firstTokenDifference model rust, firstCommentDifference comments rustComments,
+      refusalDifference, unnamed].filterMap id
   { disagreements := disagreements.map (s!"{dumped.file}: " ++ ·),
     tokens := model.length,
+    comments := comments.length,
     refusals := if modelRefused.isSome then 1 else 0 }
 
 end LexerDifferential
@@ -159,6 +212,7 @@ def main (arguments : List String) : IO UInt32 := do
     let lines := (← IO.FS.lines dump).filter (!·.isEmpty)
     let mut files := 0
     let mut tokens := 0
+    let mut comments := 0
     let mut refusals := 0
     let mut disagreements := 0
     for line in lines do
@@ -173,10 +227,11 @@ def main (arguments : List String) : IO UInt32 := do
           IO.println disagreement
         files := files + 1
         tokens := tokens + outcome.tokens
+        comments := comments + outcome.comments
         refusals := refusals + outcome.refusals
         disagreements := disagreements + outcome.disagreements.length
-    IO.println s!"{files} files, {tokens} tokens and {refusals} refusals compared, \
-      {disagreements} disagreements"
+    IO.println s!"{files} files, {tokens} tokens, {comments} comments and {refusals} refusals \
+      compared, {disagreements} disagreements"
     return if disagreements == 0 && files > 0 then 0 else 1
   | _ =>
     IO.eprintln "usage: lexer-differential <dump.jsonl>"
