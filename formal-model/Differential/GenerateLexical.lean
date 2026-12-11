@@ -18,8 +18,7 @@ compares (`docs/design/formal-model.md`, "The differential run"), each a
 
 A number is written with as many digits as the largest of its kind, so
 that the files sort in their order. The same arguments write the same
-files on every platform, so that a set written once and checked in is
-written again and compared.
+files on every platform, so that the seed a run printed repeats it.
 
 It fails, with a status of 1, when the generator fails or writes fewer
 texts than asked -- `count` sequences, `mutationsPerText` near misses

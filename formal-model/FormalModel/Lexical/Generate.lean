@@ -471,7 +471,7 @@ def randomTexts (count : Nat) : Gen (List RandomText) :=
 def mutationsPerText : Nat := 6
 
 /-- `count` random texts drawn from `seed`: the same on every platform
-and run, so that the checked-in set is written again byte for byte. A
+and run, so that a seed the log printed repeats a failing run. A
 generator's failure is answered as the error it is, never as no texts,
 so that a run whose draws failed compares nothing silently. -/
 def randomTextsFrom (seed count : Nat) : Except String (List RandomText) :=
