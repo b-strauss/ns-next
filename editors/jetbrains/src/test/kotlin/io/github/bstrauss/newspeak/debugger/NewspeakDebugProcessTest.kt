@@ -920,20 +920,19 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
         val frames = framesOf(session)
 
         val action = NewspeakForceReturnAction()
-        fun enabledOn(frame: XStackFrame): Boolean {
-            onEdt { session.setCurrentStackFrame(checkNotNull(session.suspendContext).activeExecutionStack!!, frame) }
-            // The session takes the selected frame asynchronously; the action reads the one it has taken.
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
-            while (session.currentStackFrame !== frame) {
-                if (System.nanoTime() > deadline) throw AssertionError("the frame was not selected within $WAIT_SECONDS s")
-                Thread.sleep(POLL_MILLISECONDS)
+        // After a pause the frames view fills in later and selects a frame of its own, replacing the
+        // test's; every such selection is an event of the EDT, so the frame is selected and the action
+        // read in one event, between which none can come.
+        fun enabledOn(frame: XStackFrame): Boolean =
+            runInEdtAndGet {
+                session.setCurrentStackFrame(checkNotNull(session.suspendContext).activeExecutionStack!!, frame)
+                assertSame("the selected frame", frame, session.currentStackFrame)
+                val context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(XDebugSession.DATA_KEY, session).build()
+                val event = TestActionEvent.createTestEvent(action, context)
+                action.update(event)
+                assertTrue("shown for a Newspeak session", event.presentation.isVisible)
+                event.presentation.isEnabled
             }
-            val context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(XDebugSession.DATA_KEY, session).build()
-            val event = TestActionEvent.createTestEvent(action, context)
-            action.update(event)
-            assertTrue("shown for a Newspeak session", event.presentation.isVisible)
-            return event.presentation.isEnabled
-        }
         assertFalse("not on a frame of the core library", enabledOn(frames[0]))
         assertTrue(enabledOn(frames[1]))
 
@@ -971,9 +970,18 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
             FileEditorManager.getInstance(project).openFiles.filterIsInstance<CodeListingFile>().singleOrNull()
                 ?.let { file -> FileDocumentManager.getInstance().getDocument(file)?.text }
         }
-        fun shown(what: String, accepts: (String) -> Boolean): String {
+        // After a pause the frames view fills in later and selects a frame of its own, replacing the
+        // test's, so a frame the test selected is selected again until the tab shows it.
+        fun shown(what: String, holding: XStackFrame? = null, accepts: (String) -> Boolean): String {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
             while (true) {
+                holding?.let { frame ->
+                    onEdt {
+                        if (session.currentStackFrame !== frame) {
+                            session.setCurrentStackFrame(checkNotNull(session.suspendContext).activeExecutionStack!!, frame)
+                        }
+                    }
+                }
                 text()?.takeIf(accepts)?.let { return it }
                 if (System.nanoTime() > deadline) throw AssertionError("$what not shown within $WAIT_SECONDS s: ${text()}")
                 Thread.sleep(POLL_MILLISECONDS)
@@ -985,11 +993,9 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
         val before = checkNotNull(mark(callee)) { callee }
         assertTrue(callee, callee.contains(NewspeakBundle.message("devtool.frame.interpreted")) || callee.contains("--- code {"))
 
-        onEdt { session.setCurrentStackFrame(checkNotNull(session.suspendContext).activeExecutionStack!!, frames[1]) }
-        shown("the caller's bytecode") { listing -> listing.contains("--- bytecode {Restarting>>main:args:") }
+        shown("the caller's bytecode", holding = frames[1]) { listing -> listing.contains("--- bytecode {Restarting>>main:args:") }
 
-        onEdt { session.setCurrentStackFrame(checkNotNull(session.suspendContext).activeExecutionStack!!, frames[0]) }
-        shown("the callee's bytecode again") { listing -> listing.contains("--- bytecode {Restarting>>compute:") }
+        shown("the callee's bytecode again", holding = frames[0]) { listing -> listing.contains("--- bytecode {Restarting>>compute:") }
         onEdt { session.stepOver(false) }
         debugging.nextPause()
         val after = shown("a moved mark") { listing -> listing.contains("Restarting>>compute:") && mark(listing) != before }
