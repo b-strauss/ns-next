@@ -540,8 +540,8 @@ in `xtask/` that defines the group -- as `analyzer` and `memory` are;
 the `commit` group needs no Lean (decision 10). A CI job,
 `.github/workflows/lean.yml`, runs it on Linux at every pull request
 touching those paths, any file under `xtask/` or the workflow, and at
-every push to `master`; its timeout of 45 minutes is an estimate until
-the pull request that adds it measures the job. Checking the book's
+every push to `master`; its timeout of 42 minutes is about three times
+the 14 minutes its first run took. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.
 

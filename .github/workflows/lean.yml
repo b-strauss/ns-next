@@ -69,9 +69,9 @@ jobs:
     # on 24 threads, and the plugin's comparison over them about 20 s more,
     # several minutes each on a runner's 4. The job's length is otherwise its
     # other steps -- installing the toolchains and building xtask, and with
-    # it the runtime, from the shared cache -- which the CI's first run
-    # measures; about three times an estimated fifteen minutes until then.
-    timeout-minutes: 45
+    # it the runtime, from the shared cache. The first run took 14 minutes;
+    # the timeout is about three times that.
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@v7
 
