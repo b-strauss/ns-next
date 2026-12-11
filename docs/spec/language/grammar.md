@@ -3,7 +3,9 @@
 How the tokens of the lexical structure form a module. The grammar is
 written over tokens: a quoted `"x"` is the token spelled `x`, a lowercase
 name is a production, `[x]` is optional, `!x` derives nothing and holds
-only where `x` does not begin there, `empty` derives nothing, and
+only where `x` does not begin there, `x ~ y` is `x` followed by `y` with
+`y`'s first token touching `x`'s last -- no whitespace and no comment
+between them --, `empty` derives nothing, and
 `identifier`, `keyword`, `setterKeyword`, `binarySelector`, `number`,
 `string` and `symbol` are the tokens of
 [Lexical structure](lexical-structure.md). `name` is an identifier or one
@@ -17,7 +19,10 @@ r[syntax.peg]
 The grammar is a parsing expression grammar over tokens. An optional part
 `[x]` is taken whenever it matches and is never retried as absent; a
 repetition `x*` or `x+` takes as many as match; of alternatives `a | b`
-the first that matches in full wins. Where a production could be read two
+the first that matches in full wins. A not-predicate `!x` consumes no
+token and succeeds only where `x` does not match at that point; a joined
+sequence `x ~ y` is the sequence `x y` that fails where a whitespace or a
+comment stands between the two. Where a production could be read two
 ways, the production written first is tried in full and the other only
 when it fails. A module whose tokens the production `compilationUnit`
 does not derive, followed by the end of input, is refused.
@@ -318,7 +323,9 @@ optionally `|` and a result type, or an optional result type alone, and
 expressions separated by single dots, none after the last, and `}`:
 `<{A. B}>`, `<{}>`; or a type expression in parentheses. A type primary
 is a name and optional type arguments, `[`, type expressions separated
-by `,`, and `]`: `<List[E]>`, `<Map[K, V]>`. The `,`, `/` and `|` are
+by `,`, and `]`: `<List[E]>`, `<Map[K, V]>`. Its name may be a reserved
+word, which the canonical grammar reads as any identifier there:
+`<Integer | nil>`, `<Promise[nil, E]>`. The `,`, `/` and `|` are
 the binary selector tokens and the punctuation spelled so
 ([`lex.binary-selector`](lexical-structure.md#r-lex.binary-selector),
 [`lex.punctuation`](lexical-structure.md#r-lex.punctuation)). Nothing
@@ -379,7 +386,9 @@ no split of a token ([`syntax.closing-angle`](#r-syntax.closing-angle)
 names the one place a token is split): the productions take the setter
 keyword as it is. An inference expression is a message selector --
 keywords, a binary operator or a unary selector, `receiverType`,
-`returnType` and `arg` among them -- `message`, `of` and an inference
+`returnType`, `arg` and the reserved words among them, since the
+canonical grammar reads a unary selector there as any identifier --
+`message`, `of` and an inference
 expression in parentheses; `arg` and a number, optionally `of` and an
 inference expression in parentheses; `receiverType`; or `returnType`,
 `of` and an inference expression in parentheses. The message form is
@@ -392,7 +401,7 @@ where clause: `where { E <: Object :: nil }` is refused.
 
 ```text
 whereClause → "where" "{" whereClauseEntry ("," whereClauseEntry)* "}"
-whereClauseEntry → name ["<:" typeExpr] ":" ":" inferenceExpr
+whereClauseEntry → name ["<:" typeExpr] ":" ~ ":" inferenceExpr
                  | setterKeyword inferenceExpr
                  | name "<:" setterBound inferenceExpr
 setterBound → setterTerm | typeTerm ("|" | ";" | "/") setterBound
@@ -570,21 +579,26 @@ nothing else. Type arguments, which have no meaning
 every word Bracha's canonical grammar reads as a name there
 (`NewspeakGrammar.ns`, `TypedNS3Grammar`, `slotName`), the reserved
 words included: a name, `Box[Integer] new`, `self[T]`, `true[T]`,
-`false[T]`, `nil[T]`, and `super` before its message, `super[T] foo`;
-the class an outer send names takes them as a unary message's selector
-does, `outer Bank[T] balance`
-([`syntax.outer.send`](#r-syntax.outer.send)). No other primary takes
-them: `(Box)[Integer]` and `3[E]` are refused.
+`false[T]`, `nil[T]`, `super` before its message, `super[T] foo`, and
+`outer` before the class an outer send names, `outer[T] Bank balance`;
+that class takes them as a unary message's selector does,
+`outer Bank[T] balance` ([`syntax.outer.send`](#r-syntax.outer.send)).
+No other primary takes them: `(Box)[Integer]` and `3[E]` are refused.
+The `name` of `primary` is a name but not a reserved word
+([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words)):
+`self`, `super`, `outer`, `true`, `false` and `nil` are read only by the
+alternatives that spell them, so each is derived in one place, its type
+arguments with it, and `super` without a message is no primary.
 
 ```text
 primary → name [typeArguments]
-        | ("self" | "true" | "false" | "nil") [typeArguments]
+        | "self" [typeArguments]
         | literal
         | block
         | "(" expression ")"
         | "super" [typeArguments] message
         | outerSend
-literal → number | string | symbol | tuple | pattern | "true" | "false" | "nil"
+literal → number | string | symbol | tuple | pattern | ("true" | "false" | "nil") [typeArguments]
 ```
 
 r[syntax.self]
@@ -611,7 +625,7 @@ would send its message to: `outer Bank` alone answers the enclosing
 appendix.
 
 ```text
-outerSend → "outer" name [typeArguments] [message]
+outerSend → "outer" [typeArguments] name [typeArguments] [message]
 ```
 
 ## Literals

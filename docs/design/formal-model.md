@@ -156,8 +156,8 @@ user the same day:
 
 - **Type arguments follow every name the canonical `slotName` reads**
   (decision 29): the reserved words included, `self[T]`, `super[T]
-  foo`, `nil[T]`, `true[T]`, `false[T]`, and `outer N[T]` as a unary
-  message with type arguments (`r[syntax.primary]`). Decision 27's "a
+  foo`, `nil[T]`, `true[T]`, `false[T]`, `outer[T] N`, and `outer
+  N[T]` as a unary message with type arguments (`r[syntax.primary]`). Decision 27's "a
   name" means the canonical grammar's positions, which these are.
 - **A setter keyword ends a where clause's bound without a split**
   (decision 30): where the bound's last type primary and the `::`
