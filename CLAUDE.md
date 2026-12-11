@@ -638,7 +638,9 @@ lexer `lex`, proved to compute its one solution (`lex_sound`,
 `lex_complete`, `segmentation_exists_unique`); `projectToRust`, the
 model's tokens projected onto `ns-syntax`'s, proved to hide no token
 and compiled as one pass over the text (`@[csimp]`
-`projectToRust_eq_projectToRustLoop`);
+`projectToRust_eq_projectToRustLoop`); `lexReading`'s pieces of a
+refused text, which the differential run compares, proved a chain of
+lexemes up to where the refusal holds (`lexReading_refused`);
 and the generated texts' catalogue of atoms, proved to read back as
 themselves (`lex_print_arranged`). Four executables run it:
 `lake exe check-axioms` (`CheckAxioms.lean`), which fails naming every

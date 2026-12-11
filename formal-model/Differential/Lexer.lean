@@ -14,7 +14,10 @@ comment a line, as the model reads them -- and its refusals, each lexer
 diagnostic's rule and byte offset. It reads the
 named file itself, a name relative to the directory it runs in, reads it
 with `lexReading` -- `lex`, the pieces before a refusal kept
-(`lexReading_result`) -- projects the pieces onto `ns-syntax`'s tokens
+(`lexReading_result`), those pieces proved to be lexemes read one after
+another from the text's start up to where the refusal holds
+(`lexReading_refused`), an accepted text's its segmentation's
+(`lexReading_accepted`) -- projects the pieces onto `ns-syntax`'s tokens
 (`projectToRust`, which hides no token: `lexReading_projection_covers`)
 and compares:
 

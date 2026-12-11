@@ -111,7 +111,7 @@ lexical model", "The differential run"):
 - the book's lexical structure as a declarative segmentation, proved
   deterministic (`Segments.unique`), and a lexer `lex`, proved to
   compute its one solution (`lex_sound`, `lex_complete`,
-  `segmentation_exists_unique`), 1,590 theorems on Lean's standard
+  `segmentation_exists_unique`), 1,598 theorems on Lean's standard
   axioms only;
 - every lexer diagnostic of `ns-syntax` naming its rule, and
   `dump-tokens` writing the tokens' bytes and the refusals;

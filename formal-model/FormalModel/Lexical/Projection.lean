@@ -21,7 +21,9 @@ difference in the tokens compared.
 `lex` drops the pieces before a refusal, as the segmentation does, while
 `ns-syntax` keeps the tokens before its first diagnostic; the run
 compares those too, so `lexReading` reads a text as `lex` does but keeps
-them, and `lexReading_result` proves that it answers what `lex` answers.
+them, `lexReading_result` proves that it answers what `lex` answers,
+and `lexReading_refused` and `lexReading_accepted` that the pieces it
+keeps are the book's reading: a chain of lexemes up to the refusal.
 -/
 
 namespace FormalModel.Lexical
@@ -667,5 +669,139 @@ theorem lexReading_projection_covers (text : String) :
     (projectToRust text (lexReading text).pieces).flatMap RustToken.bytes =
       (tokensOf (lexReading text).pieces).flatMap Token.bytes :=
   projectToRust_covers text _ (lexReading_ordered text)
+
+/-! ## What a reading keeps
+
+`lexReading_result` says that a reading refuses where `lex` refuses and
+accepts with `lex`'s pieces, but `Reading.result` drops the pieces of a
+refused reading, which the differential run compares with `ns-syntax`'s
+tokens and comments before its refusal. The theorems below tie those
+pieces to the book too: they are lexemes read one after another from
+the text's start, each after the one before it, and the refusal holds
+where the last of them stops. -/
+
+/-- `pieces` are lexemes read one after another from `position`, the
+first after `previous` and each later one after the piece before it, so
+that each has the joined bit and the reading its rules give it after
+that piece; the last stops at `stop`. -/
+-- spec: lex.longest-token
+inductive LexemeChain (text : String) : Nat → Option Piece → List Piece → Nat → Prop
+  | nil : LexemeChain text position previous [] position
+  | cons (lexeme : Lexeme text previous position piece next)
+      (rest : LexemeChain text next (some piece) pieces stop) :
+      LexemeChain text position previous (piece :: pieces) stop
+
+/-- A chain of lexemes and a refusal where it stops are the reading
+`SegmentsFrom` states for that refusal: `readThenRefused` for each
+lexeme, then `refuse`. -/
+theorem LexemeChain.segments {text : String} {position stop : Nat} {previous : Option Piece}
+    {pieces : List Piece} {refused : Refusal} (chain : LexemeChain text position previous pieces stop)
+    (refusal : LexicalRefusal text stop refused) :
+    SegmentsFrom text position previous (.error refused) := by
+  induction chain with
+  | nil => exact SegmentsFrom.refuse refusal
+  | cons lexeme _ inductionHypothesis =>
+    exact SegmentsFrom.readThenRefused lexeme (inductionHypothesis refusal)
+
+/-- A refusal stands at the byte where the refused text begins, but for
+a `#'` whose string is unclosed, which `lex.symbol` refuses as that
+string is, at its quote, one byte on. -/
+theorem LexicalRefusal.position_eq {text : String} {stop : Nat} {refused : Refusal}
+    (refusal : LexicalRefusal text stop refused) :
+    refused.position = stop ∨
+      (refused.rule = .singleQuotedString ∧ refused.position = stop + 1) := by
+  cases refusal <;> simp
+
+/-- A refused `readFrom` keeps, after what it had read, lexemes read one
+after another from `position`, and the refusal holds where the last of
+them stops. -/
+theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirst : Option Char)
+    (rest : List Char) (position : Nat) (read : List Piece)
+    (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst) (refused : Refusal)
+    (refusedHere : (readFrom previous previousFirst rest position read).refused = some refused) :
+    ∃ pieces stop, (readFrom previous previousFirst rest position read).pieces =
+        read.reverse ++ pieces ∧
+      LexemeChain text position previous pieces stop ∧ LexicalRefusal text stop refused := by
+  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+  | case1 previous previousFirst position read =>
+    simp [readFrom] at refusedHere
+  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
+    have lexeme := longest_lexeme located firstOfPrevious chosen
+    have advances := candidatesAt_advance found (longest_mem chosen)
+    have next := restAt_advances located advances
+    have firstOfFound : ∀ token, some found.piece = some (.token token) →
+        characterAt text token.start = some first := by
+      intro token same
+      simp only [Option.some.injEq] at same
+      have starts := (candidatesAt_sound located firstOfPrevious (longest_mem chosen)).token_start
+        same
+      rw [starts, characterAt_of located]
+      rfl
+    have step : readFrom previous previousFirst (first :: others) position read =
+        readFrom (some found.piece) (some first) found.after found.stop (found.piece :: read) := by
+      rw [readFrom.eq_2]
+      split <;> simp_all
+    rw [step] at refusedHere ⊢
+    obtain ⟨pieces, stop, kept, chain, refusal⟩ :=
+      inductionHypothesis next firstOfFound refusedHere
+    exact ⟨found.piece :: pieces, stop, by simp [kept], LexemeChain.cons lexeme chain, refusal⟩
+  | case3 previous previousFirst position read first others none =>
+    have step : readFrom previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some (refusalAt (first :: others) position)⟩ := by
+      rw [readFrom.eq_2]
+      split <;> simp_all
+    rw [step] at refusedHere ⊢
+    simp only [Option.some.injEq] at refusedHere
+    subst refusedHere
+    exact ⟨[], position, by simp, LexemeChain.nil,
+      refusalAt_sound located (no_candidate located firstOfPrevious none)⟩
+
+/-- What the differential run compares of a refused text is the book's
+reading of it: a text past `u32` offsets is refused at its start with
+no piece kept; any other is read, from its start, into lexemes one
+after another -- each after the piece before it, so with its joined
+bit -- up to the byte where the refusal holds (`LexicalRefusal`), which
+`LexicalRefusal.position_eq` places at the refusal's byte or, for an
+unclosed `#'`, one byte before it; and the chain with the refusal is
+the text's segmentation (`Segments`). -/
+-- spec: lex.longest-token
+-- spec: lex.source
+theorem lexReading_refused (text : String) (refused : Refusal)
+    (refusedHere : (lexReading text).refused = some refused) :
+    (maximumSourceBytes < text.utf8ByteSize ∧ (lexReading text).pieces = [] ∧
+        refused = ⟨.source, 0⟩) ∨
+      (∃ stop, LexemeChain text 0 none (lexReading text).pieces stop ∧
+        LexicalRefusal text stop refused ∧ Segments text (.error refused)) := by
+  unfold lexReading at refusedHere ⊢
+  split
+  · rename_i long
+    simp only [long, ↓reduceIte, Option.some.injEq] at refusedHere
+    exact Or.inl ⟨long, rfl, refusedHere.symm⟩
+  · rename_i within
+    simp only [within, ↓reduceIte] at refusedHere
+    obtain ⟨pieces, stop, kept, chain, refusal⟩ :=
+      readFrom_refused (text := text) none none text.toList 0 [] (by simp [restAt, suffixAt])
+        (fun _ same => by cases same) refused refusedHere
+    simp only [List.reverse_nil, List.nil_append] at kept
+    rw [kept]
+    exact Or.inr ⟨stop, chain, refusal,
+      Segments.read (Nat.le_of_not_lt within) (chain.segments refusal)⟩
+
+/-- What the differential run compares of an accepted text is its
+segmentation's pieces. -/
+-- spec: lex.longest-token
+theorem lexReading_accepted (text : String)
+    (accepted : (lexReading text).refused = none) :
+    Segments text (.ok (lexReading text).pieces) := by
+  apply lex_sound
+  rw [← lexReading_result]
+  unfold Reading.result
+  split
+  · rename_i pieces same
+    simp_all
+  · rename_i refused same
+    simp_all
 
 end FormalModel.Lexical

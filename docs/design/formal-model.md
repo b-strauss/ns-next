@@ -194,11 +194,16 @@ named by the declarations that state it in a `-- spec:` line, about
   `characterAt`, which walks the text from its start
   (`projectToRustLoop`, made the compiled code by the `@[csimp]`
   theorem `projectToRust_eq_projectToRustLoop`); `lexReading` is `lex`
-  with the pieces before a refusal kept (`lexReading_result`).
+  with the pieces before a refusal kept (`lexReading_result`), and the
+  pieces it keeps are the book's: an accepted text's are its
+  segmentation's (`lexReading_accepted`), a refused text's a chain of
+  lexemes from its start, each after the one before it, up to the byte
+  where the refusal holds, the chain and the refusal its segmentation
+  (`lexReading_refused`, `LexemeChain`, `LexicalRefusal.position_eq`).
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
   `GenerateProofs.lean`): "The differential run", below.
 
-Every one of the 1,590 theorems the model declares depends on Lean's
+Every one of the 1,598 theorems the model declares depends on Lean's
 standard axioms only.
 
 What the first batch decided, beside the design above:
@@ -303,6 +308,13 @@ runs:
   build nor `check-axioms` check while `cargo xtask spec` listed its
   `-- spec:` declarations beside their rules.
 
+What the differential run compares is tied to the proofs too: the
+pieces `lexReading` keeps of a refused text, which `lex` drops, are
+proved to be lexemes read one after another from the text's start up
+to the byte where the compared refusal holds (`lexReading_refused`), so
+that a token or comment compared before a refusal is the book's, not
+only a final answer.
+
 A proof by evaluation is `decide +kernel`, which the kernel checks. The
 differential tests are tests, run as compiled Lean programs; theorems
 and tests are never mixed (decision 19).
@@ -333,7 +345,11 @@ the file's name, its tokens' kinds and `"bytes": [start, end]` -- UTF-8
 byte offsets, `EndOfInput` left out -- and its `"refusals"`, each lexer
 diagnostic's `rule` and `bytes`; it lexes the file itself with
 `lexReading`, which is `lex` with the pieces before a refusal kept
-(`lexReading_result`), and projects the pieces onto `ns-syntax`'s
+(`lexReading_result`) -- what it keeps proved to be the book's reading,
+so that the tokens and comments compared before a refusal are the
+lexemes the rules give, each after the one before it, ending where the
+compared refusal holds (`lexReading_refused`, `lexReading_accepted`)
+-- and projects the pieces onto `ns-syntax`'s
 tokens with `projectToRust` (`formal-model/FormalModel/Lexical/Projection.lean`):
 whitespace and comments dropped, a `-` that is a number's sign merged
 with its number as `lex.number.sign` reads it, the two kinds of number
