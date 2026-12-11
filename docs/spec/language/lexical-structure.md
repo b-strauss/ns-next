@@ -18,8 +18,15 @@ r[lex.source]
 A module's source is Unicode text, encoded as UTF-8. Every token is
 written in ASCII characters; a character outside ASCII may stand only
 inside a comment, a string literal or a symbol quoted as a string,
-`#'é'`. Any other character outside both
-is refused, one diagnostic per character, `unexpected character 'é'`.
+`#'é'`. Every character outside a comment and a string literal that
+begins no token, no whitespace and no comment, ASCII or not, is refused,
+one diagnostic per character, `unexpected character 'é'`: `é`, `$`, a
+backtick, a vertical tab, and every other control character but the
+whitespace of [`lex.whitespace`](#r-lex.whitespace). A source has at most
+4,294,967,295 bytes, the largest offset 32 bits hold; a longer one is
+refused whole, at its start and before any token is read; one byte
+longer is refused `source too long: 4294967296 bytes, more than the
+4294967295 a source may have`.
 
 r[lex.whitespace]
 Whitespace is a space, a horizontal tab, a line feed, a form feed or a
@@ -42,7 +49,7 @@ the outer one does. Inside a block comment no other token is recognized,
 source unclosed is refused, `unterminated comment`.
 
 ```text
-blockComment → "(*" (blockComment | !"*)" any)* "*)"
+blockComment → "(*" (blockComment | !("*)" | "(*") any)* "*)"
 ```
 
 r[lex.comment.line]
@@ -144,14 +151,25 @@ is the selector `+` followed by `-`, `a +/// x` is `a +` followed by a
 comment, and `//` is a binary selector. Where a binary selector would be
 exactly `=`, `<` or `>`, the token is the punctuation of that name instead;
 the grammar accepts each of them as a binary selector where a binary
-message stands. Two `|` are always the punctuation `||`, read before any
-binary selector: `|||` is `||` followed by `|`, and `||=` is `||` followed
-by `=`. A single `|` begins a binary selector only when a special
-character other than `|` follows it, and not the start of `///`: `|>` is a
-selector; otherwise it is the punctuation `|`.
+message stands. Outside a symbol, two `|` are the token `||`, read before
+any binary selector: `|||` is `||` followed by `|`, and `||=` is `||`
+followed by `=`. The grammar takes that token as a binary selector or as
+the delimiter of simultaneous slots by where it stands, and where it
+expects a binary selector it reads `||` and the special characters
+directly after it as one selector, `|||` and `||=` among them, as
+Bracha's `binSel` does
+([`syntax.gap.double-bar-selector`](grammar.md#r-syntax.gap.double-bar-selector)).
+A single `|` begins a binary selector only when a special character
+other than `|` follows it, and not the start of `///`: `|>` is a
+selector; otherwise it is the punctuation `|`. None of these punctuation
+readings applies directly after a `#`: there a symbol's binary selector
+may be a lone `=`, `<`, `>` or `|`, so `#=` and `#|` are symbols, and
+may begin with `||`, so `#||`, `#|||` and `#||>` are symbols
+([`lex.symbol`](#r-lex.symbol)).
 
 ```text
-binarySelector → !"||" ("-" | specialCharacter) (!"///" specialCharacter)*
+binarySelector → !"||" symbolSelector
+symbolSelector → !"///" ("-" | specialCharacter) (!"///" specialCharacter)*
 ```
 
 r[lex.punctuation]
@@ -234,12 +252,23 @@ A symbol literal is `#` followed directly by one of: a single-quoted
 string, `#'a symbol'`; an identifier, `#size`; one or more keywords,
 `#at:put:`, where an identifier after the last keyword's `:` belongs to
 the symbol only when its own `:` follows, so `#at:put` is `#at:` followed
-by the identifier `put`; or a binary selector, `#+`. A `#` that none of
+by the identifier `put`; or a binary selector, `#+`, which may be a lone
+`=`, `<`, `>` or `|` and may begin with `||`, since no punctuation token
+is read after the `#`, and ends before `///` as every binary selector
+does: `#=`, `#|` and `#||` are symbols, and `#||/// x` is the symbol
+`#||` and a comment. A keyword's `:`
+inside a symbol is one that [`lex.keyword`](#r-lex.keyword) allows, so
+`#at:=` is the symbol `#at` and the refused `:=`. A `#` that none of
 these follows is refused, `` expected symbol after `#` ``, a `#` before
-`///` among them: `#/// x` is a refused `#` and a comment.
+`///` among them: `#/// x` is a refused `#` and a comment. A `#'` whose
+string reaches the end of the source unclosed is refused as that string
+is, `unterminated string literal`, under
+[`lex.string.single-quoted`](#r-lex.string.single-quoted). A `#(` is
+refused under [`lex.literal-array-refused`](#r-lex.literal-array-refused),
+not as a `#` that no symbol follows.
 
 ```text
-symbol → "#" (singleQuotedString | keyword+ | identifier | binarySelector)
+symbol → "#" (singleQuotedString | keyword+ | identifier | symbolSelector)
 ```
 
 r[lex.literal-array-refused]

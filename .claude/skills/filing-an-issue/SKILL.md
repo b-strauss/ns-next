@@ -78,7 +78,8 @@ order of the large steps; both name issues.
   bounds it by, **`origin`** where: the review,
   measurement or design discussion, its date, the branch, the user's
   decision that sent it here. **`related`** the numbers of the issues it
-  depends on or touches.
+  depends on or touches, each of which names it back: adding one adds
+  this number to that issue's `related` too.
 - **Body:** the headings of its kind (`docs/issues/TEMPLATE.md`), each
   `###`, in their order and none twice, one left out only where it
   would say nothing. Everything known

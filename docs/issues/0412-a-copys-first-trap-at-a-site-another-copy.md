@@ -8,7 +8,7 @@ opened: 2026-12-07
 closed: 2026-12-07
 resolution: "Closed by the branch feature/copies-across-reclamation: each installed copy keeps the sites it trapped at (`InstalledBody::trapped_sites`), and a trap counts as a repeat only at a site the copy itself trapped at before; the site's shared trapped bit is still set for every later compile (execution.md, \"Guards and traps\")"
 origin: "The allocating row stubs' review of DeltaBlue's leaf stub calls, 2026-12-07"
-related: [15, 65]
+related: [15, 65, 414]
 ---
 
 ### What is slow or unexplained

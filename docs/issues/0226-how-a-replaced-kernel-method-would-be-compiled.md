@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-09-28
 origin: "Road step 5b2a, the MirrorBuilder"
+related: [9]
 ---
 
 ### The question

@@ -1,0 +1,702 @@
+import FormalModel.Lexical.Characters
+import FormalModel.Lexical.Token
+
+/-!
+# The lexical structure as a declarative segmentation
+
+The book's lexical rules (`docs/spec/language/lexical-structure.md`) as
+relations over a text: each production of the chapter is an inductive
+relation between two UTF-8 byte offsets, a token *candidate* is one the
+productions derive at a position, a *lexeme* is the longest candidate
+(`lex.longest-token`), and a text *segments* into its pieces read left to
+right, ending at the first refusal or with the end-of-input token.
+
+Each production is stated as the book reads it: "an optional or repeated
+part is taken whenever it matches", so a repetition is greedy and an
+optional part is taken exactly when it is complete; a lookahead `!x` is a
+premise that `x` does not stand there. That makes every step of a
+production forced by the text, so that a function can follow it and the
+production is deterministic. The choice between productions -- which
+token begins at a position -- is the longest candidate's, with the book's
+exceptions stated as clauses of the candidates they exclude.
+
+A lexeme needs the piece before it: a token's `joined` bit says whether
+a token ends where it begins, and a radix number never follows the `-`
+that is a number's sign. Neither is decided by the text at the position
+alone -- the `)` before a token may close a comment, the `-` before a
+digit may end the symbol `#-` -- so the relation takes the piece before.
+-/
+
+namespace FormalModel.Lexical
+
+/-! ## Positions in a text -/
+
+/-- The characters of `characters` from the byte offset `position` on,
+none when no character begins at that offset: past the end or inside a
+character's encoding. -/
+def suffixAt : List Char → Nat → Option (List Char)
+  | characters, 0 => some characters
+  | [], _ + 1 => none
+  | character :: rest, position + 1 =>
+    if position + 1 < character.utf8Size then none
+    else suffixAt rest (position + 1 - character.utf8Size)
+
+/-- The characters of `text` from the byte offset `position` on. -/
+def restAt (text : String) (position : Nat) : Option (List Char) :=
+  suffixAt text.toList position
+
+/-- The character that begins at the byte offset `position` of `text`. -/
+def characterAt (text : String) (position : Nat) : Option Char :=
+  (restAt text position).bind List.head?
+
+/-- Whether a character that `holds` begins at `position`. -/
+def characterIs (text : String) (position : Nat) (holds : Char → Bool) : Bool :=
+  (characterAt text position).any holds
+
+/-- Whether `spelling` stands in `text` from `position` on. -/
+def standsAt (text : String) (position : Nat) (spelling : List Char) : Bool :=
+  match restAt text position with
+  | some rest => spelling.isPrefixOf rest
+  | none => false
+
+/-- Whether `position` is the end of `text`. -/
+def isEnd (text : String) (position : Nat) : Bool :=
+  match restAt text position with
+  | some [] => true
+  | _ => false
+
+/-- The first characters of `characters` that make up `bytes` bytes. -/
+def takeBytes : List Char → Nat → List Char
+  | [], _ => []
+  | character :: rest, bytes =>
+    if bytes = 0 then [] else character :: takeBytes rest (bytes - character.utf8Size)
+
+/-- The characters of `text` between the byte offsets `start` and
+`stop`. -/
+def charactersBetween (text : String) (start stop : Nat) : List Char :=
+  match restAt text start with
+  | some rest => takeBytes rest (stop - start)
+  | none => []
+
+/-! ## Repetitions -/
+
+/-- A greedy run of characters that `holds`, from `start` to the first
+character that does not hold or the end (the book's `x*`, "taken
+whenever it matches"). -/
+inductive Run (text : String) (holds : Char → Bool) : Nat → Nat → Prop
+  /-- The run ends where no character that holds begins. -/
+  | stop (ends : characterIs text position holds = false) : Run text holds position position
+  /-- The character at `position` holds, and the run goes on after it. -/
+  | step (first : characterAt text position = some character) (holding : holds character = true)
+      (rest : Run text holds (position + character.utf8Size) stop) :
+      Run text holds position stop
+
+/-- A greedy run of one or more characters that `holds` (the book's
+`x+`). -/
+inductive NonemptyRun (text : String) (holds : Char → Bool) : Nat → Nat → Prop
+  | intro (first : characterAt text start = some character) (holding : holds character = true)
+      (rest : Run text holds (start + character.utf8Size) stop) :
+      NonemptyRun text holds start stop
+
+/-! ## Comments -/
+
+/-- The characters `(*`, which open a block comment. -/
+def commentOpening : List Char := ['(', '*']
+
+/-- The characters `*)`, which close a block comment. -/
+def commentClosing : List Char := ['*', ')']
+
+/-- The items of a block comment's text, from `start` to `stop`: nested
+block comments and single characters. Every `(*` inside a comment opens
+another, so a character item is neither the start of `(*` nor of `*)`,
+and a `*)` ends the comment it stands in. -/
+-- spec: lex.comment.block
+inductive CommentItems (text : String) : Nat → Nat → Prop
+  /-- No item. -/
+  | empty : CommentItems text position position
+  /-- A nested block comment, then further items. -/
+  | nested (opens : standsAt text position commentOpening = true)
+      (inner : CommentItems text (position + 2) middle)
+      (closes : standsAt text middle commentClosing = true)
+      (rest : CommentItems text (middle + 2) stop) :
+      CommentItems text position stop
+  /-- One character that opens and closes nothing, then further items. -/
+  | character (first : characterAt text position = some character)
+      (opensNothing : standsAt text position commentOpening = false)
+      (closesNothing : standsAt text position commentClosing = false)
+      (rest : CommentItems text (position + character.utf8Size) stop) :
+      CommentItems text position stop
+
+/-- A block comment from `start` to past its matching `*)`:
+`blockComment → "(*" (blockComment | !("*)" | "(*") any)* "*)"`. -/
+-- spec: lex.comment.block
+inductive BlockComment (text : String) : Nat → Nat → Prop
+  | intro (opens : standsAt text start commentOpening = true)
+      (items : CommentItems text (start + 2) middle)
+      (closes : standsAt text middle commentClosing = true) :
+      BlockComment text start (middle + 2)
+
+/-- The items of a block comment from `position` reach the end of the
+text before the comment closes: the comment is unclosed, or a comment
+nested in it is. -/
+-- spec: lex.comment.block
+inductive CommentUnclosed (text : String) : Nat → Prop
+  /-- The text ends inside the comment. -/
+  | atEnd (ends : isEnd text position = true) : CommentUnclosed text position
+  /-- A nested comment closes, and the items after it reach the end. -/
+  | nestedClosed (opens : standsAt text position commentOpening = true)
+      (inner : CommentItems text (position + 2) middle)
+      (closes : standsAt text middle commentClosing = true)
+      (rest : CommentUnclosed text (middle + 2)) :
+      CommentUnclosed text position
+  /-- A nested comment reaches the end unclosed. -/
+  | nestedUnclosed (opens : standsAt text position commentOpening = true)
+      (inner : CommentUnclosed text (position + 2)) :
+      CommentUnclosed text position
+  /-- A character, and the items after it reach the end. -/
+  | character (first : characterAt text position = some character)
+      (opensNothing : standsAt text position commentOpening = false)
+      (closesNothing : standsAt text position commentClosing = false)
+      (rest : CommentUnclosed text (position + character.utf8Size)) :
+      CommentUnclosed text position
+
+/-- The characters `///`, which begin a line comment. -/
+def lineCommentOpening : List Char := ['/', '/', '/']
+
+/-- A line comment: `///` and every character up to the next line feed
+or carriage return or the end, `lineComment → "///" (!lineBreak any)*`. -/
+-- spec: lex.comment.line
+inductive LineComment (text : String) : Nat → Nat → Prop
+  | intro (opens : standsAt text start lineCommentOpening = true)
+      (body : Run text (fun character => !isLineBreak character) (start + 3) stop) :
+      LineComment text start stop
+
+/-- Whether a block comment's text, between `(*` and `*)`, makes it a
+metadata comment: past any whitespace, `:`, a tag of one or more
+characters that are neither whitespace nor `:`, and a second `:`
+(`metadataComment → "(*" whitespace* ":" tag ":" payload "*)"`). The
+whitespace is `lex.whitespace`'s five characters. -/
+-- spec: lex.comment.metadata
+def isMetadataText (characters : List Char) : Bool :=
+  match characters.dropWhile isWhitespace with
+  | ':' :: afterColon =>
+    !(afterColon.takeWhile isTagCharacter).isEmpty &&
+      (afterColon.dropWhile isTagCharacter).head? == some ':'
+  | _ => false
+
+/-- Whether the block comment from `start` to `stop` is a metadata
+comment. -/
+-- spec: lex.comment.metadata
+def isMetadataComment (text : String) (start stop : Nat) : Bool :=
+  isMetadataText (charactersBetween text (start + 2) (stop - 2))
+
+/-! ## Names -/
+
+/-- An identifier, `identifier → (letter | "_") (letter | digit | "_")*`,
+its repetition greedy. -/
+-- spec: lex.identifier
+inductive Identifier (text : String) : Nat → Nat → Prop
+  | intro (first : characterAt text start = some character)
+      (begins : isIdentifierStart character = true)
+      (rest : Run text isIdentifierPart (start + character.utf8Size) stop) :
+      Identifier text start stop
+
+/-- Whether a character that follows a keyword's `:` makes it no
+keyword: a second `:` or `=`. -/
+-- spec: lex.keyword
+def isColonOrEquals (character : Char) : Bool :=
+  character == ':' || character == '='
+
+/-- A keyword, `keyword → identifier ":" !(":" | "=")`. -/
+-- spec: lex.keyword
+inductive Keyword (text : String) : Nat → Nat → Prop
+  | intro (name : Identifier text start nameStop)
+      (colon : characterAt text nameStop = some ':')
+      (alone : characterIs text (nameStop + 1) isColonOrEquals = false) :
+      Keyword text start (nameStop + 1)
+
+/-- A setter keyword, `setterKeyword → identifier "::" !"="`. -/
+-- spec: lex.setter-keyword
+inductive SetterKeyword (text : String) : Nat → Nat → Prop
+  | intro (name : Identifier text start nameStop)
+      (colons : standsAt text nameStop [':', ':'] = true)
+      (noEquals : characterIs text (nameStop + 2) (· == '=') = false) :
+      SetterKeyword text start (nameStop + 2)
+
+/-- The kind of the token an identifier from `start` to `stop` is: the
+word's own token for `class`, `public`, `protected` and `private`, an
+identifier for every other word, the reserved words and `lazy`
+included. -/
+-- spec: lex.reserved-words
+-- spec: lex.unreserved-words
+def wordKind (text : String) (start stop : Nat) : TokenKind :=
+  (wordToken (String.ofList (charactersBetween text start stop))).getD .identifier
+
+/-! ## Operators -/
+
+/-- Whether a binary selector goes on at `position`: a special character
+stands there that does not begin `///`. -/
+-- spec: lex.binary-selector
+def continuesSelector (text : String) (position : Nat) : Bool :=
+  characterIs text position isSpecialCharacter && !standsAt text position lineCommentOpening
+
+/-- The rest of a binary selector, greedy:
+`(!"///" specialCharacter)*`. -/
+-- spec: lex.binary-selector
+inductive SelectorRest (text : String) : Nat → Nat → Prop
+  | stop (ends : continuesSelector text position = false) : SelectorRest text position position
+  | step (goesOn : continuesSelector text position = true)
+      (rest : SelectorRest text (position + 1) stop) :
+      SelectorRest text position stop
+
+/-- A binary selector outside a symbol, `binarySelector → !"||" symbolSelector`:
+two `|` are the token `||`, which the grammar takes as a binary selector
+or as `doublevbar` by where it stands, and a line comment begins
+wherever `///` stands (`lex.comment.line`), so no binary selector
+contains `///`, at its start or later. -/
+-- spec: lex.binary-selector
+-- spec: lex.comment.line
+inductive BinarySelector (text : String) : Nat → Nat → Prop
+  | intro (first : characterAt text start = some character)
+      (begins : startsBinarySelector character = true)
+      (noComment : standsAt text start lineCommentOpening = false)
+      (noBars : standsAt text start ['|', '|'] = false)
+      (rest : SelectorRest text (start + 1) stop) :
+      BinarySelector text start stop
+
+/-- A symbol's binary selector, §4.2's `binSel` but for `///`,
+`symbolSelector → !"///" ("-" | specialCharacter) (!"///" specialCharacter)*`:
+no token `||` is read after a `#`, so the selector may begin with `||`
+(`#||`, `#||>`), and it ends before `///` as every binary selector
+does. -/
+-- spec: lex.binary-selector
+-- spec: lex.symbol
+-- spec: lex.comment.line
+inductive SymbolSelector (text : String) : Nat → Nat → Prop
+  | intro (first : characterAt text start = some character)
+      (begins : startsBinarySelector character = true)
+      (noComment : standsAt text start lineCommentOpening = false)
+      (rest : SelectorRest text (start + 1) stop) :
+      SymbolSelector text start stop
+
+/-- The characters a binary selector cannot be alone: where it would be
+exactly `=`, `<`, `>` or `|`, the token is the punctuation of that
+name. -/
+-- spec: lex.binary-selector
+def isPunctuationAlone (character : Char) : Bool :=
+  character == '=' || character == '<' || character == '>' || character == '|'
+
+/-- Whether the punctuation `spelling` gives way at `start` to another
+reading the book states: `(` that `*` follows opens a block comment
+(`lex.comment.block`), and `:` that `=` follows is the refused `:=`
+(`lex.assignment-refused`). -/
+-- spec: lex.comment.block
+-- spec: lex.assignment-refused
+def punctuationGivesWay (text : String) (start : Nat) (spelling : String) : Bool :=
+  (spelling == "(" && standsAt text start commentOpening) ||
+    (spelling == ":" && standsAt text start [':', '='])
+
+/-- Every punctuation token is spelled in ASCII, so that its characters
+are its bytes and a punctuation token ends its length in characters
+after its start. -/
+-- spec: lex.source
+-- spec: lex.punctuation
+theorem punctuation_is_ascii :
+    punctuation.all (fun entry => entry.fst.toList.all isAscii) = true := by decide
+
+/-! ## Numbers -/
+
+/-- An optional `-`, taken whenever it stands. -/
+-- spec: lex.number
+-- spec: lex.number.radix
+inductive OptionalMinus (text : String) : Nat → Nat → Prop
+  | taken (minus : characterAt text position = some '-') : OptionalMinus text position (position + 1)
+  | absent (noMinus : characterIs text position (· == '-') = false) :
+      OptionalMinus text position position
+
+/-- Whether a fraction of digits that `isDigitOf` holds for is complete
+at `position`: `.` and a digit. A number's fraction is taken only when
+it is complete. -/
+-- spec: lex.number
+def fractionFollows (text : String) (isDigitOf : Char → Bool) (position : Nat) : Bool :=
+  characterIs text position (· == '.') && characterIs text (position + 1) isDigitOf
+
+/-- An optional fraction, `("." digit+)?`, taken only when it is
+complete. -/
+-- spec: lex.number
+-- spec: lex.number.radix
+inductive Fraction (text : String) (isDigitOf : Char → Bool) : Nat → Nat → Prop
+  | taken (dot : characterAt text position = some '.')
+      (digits : NonemptyRun text isDigitOf (position + 1) stop) :
+      Fraction text isDigitOf position stop
+  | absent (incomplete : fractionFollows text isDigitOf position = false) :
+      Fraction text isDigitOf position position
+
+/-- Whether an exponent is complete at `position`: `e`, an optional `-`
+and a digit. A number's exponent is taken only when it is complete. -/
+-- spec: lex.number
+def exponentFollows (text : String) (position : Nat) : Bool :=
+  characterIs text position (· == 'e') &&
+    (characterIs text (position + 1) isDigit ||
+      (characterIs text (position + 1) (· == '-') && characterIs text (position + 2) isDigit))
+
+/-- An optional exponent, `exponent → "e" "-"? digit+`, taken only when
+it is complete. -/
+-- spec: lex.number
+inductive Exponent (text : String) : Nat → Nat → Prop
+  | taken (letter : characterAt text position = some 'e')
+      (sign : OptionalMinus text (position + 1) digitsStart)
+      (digits : NonemptyRun text isDigit digitsStart stop) :
+      Exponent text position stop
+  | absent (incomplete : exponentFollows text position = false) : Exponent text position position
+
+/-- A decimal number without its sign,
+`digit+ ("." digit+)? exponent?`. -/
+-- spec: lex.number
+inductive DecimalNumber (text : String) : Nat → Nat → Prop
+  | intro (digits : NonemptyRun text isDigit start integerStop)
+      (fraction : Fraction text isDigit integerStop fractionStop)
+      (exponent : Exponent text fractionStop stop) :
+      DecimalNumber text start stop
+
+/-- A radix number,
+`digit+ "r" "-"? extendedDigit+ ("." extendedDigit+)? exponent?`. Its
+`r` and what follows are taken only when an extended digit follows the
+`r` or its `-`; whether the radix and the digits are valid is the
+grammar's (`syntax.literal.number`), so `16rZZ` is one token. -/
+-- spec: lex.number.radix
+inductive RadixNumber (text : String) : Nat → Nat → Prop
+  | intro (radix : NonemptyRun text isDigit start radixStop)
+      (letter : characterAt text radixStop = some 'r')
+      (sign : OptionalMinus text (radixStop + 1) digitsStart)
+      (digits : NonemptyRun text isExtendedDigit digitsStart integerStop)
+      (fraction : Fraction text isExtendedDigit integerStop fractionStop)
+      (exponent : Exponent text fractionStop stop) :
+      RadixNumber text start stop
+
+/-! ## Strings -/
+
+/-- The characters `''`, a quote written twice inside a single-quoted
+string. -/
+def doubledQuote : List Char := ['\'', '\'']
+
+/-- A single-quoted string after its opening quote, to past its closing
+one: `("''" | !"'" any)* "'"`. A doubled quote is taken whenever it
+stands, so the string closes at a quote that no quote follows. -/
+-- spec: lex.string.single-quoted
+inductive SingleQuotedRest (text : String) : Nat → Nat → Prop
+  | close (quote : characterAt text position = some '\'')
+      (single : standsAt text position doubledQuote = false) :
+      SingleQuotedRest text position (position + 1)
+  | doubled (quotes : standsAt text position doubledQuote = true)
+      (rest : SingleQuotedRest text (position + 2) stop) :
+      SingleQuotedRest text position stop
+  | character (first : characterAt text position = some character) (notQuote : character ≠ '\'')
+      (rest : SingleQuotedRest text (position + character.utf8Size) stop) :
+      SingleQuotedRest text position stop
+
+/-- A single-quoted string after its opening quote reaches the end of
+the text unclosed. -/
+-- spec: lex.string.single-quoted
+inductive SingleQuotedUnclosed (text : String) : Nat → Prop
+  | atEnd (ends : isEnd text position = true) : SingleQuotedUnclosed text position
+  | doubled (quotes : standsAt text position doubledQuote = true)
+      (rest : SingleQuotedUnclosed text (position + 2)) :
+      SingleQuotedUnclosed text position
+  | character (first : characterAt text position = some character) (notQuote : character ≠ '\'')
+      (rest : SingleQuotedUnclosed text (position + character.utf8Size)) :
+      SingleQuotedUnclosed text position
+
+/-- Whether the one-character form of a double-quoted string stands at
+`start`, the opening `"` there: any one character, then `"`. -/
+-- spec: lex.string.one-character
+def oneCharacterStringAt (text : String) (start : Nat) : Bool :=
+  match characterAt text (start + 1) with
+  | some character => characterAt text (start + 1 + character.utf8Size) == some '"'
+  | none => false
+
+/-- A double-quoted string after its opening quote, in its general form:
+any characters but `"`, and `"`. -/
+-- spec: lex.string.double-quoted
+inductive DoubleQuotedRest (text : String) : Nat → Nat → Prop
+  | close (quote : characterAt text position = some '"') :
+      DoubleQuotedRest text position (position + 1)
+  | character (first : characterAt text position = some character) (notQuote : character ≠ '"')
+      (rest : DoubleQuotedRest text (position + character.utf8Size) stop) :
+      DoubleQuotedRest text position stop
+
+/-- A double-quoted string's general form after its opening quote
+reaches the end of the text unclosed. -/
+-- spec: lex.string.double-quoted
+inductive DoubleQuotedUnclosed (text : String) : Nat → Prop
+  | atEnd (ends : isEnd text position = true) : DoubleQuotedUnclosed text position
+  | character (first : characterAt text position = some character) (notQuote : character ≠ '"')
+      (rest : DoubleQuotedUnclosed text (position + character.utf8Size)) :
+      DoubleQuotedUnclosed text position
+
+/-- A double-quoted string from its opening quote,
+`doubleQuotedString → "\"" any "\"" | "\"" (!"\"" any)* "\""`: the
+one-character form first, whatever the character, `"` included; the
+general form only where the first does not match. -/
+-- spec: lex.string.double-quoted
+-- spec: lex.string.one-character
+inductive DoubleQuoted (text : String) : Nat → Nat → Prop
+  | oneCharacter (opens : characterAt text start = some '"')
+      (inner : characterAt text (start + 1) = some character)
+      (closes : characterAt text (start + 1 + character.utf8Size) = some '"') :
+      DoubleQuoted text start (start + 2 + character.utf8Size)
+  | general (opens : characterAt text start = some '"')
+      (notOneCharacter : oneCharacterStringAt text start = false)
+      (rest : DoubleQuotedRest text (start + 1) stop) :
+      DoubleQuoted text start stop
+
+/-! ## Symbols -/
+
+/-- One or more keywords, `keyword+`. -/
+-- spec: lex.symbol
+inductive Keywords (text : String) : Nat → Nat → Prop
+  | one (keyword : Keyword text start stop) : Keywords text start stop
+  | more (keyword : Keyword text start middle) (rest : Keywords text middle stop) :
+      Keywords text start stop
+
+/-- What follows a symbol's `#`:
+`singleQuotedString | keyword+ | identifier | symbolSelector`. -/
+-- spec: lex.symbol
+inductive SymbolBody (text : String) : Nat → Nat → Prop
+  | string (quote : characterAt text start = some '\'')
+      (rest : SingleQuotedRest text (start + 1) stop) :
+      SymbolBody text start stop
+  | keywords (keywords : Keywords text start stop) : SymbolBody text start stop
+  | identifier (name : Identifier text start stop) : SymbolBody text start stop
+  | selector (selector : SymbolSelector text start stop) : SymbolBody text start stop
+
+/-- Whether one of a symbol's forms can begin at `position`, just after
+its `#`: a quote, a character an identifier begins with, or the start of
+a symbol's binary selector, which `///` is not. -/
+-- spec: lex.symbol
+def symbolFormBegins (text : String) (position : Nat) : Bool :=
+  characterIs text position (· == '\'') || characterIs text position isIdentifierStart ||
+    (characterIs text position startsBinarySelector && !standsAt text position lineCommentOpening)
+
+/-! ## Candidates and lexemes -/
+
+/-- Whether the piece before a token is a token, so that the token is
+joined to it. -/
+-- spec: lex.longest-token
+def joins : Option Piece → Bool
+  | some (.token _) => true
+  | _ => false
+
+/-- Whether the piece before `position` is the `-` that is a number's
+sign: the binary selector `-` alone, which a digit at `position` follows
+(`lex.number.sign`). -/
+-- spec: lex.number.sign
+def isSignBefore (text : String) (previous : Option Piece) (position : Nat) : Bool :=
+  match previous with
+  | some (.token token) =>
+    token.kind == .binarySelector && token.stop == position && token.start + 1 == position &&
+      characterAt text token.start == some '-' && characterIs text position isDigit
+  | _ => false
+
+/-- A piece the book's productions derive at `start`, ending at `stop`,
+before the longest is chosen. One constructor states one rule; the
+book's exceptions to the longest token are clauses of the constructors
+they exclude. -/
+-- spec: lex.whitespace
+-- spec: lex.comment.block
+-- spec: lex.comment.line
+-- spec: lex.comment.metadata
+-- spec: lex.identifier
+-- spec: lex.keyword
+-- spec: lex.setter-keyword
+-- spec: lex.reserved-words
+-- spec: lex.unreserved-words
+-- spec: lex.binary-selector
+-- spec: lex.punctuation
+-- spec: lex.assignment-refused
+-- spec: lex.number
+-- spec: lex.number.radix
+-- spec: lex.number.sign
+-- spec: lex.string.single-quoted
+-- spec: lex.string.double-quoted
+-- spec: lex.string.one-character
+-- spec: lex.symbol
+inductive Candidate (text : String) (previous : Option Piece) : Nat → Piece → Nat → Prop
+  /-- `lex.whitespace`: a run of whitespace, kept whole. -/
+  | whitespace (run : NonemptyRun text isWhitespace start stop) :
+      Candidate text previous start (.whitespace start stop) stop
+  /-- `lex.comment.block` and `lex.comment.metadata`: a block comment,
+  a metadata comment when its text says so. -/
+  | blockComment (comment : BlockComment text start stop) :
+      Candidate text previous start (.comment start stop (isMetadataComment text start stop)) stop
+  /-- `lex.comment.line`: a line comment. -/
+  | lineComment (comment : LineComment text start stop) :
+      Candidate text previous start (.comment start stop false) stop
+  /-- `lex.identifier`, `lex.reserved-words`, `lex.unreserved-words`: an
+  identifier, or the word's own token. -/
+  | identifier (name : Identifier text start stop) :
+      Candidate text previous start
+        (.token ⟨wordKind text start stop, start, stop, joins previous⟩) stop
+  /-- `lex.keyword`. -/
+  | keyword (keyword : Keyword text start stop) :
+      Candidate text previous start (.token ⟨.keyword, start, stop, joins previous⟩) stop
+  /-- `lex.setter-keyword`. -/
+  | setterKeyword (keyword : SetterKeyword text start stop) :
+      Candidate text previous start (.token ⟨.setterKeyword, start, stop, joins previous⟩) stop
+  /-- `lex.binary-selector`: a binary selector, but where it would be
+  exactly `=`, `<`, `>` or `|`, which are punctuation. -/
+  | binarySelector (selector : BinarySelector text start stop)
+      (first : characterAt text start = some character)
+      (notPunctuation : (stop == start + 1 && isPunctuationAlone character) = false) :
+      Candidate text previous start (.token ⟨.binarySelector, start, stop, joins previous⟩) stop
+  /-- `lex.punctuation`: a punctuation token of the book's list, but `(`
+  that opens a comment and `:` that begins the refused `:=`. -/
+  | punctuation (listed : (spelling, kind) ∈ punctuation)
+      (stands : standsAt text start spelling.toList = true)
+      (notGivingWay : punctuationGivesWay text start spelling = false) :
+      Candidate text previous start
+        (.token ⟨kind, start, start + spelling.toList.length, joins previous⟩)
+        (start + spelling.toList.length)
+  /-- `lex.number`: a decimal number without its sign (`lex.number.sign`:
+  the sign is the `-` before it). -/
+  | decimalNumber (number : DecimalNumber text start stop) :
+      Candidate text previous start (.token ⟨.decimalNumber, start, stop, joins previous⟩) stop
+  /-- `lex.number.radix`: a radix number, which never follows a number's
+  sign: `-16rFF` is `-`, `16` and `rFF`. -/
+  | radixNumber (number : RadixNumber text start stop)
+      (notAfterSign : isSignBefore text previous start = false) :
+      Candidate text previous start (.token ⟨.radixNumber, start, stop, joins previous⟩) stop
+  /-- `lex.string.single-quoted`. -/
+  | singleQuotedString (quote : characterAt text start = some '\'')
+      (rest : SingleQuotedRest text (start + 1) stop) :
+      Candidate text previous start (.token ⟨.singleQuotedString, start, stop, joins previous⟩) stop
+  /-- `lex.string.double-quoted` and `lex.string.one-character`. -/
+  | doubleQuotedString (string : DoubleQuoted text start stop) :
+      Candidate text previous start (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
+  /-- `lex.symbol`. -/
+  | symbol (hash : characterAt text start = some '#') (body : SymbolBody text (start + 1) stop) :
+      Candidate text previous start (.token ⟨.symbol, start, stop, joins previous⟩) stop
+
+/-- The lexeme at `start`: the longest candidate, every other candidate
+there ending at or before it. Tokens are read "each the longest token
+that begins at its position", whitespace and comments among the
+candidates so that `///` and `(*` begin comments wherever they stand. -/
+-- spec: lex.longest-token
+inductive Lexeme (text : String) (previous : Option Piece) : Nat → Piece → Nat → Prop
+  | longest (candidate : Candidate text previous start piece stop)
+      (noLonger : ∀ other otherStop, Candidate text previous start other otherStop → otherStop ≤ stop) :
+      Lexeme text previous start piece stop
+
+/-! ## Refusals -/
+
+/-- The most bytes a source may have, the largest offset a `u32` holds,
+as `ns_syntax::source_too_long` bounds it. -/
+-- spec: lex.source
+def maximumSourceBytes : Nat := 4294967295
+
+/-- Whether a character begins a token, whitespace or a comment, or a
+refusal of its own: whitespace, a letter or `_`, a digit, a quote, `#`,
+the start of a binary selector, or a punctuation character. Every other
+character is unexpected. -/
+-- spec: lex.source
+def beginsSomething (character : Char) : Bool :=
+  isWhitespace character || isIdentifierStart character || isDigit character ||
+    startsBinarySelector character ||
+    ['(', ')', '[', ']', '{', '}', '^', '.', ';', ':', '\'', '"', '#'].contains character
+
+/-- The text at a position is refused, the refusal naming its rule and
+its position. -/
+-- spec: lex.source
+-- spec: lex.comment.block
+-- spec: lex.string.single-quoted
+-- spec: lex.string.double-quoted
+-- spec: lex.assignment-refused
+-- spec: lex.literal-array-refused
+-- spec: lex.symbol
+inductive LexicalRefusal (text : String) : Nat → Refusal → Prop
+  /-- `lex.source`: a character that begins no token, no whitespace and
+  no comment, ASCII or not. -/
+  | unexpectedCharacter (first : characterAt text position = some character)
+      (unexpected : beginsSomething character = false) :
+      LexicalRefusal text position ⟨.source, position⟩
+  /-- `lex.comment.block`: a block comment that reaches the end
+  unclosed. -/
+  | unterminatedComment (opens : standsAt text position commentOpening = true)
+      (unclosed : CommentUnclosed text (position + 2)) :
+      LexicalRefusal text position ⟨.blockComment, position⟩
+  /-- `lex.string.single-quoted`: a single-quoted string that reaches the
+  end unclosed. -/
+  | unterminatedSingleQuoted (quote : characterAt text position = some '\'')
+      (unclosed : SingleQuotedUnclosed text (position + 1)) :
+      LexicalRefusal text position ⟨.singleQuotedString, position⟩
+  /-- `lex.symbol` and `lex.string.single-quoted`: a `#'` whose string
+  reaches the end unclosed is refused as that string is. -/
+  | unterminatedSymbolString (hash : characterAt text position = some '#')
+      (quote : characterAt text (position + 1) = some '\'')
+      (unclosed : SingleQuotedUnclosed text (position + 2)) :
+      LexicalRefusal text position ⟨.singleQuotedString, position + 1⟩
+  /-- `lex.string.double-quoted`: a double-quoted string that reaches the
+  end unclosed; the one-character form never does. -/
+  | unterminatedDoubleQuoted (quote : characterAt text position = some '"')
+      (notOneCharacter : oneCharacterStringAt text position = false)
+      (unclosed : DoubleQuotedUnclosed text (position + 1)) :
+      LexicalRefusal text position ⟨.doubleQuotedString, position⟩
+  /-- `lex.assignment-refused`: `:=`. -/
+  | assignment (stands : standsAt text position [':', '='] = true) :
+      LexicalRefusal text position ⟨.assignment, position⟩
+  /-- `lex.literal-array-refused`: `#(`, which the rule names rather than
+  `lex.symbol`'s general refusal. -/
+  | literalArray (stands : standsAt text position ['#', '('] = true) :
+      LexicalRefusal text position ⟨.literalArray, position⟩
+  /-- `lex.symbol`: a `#` that no symbol's form follows, `(` aside. -/
+  | symbolExpected (hash : characterAt text position = some '#')
+      (noForm : symbolFormBegins text (position + 1) = false)
+      (noParenthesis : characterIs text (position + 1) (· == '(') = false) :
+      LexicalRefusal text position ⟨.symbol, position⟩
+
+/-! ## The segmentation -/
+
+/-- The pieces of `text` from `position` on, read left to right after
+`previous`: the lexemes, then the end-of-input token at the end, or the
+first refusal. -/
+-- spec: lex.longest-token
+inductive SegmentsFrom (text : String) : Nat → Option Piece → Except Refusal (List Piece) → Prop
+  /-- `lex.longest-token`: the reading ends at the end of the text with
+  an end-of-input token, joined when a token stands directly before
+  it. -/
+  | finish (ends : isEnd text position = true) :
+      SegmentsFrom text position previous
+        (.ok [.token ⟨.endOfInput, position, position, joins previous⟩])
+  /-- `lex.longest-token`: a lexeme, the longest piece at the position,
+  then the pieces after it. -/
+  | read (lexeme : Lexeme text previous position piece next)
+      (rest : SegmentsFrom text next (some piece) (.ok pieces)) :
+      SegmentsFrom text position previous (.ok (piece :: pieces))
+  /-- `lex.longest-token`: a lexeme, then a refusal after it, which ends
+  the reading. -/
+  | readThenRefused (lexeme : Lexeme text previous position piece next)
+      (rest : SegmentsFrom text next (some piece) (.error refused)) :
+      SegmentsFrom text position previous (.error refused)
+  /-- A refusal, under the rule its `LexicalRefusal` names
+  (`lex.source`, `lex.comment.block`, `lex.string.single-quoted`,
+  `lex.string.double-quoted`, `lex.assignment-refused`,
+  `lex.literal-array-refused` or `lex.symbol`), ends the reading. -/
+  | refuse (refusal : LexicalRefusal text position refused) :
+      SegmentsFrom text position previous (.error refused)
+
+/-- The segmentation of a whole text: refused at its start when it is
+longer than a source may be, read from its start otherwise. -/
+-- spec: lex.source
+-- spec: lex.longest-token
+inductive Segments (text : String) : Except Refusal (List Piece) → Prop
+  /-- `lex.source`: a text past `u32` offsets is refused whole, at its
+  start. -/
+  | tooLong (long : maximumSourceBytes < text.utf8ByteSize) :
+      Segments text (.error ⟨.source, 0⟩)
+  /-- `lex.source` and `lex.longest-token`: a text within the bound is
+  read from its start. -/
+  | read (within : text.utf8ByteSize ≤ maximumSourceBytes)
+      (pieces : SegmentsFrom text 0 none result) :
+      Segments text result
+
+end FormalModel.Lexical

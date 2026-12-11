@@ -8,7 +8,7 @@ opened: 2026-10-30
 closed: 2026-12-06
 resolution: "Its open question became the placement policy decided with the user on 2026-12-06 (execution.md, \"Where machine code lands\"), built and measured by issue 409"
 origin: "Noted 2026-10-30 with the closures in machine code, extended by part 4c and by the inlined lifetimes' measurement."
-related: [409]
+related: [409, 410]
 ---
 
 ### What is slow or unexplained

@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-12-05
 origin: "2026-12-05, one iteration's `--trace=profile` reading of each program on a release build of `8642a576`."
+related: [15]
 ---
 
 ### What is slow or unexplained

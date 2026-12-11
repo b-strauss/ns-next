@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-24
 origin: "An outside measurement, 2026-11-24; the profile reading at `master` of 2026-12-03 and at `8642a576` after the profile's findings (2026-12-05)."
-related: [84]
+related: [84, 238]
 ---
 
 ### What is slow or unexplained

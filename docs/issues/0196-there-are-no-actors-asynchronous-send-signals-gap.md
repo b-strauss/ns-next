@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-24
 origin: "How a turn waits for a promise left open with the user on 2026-11-24 (`specification.md`, \"The second batch's deviations\", decision 4)."
+related: [233, 408]
 ---
 
 ### What the specification says

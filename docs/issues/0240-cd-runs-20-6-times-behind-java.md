@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-10
 origin: "The three-language comparison of 2026-11-10, narrowed by the profile's findings on 2026-12-05."
-related: [83]
+related: [83, 90, 92]
 ---
 
 ### What is slow or unexplained

@@ -1,0 +1,145 @@
+# Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
+# gates") on Linux: the proofs built and every constant of the model held
+# to Lean's standard axioms (`docs/design/formal-model.md`, "The project
+# and its gate", "Trust"), the compiled lexer over long inputs, and the
+# lexer's differential run over every source and over generated texts
+# ("The differential run"), over which the plugin's lexer is compared
+# with `ns-syntax`'s too. A pull request runs it when it changes the
+# model, what the model is held to -- the book, the parser, the token
+# dump the differential run reads and the sources it compares -- the
+# plugin's lexer and its comparison, or the tasks that run the
+# gate and read the model's references to the book (xtask/); every push
+# to master runs it, so that a change that reached master another way is
+# checked and master's caches are written. The commit gate needs no Lean,
+# so a contributor without it passes `tests.yml`; this job is where Lean
+# is required.
+
+name: Lean
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - "formal-model/**"
+      - "docs/spec/**"
+      - "crates/ns-syntax/**"
+      - "crates/ns-analyzer/src/token_dump.rs"
+      - "crates/ns-analyzer/src/commands/dump_tokens.rs"
+      - "crates/ns-runtime/core-library/**"
+      - "corpus/**"
+      - "goldens/**"
+      - "benchmarks/**"
+      - "editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/lexer/**"
+      - "editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/editor/NewspeakDocComments.kt"
+      - "editors/jetbrains/src/test/kotlin/io/github/bstrauss/newspeak/lexer/LexerComparisonTest.kt"
+      - "editors/jetbrains/build.gradle.kts"
+      - "editors/jetbrains/settings.gradle.kts"
+      - "editors/jetbrains/gradle.properties"
+      - "editors/jetbrains/gradle/**"
+      - "xtask/**"
+      - ".github/workflows/lean.yml"
+  workflow_dispatch:
+
+# The same as every workflow's, so that the builds share the caches.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  # The release of Lean's toolchain manager installed; the toolchain itself
+  # is `formal-model/lean-toolchain`'s.
+  ELAN_VERSION: "4.5.0"
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run before it.
+concurrency:
+  group: lean-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean:
+    name: formal model
+    runs-on: ubuntu-latest
+    # The gate's proofs built 8 s cold on the development machine
+    # (2026-12-10: Lake's directory deleted, the dependencies cloned, the
+    # model and the trust check built and run) before the generated texts'
+    # proofs joined them, which take about a minute more; the generated
+    # texts, written and compared with the model, take about 100 s there,
+    # on 24 threads, and the plugin's comparison over them about 20 s more,
+    # several minutes each on a runner's 4. The job's length is otherwise its
+    # other steps -- installing the toolchains and building xtask, and with
+    # it the runtime, from the shared cache. The first run took 14 minutes;
+    # the timeout is about three times that.
+    timeout-minutes: 42
+    steps:
+      - uses: actions/checkout@v7
+
+      # rust-toolchain.toml pins the toolchain; rustup installs it here.
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The commit gate's build, restored by its shared key and never saved
+      # here, so that this job does not evict it from the repository's cache.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-build
+          save-if: false
+
+      # Every gate call runs the shipped-code step first; restored under
+      # `tests.yml`'s key, it finds the artifact current and builds nothing.
+      - name: Restore the shipped code
+        uses: actions/cache/restore@v6
+        with:
+          path: crates/ns-runtime/core-library/shipped-code.bin
+          key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
+
+      # elan of a pinned release, from its release archive rather than
+      # `elan-init.sh`, which always fetches the latest; without a default
+      # toolchain, then the one `lean-toolchain` pins, so that a raised pin
+      # is installed by the commit that raises it.
+      - name: Install elan and the pinned Lean toolchain
+        run: |
+          installer="$(mktemp --directory)"
+          curl --silent --show-error --fail --location \
+            "https://github.com/leanprover/elan/releases/download/v${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar --extract --gzip --directory "$installer"
+          "$installer/elan-init" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat formal-model/lean-toolchain)"
+
+      # Lake's directory: the dependencies `lake-manifest.json` pins, built,
+      # and the model's own build, which Lake rebuilds where a source
+      # changed. Keyed by the pins and the sources; a miss restores the
+      # newest entry of the same pins. Saved on master only, as every cache.
+      - name: Restore Lake's directory
+        id: lake
+        uses: actions/cache/restore@v6
+        with:
+          path: formal-model/.lake
+          key: lake-${{ runner.os }}-${{ hashFiles('formal-model/lean-toolchain', 'formal-model/lake-manifest.json', 'formal-model/lakefile.toml') }}-${{ hashFiles('formal-model/**/*.lean') }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('formal-model/lean-toolchain', 'formal-model/lake-manifest.json', 'formal-model/lakefile.toml') }}-
+
+      # The gate runs the plugin's lexer comparison over the generated
+      # texts; the plugin's Gradle build asks for a JDK 21 toolchain.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # v5, for the reason `tests.yml`'s commit gate says.
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Build the tasks
+        run: cargo build --package xtask
+
+      - name: Formal model
+        run: cargo xtask gates lean
+
+      - name: Save Lake's directory
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.lake.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: formal-model/.lake
+          key: ${{ steps.lake.outputs.cache-primary-key }}

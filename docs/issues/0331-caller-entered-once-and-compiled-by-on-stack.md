@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-02
 origin: "Noted 2026-11-02."
+related: [12]
 ---
 
 ### What happens

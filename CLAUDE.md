@@ -599,8 +599,8 @@ of the open issues into `docs/issues/README.md` and with `--check`, the
 commit gate's step, checks the issue files -- every header, every body's
 headings and width, a closed issue's `### Resolution` and `### Rationale`
 at its end, every
-number, every link and path to an issue, every `Open:` paragraph naming
-open issues only -- and that the index is current (`issues.rs`; the
+number, every `related` number named back, every link and path to an
+issue, every `Open:` paragraph naming open issues only -- and that the index is current (`issues.rs`; the
 file's form in `docs/issues/TEMPLATE.md`).
 
 `docs/spec/` — the specification of ns-next, an mdBook of Markdown
@@ -624,6 +624,56 @@ constructs not built yet, each a rule whose identifier holds `gap` --
 which is the book's source and no longer its measure (`docs/design/specification.md`).
 `CLAUDE.md` and the documents under `docs/` point at a rule as `` `r[image.bound.sizing]` ``,
 and `cargo xtask spec` refuses a pointer that names no rule of the book.
+
+`formal-model/` — the formal model, a Lean 4 project no crate depends on
+(`docs/design/formal-model.md`): the grammar modelled and proved, held
+to `ns-syntax` by differential tests, the book's grammar generated from
+it, built in batches, of which the first, the lexer, is built and the
+second, the grammar, is next (`docs/OPEN-WORK.md`, "Next"). The library
+`FormalModel`, whose root `FormalModel.lean` imports every module of
+the model, holds the lexical structure under `FormalModel/Lexical/`
+(formal-model.md, "The lexical model"): the book's lexical rules as a
+declarative segmentation, `Segments`, proved deterministic, and the
+lexer `lex`, proved to compute its one solution (`lex_sound`,
+`lex_complete`, `segmentation_exists_unique`); `projectToRust`, the
+model's tokens projected onto `ns-syntax`'s, proved to hide no token
+and compiled as one pass over the text (`@[csimp]`
+`projectToRust_eq_projectToRustLoop`); `lexReading`'s pieces of a
+refused text, which the differential run compares, proved a chain of
+lexemes up to where the refusal holds (`lexReading_refused`);
+and the generated texts' catalogue of atoms, proved to read back as
+themselves (`lex_print_arranged`). Four executables run it:
+`lake exe check-axioms` (`CheckAxioms.lean`), which fails naming every
+constant a module of the model declares -- theorems, definitions and
+instances alike, whatever its namespace, `private` ones included --
+that depends on an axiom beyond `propext`, `Classical.choice` and
+`Quot.sound`, a `sorry` or a `native_decide` among them, every one
+whose compiled code another function replaces (`implemented_by` or
+`extern`, but the `ctorIdx` Lean generates for an inductive type), and
+every file under `FormalModel/` the root does not import
+(formal-model.md, "Trust"); `lake exe lex-file <path>`
+(`LexFile.lean`), the compiled lexer, which prints a file's pieces one
+a line; `lake exe lexer-differential <dump.jsonl>`
+(`Differential/Lexer.lean`), which compares `ns-next-analyzer
+dump-tokens`' documents with the model -- every token and every
+comment, its kind, bytes and metadata bit, where the model accepts a
+text, the first refusal by rule and byte and the tokens and comments
+before it where it refuses one -- and fails on any disagreement; and
+`lake exe generate-lexical --random <count> --seed <seed> --exhaustive
+<length> <out-dir>` (`Differential/GenerateLexical.lean`), which writes
+the generated texts (formal-model.md, "The differential run"). The
+library and the executables build with `warningAsError`, so a `sorry`
+already fails `lake build`. Its
+toolchain is pinned by `lean-toolchain` to a stable release, Batteries
+and Plausible by `lake-manifest.json` at the tags made for it, an
+upgrade a commit of its own; Lake's directory `.lake/` is gitignored. A
+declaration that states a rule names it in a line `-- spec: <rule>`
+directly above its `theorem`, `def`, `inductive`, `structure` or
+`abbrev` -- never an `example`, which no check sees -- attributes and
+modifiers allowed before the keyword and a line inside a block comment
+not read, which `cargo xtask spec` holds to the book as a test's
+`// spec:` line, the book listing the declaration beside the rule's
+tests.
 
 `editors/jetbrains/` — the JetBrains plugin (Kotlin, Gradle wrapper inside): a
 lexer mirroring `ns-syntax`'s, compared against it token by token over every
@@ -1114,7 +1164,8 @@ and the commit gate builds the specification with mdBook 0.5.4
 The gates need, beyond that, the rustup targets of `memory`
 (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `aarch64-pc-windows-msvc`) and `release-checks`
 (`aarch64-pc-windows-msvc`, `aarch64-apple-darwin`), `cargo-show-asm` for
-`codegen` and a JDK and a `python` on `PATH` for `benchmarks`. `linux` and `aarch64` need Docker
+`codegen`, a JDK and a `python` on `PATH` for `benchmarks`, and `elan`
+and a JDK for `lean`. `linux` and `aarch64` need Docker
 (Docker Desktop, or a Docker engine on x86_64); everything else they need,
 QEMU included, is the pinned image `xtask/docker/Dockerfile` describes,
 which the groups build themselves, so nothing is set up by hand.
@@ -1161,10 +1212,11 @@ share the machine's threads among them by their measured lengths
 
 | Group | Runs | When |
 |---|---|---|
-| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo check --workspace --all-targets --profile release-checks`, the workspace type-checked without debug assertions, where code under `cfg(not(debug_assertions))` compiles, which no debug step builds (about 3 s after a Rust edit, 0.2 s warm); `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; the issue files under `docs/issues/`, their headers, their numbers, every link to them and their index, `cargo xtask issues --check` (`xtask/src/issues.rs`); `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those and `corpus/modules`, the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
+| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo check --workspace --all-targets --profile release-checks`, the workspace type-checked without debug assertions, where code under `cfg(not(debug_assertions))` compiles, which no debug step builds (about 3 s after a Rust edit, 0.2 s warm); `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; the issue files under `docs/issues/`, their headers, their numbers, every link to them and their index, `cargo xtask issues --check` (`xtask/src/issues.rs`); `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those, `corpus/modules` and the formal model's fixtures (`formal-model/fixtures/lexical/`), the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
 | `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
+| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), then `lake exe check-axioms`, every constant the model's modules declare held to Lean's three standard axioms and to no `implemented_by` or `extern` of its own, every file under `FormalModel/` imported by the root, then the compiled lexer, `lex-file`, over a comment nested 10,000 deep, an identifier of one mebibyte and a mebibyte of signed numbers that xtask writes into `target/formal-model/`, its pieces checked, and the differential run over the three, every run refused after 60 seconds, so that a lexer recursing as deep as its input, or a lexer or a projection taking time quadratic in it, fails (`xtask/src/long_inputs.rs`), then the differential run, every `.ns` under `corpus`, `goldens`, `crates/ns-runtime/core-library`, `benchmarks` and `formal-model/fixtures/lexical` (near ties and refused texts) dumped by `ns-next-analyzer dump-tokens` into `target/formal-model/dump-tokens.jsonl` and compared by the compiled `lexer-differential` with the proved lexer, token by token and comment by comment, each comment's metadata bit among what is compared, any disagreement failing it (`xtask/src/lexer_differential.rs`), then the generated texts, `lake exe generate-lexical`'s 10,000 random sequences of atoms from a seed fresh at every run, which the log prints and `NS_NEXT_LEXICAL_SEED` repeats, each with six near misses, and every text of up to four characters over the reduced alphabet, written into `target/formal-model/generated/`, never committed, and compared the same way, about 100 seconds, then the plugin's `lexerComparisonTest` (`gradlew --no-daemon`) over the same directory, which `NS_NEXT_GENERATED_LEXER_TEXTS` names to the build, the run never up to date, about 20 seconds (`xtask/src/generated_texts.rs`); needs `elan`, which installs the toolchain `lean-toolchain` pins, and a JDK | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs` or `commands/dump_tokens.rs`, a source the differential run compares, the plugin's lexer (`lexer/`), `NewspeakDocComments.kt`, `LexerComparisonTest` or Gradle build, or the code in `xtask/` that defines the `lean` group or reads the model's `-- spec:` lines; in the CI at a pull request touching any of those paths, any file under `xtask/` or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
 | `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
 | `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on macOS |
@@ -1175,7 +1227,7 @@ share the machine's threads among them by their measured lengths
 | `plugin-verification` | `gradlew --no-daemon verifyPlugin buildPlugin`, which downloads several IDEs | a pull request that changes `editors/jetbrains/`, in the CI |
 
 Locally the development machine runs the `commit` group at every commit
-and `analyzer` and `memory` at the commits the table names; every other
+and `analyzer`, `memory` and `lean` at the commits the table names; every other
 group runs in the CI (decided with the user 2026-11-29 and 2026-11-30),
 and `end-of-batch` -- `images`, `caches`, `benchmarks`, `release-checks`,
 `codegen` and `stress` together -- stays a group one may run by hand.
@@ -1229,9 +1281,11 @@ bytecode, the image format and the VM invariants. A new test names the
 rules it checks: a golden in its `.toml`, `rules = ["syntax.outer.alone"]`,
 a Rust test in a comment line `// spec: syntax.outer.alone` directly above
 its `#[test]`, or, for a test written inside `for_each_lowering!`,
-directly above its `fn`;
-a reference to a rule the book does not declare, and a `// spec:` line
-above no test, fail the suite (`xtask/src/spec.rs`).
+directly above its `fn`, and a declaration of the formal model in a line
+`-- spec: syntax.outer.alone` directly above it;
+a reference to a rule the book does not declare, a `// spec:` line
+above no test and a `-- spec:` line above no declaration fail the suite
+(`xtask/src/spec.rs`).
 
 Never judge performance from a debug build (the `measuring-performance` skill).
 Only a build without debug assertions runs the size tests
@@ -1281,7 +1335,8 @@ and Are We Fast Yet (`benchmarks/are-we-fast-yet/java/`).
 - All code, identifiers, comments, commit messages and developer documentation
   are in English.
 - Classic terminology: `blacklist`, `whitelist`, `sane`.
-- Newspeak sources (`.ns`) outside `corpus/` and `prior-art/` are formatted
+- Newspeak sources (`.ns`) outside `corpus/`, `prior-art/` and the formal
+  model's test inputs (`formal-model/fixtures/`) are formatted
   by `ns-next-analyzer fmt` (two spaces, `docs/design/formatting.md`) and
   commented with `///` lines, never `(* … *)` (but in
   `goldens/language/syntax/line_comment.ns`, which pins both forms, and

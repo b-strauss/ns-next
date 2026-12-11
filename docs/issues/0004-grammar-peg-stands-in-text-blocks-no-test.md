@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-23
 origin: "Noted 2026-11-23, with the specification's book; decision 5 of `docs/design/specification.md`."
+related: [417]
 ---
 
 ### What to do

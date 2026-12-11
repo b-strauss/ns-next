@@ -484,7 +484,12 @@ there are no actors: an asynchronous send signals the gap.
 
 - Whether an executable oracle checks the specification later: decided
   with the user on 2026-12-08 for a mechanized model in Lean 4, the
-  grammar first, its design questions open (issue 417, below).
+  grammar first (issue 417, below); its design -- the Lean grammar the
+  book's one source, its blocks generated from it -- is
+  [formal-model.md](formal-model.md)'s, and the project, `formal-model/`,
+  has its first batch built, the lexical structure modelled and proved
+  and `ns-syntax`'s lexer held to it, its gate `cargo xtask gates
+  lean`; the grammar is the second batch.
 
 Open: [issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
 the grammar's PEG stands in `text` blocks no test holds to the parser;

@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-09
 origin: "Noted at the inlining branch's final review, 2026-11-09."
+related: [57, 72]
 ---
 
 ### What is slow or unexplained

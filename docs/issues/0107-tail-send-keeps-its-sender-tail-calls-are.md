@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-09-25
 origin: "From the specification's gap `semantics.gap.tail-calls`; planned in `execution.md`, \"Planned: tail calls, skipped but kept\"; the direction set with the user on 2026-09-25."
+related: [232]
 ---
 
 ### What the specification says

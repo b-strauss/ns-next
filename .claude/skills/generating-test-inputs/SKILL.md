@@ -1,0 +1,58 @@
+---
+name: generating-test-inputs
+description: Use when ns-next work produces many test inputs — fuzzing, generated or random texts, exhaustive enumerations, differential runs, property tests, near misses, a corpus written by a program — or when a diff, a plan or a subagent's report is about to commit more than a handful of generated files, or a test reads its inputs from a checked-in directory a generator wrote.
+---
+
+# Generating test inputs in ns-next
+
+## Overview
+
+Inputs a program can write are written when the test runs, never
+committed. A fuzzing or differential run generates its texts into
+`target/` (or a temporary directory) at the start of the run, from a seed
+the run prints and an environment variable repeats, and compares them
+there; the repository holds the generator, never its output. Thousands of
+generated files in the tree bloat every clone and its history for good,
+drown a diff, and test nothing a regeneration would not (decided with the
+user 2026-12-11, after the formal model's lexer batch had committed 27,440
+generated texts for the plugin and they were removed from the history).
+
+## The rule
+
+- **Generate at run time.** The test, or the gate step that runs it,
+  calls the generator and writes into `target/<area>/`. A fresh seed each
+  run, printed in the log; a variable (`NS_NEXT_<AREA>_SEED`) repeats a
+  failing one.
+- **A test in another language reads the generated directory.** Pass the
+  path in (a system property, an environment variable) and declare it as
+  the task's input, so that a build tool never calls the run up to date.
+  The test without the path compares only the real sources and the
+  hand-written fixtures.
+- **Run the heavy comparison where it can find something.** A generated
+  run belongs to the gate whose paths can change its outcome -- the
+  group's trigger and the CI workflow's `paths` -- not to the commit gate
+  of every commit (`CLAUDE.md`, "The gates").
+- **What may be committed:** hand-written fixtures, each a case someone
+  chose -- a near tie, a regression, a refusal -- kept small and with an
+  index saying what each is; and the generator. A found failure becomes
+  one hand-written fixture, not a dump of the run.
+- **Never** commit a generator's output to save a test from needing the
+  generator's toolchain. Run the comparison in the gate that has the
+  toolchain instead.
+
+## Catching it
+
+- Before a commit, `git diff --cached --stat`: more than a few dozen new
+  files under one directory, or files named by an index
+  (`000.ns`, `random/123-deleted.ns`), is a generator's output. Stop and
+  move it to run time.
+- A plan or a brief that says "write the set into the repository",
+  "check in the generated texts" or "regenerate and diff the committed
+  set" is changed before it is dispatched, and a subagent's brief says
+  so in one line.
+- A reviewer flags a checked-in generated set as Important.
+- Already committed on an unpushed branch: delete it in a commit and,
+  with the user's word, rewrite the branch's history so that no commit
+  carries it (`git filter-branch --index-filter 'git rm -r --cached
+  --ignore-unmatch <path>' -- master..<branch>`, then expire the reflog
+  and `git gc --prune=now`). On a pushed or merged branch, ask the user.

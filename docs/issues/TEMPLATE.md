@@ -53,7 +53,8 @@ The header's fields stand in this order, one a line:
   bounds it by, `YYYY-MM-DD`, a date the calendar has;
 - `origin` -- double-quoted, where it was found: the review, measurement
   or design discussion, its date, the branch;
-- `related` -- optional, the numbers of other issues.
+- `related` -- optional, the numbers of other issues, each of which
+  names this one back in its own `related`.
 
 ## The body
 

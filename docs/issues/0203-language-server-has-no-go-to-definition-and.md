@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-09-28
 origin: "From `editor-support.md`, \"Planned later\". In `docs/OPEN-WORK.md` at the latest since `192716cd` (2026-09-28)."
+related: [208]
 ---
 
 ### Motivation

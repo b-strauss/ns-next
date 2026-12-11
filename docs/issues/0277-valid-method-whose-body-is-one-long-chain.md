@@ -6,7 +6,7 @@ priority: P1
 status: open
 opened: 2026-10-04
 origin: "Noted 2026-10-04."
-related: [278]
+related: [278, 417]
 ---
 
 ### What happens

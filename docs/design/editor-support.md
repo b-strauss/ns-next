@@ -207,8 +207,14 @@ Modules:
   command. With no command, an unknown one or arguments after `lsp` it prints
   its usage on stderr and exits with status 2; it never starts the server
   without `lsp`. `lsp` speaks LSP on stdin and stdout. `dump-tokens <files…>`
-  prints each file's tokens as JSON (`token_dump.rs`), for the lexer
-  comparison: UTF-16 offsets, the unit the plugin's documents use. It refuses
+  prints each file's tokens and comments as JSON (`token_dump.rs`), for
+  the lexer comparison: UTF-16 offsets, the unit the plugin's documents
+  use, and the UTF-8 byte offsets (`bytes`) beside them; each comment
+  with its kind, `Block` or `Line`, a block of `///` lines one entry a
+  line, and whether `Metadata::read` reads it as a metadata comment; and
+  the lexer's refusals, each the book's rule its diagnostic names and its
+  byte offset, which the formal model's runner compares with the bytes
+  (`formal-model.md`). It refuses
   a file longer than a span can address (`ns_syntax::source_too_long`) on
   stderr with a failing exit status, as it does an unreadable one.
 - `server.rs` — the message loop over `lsp-server`, synchronous on one thread.
@@ -2255,13 +2261,23 @@ The server's own tests are described under its section, above ("Testing").
 
 - the lexer comparison (`LexerComparisonTest`) — `ns-next-analyzer dump-tokens`
   against the Kotlin lexer over every `.ns` in `corpus/modules`, `goldens/`,
-  the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`:
-  kind and span of every token must agree, and the Kotlin lexer's whitespace
-  and comment tokens must fill exactly the gaps between the Rust tokens.
-  `dump-tokens` runs in batches of 100 files, which keeps each command line
-  under Windows' length limit over the repository's more than 600 `.ns` files.
+  the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`,
+  and over the texts no source has: the formal model's lexical fixtures
+  (`formal-model/fixtures/lexical/`), and, when the formal model's gate
+  runs it, the texts `generate-lexical` wrote for that run, named by
+  `NS_NEXT_GENERATED_LEXER_TEXTS` and compared in parallel batches
+  (`formal-model.md`, "The differential run"): kind and span of every
+  token must agree, the tokens of a refused text included; kind, span and metadata bit of every comment, the
+  Kotlin side's `NewspeakDocComments.isMetadataText` held to
+  `Metadata::read`; and the Kotlin lexer's whitespace and comment tokens
+  must fill exactly the gaps between the Rust tokens. `dump-tokens` runs in
+  batches of at most 28,000 characters of file names, which keeps each
+  command line under Windows' length limit.
   It is a test task of its own, `lexerComparisonTest`, which `check`
-  depends on beside `test`: its inputs are those `.ns` files -- not a
+  depends on beside `test`: its inputs are those `.ns` files -- and,
+  when the variable names the generated texts, their directory's name,
+  the run then never up to date nor cached, since each draw is new --
+  not a
   golden's `.toml`, which the comparison does not read -- and what
   `dump-tokens` answers derive from, `ns-syntax`'s sources, the analyzer's
   `main`, its dispatch and `token_dump.rs`, the processor check and the

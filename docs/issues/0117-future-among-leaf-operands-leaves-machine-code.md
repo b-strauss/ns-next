@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-10-31
 origin: "Noted 2026-10-31."
+related: [27]
 ---
 
 ### What is slow or unexplained

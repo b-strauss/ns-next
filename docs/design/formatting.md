@@ -29,7 +29,9 @@ runs (`textDocument/formatting`, [editor-support.md](editor-support.md),
 also a repository gate: every `.ns` file outside `corpus/` and `prior-art/`
 is a fixed point of the formatter, and `crates/ns-analyzer/tests/formatting_gate.rs`
 fails when one is not. The corpus and the prior art stay upstream's verbatim
-copies and are never formatted.
+copies and are never formatted, and the formal model's fixtures
+(`formal-model/fixtures/`) are test inputs whose every byte is the case
+they test, refused text among them.
 
 **No options.** Every formatted module looks the same, so a reader never
 meets a second style and a diff never carries a layout change one setting

@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-10-29
 origin: "Reviews of road step 8's third stage, 2026-10-28 and 2026-10-29, none of them a wrong outcome"
+related: [37]
 ---
 
 ### What to do

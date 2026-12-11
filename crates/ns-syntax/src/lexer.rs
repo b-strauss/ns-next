@@ -123,9 +123,10 @@ impl<'a> Lexer<'a> {
                     self.position += 1 + first_of_either(rest, b'(', b'*').unwrap_or(rest.len());
                 }
                 (None, _) => {
-                    self.diagnostics.push(Diagnostic::error(
+                    self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(start, self.position),
                         "unterminated comment",
+                        "lex.comment.block",
                     ));
                     self.comments.push(Comment {
                         kind: CommentKind::Block,
@@ -146,6 +147,12 @@ impl<'a> Lexer<'a> {
     fn starts_line_comment(&self, offset: usize) -> bool {
         let start = self.position + offset;
         self.bytes.get(start..start + 3) == Some(b"///".as_slice())
+    }
+
+    /// Whether a `:` that ends a keyword stands `offset` bytes ahead:
+    /// one that no second `:` and no `=` follows (`lex.keyword`).
+    fn keyword_colon_at(&self, offset: usize) -> bool {
+        self.peek_at(offset) == Some(b':') && !matches!(self.peek_at(offset + 1), Some(b':' | b'='))
     }
 
     /// Whether the byte `offset` ahead continues a binary selector: a
@@ -211,9 +218,10 @@ impl<'a> Lexer<'a> {
             // because a bare `#` would surface as an unrelated error.
             b'#' if self.peek_at(1) == Some(b'(') => {
                 self.position += 1;
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     "`#( ... )` is not Newspeak syntax; a tuple is written `{ element. element }`",
+                    "lex.literal-array-refused",
                 ));
             }
             b'#' => self.lex_symbol(),
@@ -241,9 +249,10 @@ impl<'a> Lexer<'a> {
                     // `:` and `=` it would surface as an unrelated parse error
                     // further on.
                     self.position += 2;
-                    self.diagnostics.push(Diagnostic::error(
+                    self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(start, self.position),
                         "`:=` is not Newspeak syntax; a setter send is written `name:: expression`",
+                        "lex.assignment-refused",
                     ));
                 } else {
                     self.single(TokenKind::Colon);
@@ -278,9 +287,10 @@ impl<'a> Lexer<'a> {
                     .next()
                     .unwrap_or('\u{FFFD}');
                 self.position += character.len_utf8();
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     format!("unexpected character {character:?}"),
+                    "lex.source",
                 ));
             }
         }
@@ -442,9 +452,12 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None => {
-                    self.diagnostics.push(Diagnostic::error(
+                    // A `#'` that reaches the end unclosed is refused here
+                    // as well, at its quote: the book refers it to this rule.
+                    self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(start, self.position),
                         "unterminated string literal",
+                        "lex.string.single-quoted",
                     ));
                     break;
                 }
@@ -473,22 +486,31 @@ impl<'a> Lexer<'a> {
             // §4.2's `sym → str | kws | binSel | id`: an identifier, or a run
             // of keywords each ending in its colon (`#at:put:`). A word after
             // the last colon belongs to the symbol only when its own colon
-            // follows, so `#at:put` is `#at:` followed by `put`.
-            Some(byte) if byte == b'_' || byte.is_ascii_alphabetic() => {
+            // follows, so `#at:put` is `#at:` followed by `put`. A colon
+            // ends a keyword only where `lex.keyword` lets it, with no
+            // second `:` and no `=` after it: `#at:=` is `#at` and the
+            // refused `:=`, `#at::` is `#at`, `:` and `:`. A further keyword
+            // is an identifier first, so it begins with a letter or `_`:
+            // `#at:1x:` is `#at:`, `1` and `x:`.
+            Some(byte) if starts_identifier(byte) => {
                 self.eat_word();
-                while self.peek() == Some(b':') {
+                while self.keyword_colon_at(0) {
                     self.position += 1;
                     let after_colon = self.position;
-                    self.eat_word();
-                    if self.position == after_colon {
+                    if !self.peek().is_some_and(starts_identifier) {
                         break;
                     }
-                    if self.peek() != Some(b':') {
+                    self.eat_word();
+                    if self.position == after_colon || !self.keyword_colon_at(0) {
                         self.position = after_colon;
                         break;
                     }
                 }
             }
+            // §4.2's `binSel`: a run of special characters, `||` among its
+            // starts, since no token `||` is read after a `#` (`#||`,
+            // `#||>`); it ends before `///`, which begins a line comment
+            // wherever it stands.
             Some(byte) if starts_binary_selector(byte) && !self.starts_line_comment(0) => {
                 self.position += 1;
                 while self.continues_binary_selector(0) {
@@ -496,9 +518,10 @@ impl<'a> Lexer<'a> {
                 }
             }
             _ => {
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     "expected symbol after `#`",
+                    "lex.symbol",
                 ));
             }
         }
@@ -527,9 +550,10 @@ impl<'a> Lexer<'a> {
             Some(offset) => self.position += offset + 1,
             None => {
                 self.position = self.source.len();
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     "unterminated string literal",
+                    "lex.string.double-quoted",
                 ));
             }
         }
@@ -541,6 +565,11 @@ impl<'a> Lexer<'a> {
             self.position += 1;
         }
     }
+}
+
+/// Whether `byte` begins an identifier, a letter or `_` (`lex.identifier`).
+fn starts_identifier(byte: u8) -> bool {
+    byte == b'_' || byte.is_ascii_alphabetic()
 }
 
 /// §4.2's `extendedDigits`: a digit or an uppercase letter.
@@ -1016,6 +1045,128 @@ mod tests {
         let (_, diagnostics) = Lexer::new("#/// x").run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(diagnostics[0].message, "expected symbol after `#`");
+    }
+
+    /// A symbol's keyword ends in a colon only as a keyword does, with no
+    /// second `:` and no `=` after it, so the symbol stops before such a
+    /// colon: `#at:=` is `#at` and the refused `:=`, `#at::` is `#at`, `:`
+    /// and `:`, and `#at:put::` is `#at:` and the setter keyword `put::`.
+    // spec: lex.symbol
+    // spec: lex.keyword
+    // spec: lex.assignment-refused
+    #[test]
+    fn a_symbols_keyword_ends_only_in_a_keywords_colon() {
+        let read = |source: &'static str| {
+            let (tokens, diagnostics) = Lexer::new(source).run();
+            let tokens: Vec<_> = tokens
+                .iter()
+                .map(|token| (token.kind, token.span.text(source)))
+                .collect();
+            let rules: Vec<_> = diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.rule, diagnostic.span.start))
+                .collect();
+            (tokens, rules)
+        };
+        assert_eq!(
+            read("#at:="),
+            (
+                vec![(Symbol, "#at"), (EndOfInput, "")],
+                vec![(Some("lex.assignment-refused"), 3)]
+            )
+        );
+        assert_eq!(
+            read("#at::"),
+            (
+                vec![
+                    (Symbol, "#at"),
+                    (Colon, ":"),
+                    (Colon, ":"),
+                    (EndOfInput, "")
+                ],
+                vec![]
+            )
+        );
+        assert_eq!(
+            read("#at:put::"),
+            (
+                vec![(Symbol, "#at:"), (SetterKeyword, "put::"), (EndOfInput, "")],
+                vec![]
+            )
+        );
+        assert_eq!(
+            read("#at:put:="),
+            (
+                vec![(Symbol, "#at:"), (Identifier, "put"), (EndOfInput, "")],
+                vec![(Some("lex.assignment-refused"), 7)]
+            )
+        );
+        assert_eq!(
+            read("#at::="),
+            (
+                vec![(Symbol, "#at"), (ColonColonEquals, "::="), (EndOfInput, "")],
+                vec![]
+            )
+        );
+    }
+
+    /// A symbol's further keyword is an identifier and a colon, so it
+    /// begins with a letter or `_`, never a digit: `#at:1x:` is `#at:`, the
+    /// number `1` and the keyword `x:`.
+    // spec: lex.symbol
+    // spec: lex.identifier
+    #[test]
+    fn a_symbols_further_keyword_begins_as_an_identifier() {
+        let read = |source: &'static str| {
+            let (tokens, diagnostics) = Lexer::new(source).run();
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            tokens
+                .iter()
+                .map(|token| (token.kind, token.span.text(source)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read("#at:1x:"),
+            [
+                (Symbol, "#at:"),
+                (Number, "1"),
+                (Keyword, "x:"),
+                (EndOfInput, "")
+            ]
+        );
+        assert_eq!(
+            read("#at:put:1x:"),
+            [
+                (Symbol, "#at:put:"),
+                (Number, "1"),
+                (Keyword, "x:"),
+                (EndOfInput, "")
+            ]
+        );
+        assert_eq!(read("#at:_x:"), [(Symbol, "#at:_x:"), (EndOfInput, "")]);
+    }
+
+    /// After a `#`, a binary selector may begin with `||`, as §4.2's
+    /// `binSel` lets it: `#||`, `#|||` and `#||>` are symbols, and
+    /// `#||///` is the symbol `#||` before a line comment.
+    // spec: lex.symbol
+    // spec: lex.binary-selector
+    #[test]
+    fn a_hash_before_two_bars_names_a_symbol() {
+        let read = |source: &'static str| {
+            let (tokens, diagnostics) = Lexer::new(source).run();
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            tokens
+                .iter()
+                .map(|token| (token.kind, token.span.text(source)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read("#||"), [(Symbol, "#||"), (EndOfInput, "")]);
+        assert_eq!(read("#|||"), [(Symbol, "#|||"), (EndOfInput, "")]);
+        assert_eq!(read("#||>"), [(Symbol, "#||>"), (EndOfInput, "")]);
+        assert_eq!(read("#||///"), [(Symbol, "#||"), (EndOfInput, "")]);
+        assert_eq!(read("#| |"), [(Symbol, "#|"), (Bar, "|"), (EndOfInput, "")]);
+        assert_eq!(kinds("#| #|>"), vec![Symbol, Symbol, EndOfInput]);
     }
 
     /// Neither form sees the other, and a string sees neither.

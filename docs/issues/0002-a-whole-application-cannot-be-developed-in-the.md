@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-22
 origin: "Hot swap split into three batches with the user, 2026-11-22"
-related: [1]
+related: [1, 185]
 ---
 
 ### Motivation

@@ -1,0 +1,64 @@
+# The formal model of ns-next's grammar (`docs/design/formal-model.md`).
+# The toolchain is pinned by `lean-toolchain`, the dependencies by
+# `lake-manifest.json`; each is raised in a commit of its own, Batteries
+# and Plausible at the tags made for that toolchain.
+name = "formal-model"
+defaultTargets = [
+  "FormalModel", "check-axioms", "lex-file", "lexer-differential", "generate-lexical",
+]
+
+[[require]]
+name = "batteries"
+git = "https://github.com/leanprover-community/batteries"
+rev = "v4.36.0"
+
+[[require]]
+name = "plausible"
+git = "https://github.com/leanprover-community/plausible"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "FormalModel"
+# A warning fails the build, so that a `sorry`, which Lean reports only as
+# a warning, never builds; `lake exe check-axioms` refuses what reaches a
+# nonstandard axiom another way. Each executable sets the option too, as
+# a library's options do not reach an executable's root module.
+leanOptions = { warningAsError = true }
+
+# The trust check (`docs/design/formal-model.md`, "Trust"): every constant
+# of the model depends on Lean's standard axioms only, none has compiled
+# code of another function, and the root imports every module.
+[[lean_exe]]
+name = "check-axioms"
+root = "CheckAxioms"
+supportInterpreter = true
+leanOptions = { warningAsError = true }
+
+# The lexer compiled: `lake exe lex-file <path>` prints the pieces `lex`
+# reads the file into, one a line. A default target, so that the gate's
+# `lake build` compiles it; the differential tests run the lexer.
+[[lean_exe]]
+name = "lex-file"
+root = "LexFile"
+leanOptions = { warningAsError = true }
+
+# The differential run (`docs/design/formal-model.md`, "The differential
+# run"): `lake exe lexer-differential <dump.jsonl>` holds `ns-syntax`'s
+# lexer, through the lines `ns-next-analyzer dump-tokens` prints, to the
+# compiled `lex`. A default target, so that the gate's `lake build`
+# compiles it.
+[[lean_exe]]
+name = "lexer-differential"
+root = "Differential.Lexer"
+leanOptions = { warningAsError = true }
+
+# The generated texts (`docs/design/formal-model.md`, "The differential
+# run"): `lake exe generate-lexical --random <count> --seed <seed>
+# --exhaustive <length> <out-dir>` writes random sequences of atoms with
+# their near misses and every short text over the reduced alphabet, which
+# the gate compares and of which the plugin's lexer test reads a fixed
+# set. A default target, so that the gate's `lake build` compiles it.
+[[lean_exe]]
+name = "generate-lexical"
+root = "Differential.GenerateLexical"
+leanOptions = { warningAsError = true }

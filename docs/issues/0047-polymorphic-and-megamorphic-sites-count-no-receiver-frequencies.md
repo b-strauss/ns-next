@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-05
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
-related: [53, 75]
+related: [3, 53, 75]
 ---
 
 ### Motivation

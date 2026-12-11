@@ -14,7 +14,11 @@ fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every tracked `.ns` file outside `corpus/`, relative to `root`.
+/// Every tracked `.ns` file outside `corpus/`, the formal model's
+/// fixtures and the plugin's generated lexer inputs, relative to `root`:
+/// the fixtures and the generated texts are texts for the lexers'
+/// comparison, block comments and refused text among them, not sources
+/// in the house style.
 fn tracked_sources_outside_the_corpus(root: &Path) -> Vec<String> {
     let output = Command::new("git")
         .current_dir(root)
@@ -25,7 +29,7 @@ fn tracked_sources_outside_the_corpus(root: &Path) -> Vec<String> {
     let listing = String::from_utf8(output.stdout).expect("file names are UTF-8");
     listing
         .lines()
-        .filter(|name| !name.starts_with("corpus/"))
+        .filter(|name| !name.starts_with("corpus/") && !name.starts_with("formal-model/fixtures/"))
         .map(str::to_string)
         .collect()
 }

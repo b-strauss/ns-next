@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-30
 origin: "Estimated by the second profile of the stress runs; decision with the user on 2026-11-30 to measure it in the CI."
+related: [131]
 ---
 
 ### What is slow or unexplained

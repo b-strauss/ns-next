@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-09-30
 origin: "From the core library's loops; Primordial Soup's compiler inlines both. In `docs/OPEN-WORK.md` at the latest since `8ba4be06` (2026-09-30)."
+related: [273]
 ---
 
 ### What is slow or unexplained

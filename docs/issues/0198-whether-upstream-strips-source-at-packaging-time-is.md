@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-10-19
 origin: "From `image-format.md`, \"Open questions\". In `docs/OPEN-WORK.md` at the latest since `afb6862f` (2026-10-19)."
+related: [230]
 ---
 
 ### What is slow or unexplained

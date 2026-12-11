@@ -784,7 +784,8 @@ pub fn issues_in(directory: &Path) -> Result<Vec<Issue>, String> {
 }
 
 /// Checks what no one file shows: that no number names two files, and
-/// that every related number names another issue.
+/// that every related number names another issue which names it back,
+/// so that a reader of either finds the other.
 pub fn check_issues(issues: &[Issue]) -> Result<(), String> {
     let mut refusals = Vec::new();
     for (index, issue) in issues.iter().enumerate() {
@@ -804,7 +805,16 @@ pub fn check_issues(issues: &[Issue]) -> Result<(), String> {
                     "{DIRECTORY}/{}: an issue is not related to itself",
                     issue.file_name()
                 ));
-            } else if !issues.iter().any(|other| other.number == *related) {
+            } else if let Some(other) = issues.iter().find(|other| other.number == *related) {
+                if !other.related.contains(&issue.number) {
+                    refusals.push(format!(
+                        "{DIRECTORY}/{}: related issue {related} does not name it back; add {} to {DIRECTORY}/{}'s related",
+                        issue.file_name(),
+                        issue.number,
+                        other.file_name()
+                    ));
+                }
+            } else {
                 refusals.push(format!(
                     "{DIRECTORY}/{}: related issue {related} has no file",
                     issue.file_name()
@@ -1829,11 +1839,9 @@ mod tests {
     fn a_related_number_without_its_file_is_refused() {
         let mut first = issue(1, "first", Priority::Second, Status::Open);
         first.related = vec![2];
-        check_issues(&[
-            first.clone(),
-            issue(2, "second", Priority::Second, Status::Open),
-        ])
-        .expect("issue 2 exists");
+        let mut second = issue(2, "second", Priority::Second, Status::Open);
+        second.related = vec![1];
+        check_issues(&[first.clone(), second]).expect("issue 2 exists");
         let error = check_issues(&[first.clone()]).expect_err("issue 2 is missing");
         assert!(
             error.contains("0001-first.md") && error.contains('2'),
@@ -1841,6 +1849,18 @@ mod tests {
         );
         first.related = vec![1];
         check_issues(&[first]).expect_err("an issue related to itself");
+    }
+
+    #[test]
+    fn a_related_issue_that_does_not_name_it_back_is_refused() {
+        let mut first = issue(1, "first", Priority::Second, Status::Open);
+        first.related = vec![2];
+        let error = check_issues(&[first, issue(2, "second", Priority::Second, Status::Open)])
+            .expect_err("issue 2 does not name issue 1");
+        assert!(
+            error.contains("0001-first.md") && error.contains("0002-second.md"),
+            "{error}"
+        );
     }
 
     #[test]

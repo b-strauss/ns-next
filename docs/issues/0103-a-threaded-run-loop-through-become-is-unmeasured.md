@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-10-02
 origin: "Decided with the user on 2026-10-02 to note it, not to plan it; `become` checked experimental in Rust 1.100.0 on 2026-11-16."
+related: [222]
 ---
 
 ### What is slow or unexplained

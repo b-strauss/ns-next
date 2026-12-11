@@ -24,7 +24,10 @@
 
 mod archive;
 mod codegen;
+mod generated_texts;
 mod issues;
+mod lexer_differential;
+mod long_inputs;
 mod mcp;
 mod references;
 mod runtime_paths;
@@ -58,6 +61,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
+  lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the compiled lexer over long inputs and against ns-syntax's over every source and over generated texts, which the plugin's lexer comparison reads too
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
@@ -423,7 +427,14 @@ enum Program {
     Docker,
     /// The `ns-next` of the archive a gate runs from (`archive.rs`).
     ArchivedNsNext,
+    /// Lean's `lake`, run in the formal model's directory, `FORMAL_MODEL`,
+    /// whose `lean-toolchain` makes `elan` pick the pinned toolchain.
+    Lake,
 }
+
+/// The formal model's Lean project (`docs/design/formal-model.md`, "The
+/// project and its gate"), relative to the repository's root.
+const FORMAL_MODEL: &str = "formal-model";
 
 /// One command of a gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,6 +462,13 @@ impl Step {
     fn gradle(label: &str, arguments: &[&str]) -> Step {
         Step {
             program: Program::Gradle,
+            ..Step::cargo(label, arguments)
+        }
+    }
+
+    fn lake(label: &str, arguments: &[&str]) -> Step {
+        Step {
+            program: Program::Lake,
             ..Step::cargo(label, arguments)
         }
     }
@@ -575,6 +593,20 @@ enum Part {
     /// The issue files under `docs/issues/`, every link to them and
     /// their index checked (`issues.rs`), in this process as the book is.
     Issues,
+    /// The formal model's compiled lexer, `lake exe lex-file`, run over
+    /// the long texts `long_inputs.rs` writes and its pieces checked, so
+    /// that a lexer that recurses as deep as its input fails the gate.
+    LongInputs,
+    /// The lexer's differential run (`lexer_differential.rs`): every
+    /// source of the repository lexed by `ns-syntax` and by the formal
+    /// model's compiled lexer, and compared.
+    LexerDifferential,
+    /// The generated texts (`generated_texts.rs`): random sequences of
+    /// atoms with their near misses and every short text over the reduced
+    /// alphabet written by the formal model's `generate-lexical`, compared
+    /// as the sources are, then the plugin's lexer compared with
+    /// `ns-syntax`'s over them by its `lexerComparisonTest`.
+    GeneratedTexts,
 }
 
 /// `cargo xtask shipped-code`, run as a fresh process built in a target
@@ -731,6 +763,18 @@ fn group(name: &str) -> Option<Vec<Part>> {
             runtime_lint("lint for Apple's JIT", "aarch64-apple-darwin"),
         ]),
         "codegen" => vec![Part::Codegen],
+        // The proofs first, then the trust check over what they built,
+        // then the compiled lexer over the long inputs and against
+        // `ns-syntax`'s over every source.
+        "lean" => vec![
+            Part::Steps(vec![
+                Step::lake("lean build", &["build"]),
+                Step::lake("axiom check", &["exe", "check-axioms"]),
+            ]),
+            Part::LongInputs,
+            Part::LexerDifferential,
+            Part::GeneratedTexts,
+        ],
         "plugin-verification" => steps(vec![Step::gradle(
             "plugin verification",
             &["-p", "editors/jetbrains", "verifyPlugin", "buildPlugin"],
@@ -983,6 +1027,9 @@ fn main() -> ExitCode {
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
             Part::Issues => run_issues(&root, &mut times),
+            Part::LongInputs => run_long_inputs(&root, &mut times),
+            Part::LexerDifferential => run_lexer_differential(&root, &mut times),
+            Part::GeneratedTexts => run_generated_texts(&root, &mut times),
             Part::ExtractArchive(file) => run_extraction(&root, file, &mut times),
         };
         if let Err(failure) = outcome {
@@ -1214,6 +1261,9 @@ fn part_labels(part: &Part) -> Vec<String> {
         Part::Codegen => vec!["codegen".to_string()],
         Part::Spec => vec!["spec book".to_string()],
         Part::Issues => vec!["issues".to_string()],
+        Part::LongInputs => vec!["long inputs".to_string()],
+        Part::LexerDifferential => vec!["lexer differential".to_string()],
+        Part::GeneratedTexts => vec!["generated texts".to_string()],
         Part::ExtractArchive(_) => vec!["extract the archive".to_string()],
     }
 }
@@ -1332,24 +1382,32 @@ fn cargo() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string())
 }
 
+/// The plugin's Gradle wrapper, with no daemon that outlives a gate run.
+fn gradle_command(root: &Path) -> Command {
+    let wrapper = if cfg!(windows) {
+        "gradlew.bat"
+    } else {
+        "gradlew"
+    };
+    let mut command = Command::new(root.join("editors/jetbrains").join(wrapper));
+    command.arg("--no-daemon");
+    command
+}
+
 fn command_of(step: &Step, root: &Path) -> Command {
     let mut command = match step.program {
         Program::Cargo => Command::new(cargo()),
-        Program::Gradle => {
-            let wrapper = if cfg!(windows) {
-                "gradlew.bat"
-            } else {
-                "gradlew"
-            };
-            let mut command = Command::new(root.join("editors/jetbrains").join(wrapper));
-            // No daemon outlives a gate run.
-            command.arg("--no-daemon");
-            command
-        }
+        Program::Gradle => gradle_command(root),
         Program::Docker => Command::new("docker"),
         Program::ArchivedNsNext => Command::new(archive::ns_next(root)),
+        Program::Lake => Command::new("lake"),
     };
-    command.args(&step.arguments).current_dir(root);
+    let directory = if step.program == Program::Lake {
+        root.join(FORMAL_MODEL)
+    } else {
+        root.to_path_buf()
+    };
+    command.args(&step.arguments).current_dir(directory);
     for (name, value) in &step.environment {
         command.env(name, value);
     }
@@ -1382,7 +1440,12 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
                     .collect::<Result<_, _>>()?,
             )),
             Part::StressSuites(..) | Part::ExtractArchive(_) | Part::Issues => converted.push(part),
-            Part::RecordedSuite | Part::Codegen | Part::Spec => {
+            Part::RecordedSuite
+            | Part::Codegen
+            | Part::Spec
+            | Part::LongInputs
+            | Part::LexerDifferential
+            | Part::GeneratedTexts => {
                 return Err(format!(
                     "`{}` builds, and a gate run from an archive builds nothing",
                     part_labels(&part).join(", ")
@@ -1437,6 +1500,35 @@ fn run_codegen(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), S
     let started = Instant::now();
     let outcome = codegen::check(root);
     times.push(("codegen".to_string(), started.elapsed()));
+    outcome
+}
+
+/// The compiled lexer over the long inputs (`long_inputs.rs`), timed as a
+/// step is.
+fn run_long_inputs(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    println!("\n==> long inputs");
+    let started = Instant::now();
+    let outcome = long_inputs::check(root, &root.join(FORMAL_MODEL));
+    times.push(("long inputs".to_string(), started.elapsed()));
+    outcome
+}
+
+/// The lexer's differential run (`lexer_differential.rs`), timed as a
+/// step is.
+fn run_lexer_differential(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    println!("\n==> lexer differential");
+    let started = Instant::now();
+    let outcome = lexer_differential::check(root, &root.join(FORMAL_MODEL));
+    times.push(("lexer differential".to_string(), started.elapsed()));
+    outcome
+}
+
+/// The generated texts (`generated_texts.rs`), timed as a step is.
+fn run_generated_texts(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    println!("\n==> generated texts");
+    let started = Instant::now();
+    let outcome = generated_texts::check(root, &root.join(FORMAL_MODEL));
+    times.push(("generated texts".to_string(), started.elapsed()));
     outcome
 }
 
@@ -1599,6 +1691,9 @@ mod tests {
                 | Part::Codegen
                 | Part::Spec
                 | Part::Issues
+                | Part::LongInputs
+                | Part::LexerDifferential
+                | Part::GeneratedTexts
                 | Part::ExtractArchive(_) => None,
             })
             .flatten()
@@ -1742,6 +1837,65 @@ mod tests {
         assert!(labels.contains(
             "release checks,lint without a JIT,lint for Apple's JIT,codegen,stress suites"
         ));
+    }
+
+    /// The formal model's group builds the proofs, then checks their
+    /// axioms, both in the model's directory, then runs the compiled lexer
+    /// over the long inputs and against `ns-syntax`'s over every source,
+    /// and is no part of a batch's end: a commit touching the model runs
+    /// it, as `analyzer` and `memory`.
+    #[test]
+    fn the_lean_group_builds_the_proofs_checks_their_axioms_and_lexes_long_inputs() {
+        let mut parts = group("lean").expect("a group");
+        let [
+            Part::Steps(steps),
+            Part::LongInputs,
+            Part::LexerDifferential,
+            Part::GeneratedTexts,
+        ] = parts.as_slice()
+        else {
+            panic!(
+                "lean is one run of steps, then the long inputs, then the differential run, \
+                 then the generated texts"
+            );
+        };
+        assert!(steps.iter().all(|step| step.program == Program::Lake));
+        let arguments: Vec<&[String]> = steps.iter().map(|step| &step.arguments[..]).collect();
+        assert_eq!(arguments, [&["build"][..], &["exe", "check-axioms"][..]]);
+        for step in steps {
+            let command = command_of(step, Path::new("/repository"));
+            assert_eq!(
+                command.get_current_dir(),
+                Some(Path::new("/repository").join(FORMAL_MODEL).as_path())
+            );
+        }
+        place_shipped_code(&mut parts);
+        assert_eq!(
+            labels_of(&parts),
+            [
+                "shipped code",
+                "lean build",
+                "axiom check",
+                "long inputs",
+                "lexer differential",
+                "generated texts"
+            ]
+        );
+        let kept = only(parts.clone(), "axiom check").expect("a step of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "axiom check"]);
+        let kept = only(parts.clone(), "long inputs").expect("a part of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "long inputs"]);
+        let kept = only(parts.clone(), "lexer differential").expect("a part of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "lexer differential"]);
+        let kept = only(parts, "generated texts").expect("a part of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "generated texts"]);
+        let batch = labels_of(&group("end-of-batch").expect("a group"));
+        assert!(!batch.iter().any(|label| {
+            label == "lean build"
+                || label == "long inputs"
+                || label == "lexer differential"
+                || label == "generated texts"
+        }));
     }
 
     /// The end of a batch runs no Docker group: `linux` and `aarch64` run

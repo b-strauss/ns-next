@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-10-25
 origin: "Road step 8's design, 2026-10-25"
-related: [103]
+related: [103, 250]
 ---
 
 ### The question

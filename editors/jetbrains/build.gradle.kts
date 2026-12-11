@@ -230,7 +230,26 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
     )
     readsRustSources("binaryBuildSettings", binaryBuildSettings)
     // The directories `LexerComparisonTest` walks.
-    readsNewspeakSources("corpus/modules", "goldens", "crates/ns-runtime/core-library", "benchmarks")
+    readsNewspeakSources(
+        "corpus/modules",
+        "goldens",
+        "crates/ns-runtime/core-library",
+        "benchmarks",
+        "formal-model/fixtures/lexical",
+    )
+    // The formal model's generated texts, which the `lean` gate writes
+    // afresh at every run and names by this variable: given, the test
+    // compares them too, and the run is never up to date nor taken from a
+    // cache, since a draw is new each time. The directory is an input as a
+    // name, not as its files: fingerprinting hundreds of thousands of them
+    // took longer than the comparison and exhausted Gradle's heap when it
+    // kept their history.
+    providers.environmentVariable("NS_NEXT_GENERATED_LEXER_TEXTS").orNull?.let { directory ->
+        systemProperty("nsNext.generatedLexerTexts", directory)
+        inputs.property("generatedLexerTexts", directory)
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
 }
 
 /** The runtime the DAP session test debugs, a debug build for the reason the server's is. */

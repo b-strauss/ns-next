@@ -175,9 +175,9 @@ pub(crate) fn from_archive(step: &Step, root: &Path) -> Result<Step, String> {
     match step.program {
         Program::Cargo => {}
         Program::ArchivedNsNext => return Ok(step.clone()),
-        // The plugin's Gradle build runs Cargo, and a Docker group builds
-        // in its container.
-        Program::Gradle | Program::Docker => return Err(refusal()),
+        // The plugin's Gradle build runs Cargo, a Docker group builds in
+        // its container, and Lake builds the formal model.
+        Program::Gradle | Program::Docker | Program::Lake => return Err(refusal()),
     }
     let arguments: Vec<&str> = step.arguments.iter().map(String::as_str).collect();
     match arguments.as_slice() {

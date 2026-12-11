@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-08
 origin: "With the user on 2026-12-08, during road step 9's stage 5 (branch feature/numbers-unboxed): whether Lean could prove what the repository today checks by tests, oracles and stress modes; the user chose to take it up next, beginning with the grammar"
-related: [4, 75, 277, 416]
+related: [4, 75, 277, 416, 420]
 ---
 
 ### Motivation
@@ -92,13 +92,48 @@ What does not fit: the moving collector and `ns-memory`'s `unsafe`
 stubs (an instruction set model), IEEE doubles bit for bit (Lean has no
 complete formalisation), concurrency.
 
-Each lemma names the book's rule it proves, as a test's `// spec:` line
-does. The project lives in a directory of its own, built by `lake build`
-in a CI job of its own; the cargo suites need no Lean toolchain, the
-differential tests' expected outputs checked in or compared in that job.
-Its design questions -- among them whether the Lean grammar becomes the
-book's normative source, the EBNF generated from it or checked against it
--- are decided when it is taken up.
+Each lemma names the book's rule it proves in a `-- spec:` line, as a
+test's `// spec:` line does. The project lives in `formal-model/`, built
+and checked by `cargo xtask gates lean` in a CI job of its own
+(`.github/workflows/lean.yml`); the cargo suites need no Lean toolchain.
+The first layer's design questions -- among them that the Lean grammar is
+the book's one source, its blocks generated from it -- are decided in
+[formal-model.md](../design/formal-model.md), with the user on
+2026-12-08 and 2026-12-09.
+
+The first layer is built in batches. The first, the lexer, is built
+(2026-12-10, branch `feature/lean-grammar`; formal-model.md, "The
+lexical model", "The differential run"):
+
+- the project with Lean's core, Batteries and Plausible pinned, its
+  executables `check-axioms`, `lex-file`, `lexer-differential` and
+  `generate-lexical`, the gate and its CI job;
+- the book's lexical structure as a declarative segmentation, proved
+  deterministic (`Segments.unique`), and a lexer `lex`, proved to
+  compute its one solution (`lex_sound`, `lex_complete`,
+  `segmentation_exists_unique`), 1,598 theorems on Lean's standard
+  axioms only;
+- every lexer diagnostic of `ns-syntax` naming its rule, and
+  `dump-tokens` writing the tokens' bytes and the refusals;
+- the comparison of `ns-syntax`'s lexer with the model, through a
+  projection proved to hide no token, over every source, 150 fixtures
+  of the refusals and near ties, and generated texts -- random
+  sequences of atoms proved to read back as themselves, their near
+  misses, and every text of up to four characters over a reduced
+  alphabet -- and of the plugin's lexer over a fixed set of them; it
+  found four departures of the Rust and Kotlin lexers from the book:
+  three fixed in the lexers, among them a symbol's keyword ending only
+  in `lex.keyword`'s colon (`#at:=`), which the user kept as a
+  difference from Bracha's `kws`; and `#||`, a symbol in both lexers
+  that the book refused, decided with the user for Bracha's `binSel`,
+  `||` a binary selector wherever the grammar expects one, so that the
+  book now reads `#||` as a symbol (2026-12-10).
+
+The second batch, the grammar, is next: the grammar over the model's
+tokens with its side conditions, the PEG as data and the reference
+parser of item 2, the abstract syntax, `dump-syntax` and the grammar's
+differential tests, and the book's grammar blocks generated, which
+closes issue 4.
 
 ### Prior art
 
@@ -116,6 +151,9 @@ book's normative source, the EBNF generated from it or checked against it
   optimizing tier's speculation and exits as a proved model.
 - Bracha's pluggable types and Strongtalk's optional type system, for
   layer 6.
+- CakeML: a verified parser answering a parse tree, a verified
+  translation to the abstract syntax, and soundness and completeness
+  against a declarative grammar -- the first layer's theorem.
 
 ### Where
 
@@ -125,3 +163,4 @@ book's normative source, the EBNF generated from it or checked against it
 - `crates/ns-syntax` (`parse`, the lexer, the printer),
   `crates/ns-analyzer` (`parse`, the dump), `crates/ns-runtime`'s resolver
 - `prior-art/newspeak/NewspeakGrammar.ns`
+- `formal-model/`, [formal-model.md](../design/formal-model.md)
