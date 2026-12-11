@@ -73,9 +73,10 @@ pub struct Parser<'a> {
     /// Whether a class declaration whose name an `=` and a name follow
     /// was read with a message pattern (`parse_class_declaration`), keyed
     /// by the offset of that `=`, the innermost bound after it and the
-    /// depth it was parsed at -- all its parse depends on but the budget,
-    /// which only a recovery spends and which a later reading has less of:
-    /// the reading chosen with more is kept, a parse never worse for it.
+    /// depth it was parsed at -- all its choice depends on. The budget is
+    /// not: the reading is decided by where each reading's first failure
+    /// to derive stands, and a recovery, the budget's only spender, runs
+    /// only after a failure to derive, never before the first.
     /// Each reading is tried at most once per key, so a nest of such
     /// declarations that each fail with a factory is parsed again only for
     /// the reading each level keeps, not anew for every reading of every
@@ -292,13 +293,37 @@ impl<'a> Parser<'a> {
     /// every place an identifier is declared or sent, with a message naming
     /// that place (`docs/design/frontend.md`, "The six reserved words").
     /// `role` completes "cannot ...": "name a parameter", "be assigned".
+    ///
+    /// The refusal is a condition on a tree already derived, as Bracha's
+    /// compiler checks it, never a failure to derive: it is pushed under
+    /// [`RESERVED_WORD`], which [`Parser::first_derivation_failure_since`]
+    /// passes over, so that a forbidden word is an error and never a reason
+    /// to read the text another way (`r[syntax.reserved-word]`).
     fn refuse_reserved_word(&mut self, name: &str, span: crate::span::Span, role: &str) {
         if RESERVED_WORDS.contains(&name) {
-            self.push_error(
+            self.push_refusal(
                 span,
                 &format!("`{name}` is a reserved word and cannot {role} (§4.1)"),
+                RESERVED_WORD,
             );
         }
+    }
+
+    /// Where the first diagnostic since `checkpoint` that fails a
+    /// derivation starts: an error, but not a side condition's refusal
+    /// over the derived tree, a reserved word where a name stands. Every
+    /// choice between two readings of the same tokens asks this, never
+    /// whether any error was pushed, so that a side condition never steers
+    /// it.
+    pub(crate) fn first_derivation_failure_since(&self, checkpoint: Checkpoint) -> Option<u32> {
+        self.diagnostics[checkpoint.diagnostics..]
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == crate::diagnostic::Severity::Error
+                    && diagnostic.rule != Some(RESERVED_WORD)
+            })
+            .map(|diagnostic| diagnostic.span.start)
+            .next()
     }
 
     /// `identifier`, refused if it is a reserved word (`refuse_reserved_word`)
@@ -463,6 +488,10 @@ impl<'a> Parser<'a> {
 }
 
 /// §4.1's reserved words, which no program may use as an ordinary identifier.
+/// The rule a reserved word where a name stands is refused under, a side
+/// condition over the derived tree, not a failure to derive.
+const RESERVED_WORD: &str = "syntax.reserved-word";
+
 pub(super) const RESERVED_WORDS: [&str; 6] = ["self", "super", "outer", "true", "false", "nil"];
 
 /// Whether a token of this kind is an `id` (§4.2). §4.1 reserves only its six

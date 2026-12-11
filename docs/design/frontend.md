@@ -141,8 +141,10 @@ The productions, and what the parser does with each:
   cleanly to a `(` or a `<:` -- `class C = Object new ( … ) ( … )` is
   read once --, then parses that reading speculatively, under a
   checkpoint whose restore undoes every token split, and the other
-  where it fails; where both fail, the first's error is reported unless
-  the second's first error stands further on. The reading each
+  where it fails -- fails to derive: a reserved word's refusal does not
+  count (below, "The six reserved words") --; where both fail, the
+  first's error is reported unless the second's first failure stands
+  further on. The reading each
   declaration takes is kept by the offset of its `=`, the innermost
   recovery bound and the depth (`Parser::class_readings`), so a nest of
   such declarations that each fail is not read both ways again at every
@@ -726,6 +728,26 @@ accepted, and not harmlessly: `foo: nil = ( ^nil )` answered the literal
 argument it was sent. A keyword that merely begins with one, `ifNil:` or
 `selfish:`, is not an identifier and is unaffected. No corpus module used the
 illegal forms; one golden and one test did, and were renamed.
+
+**The refusal never steers a reading** (decided with the user on
+2026-12-11; `formal-model.md`, decision 4): it is a condition on the
+tree already derived, as Bracha's compiler checks it after his grammar,
+whose names are any identifier, has parsed. It is pushed under the
+rule `syntax.reserved-word`, and every place the parser chooses between
+two readings of the same tokens -- a class header both of §6's
+alternatives begin, a `||` slot section, a lazy slot, a generic keyword
+-- and the recovery's trigger (`parse_statement`) ask
+`Parser::first_derivation_failure_since`, which passes over it, never
+whether any error was pushed. So `class A = p = nil () ()` keeps its
+factory and is refused for `nil`, and a superclass clause's unary
+message is any name, `Object nil` refused for `nil` rather than as a
+second message. The other refusals are failures to derive, which do
+steer: the radix and digit checks, `but not` predicates on terminals;
+decision 27's type refusals, forms the canonical type grammar does not
+derive; the cascade's and the implicit keyword send's, which the book's
+`messages` and `sendExpression` productions do not derive; the
+inheritance clause's one message, a production (decision 25); and the
+nesting limit, where the parser stops deriving.
 
 ## Words that are not reserved
 

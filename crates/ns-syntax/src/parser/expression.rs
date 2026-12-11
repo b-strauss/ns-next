@@ -913,10 +913,6 @@ impl<'a> Parser<'a> {
         self.push_error(operator.span, "expected a message after `<-:` (§5.6)");
         false
     }
-
-    pub(super) fn is_reserved_identifier(&self, token: crate::token::Token) -> bool {
-        matches!(self.text(token), "nil" | "true" | "false")
-    }
 }
 
 /// Whether a token of this kind can begin a `primary` (§5.4.3): a name, a

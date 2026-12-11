@@ -13,7 +13,8 @@ between them --, `x but not y` derives what `x` derives except where
 a reserved word among them, which is lexed as one
 ([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words)) and
 which [`syntax.reserved-word`](#r-syntax.reserved-word) refuses where it
-would name something -- or one of the words with tokens of their own
+would name something, a condition on the derived tree rather than on
+the derivation -- or one of the words with tokens of their own
 ([`syntax.unreserved-word`](#r-syntax.unreserved-word)), `reservedWord`
 is one of `"self"`, `"super"`, `"outer"`, `"true"`, `"false"` and
 `"nil"`, and `unarySelector` is a name.
@@ -55,7 +56,15 @@ selector of a where clause's message form,
 Each such use is refused naming what the word may not be:
 ``  `nil` is a reserved word and cannot name a parameter (§4.1) ``. A
 keyword that merely begins with a reserved word, `ifNil:` or `selfish:`,
-is no reserved word.
+is no reserved word. The refusal is a condition on the tree the grammar
+derived, as Bracha's grammar, whose names are any identifier, leaves it
+to his compiler: a reserved word where a name stands is an error, never a
+reason to read the tokens another way. Where
+[`syntax.peg`](#r-syntax.peg) chooses between two readings, the choice
+is decided by derivation alone, and the word is refused in the reading
+chosen: `class A = p = nil () ()` has the factory `= p` and the
+superclass `nil`, and is refused for `nil`
+([`syntax.class-declaration`](#r-syntax.class-declaration)).
 
 r[syntax.unreserved-word]
 `class`, `public`, `protected`, `private` and `lazy` are names wherever
@@ -156,7 +165,12 @@ superclass `p` sent `=` with the argument `S foo bar`; so does `class A
 class header before `foo` stops it, with the argument `(S) foo`. `class
 A = p = (S) () ()` is refused: the first alternative derives `class A
 = p = (S) ()`, the factory `= p` and the header `(S)`, and the `()`
-after it begins nothing that may follow a declaration. A declaration
+after it begins nothing that may follow a declaration. The choice is
+decided by derivation alone: a reserved word where a name stands is
+refused after it ([`syntax.reserved-word`](#r-syntax.reserved-word)),
+so `class A = p = nil () ()` and `class A = p = (S) (self = (1)) ()`
+are read with the factory `= p` and refused, the first for `nil`, the
+second for `self` and for the `()` after the declaration. A declaration
 without a message pattern has the factory `new`.
 
 ```text

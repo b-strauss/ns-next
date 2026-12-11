@@ -102,12 +102,22 @@ The prior art is Ausaf, Dyckhoff and Urban's POSIX lexing (ITP 2016) and
 Verbatim++ (CPP 2022) (decision 3).
 
 **Side conditions by kind**, as ECMA-262 states its own: the token-local
-ones -- a reserved word as a name, a radix's validity, `lazy` and
-`where` by their text -- as "but not" predicates on terminals; the
-context-dependent ones -- at most one message in an inheritance clause,
-no access modifier on a module's class, no cascade of an implicit
-keyword send, a cascade's primary and message -- as a well-formedness
-relation over the tree (decision 4).
+ones -- a radix's validity, `lazy` and `where` by their text -- as "but
+not" predicates on terminals; the context-dependent ones -- no access
+modifier on a module's class, no cascade of an implicit keyword send, a
+cascade's primary and message -- and a reserved word where a name
+stands as a well-formedness relation over the tree (decision 4). At
+most one message in an inheritance clause is a production (decision
+25). The reserved words moved from the terminals to the tree with the
+user on 2026-12-11: as Bracha's grammar reads them, a name is any
+identifier and his compiler refuses a reserved word after the parse, so
+a forbidden word is an error, never a reason to read the tokens another
+way -- `class A = p = nil () ()` keeps its factory and is refused for
+`nil`, and wherever the grammar chooses between two readings, the
+choice is decided by derivation alone. `primary`'s `name but not
+reservedWord` stays a predicate on the terminal: it refuses nothing,
+only routing `self`, `nil` and the others to the alternatives that
+spell them.
 
 **Type annotations follow the canonical type grammar.** The
 specification has no productions for types; the canonical
@@ -593,11 +603,13 @@ included, and the one without it only where that fails
 (`NewspeakGrammar.ns`, `classDecl`, whose comment says why
 `messagePattern opt` does not do). `class A = p = S () ()` has the
 factory `= p` and the superclass `S`, while `class A = p = S foo bar ()
-()`, `class A = p = 3 () ()` and `class A = p = (S) foo () ()` -- which
-`ns-syntax`'s local look-ahead refused -- have the superclass `p` sent
-`=` with one argument, a unary expression, as Bracha's grammar reads
-them, `superclassClause` holding at most one message as a production
-there. Where the alternative with a message pattern matches, it is
+()`, `class A = p = 3 () ()` and `class A = p = (S) foo () ()` have
+the superclass `p` sent `=` with one argument, a unary expression, as
+Bracha's grammar reads them, `superclassClause` holding at most one
+message as a production there. A reading fails only where it does not
+derive: a reserved word where a name stands is refused after the
+choice (decision 4), so `class A = p = nil () ()` and `class A = p =
+(S) (self = (1)) ()` keep the factory `= p` and are refused. Where the alternative with a message pattern matches, it is
 kept, whatever follows the declaration: `class A = p = (S) () ()` is
 the factory `= p` and the header `(S)` followed by a `()` that nothing
 may begin, and is refused, as Bracha's grammar refuses it. The

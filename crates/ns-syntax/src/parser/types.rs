@@ -846,7 +846,7 @@ impl<'a> Parser<'a> {
         let checkpoint = self.checkpoint();
         self.bump();
         let matched = self.parse_type_arguments().is_some()
-            && self.diagnostics.len() == checkpoint.diagnostics
+            && self.first_derivation_failure_since(checkpoint).is_none()
             && self.at_kind(TokenKind::Colon);
         self.restore(checkpoint);
         matched

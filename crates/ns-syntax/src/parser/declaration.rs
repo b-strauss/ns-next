@@ -149,10 +149,7 @@ impl<'a> Parser<'a> {
     fn parse_statement(&mut self) -> Option<Expression> {
         let checkpoint = self.checkpoint();
         let expression = self.parse_expression();
-        let first_error = self.diagnostics[checkpoint.diagnostics..]
-            .iter()
-            .find(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
-            .map(|diagnostic| diagnostic.span.start);
+        let first_error = self.first_derivation_failure_since(checkpoint);
         let Some(first_error) = first_error else {
             return Some(expression);
         };
@@ -621,7 +618,7 @@ impl<'a> Parser<'a> {
         if self.at_kind(TokenKind::DoubleBar) {
             let checkpoint = self.checkpoint();
             let section = self.parse_slot_section(TokenKind::DoubleBar);
-            if self.diagnostics.len() == checkpoint.diagnostics {
+            if self.first_derivation_failure_since(checkpoint).is_none() {
                 return section;
             }
             self.restore(checkpoint);
@@ -901,7 +898,13 @@ impl<'a> Parser<'a> {
     /// follows -- `class A = p = (S) () ()` is the factory `= p`, the header
     /// `(S)`, and a `()` no member begins --; the one without only where
     /// it derives none, `class A = p = (S) foo () ()` the superclass `p`
-    /// sent `=` with `(S) foo`. Where neither derives one, the error is
+    /// sent `=` with `(S) foo`. A reading fails only where it does not
+    /// derive: a reserved word where a name stands is a side condition,
+    /// refused after the choice and never steering it
+    /// (`Parser::first_derivation_failure_since`), so `class A = p = nil ()
+    /// ()` keeps its factory and is refused for its `nil`, as Bracha's
+    /// grammar, whose names are any identifier, reads it. Where neither
+    /// derives one, the error is
     /// the first alternative's, as Bracha's grammar would give it, unless
     /// the second's first error stands further on: it then names what the
     /// text is more likely to have meant. The reading chosen is kept
@@ -925,12 +928,12 @@ impl<'a> Parser<'a> {
         }
         let checkpoint = self.checkpoint();
         let with_factory = self.parse_class_declaration_rest(head.clone(), true);
-        let (with_factory, declaration) = match self.first_error_since(checkpoint) {
+        let (with_factory, declaration) = match self.first_derivation_failure_since(checkpoint) {
             None => (true, with_factory),
             Some(factory_error) => {
                 self.restore(checkpoint);
                 let without_factory = self.parse_class_declaration_rest(head.clone(), false);
-                match self.first_error_since(checkpoint) {
+                match self.first_derivation_failure_since(checkpoint) {
                     Some(error) if error <= factory_error => {
                         self.restore(checkpoint);
                         (true, self.parse_class_declaration_rest(head, true))
@@ -952,24 +955,15 @@ impl<'a> Parser<'a> {
     fn factory_reading_reaches_a_body(&mut self) -> bool {
         let checkpoint = self.checkpoint();
         let _ = self.parse_message_pattern();
-        let reaches = self.first_error_since(checkpoint).is_none()
+        let reaches = self.first_derivation_failure_since(checkpoint).is_none()
             && self.eat(TokenKind::Equals)
             && (self.at_kind(TokenKind::LeftParenthesis)
                 || (self.parse_superclass_clause().is_some()
-                    && self.first_error_since(checkpoint).is_none()
+                    && self.first_derivation_failure_since(checkpoint).is_none()
                     && (self.at_kind(TokenKind::LeftParenthesis)
                         || self.at_kind(TokenKind::MixinOperator))));
         self.restore(checkpoint);
         reaches
-    }
-
-    /// Where the first error pushed since `checkpoint` starts, if any.
-    fn first_error_since(&self, checkpoint: super::Checkpoint) -> Option<u32> {
-        self.diagnostics[checkpoint.diagnostics..]
-            .iter()
-            .filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
-            .map(|diagnostic| diagnostic.span.start)
-            .next()
     }
 
     /// A class declaration after its name and type parameters, read with a
@@ -1198,12 +1192,16 @@ impl<'a> Parser<'a> {
                 selector_spans,
                 span: start.merge(end),
             });
-        } else if self.at_name() && !self.is_reserved_identifier(self.current()) {
+        } else if self.at_name() {
             let selector_token = self.bump();
+            // Any identifier derives the selector, as Bracha's `unaryMsg`
+            // reads it; a reserved word is refused after (`r[syntax.reserved-word]`).
+            let selector = self.text(selector_token).to_string();
+            self.refuse_reserved_word(&selector, selector_token.span, "be a message selector");
             // `Object new[Integer]` (`r[syntax.inheritance-clause]`).
             let type_arguments = self.take_type_arguments();
             out.push(MessageSend {
-                selector: Selector::Unary(self.text(selector_token).to_string()),
+                selector: Selector::Unary(selector),
                 arguments: Vec::new(),
                 eventual: false,
                 comments: Vec::new(),
@@ -1503,9 +1501,9 @@ impl<'a> Parser<'a> {
                 self.eat(TokenKind::Equals) || self.eat(TokenKind::ColonColonEquals)
             }
             && {
-                let diagnostics = self.diagnostics.len();
+                let before = self.checkpoint();
                 let _ = self.parse_expression();
-                self.diagnostics.len() == diagnostics
+                self.first_derivation_failure_since(before).is_none()
             }
             && self.at_kind(TokenKind::Dot);
         self.restore(checkpoint);
@@ -3317,12 +3315,17 @@ mod specification_tests {
     use super::*;
     use indoc::formatdoc;
 
-    fn parse_member(member: &str) -> Result<Module, Vec<String>> {
-        parse_module_source(&formatdoc! {"
+    /// The module whose root holds `member` as its one member.
+    fn member_source(member: &str) -> String {
+        formatdoc! {"
             class Root = Object new () (
               {member}
             ) : ()
-        "})
+        "}
+    }
+
+    fn parse_member(member: &str) -> Result<Module, Vec<String>> {
+        parse_module_source(&member_source(member))
     }
 
     fn parse_module_source(source: &str) -> Result<Module, Vec<String>> {
@@ -3728,9 +3731,12 @@ mod specification_tests {
                 panic!("{member}: {:?}", message.arguments);
             };
             let span = super::super::expression::expression_span(sent);
-            let source = format!("class Root = Object new () (\n  {member}\n) : ()\n");
-            let _ = source;
-            assert_eq!((span.end - span.start) as usize, argument.len(), "{member}");
+            let source = member_source(member);
+            assert_eq!(
+                &source[span.start as usize..span.end as usize],
+                argument,
+                "{member}"
+            );
         }
         // The reading with a factory derives `class A = p = (S) ()`, its
         // header `(S)`; it is committed to, and the `()` after it is no
@@ -3752,6 +3758,54 @@ mod specification_tests {
         );
     }
 
+    /// A reserved word where a name stands is refused after the reading is
+    /// chosen, never a reason to choose the other: Bracha's grammar reads
+    /// it as an identifier, so the reading with a factory derives each of
+    /// these, and the text is refused with it -- `nil` as a superclass
+    /// under the reserved words' rule, `self` as a method's name likewise,
+    /// and the `()` after the declaration it derived as no member.
+    // spec: syntax.class-declaration
+    // spec: syntax.reserved-word
+    #[test]
+    fn a_reserved_word_never_steers_the_reading_of_a_class() {
+        let errors = parse_member("class A = p = nil () ()").expect_err("refused");
+        assert_eq!(
+            errors,
+            ["`nil` is a reserved word and cannot name a superclass (§4.1)"]
+        );
+        let editor = crate::parse_for_editor(&member_source("class A = p = nil () ()"));
+        let Some(Member::Class(class)) = editor.module.root_class.instance_side.members.first()
+        else {
+            panic!("no class");
+        };
+        assert!(class.factory.is_some());
+        assert_eq!(
+            class
+                .superclass
+                .as_ref()
+                .map(|clause| clause.receiver.name.as_str()),
+            Some("nil")
+        );
+        let errors = parse_member("class A = p = (S) (self = (1)) ()").expect_err("refused");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("`self` is a reserved word")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|error| !error.contains("reserved word")),
+            "the trailing `()`: {errors:?}"
+        );
+        // The superclass clause's one message is any identifier, as
+        // Bracha's `unaryMsg` reads it, and a reserved word refused there.
+        let errors = parse_member("class Box = Object nil () ()").expect_err("refused");
+        assert_eq!(
+            errors,
+            ["`nil` is a reserved word and cannot be a message selector (§4.1)"]
+        );
+    }
+
     /// Where neither reading derives the declaration, the error is the
     /// reading with a factory's, as the alternative Bracha's grammar tries
     /// first gives it, unless the reading without one got further.
@@ -3759,12 +3813,7 @@ mod specification_tests {
     #[test]
     fn a_class_neither_reading_derives_reports_the_furthest_error() {
         let first_error = |member: &str| {
-            let source = format!(
-                "class Root = Object new () (
-  {member}
-) : ()
-"
-            );
+            let source = member_source(member);
             let diagnostics = crate::parse(&source).expect_err("refused");
             let span = diagnostics[0].span;
             source[span.start as usize..span.end as usize].to_string()
@@ -3964,12 +4013,15 @@ mod recovery_work_tests {
 
     /// A class header an `=` and a name follow is read with a factory over
     /// the whole declaration first, and without one where that fails. The
-    /// reading each declaration keeps is kept by where it starts, so that
-    /// a nest of them, each failing, is not read both ways again at every
-    /// level above: read so, 128 levels took longer than two minutes.
+    /// reading each declaration takes is kept by where it starts, so that
+    /// a nest of them, each failing both ways, is read both ways once per
+    /// level and again only in the reading each level above keeps: work
+    /// bounded by the tokens times the nesting depth, which the nesting
+    /// limit caps, where reading every level both ways afresh took work
+    /// exponential in the depth -- longer than two minutes for 128 levels.
     // spec: syntax.class-declaration
     #[test]
-    fn a_nest_of_class_headers_read_both_ways_is_parsed_in_linear_work() {
+    fn a_nest_of_class_headers_read_both_ways_is_parsed_in_work_bounded_by_its_depth() {
         let started = std::time::Instant::now();
         for ending in ["", ": x"] {
             let source = nested_headers(ending);
