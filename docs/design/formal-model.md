@@ -24,8 +24,10 @@ side conditions, the PEG as data and the reference parser, the theorem
 that composes the lexer with the grammar, the two trees,
 `dump-syntax` and the grammar's differential tests, the rules named by
 `ns-syntax`'s parser diagnostics, the canonical type grammar and the
-structured pattern literals in `ns-syntax`, and the book's grammar
-blocks generated from the model -- the second batch, the grammar
+structured pattern literals in `ns-syntax`, the dialect the language
+id selects, carried by the model, `ns-syntax`, the dumps and the
+differential tests (decision 33), and the book's grammar blocks
+generated from the model -- the second batch, the grammar
 ([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
 [issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md)).
 
@@ -186,8 +188,8 @@ module its frame stands in. Two decisions with the user on 2026-12-11:
 - **Only the switch is built in this batch** (decision 33):
   NewspeakNext's grammar is Newspeak3's until a later batch gives it
   productions of its own, and the model, `ns-syntax`, the dumps and the
-  differential tests carry the dialect, so that the later batch adds
-  productions without rebuilding them.
+  differential tests are to carry the dialect, so that the later batch
+  adds productions without rebuilding them.
 - **An unknown language id is refused** (decision 34,
   `r[syntax.language-id.unknown]`): once the id means something, reading
   a misspelt one silently as Newspeak3 is worse than refusing it, and no

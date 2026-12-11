@@ -61,7 +61,10 @@ r[syntax.unreserved-word]
 `class`, `public`, `protected`, `private` and `lazy` are names wherever
 the grammar takes an identifier -- a name read, written or sent, a
 parameter, a block parameter, a class, a superclass clause's receiver,
-`outer`'s class name, the language id. Where such a word could also begin
+`outer`'s class name, the language id -- where such a word is read as
+a name and then refused as an unknown id
+([`syntax.language-id.unknown`](#r-syntax.language-id.unknown)). Where
+such a word could also begin
 a declaration, [`syntax.peg`](#r-syntax.peg) decides: an access modifier's
 word standing first in a slot or a method is the modifier, so it names a
 slot, a temporary or a method only behind one -- `| public public = 1. |`
