@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-08
 origin: "With the user on 2026-12-08, during road step 9's stage 5 (branch feature/numbers-unboxed): whether Lean could prove what the repository today checks by tests, oracles and stress modes; the user chose to take it up next, beginning with the grammar"
-related: [4, 75, 277, 416]
+related: [4, 75, 277, 416, 420]
 ---
 
 ### Motivation
