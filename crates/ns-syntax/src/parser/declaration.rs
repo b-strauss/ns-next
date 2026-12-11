@@ -609,44 +609,61 @@ impl<'a> Parser<'a> {
         self.eat_token(TokenKind::RightParenthesis)
     }
 
-    /// `slotDecls → seqSlotDecls | simSlotDecls` (§6.3.2), `| slotDef* |` or
-    /// `|| slotDef* ||`. The lexer emits `||` as one token, and `||` is also
-    /// an empty sequential section, `| |` without its space. The canonical
-    /// grammar tries `simSlotDecls` first and falls back to the sequential
-    /// reading when it does not match -- `[:x | || x + 1]` is an empty
-    /// section and a statement -- and so does this. (The specification lists
-    /// `seqSlotDecls` first, which would read every `||` as the empty
-    /// section and leave `simSlotDecls` unreachable.)
+    /// `slotDecls → simSlotDecls | seqSlotDecls` (§6.3.2), `| slotDef* |`
+    /// or `|| slotDef* ||`, over the token `|`: a `||` where a bar stands
+    /// is two of them, and the simultaneous section's may be written
+    /// `| |` (`r[syntax.vertical-bar]`). The canonical grammar tries
+    /// `simSlotDecls` first and falls back to the sequential reading when
+    /// it does not match -- `[:x | || x + 1]` is an empty section and a
+    /// statement -- and so does this. (The specification lists
+    /// `seqSlotDecls` first, which over characters would read every `||` as
+    /// the empty section and leave `simSlotDecls` unreachable.) The reading
+    /// a section takes is kept (`Parser::slot_section_readings`), so that a
+    /// nest of sections whose simultaneous reading fails is not read both
+    /// ways again at each level of it.
     pub(crate) fn parse_slot_declarations(&mut self) -> (Vec<SlotDeclaration>, Option<Delimiters>) {
-        if self.at_kind(TokenKind::DoubleBar) {
-            let checkpoint = self.checkpoint();
-            let section = self.parse_slot_section(TokenKind::DoubleBar);
-            if self.first_derivation_failure_since(checkpoint).is_none() {
-                return section;
-            }
-            self.restore(checkpoint);
-            let empty = self.bump(); // the empty sequential section
-            return (
-                Vec::new(),
-                Some(Delimiters {
-                    open: empty.span,
-                    close: Some(empty.span),
-                }),
-            );
+        if !self.at_two_bars() {
+            return self.parse_slot_section(false);
         }
-        self.parse_slot_section(TokenKind::Bar)
+        let start = self.current().span.start;
+        let bound = self
+            .bounds
+            .iter()
+            .map(|bound| bound.start)
+            .filter(|bound| *bound > start)
+            .min()
+            .unwrap_or(u32::MAX);
+        let key = (start, bound, self.depth);
+        if let Some(simultaneous) = self.slot_section_readings.get(&key).copied() {
+            return self.parse_slot_section(simultaneous);
+        }
+        let checkpoint = self.checkpoint();
+        let section = self.parse_slot_section(true);
+        let simultaneous = self.first_derivation_failure_since(checkpoint).is_none();
+        self.slot_section_readings.insert(key, simultaneous);
+        if simultaneous {
+            return section;
+        }
+        self.restore(checkpoint);
+        self.parse_slot_section(false)
     }
 
-    /// One section, between two `close` tokens.
+    /// One section, opened and closed by two bars when `simultaneous`, by
+    /// one otherwise. A simultaneous section's delimiter spans both its
+    /// bars, and whatever stands between them.
     fn parse_slot_section(
         &mut self,
-        close: TokenKind,
+        simultaneous: bool,
     ) -> (Vec<SlotDeclaration>, Option<Delimiters>) {
-        let Some(open) = self.eat_token(close) else {
+        let Some(first) = self.take_bar() else {
             return (Vec::new(), None);
         };
+        let mut open = first.span;
+        if simultaneous && let Some(second) = self.expect_bar() {
+            open = open.merge(second.span);
+        }
         let mut slots = Vec::new();
-        while !self.at_slot_section_end(close) {
+        while !self.at_slot_section_end() {
             let start = self.current().span;
             // `slotDef → [accessModifier] slotDecl ...` (§6.3.2), a PEG: an
             // access modifier's word is taken as the modifier whenever it
@@ -661,8 +678,8 @@ impl<'a> Parser<'a> {
                 // owner's bracket for its owner; a token the skip refuses
                 // that is neither is taken, so the loop always moves on.
                 let before = self.position;
-                self.skip_balanced(&[TokenKind::Dot, close]);
-                if self.position == before && !self.at_slot_section_end(close) {
+                self.skip_balanced(&[TokenKind::Dot, TokenKind::Bar, TokenKind::DoubleBar]);
+                if self.position == before && !self.at_slot_section_end() {
                     self.bump();
                 }
                 self.eat(TokenKind::Dot);
@@ -691,7 +708,7 @@ impl<'a> Parser<'a> {
             // and the slot then ends at its own last token, never at an
             // unrelated one after it -- an owner's `)` among them.
             let end = if self.at_kind(TokenKind::Dot)
-                || (initializer.is_none() && (self.at_kind(close) || self.at_name()))
+                || (initializer.is_none() && (self.at_bar() || self.at_name()))
             {
                 self.current().span
             } else {
@@ -713,26 +730,26 @@ impl<'a> Parser<'a> {
                 initializer,
                 lazy: false,
                 access_before_lazy: false,
-                simultaneous: close == TokenKind::DoubleBar,
+                simultaneous,
                 comments: Vec::new(),
                 span: start.merge(end),
             });
         }
-        let closing = self.expect(close);
-        (
-            slots,
-            Some(Delimiters {
-                open: open.span,
-                close: closing.map(|token| token.span),
-            }),
-        )
+        let mut close = self.expect_bar().map(|token| token.span);
+        if simultaneous
+            && let Some(first) = close
+            && let Some(second) = self.expect_bar()
+        {
+            close = Some(first.merge(second.span));
+        }
+        (slots, Some(Delimiters { open, close }))
     }
 
-    /// What ends a slot section's loop: its closing bar, or a closing
-    /// bracket, which no slot declaration holds at its top level -- the
-    /// section was never closed, and the bracket is its owner's.
-    fn at_slot_section_end(&self, close: TokenKind) -> bool {
-        self.at_kind(close)
+    /// What ends a slot section's loop: a bar, which closes it, or a
+    /// closing bracket, which no slot declaration holds at its top level --
+    /// the section was never closed, and the bracket is its owner's.
+    fn at_slot_section_end(&self) -> bool {
+        self.at_bar()
             || matches!(
                 self.peek(),
                 TokenKind::RightParenthesis
@@ -1735,7 +1752,7 @@ fn closes_an_opened_block_or_tuple(
 /// stands between the member and the closer that decides it.
 pub(super) struct FreeClosers {
     /// Each token's start. A query names its token by offset: splitting a
-    /// negative number or a run of `>` inserts tokens after the
+    /// negative number, a run of `>` or a `||` inserts tokens after the
     /// table is built, but never a bracket.
     starts: Vec<u32>,
     kinds: Vec<TokenKind>,
@@ -2806,8 +2823,9 @@ mod method_tests {
     // spec: syntax.slot-section
     #[test]
     fn empty_double_bar_temporaries() {
-        // Lone `||` is the degenerate empty simultaneous temporary list; the body
-        // after it must still parse and no diagnostic is emitted.
+        // A lone `||` is two bars, an empty sequential temporary list where
+        // no simultaneous one matches; the body after it must still parse
+        // and no diagnostic is emitted.
         let method = method("foo = ( || ^ 1 )");
         assert!(method.body.temporaries.is_empty());
         assert!(matches!(
@@ -4098,6 +4116,35 @@ mod recovery_work_tests {
             assert!(steps <= STEPS_PER_TOKEN_AT_MOST, "{steps} steps per token");
             assert_eq!(crate::parse(&source).is_ok(), ending.is_empty());
             let _ = crate::parse_for_editor(&source);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    /// A slot section that opens with two bars is read as a simultaneous
+    /// one over the whole section first, and as a sequential one where that
+    /// fails. The reading each section takes is kept by where it starts, so
+    /// that a nest of blocks whose sections each fail the simultaneous
+    /// reading -- an initializer without its `.`, valid with `||` as an
+    /// empty section and a statement -- is read both ways once per level,
+    /// where
+    /// reading every level both ways afresh took work exponential in the
+    /// depth: 40 levels, written with `||` and with `| |`, took minutes.
+    // spec: syntax.slot-section
+    // spec: syntax.vertical-bar
+    #[test]
+    fn a_nest_of_slot_sections_read_both_ways_is_parsed_in_work_bounded_by_its_depth() {
+        let started = std::time::Instant::now();
+        for bars in ["||", "| |"] {
+            let mut nest = String::from("1");
+            for _ in 0..40 {
+                nest = format!("[ {bars} a = {nest} {bars} a ]");
+            }
+            let source = format!("class A = () ( m = ( ^{nest} ) )");
+            let (steps, _) = steps_per_token(&source);
+            assert!(steps <= STEPS_PER_TOKEN_AT_MOST, "{steps} steps per token");
+            // `| |` before `a` is no binary message's argument, so the
+            // spaced nest is refused where its sections end.
+            assert_eq!(crate::parse(&source).is_ok(), bars == "||", "{bars}");
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }

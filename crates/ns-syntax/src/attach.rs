@@ -30,8 +30,8 @@
 //!   superclass clause›; per
 //!   mixin application `<:` ‹its clause›; then `.` (a mixin application
 //!   without a body) or ‹the instance side›; then `:` ‹the class side›.
-//! - `ClassBody`, instance side: `(`, the slot section's opening `|` or
-//!   `||`, ‹each header slot› and its `.`, its closing bar, ‹each
+//! - `ClassBody`, instance side: `(`, the slot section's opening bar or
+//!   two, ‹each header slot› and its `.`, its closing bar or two, ‹each
 //!   initializer expression› (a `Statement`) and its `.`, `)`, `(`, ‹each
 //!   member› (a lazy slot with its `.`), `)`. Class side: `(` ‹each
 //!   method› `)`.
@@ -48,10 +48,10 @@
 //!   the `::`), every token of its inference expression, the `,` between
 //!   entries, `}`; `=`, `(` ‹the code body› and the `.` after its last
 //!   statement, `)`.
-//! - `CodeBody`: the temporaries' opening `|` or `||`, ‹each temporary›
-//!   and its `.`, their closing bar, ‹each statement› and the `.` between
-//!   it and the next. The `.` after the last statement is the owner's (the
-//!   method or the block), and goes with the body.
+//! - `CodeBody`: the temporaries' opening bar or two, ‹each temporary›
+//!   and its `.`, their closing bar or two, ‹each statement› and the `.`
+//!   between it and the next. The `.` after the last statement is the
+//!   owner's (the method or the block), and goes with the body.
 //! - `Statement`: `^` for a return; ‹the expression›.
 //! - `Expression`: each parenthesis's `(`, outermost first; the shape's own
 //!   tokens -- an identifier's token, a literal's token (a pattern literal
@@ -96,7 +96,10 @@
 //! `^1. (* c *)` both trail the code body.
 //!
 //! The tokens counted are the parser's final ones (`Parser::into_parts`):
-//! `3 -4` is the three tokens `3`, `-`, `4`, as a printer prints it. The
+//! `3 -4` is the three tokens `3`, `-`, `4`, as a printer prints it, and a
+//! slot section's `||` the two bars the parser split it into
+//! (`r[syntax.vertical-bar]`), each its own token as the printer writes
+//! it, a comment between them standing between them. The
 //! tokens of an *empty part*, which a reprint drops, are nobody's: a slot
 //! section or temporaries without a declaration and without a comment
 //! between the bars (`| |`, `||`, `|| ||`), and a class side without a
@@ -494,7 +497,8 @@ struct Description<'tree> {
 struct Parts<'input> {
     tokens: &'input [Token],
     comments: &'input [Comment],
-    /// The tokens of the empty parts.
+    /// The delimiters of the empty parts, each holding the tokens it
+    /// spans: a simultaneous section's spans its two bars.
     dropped: Vec<Span>,
     /// The spans of the selectors joined from several tokens.
     joined: Vec<Span>,
@@ -560,20 +564,20 @@ impl<'input> Parts<'input> {
         else {
             return false;
         };
+        // A comment inside a delimiter -- between a simultaneous
+        // section's two bars -- is one between them too.
         let first_after_open = self
             .comments
-            .partition_point(|comment| comment.span.start < open.end);
+            .partition_point(|comment| comment.span.start < open.start);
         let holds_a_comment = self
             .comments
             .get(first_after_open)
-            .is_some_and(|comment| comment.span.end <= close.start);
+            .is_some_and(|comment| comment.span.end <= close.end);
         if holds_a_comment {
             return false;
         }
         self.dropped.push(open);
-        if close != open {
-            self.dropped.push(close);
-        }
+        self.dropped.push(close);
         true
     }
 
@@ -1731,12 +1735,15 @@ impl Tokens {
         };
         let mut joined_until = 0;
         for token in tokens {
-            if token.kind == TokenKind::EndOfInput
-                || token.span.start < joined_until
-                || changes
-                    .dropped
-                    .binary_search_by_key(&token.span.start, |span| span.start)
-                    .is_ok()
+            // The dropped spans lie apart, sorted by start: the last that
+            // starts at the token or before it is the one that may hold it.
+            let dropped_before = changes
+                .dropped
+                .partition_point(|span| span.start <= token.span.start);
+            let is_dropped = dropped_before
+                .checked_sub(1)
+                .is_some_and(|index| token.span.end <= changes.dropped[index].end);
+            if token.kind == TokenKind::EndOfInput || token.span.start < joined_until || is_dropped
             {
                 continue;
             }
@@ -2072,6 +2079,67 @@ mod tests {
         );
         attaches_cleanly_as_the_reference(source, "joined selectors");
         attaches_as_the_reference(source, "joined selectors");
+    }
+
+    /// A `||` where the grammar expects a `|` is the two bars the printer
+    /// writes, to every path: the parser splits it, and the attachment
+    /// counts the parser's tokens. An empty section's delimiters drop
+    /// every bar they span, a simultaneous one's written `| |` both of
+    /// its, and a comment between two bars keeps the section and stands
+    /// among its bars.
+    // spec: syntax.vertical-bar
+    // spec: syntax.slot-section
+    #[test]
+    fn a_split_double_bar_is_two_tokens_to_every_path() {
+        let source = indoc::indoc! {"
+            class A = ( (* h *) | | | | x. ) (
+              m = ( (* a *) | | ^[:x || (* t *) t | t] )
+              n = ( | (* b *) | | | ^[:x ||| x] )
+              o = ( || a = 1. | (* c *) | ^a )
+            )
+        "};
+        let (mut module, tokens, comments, exclusions) = unattached(source);
+        let mut parts = Parts::new(&tokens, &comments);
+        let mut work = 0;
+        prepass(&mut module, &mut parts, &mut work);
+        let expected = parts.sorted();
+        let actual = Parts::from_exclusions(&tokens, &comments, &exclusions).sorted();
+        assert!(actual == expected, "exclusions differ");
+        let dropped: Vec<&str> = actual
+            .dropped
+            .iter()
+            .map(|span| span.text(source))
+            .collect();
+        // The header's empty simultaneous section, `m`'s empty sequential
+        // one and the second half of `[:x ||| x]`'s `||` with its `|`, an
+        // empty sequential one; `n`'s holds a comment.
+        assert_eq!(dropped, ["| |", "| |", "|", "|", "|", "|"]);
+        let kept = Tokens::kept(&tokens, &actual);
+        let bars = |tokens: &[TokenKind]| {
+            tokens
+                .iter()
+                .filter(|kind| matches!(kind, TokenKind::Bar | TokenKind::DoubleBar))
+                .count()
+        };
+        let lexed: Vec<TokenKind> = crate::lex(source)
+            .expect("lex")
+            .iter()
+            .map(|token| token.kind)
+            .collect();
+        assert!(
+            tokens
+                .iter()
+                .all(|token| token.kind != TokenKind::DoubleBar),
+            "every `||` split"
+        );
+        assert_eq!(bars(&lexed), 17);
+        assert_eq!(
+            bars(&kept.kinds),
+            20 - 8,
+            "each `||` two bars, the empty parts' gone"
+        );
+        attaches_cleanly_as_the_reference(source, "split bars");
+        attaches_as_the_reference(source, "split bars");
     }
 
     /// A body's extent runs from its first child to its last, whichever

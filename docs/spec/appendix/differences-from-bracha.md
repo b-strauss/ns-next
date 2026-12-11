@@ -89,6 +89,25 @@ refused ([`syntax.whitespace-free`](../language/grammar.md#r-syntax.whitespace-f
 with the user on 2026-09-27 and adopted on 2026-11-23
 (`docs/design/frontend.md`, "Words that are not reserved").
 
+## A simultaneous section's bars may stand apart
+
+**Bracha §4.2, §6.3.2:** `simSlotDecls → doublevbar slotDefs doublevbar`,
+`doublevbar → "||"`, two characters with nothing between them, so read
+over characters `( | | a = 1. | | ^a )` is an empty sequential section
+followed by statements, and refused.
+**This book:** the grammar is written over the token `|`, a `||` where
+one is expected is two of them, and a simultaneous section opens and
+closes with two `|` however written, `||` or `| |`
+([`syntax.vertical-bar`](../language/grammar.md#r-syntax.vertical-bar),
+[`syntax.slot-section`](../language/grammar.md#r-syntax.slot-section)).
+**Why:** the user decided on 2026-12-11 that the book reads vertical
+bars as Bracha's canonical grammar does, which has no `||` token: its
+`vbar` is one character with whitespace allowed before it, and
+`simSlotDecls` is `vbar , vbar , slotDefs , vbar , vbar`
+(`NewspeakGrammar.ns`), so that every bar of the book, a block's
+parameters' end among them, is read one way
+(`docs/design/formal-model.md`, decision 28).
+
 ## `outer N` alone is an expression
 
 **Bracha §5.9:** an outer send is `outer`, an identifier and a message

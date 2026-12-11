@@ -113,8 +113,11 @@ its own prose decides, and otherwise the canonical grammar:
   first, which read over characters matches every `||` as an empty clause and
   leaves the simultaneous one unreachable, though §6.3.2 defines it. The
   canonical grammar tries `simSlotDecls` first; so does the parser, falling
-  back to the empty sequential clause when no simultaneous one matches
-  (`[:x | || x + 1]`).
+  back to the sequential clause when no simultaneous one matches
+  (`[:x | || x + 1]`, an empty one). The reading a section takes is kept
+  by where it starts (`Parser::slot_section_readings`), as a class
+  header's is, so that a nest of sections whose simultaneous reading fails
+  is not read both ways afresh at every level.
 - `comma → ""` and the quoting inside `specialCharacter`, `twoDblQuotes` and
   `wildcardPattern` are transcription damage; the lexer reads them as a comma,
   a backslash, a doubled quote and an underscore.
@@ -177,9 +180,17 @@ The productions, and what the parser does with each:
   expressions separated by single dots. `sideDecl → lparen (nestedClassDecl |
   lazySlotDecl | methodDecl)* rparen` and `classSideDecl → colon lparen
   methodDecl* rparen` have no separator: a dot between members is refused.
-- `slotDecls → '|' slotDef* '|'` (sequential) or `'||' slotDef* '||'`
+- `slotDecls → '|' slotDef* '|'` (sequential) or `'|' '|' slotDef* '|' '|'`
   (simultaneous), in a class header and as a code body's temporaries alike
-  (`r[syntax.slot-section]`). A simultaneous clause's declarations carry
+  (`r[syntax.slot-section]`), over the token `|`: a `||` where a bar is
+  expected is two (`r[syntax.vertical-bar]`), so `| |` delimits a
+  simultaneous section as `||` does and `[:x || t | t]` ends the
+  parameters and opens the temporaries. `Parser::take_bar` splits the
+  `||` in the token vector, logged for `Parser::restore`, as
+  `Parser::take_closing_angle` splits a closing `>`; a simultaneous
+  section's `Delimiters` span both bars of each side, whatever stands
+  between them, and the attachment counts each bar as the own token the
+  printer writes. A simultaneous clause's declarations carry
   `simultaneous`, which the resolver and the compiler act on
   ([object-model.md](object-model.md), "Simultaneous slots").
   `slotDef → [accessModifier] slotDecl [((= | ::=) expression dot) | dot]`
@@ -300,7 +311,8 @@ whatever code points it is given and does not depend on it.
   selector. §5.6's asynchronous send token `<-:` is one token of its own,
   `EventualSendOperator`; `<:` is §6.2's `MixinOperator`. Two `|` are the
   token `||` outside a symbol, which the parser takes as a binary selector
-  or as the delimiter of simultaneous slots by where it stands; after a
+  or, where a `|` is expected, as two bars by where it stands
+  (`r[syntax.vertical-bar]`); after a
   `#` they begin the symbol's selector, `#||` and `#||>` (decided with the
   user on 2026-12-10, `r[lex.binary-selector]`). A selector that begins
   with `||` and goes on, `|||` or `||>`, is one selector, as §4.2's greedy
@@ -310,8 +322,8 @@ whatever code points it is given and does not depend on it.
   (`Parser::binary_selector_end`, `Parser::take_binary_selector`; decided
   with the user on 2026-12-10, `r[syntax.double-bar-selector]`). It only
   reads the tokens, never joins them in the token vector, so nothing is
-  logged for `Parser::restore` and a slot section reads its `||` as the
-  lexer left it.
+  logged for `Parser::restore`, and a slot section reads its `||` as the
+  lexer left it, split into its two bars.
 - *Radix numbers* (`r[lex.number.radix]`). The parser refuses a radix outside 2 to 36 and digits
   not below it (`2r12`, `37r1`), as the canonical parser does while it
   parses. A fraction or an exponent makes any number non-integral, a radix one

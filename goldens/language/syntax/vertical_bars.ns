@@ -1,0 +1,48 @@
+/// Vertical bars as Bracha's canonical grammar reads them: where a "|" is
+/// expected, "||" is two of them, so a block's parameters' "|" may be the
+/// first of a "||" before its temporaries, and a simultaneous section's
+/// "||" may be written "| |". The formatter writes each form in its one
+/// layout; the spellings themselves are pinned by ns-syntax's tests.
+class VerticalBars = Object new (
+  ||
+    header = 1.
+  ||
+) (
+  public main: platform args: arguments = (
+    ||
+      t = platform transcript.
+    ||
+    t
+        show: ([:x |
+          |
+            y
+          |
+          y:: x + 1.
+          y.
+        ] value: 1)
+            printString;
+        newLine.
+    t
+        show: ([:x | x * 2] value: 2) printString;
+        newLine.
+    t
+        show: header printString;
+        newLine.
+    t
+        show: self empty printString;
+        newLine.
+    t
+        show: ([:x |
+          ||
+            a = x * 3.
+          ||
+          a.
+        ] value: 4)
+            printString;
+        newLine.
+  )
+
+  empty = (
+    ^5.
+  )
+)

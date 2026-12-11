@@ -6,8 +6,8 @@ name is a production, `[x]` is optional, `!x` derives nothing and holds
 only where `x` does not begin there, `x ~ y` is `x` followed by `y` with
 `y`'s first token touching `x`'s last -- no whitespace and no comment
 between them --, `x (~ y)*` is `x` followed by any number of `y`, each
-touching the token before it, `x but not y` derives what `x` derives except where
-`y` derives the same tokens, `empty` derives nothing, and
+touching the token before it, `x but not y` derives what `x` derives
+except where `y` derives the same tokens, `empty` derives nothing, and
 `identifier`, `keyword`, `setterKeyword`, `binarySelector`, `number`,
 `string` and `symbol` are the tokens of
 [Lexical structure](lexical-structure.md). `name` is an identifier --
@@ -265,15 +265,18 @@ module's class is derived and refused
 
 r[syntax.slot-section]
 A slot section is a sequential one, between `|` and `|`, or a
-simultaneous one, between `||` and `||`. The simultaneous form is tried
-first, and an empty sequential section `||` is read when no simultaneous
-one matches, so `[:x | || x + 1]` has an empty temporary section (Bracha
-§6.3.2 writes the sequential form first, which over characters would make
-the simultaneous one unreachable; Bracha's canonical grammar tries the
-simultaneous form first, and so does this one).
+simultaneous one, between two `|` and two `|`, each pair written `||` or
+apart, `| |` ([`syntax.vertical-bar`](#r-syntax.vertical-bar)). The
+simultaneous form is tried first, and the sequential one where it does
+not match, so two bars before a statement, `||` or `| |`, are an empty
+sequential section: `[:x | || x + 1]` and `( | | ^1 )` have an empty
+temporary section, and `( | | a = 1. | | ^a )` a simultaneous one
+(Bracha §6.3.2 writes the sequential form first, which over characters
+would make the simultaneous one unreachable; Bracha's canonical grammar
+tries the simultaneous form first, and so does this one).
 
 ```text
-slotSection → "||" slotDefinition* "||" | "|" slotDefinition* "|"
+slotSection → "|" "|" slotDefinition* "|" "|" | "|" slotDefinition* "|"
 ```
 
 r[syntax.slot-definition]
@@ -535,6 +538,25 @@ read over characters, takes `>` there as one character
 Specification reduces `>>` to `>` where a type argument list closes
 (JLS §3.2).
 
+r[syntax.vertical-bar]
+Where the grammar expects the token `|` -- the end of a block's
+parameters ([`syntax.block`](#r-syntax.block)) and a slot section's
+delimiters ([`syntax.slot-section`](#r-syntax.slot-section)) -- the
+token `||` is read as two `|`: the first is the `|` expected, and the
+second the token after it. So `[:x || t | t]` ends the parameters and
+opens the temporaries `| t |`, `[:x ||| x]` ends them and writes the
+empty section `||`, and `||` and `| |` delimit a simultaneous section
+alike, `( | | a = 1. | | ^a )`; `[:x |||| y = 1. || y]` is refused,
+its bars after the parameters' an empty section and a `|` no statement
+begins with, and so is `[:x || x]`, whose second bar opens a section
+never closed. Nowhere else is a `||` split: where a binary selector
+stands it is one ([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)),
+`a || b`. Bracha's canonical grammar has no `||` token: its `vbar` is
+one character, whitespace allowed before it, and `blockParameters`,
+`seqSlotDecls` and `simSlotDecls` are written over it
+(`NewspeakGrammar.ns`, `vbar`, `blockParameters`, `seqSlotDecls`,
+`simSlotDecls`).
+
 ## Metadata
 
 r[syntax.metadata]
@@ -653,11 +675,12 @@ is `a ||` followed by `> b` and refused, and before `///`, which begins
 a line comment. It ends before `<:` and `<-:` too, which the lexer reads
 as tokens of their own
 ([`lex.punctuation`](lexical-structure.md#r-lex.punctuation)), so that
-`a ||<: b` is refused. Where the grammar expects simultaneous slots
-([`syntax.slot-section`](#r-syntax.slot-section)), `||` stays the
-delimiter: `|| a = b ||| c. ||` declares the slot `a`, initialized to
-`b ||| c`, and a code body that begins with `|||` begins with an empty
-slot section and a `|` no statement begins with, and is refused.
+`a ||<: b` is refused. Where the grammar expects a slot section's
+delimiter ([`syntax.slot-section`](#r-syntax.slot-section)), `||` is
+two bars ([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
+`|| a = b ||| c. ||` declares the slot `a`, initialized to `b ||| c`,
+and a code body that begins with `|||` begins with an empty slot
+section and a `|` no statement begins with, and is refused.
 
 ```text
 doubleBarSelector → "||" (~ specialToken)*
@@ -779,6 +802,9 @@ r[syntax.block]
 A block is `[`, optional parameters -- each `:` and a name with an
 optional type annotation, the last followed by `|` -- a code body, and
 `]`: `[:each | each + 1]`, `[:x :y | | sum | sum:: x + y. sum]`, `[]`.
+The parameters' `|` may be the first bar of a `||`
+([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
+`[:x || sum | sum:: x. sum]`.
 
 ```text
 block → "[" [(":" parameter)+ "|"] codeBody "]"

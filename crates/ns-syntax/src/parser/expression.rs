@@ -382,7 +382,8 @@ impl<'a> Parser<'a> {
         let mut parameters = Vec::new();
         // `blockParameters → blockParameter+ vbar`, `blockParameter → colon
         // slotDecl` (§5.1.8). A parameter without its name is left out, and
-        // the `|` is still the parameters' end, not a temporaries section.
+        // the `|` is still the parameters' end, not a temporaries section;
+        // a `||` there is that `|` and the next (`r[syntax.vertical-bar]`).
         let mut has_parameters = false;
         while self.at_kind(TokenKind::Colon) {
             self.bump();
@@ -397,7 +398,7 @@ impl<'a> Parser<'a> {
             }));
         }
         if has_parameters {
-            self.expect(TokenKind::Bar);
+            self.expect_bar();
         }
         let body = self.parse_code_body();
         let right_bracket = self.expect(TokenKind::RightBracket);

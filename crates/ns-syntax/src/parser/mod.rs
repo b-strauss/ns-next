@@ -82,6 +82,16 @@ pub struct Parser<'a> {
     /// the reading each level keeps, not anew for every reading of every
     /// level above it, which took work exponential in the nest's depth.
     class_readings: std::collections::HashMap<(u32, u32, u32), bool>,
+    /// Whether a slot section that opens with two bars was read as a
+    /// simultaneous one (`parse_slot_declarations`), keyed as
+    /// `class_readings` is, by the offset of its first bar, the innermost
+    /// bound after it and the depth, and for the same reason: the
+    /// simultaneous reading is tried over the whole section first and the
+    /// sequential one where it fails, so a nest of such sections in
+    /// initializers that each fail the simultaneous reading -- `[ || a = [
+    /// || a = 1 || a ] || a ]`, valid -- took work exponential in the
+    /// nest's depth.
+    slot_section_readings: std::collections::HashMap<(u32, u32, u32), bool>,
     /// How many times [`Parser::enter`] refused to go deeper: an answer
     /// the depth guard cut short depends on the depth it was asked at, so
     /// `member_ends` does not keep it.
@@ -90,9 +100,11 @@ pub struct Parser<'a> {
     /// attachment of a parse without an error (`attach::Exclusions`);
     /// rolled back with the cursor by [`Parser::restore`].
     exclusions: crate::attach::Exclusions,
-    /// The closing `>`s split off a binary selector
-    /// ([`Parser::take_closing_angle`]), in the order split, so that
-    /// [`Parser::restore`] puts back the token a speculative parse split.
+    /// The tokens split -- a closing `>` off a binary selector
+    /// ([`Parser::take_closing_angle`]), a `||` into two `|`
+    /// ([`Parser::take_bar`]), a negative number --, in the order split,
+    /// so that [`Parser::restore`] puts back the token a speculative parse
+    /// split.
     splits: Vec<Split>,
     /// Every step the parse takes -- each token bumped, each position the
     /// recovery scans or checks for a member, each closer it looks up -- so
@@ -114,8 +126,8 @@ pub(crate) struct Checkpoint {
 }
 
 /// A token the parser split -- a binary selector into a closing `>` and
-/// the tokens of the rest of its characters, or a negative number into `-`
-/// and the number -- recorded so that `restore` undoes it: the token at
+/// the tokens of the rest of its characters, a `||` into two `|`, or a
+/// negative number into `-` and the number -- recorded so that `restore` undoes it: the token at
 /// `index` was `original`, and the `inserted` tokens after it are the
 /// split's. Every change to the token vector is one, so the splits are
 /// undone newest first and each index is exact.
@@ -141,6 +153,7 @@ impl<'a> Parser<'a> {
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
             class_readings: std::collections::HashMap::new(),
+            slot_section_readings: std::collections::HashMap::new(),
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
             splits: Vec::new(),
@@ -364,9 +377,9 @@ impl<'a> Parser<'a> {
     /// tokens that follow it, so that `| count <Integer>| … |` closes the
     /// slot section with the `|` and `<x: <y: 1>>` closes both patterns
     /// (`r[syntax.closing-angle]`; a closing `>` further out may split the
-    /// rest again). The one place a token is split for the grammar; the
-    /// split is undone by [`Parser::restore`] when a speculative parse made
-    /// it.
+    /// rest again). The split is undone by [`Parser::restore`] when a
+    /// speculative parse made it; [`Parser::take_bar`] splits a `||` the
+    /// same way.
     pub(super) fn take_closing_angle(&mut self) -> Option<crate::span::Span> {
         if self.at_kind(TokenKind::GreaterThan) {
             return Some(self.bump().span);
@@ -411,6 +424,54 @@ impl<'a> Parser<'a> {
         });
         self.tokens[index] = first;
         self.tokens.splice(index + 1..index + 1, rest);
+    }
+
+    /// Whether a `|` stands at the cursor where the grammar expects one:
+    /// the token `|`, or `||`, which is two of them there
+    /// (`r[syntax.vertical-bar]`).
+    pub(super) fn at_bar(&self) -> bool {
+        matches!(self.peek(), TokenKind::Bar | TokenKind::DoubleBar)
+    }
+
+    /// Whether two `|` stand at the cursor, as a simultaneous slot section
+    /// opens: `||`, or `|` and a `|` or `||` after it, whatever stands
+    /// between them (`r[syntax.vertical-bar]`).
+    pub(super) fn at_two_bars(&self) -> bool {
+        self.at_kind(TokenKind::DoubleBar)
+            || (self.at_kind(TokenKind::Bar)
+                && matches!(self.peek2(), TokenKind::Bar | TokenKind::DoubleBar))
+    }
+
+    /// Consumes the `|` the grammar expects at the cursor -- a block's
+    /// parameters' end, a slot section's delimiter -- and answers it;
+    /// `None`, consuming nothing, when no bar stands there. A `||` is
+    /// split into its two `|`, the first consumed, as Bracha's grammar,
+    /// which has no `||` token, reads it (`r[syntax.vertical-bar]`); the
+    /// split is undone by [`Parser::restore`] when a speculative parse
+    /// made it, as [`Parser::take_closing_angle`]'s is.
+    pub(super) fn take_bar(&mut self) -> Option<Token> {
+        match self.peek() {
+            TokenKind::Bar => Some(self.bump()),
+            TokenKind::DoubleBar => {
+                let start = self.current().span.start;
+                let bar = |offset: u32| Token {
+                    kind: TokenKind::Bar,
+                    span: crate::span::Span::new(start + offset, start + offset + 1),
+                };
+                self.split_current(bar(0), vec![bar(1)]);
+                Some(self.bump())
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Parser::take_bar`], refusing the text where no bar stands, as
+    /// [`Parser::expect`] refuses a missing token.
+    pub(super) fn expect_bar(&mut self) -> Option<Token> {
+        match self.take_bar() {
+            Some(bar) => Some(bar),
+            None => self.expect(TokenKind::Bar),
+        }
     }
 
     /// The index of the first token past the binary selector that begins
@@ -648,6 +709,38 @@ mod tests {
         parser.restore(checkpoint);
         assert_eq!(token_texts(&parser), before);
         assert_eq!(parser.current().span.text(source), ">=|");
+    }
+
+    // spec: syntax.vertical-bar
+    #[test]
+    fn a_split_double_bar_is_undone_by_a_restore() {
+        let source = "|| x || y";
+        let tokens = crate::lex(source).expect("lex");
+        let mut parser = Parser::new(source, tokens);
+        let before = token_texts(&parser);
+        let checkpoint = parser.checkpoint();
+        let first = parser.take_bar().expect("a bar");
+        assert_eq!(first.span.text(source), "|");
+        assert!(parser.at_bar());
+        parser.bump();
+        parser.bump();
+        assert!(parser.at_two_bars());
+        assert!(parser.expect_bar().is_some());
+        assert_eq!(
+            token_texts(&parser),
+            [
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Identifier, "x".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Identifier, "y".to_string()),
+            ]
+        );
+        assert!(parser.expect_bar().is_some());
+        assert!(parser.expect_bar().is_none(), "no bar before `y`");
+        parser.restore(checkpoint);
+        assert_eq!(token_texts(&parser), before);
     }
 
     // spec: syntax.literal.number

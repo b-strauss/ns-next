@@ -76,7 +76,7 @@ begins with `||` and goes on is the token `||` and the tokens joined
 after it, wherever the grammar expects a binary selector.
 `ns-syntax`'s lexer keeps its tokens; a projection, a sign merged with
 its number, is tested to map the model's tokens onto Rust's (decision
-2). The grammar splits a token at one place only: where a type
+2). The grammar splits a token at two places only. Where a type
 annotation, `<…>` or `^<…>`, or a pattern literal closes, a binary
 selector that begins with `>` is read as the closing `>` followed by
 the rest of its characters, read by the lexical rules -- the book
@@ -86,11 +86,22 @@ already reads a pattern's `>>` so, `<x: <y: 1>>` (`r[syntax.pattern]`)
 a scanner and takes `>` there as one character
 (`NewspeakGrammar.ns`, `rangleBracket`), reads them -- as the Java
 specification reduces `>>` to `>` where a type argument list closes
-(JLS §3.2) (decision 28, with the user on 2026-12-11: the lexer and its
+(JLS §3.2) (`r[syntax.closing-angle]`). And where a `|` is expected --
+a block's parameters' end, a slot section's delimiters -- the token
+`||` is read as two `|`, so that `[:x || t | t]` ends the parameters
+and opens the temporaries, and a simultaneous section's `||` may be
+written `| |`, `( | | a = 1. | | ^a )`, as Bracha's grammar reads them,
+which has no `||` token -- its `vbar` is one character, whitespace
+allowed before it (`NewspeakGrammar.ns`, `vbar`, `blockParameters`,
+`seqSlotDecls`, `simSlotDecls`) (`r[syntax.vertical-bar]`). Where a
+binary selector is expected, `||` stays a selector, joined with what
+touches it (decision 28, with the user on 2026-12-11: the lexer and its
 proofs unchanged; the alternative, every special character a token of
 its own and every selector the grammar's join, rebuilt the first
 batch's core for the same language, and refusing the reading left a
-deviation from the canonical grammar).
+deviation from the canonical grammar. Extended with the user the same
+day from the closing `>` to the bar, as Bracha, whose grammar has no
+`||` token).
 
 **The lexer in two levels.** Lexically, a declarative segmentation of a
 text into tokens, whitespace and comments -- maximal munch, the book's
@@ -186,8 +197,8 @@ decided with the user the same day:
   (decision 30): where the bound's last type primary and the `::`
   stand, a setter keyword token reads as that name and `::`, a
   production over the book's tokens as the unbounded `R:: receiverType`
-  is, so `where { E <: B:: arg 1 }` is accepted and decision 28's split
-  stays the one split (`r[syntax.where-clause]`).
+  is, so `where { E <: B:: arg 1 }` is accepted and decision 28's splits
+  stay the only ones (`r[syntax.where-clause]`).
 - **A generic keyword pattern takes full type arguments** (decision
   31): its brackets are the canonical `typeArguments`, so
   `pick[List[T]]: x` is accepted, as the canonical grammar has it
@@ -204,7 +215,7 @@ decided with the user the same day:
   `Symbol` (`r[syntax.type]`). Bracha's canonical grammar is scannerless
   and reads it so, `corpus/modules/NamespacingForSqueak.ns` writes it,
   and it is decision 30's move: a production over the book's tokens,
-  decision 28's split staying the one split.
+  decision 28's splits staying the only ones.
 
 **The language id selects the dialect**, as §8.1 says it identifies the
 language a compilation unit is written in: `Newspeak3` or no id, the

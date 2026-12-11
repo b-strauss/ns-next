@@ -104,10 +104,13 @@ asks for nothing to be decided (a long line left long).
    (`ClassDeclaration::class_comment`), and the formatter never moves a
    comment from one owner to another.
 5. **Slots.** The opening and the closing bar each on their own line at +2,
-   one slot per line at +4, each with its period; `||` and the access
-   modifiers as written; an initializer breaks by the expression rules
-   relative to its slot. An empty slot list (`| |`, `|| ||`) is dropped,
-   unless a comment stands between its bars. No alignment of `=` or `::=`.
+   one slot per line at +4, each with its period; the access modifiers
+   as written, and a simultaneous section's two bars `||` however
+   written, `| |` too -- a comment between them on a line of its own
+   between them (`r[syntax.vertical-bar]`); an initializer breaks by the
+   expression rules relative to its slot. An empty slot list (`| |`,
+   `|| ||`) is dropped, unless a comment stands between its bars, and
+   one kept so keeps its kind, a simultaneous one its `||` on each side. No alignment of `=` or `::=`.
    Never on one line, however short. *Why:* one slot per line makes adding
    or removing a slot a one-line diff, and alignment would make it touch
    every neighbour.

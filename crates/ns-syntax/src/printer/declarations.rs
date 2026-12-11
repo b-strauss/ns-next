@@ -11,9 +11,9 @@ use super::document::{Document, concat, group, hard_line, indent, line, text};
 use super::expressions::{as_written, expression, message, statement};
 use super::types;
 use crate::ast::{
-    AccessModifier, AttachedComment, ClassBody, ClassDeclaration, CodeBody, Member, MessagePattern,
-    MethodDeclaration, Module, Parameter, SlotDeclaration, SlotMutability, SuperclassClause,
-    SuperclassPrefix,
+    AccessModifier, AttachedComment, ClassBody, ClassDeclaration, CodeBody, Delimiters, Member,
+    MessagePattern, MethodDeclaration, Module, Parameter, SlotDeclaration, SlotMutability,
+    SuperclassClause, SuperclassPrefix,
 };
 use crate::positions::holds_a_comment;
 
@@ -269,10 +269,11 @@ fn instance_side_body(side: &ClassBody) -> Document {
     let bars_kept =
         !side.header_slots.is_empty() || holds_a_comment(side.slot_delimiters, &side.comments);
     if bars_kept {
-        let bar = slot_bar(&side.header_slots);
+        let bars = bars_of(&side.header_slots, side.slot_delimiters);
         inner.push(tokens.next());
         inner.push(hard_line());
-        inner.push(text(bar));
+        inner.push(text("|"));
+        inner.push(slot_delimiter(bars - 1, &mut tokens));
         let mut slots = Vec::new();
         for each in &side.header_slots {
             slots.push(on_its_line(
@@ -282,10 +283,13 @@ fn instance_side_body(side: &ClassBody) -> Document {
             ));
             tokens.child();
         }
+        // The comments before the closing delimiter's first bar close the
+        // slots, one level in.
         slots.push(tokens.next());
         inner.push(indent(LEVEL, concat(slots)));
         inner.push(hard_line());
-        inner.push(text(bar));
+        inner.push(text("|"));
+        inner.push(slot_delimiter(bars - 1, &mut tokens));
     }
     for each in &side.initializer_expressions {
         inner.push(on_its_line(
@@ -464,9 +468,8 @@ pub(super) fn code_body(body: &CodeBody, in_block: bool) -> BodyLines {
     lines.push(leading_on_its_line(&body.comments));
     let mut written = false;
     if bars_kept {
-        let bar = slot_bar(&body.temporaries);
-        lines.push(tokens.next());
-        lines.push(text(bar));
+        let bars = bars_of(&body.temporaries, body.temporaries_delimiters);
+        lines.push(slot_delimiter(bars, &mut tokens));
         let mut temporaries = Vec::new();
         for each in &body.temporaries {
             temporaries.push(on_its_line(&each.comments, hard_line(), temporary(each)));
@@ -475,7 +478,8 @@ pub(super) fn code_body(body: &CodeBody, in_block: bool) -> BodyLines {
         temporaries.push(tokens.next());
         lines.push(indent(LEVEL, concat(temporaries)));
         lines.push(hard_line());
-        lines.push(text(bar));
+        lines.push(text("|"));
+        lines.push(slot_delimiter(bars - 1, &mut tokens));
         written = true;
     }
     let count = body.statements.len();
@@ -642,13 +646,30 @@ pub(super) fn temporary(temporary: &SlotDeclaration) -> Document {
     }
 }
 
-/// The bar of a slot list: `||` for simultaneous slots, else `|`.
-pub(super) fn slot_bar(slots: &[SlotDeclaration]) -> &'static str {
-    if slots.iter().any(|each| each.simultaneous) {
-        "||"
+/// How many bars delimit a slot section on each side: two for a
+/// simultaneous one, else one. An empty section kept for the comment it
+/// holds has no slot to say which it is; its opening delimiter tells, a
+/// simultaneous one's spanning both its bars (`r[syntax.vertical-bar]`).
+fn bars_of(slots: &[SlotDeclaration], delimiters: Option<Delimiters>) -> usize {
+    let simultaneous = if slots.is_empty() {
+        delimiters.is_some_and(|delimiters| delimiters.open.end - delimiters.open.start > 1)
     } else {
-        "|"
+        slots.iter().any(|each| each.simultaneous)
+    };
+    if simultaneous { 2 } else { 1 }
+}
+
+/// A slot section's opening or closing delimiter, `bars` bars each one of
+/// `tokens`, the comments counted before each written before it: a
+/// simultaneous section's two print as `||`, however written, and a
+/// comment between them on a line of its own between them.
+fn slot_delimiter(bars: usize, tokens: &mut OwnTokens) -> Document {
+    let mut parts = Vec::new();
+    for _ in 0..bars {
+        parts.push(tokens.next());
+        parts.push(text("|"));
     }
+    concat(parts)
 }
 
 fn access_word(access: AccessModifier) -> &'static str {

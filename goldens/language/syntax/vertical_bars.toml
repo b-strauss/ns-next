@@ -1,0 +1,8 @@
+stdout = '''
+2
+4
+1
+5
+12
+'''
+rules = ["syntax.vertical-bar", "syntax.slot-section", "syntax.block"]

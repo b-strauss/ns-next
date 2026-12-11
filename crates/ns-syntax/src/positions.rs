@@ -503,8 +503,10 @@ fn erase_delimiters(delimiters: &mut Option<Delimiters>) {
     }
 }
 
-/// Whether one of `comments` stands between `delimiters`; a part that was
-/// never closed holds whatever the recovery gave it.
+/// Whether one of `comments` stands between `delimiters`, or inside one of
+/// them -- between the two bars of a simultaneous slot section's
+/// (`r[syntax.vertical-bar]`); a part that was never closed holds whatever
+/// the recovery gave it.
 pub(crate) fn holds_a_comment(
     delimiters: Option<Delimiters>,
     comments: &[AttachedComment],
@@ -517,7 +519,7 @@ pub(crate) fn holds_a_comment(
     };
     comments
         .iter()
-        .any(|comment| open.end <= comment.span.start && comment.span.end <= close.start)
+        .any(|comment| open.start <= comment.span.start && comment.span.end <= close.end)
 }
 
 fn erase_comments(comments: &mut [AttachedComment]) {

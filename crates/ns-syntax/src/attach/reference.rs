@@ -155,12 +155,12 @@ impl<'tree> Tree<'tree> {
             let inside_joined = joined
                 .iter()
                 .any(|span| span.start < token.span.start && token.span.end <= span.end);
-            if token.kind == TokenKind::EndOfInput
-                || inside_joined
-                || dropped
-                    .binary_search_by_key(&token.span.start, |span| span.start)
-                    .is_ok()
-            {
+            // An empty part's delimiter holds every token it spans: a
+            // simultaneous section's spans its two bars.
+            let inside_dropped = dropped
+                .iter()
+                .any(|span| span.start <= token.span.start && token.span.end <= span.end);
+            if token.kind == TokenKind::EndOfInput || inside_joined || inside_dropped {
                 continue;
             }
             match joined.iter().find(|span| span.start == token.span.start) {
@@ -879,20 +879,20 @@ impl<'tree> Builder<'tree, '_> {
         else {
             return false;
         };
+        // A comment inside a delimiter -- between a simultaneous
+        // section's two bars -- is one between them too.
         let first_after_open = self
             .comments
-            .partition_point(|comment| comment.span.start < open.end);
+            .partition_point(|comment| comment.span.start < open.start);
         let holds_a_comment = self
             .comments
             .get(first_after_open)
-            .is_some_and(|comment| comment.span.end <= close.start);
+            .is_some_and(|comment| comment.span.end <= close.end);
         if holds_a_comment {
             return false;
         }
         self.dropped.push(open);
-        if close != open {
-            self.dropped.push(close);
-        }
+        self.dropped.push(close);
         true
     }
 }
