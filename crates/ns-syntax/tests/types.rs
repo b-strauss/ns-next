@@ -489,10 +489,23 @@ fn a_comment_inside_a_type_is_printed_where_it_stood() {
           |
           x <List[(* elements *) E] | (* or none *) Nil> ::= nil.
           y <[:A (* argument *) | R]>.
+          w <[:Class: (* keyed *) Symbol]>.
           |
         ) (
           m: z <(* first *) T> ^<T (* last *)> where { T <: (* bound *) Object :: arg 1 } = (
             ^self pick[(* which *) T] (* colon *): z or: z
+          )
+
+          n: z <R> ^<R> where { R:: (* setter *) receiverType } = (
+            ^z
+          )
+
+          o: z <E> ^<E> where { E <: B:: (* bound setter *) arg 1 } = (
+            ^z
+          )
+
+          p: z <E> ^<E> where { E :: returnType of ((* inner *) arg 1) } = (
+            ^z
           )
         )
     "};
@@ -506,6 +519,10 @@ fn a_comment_inside_a_type_is_printed_where_it_stood() {
         "(* bound *)",
         "(* which *)",
         "(* colon *)",
+        "(* keyed *)",
+        "(* setter *)",
+        "(* bound setter *)",
+        "(* inner *)",
     ] {
         assert!(printed.contains(comment), "{comment} lost:\n{printed}");
     }
@@ -513,6 +530,22 @@ fn a_comment_inside_a_type_is_printed_where_it_stood() {
     // Each comment keeps its place among the type's tokens.
     assert!(printed.contains("List[(* elements *) E]"), "{printed}");
     assert!(printed.contains("<(* first *) T>"), "{printed}");
+    assert!(
+        printed.contains("[:Class: (* keyed *) Symbol]"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("R:: (* setter *) receiverType"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("B:: (* bound setter *) arg 1"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("returnType of ((* inner *) arg 1)"),
+        "{printed}"
+    );
 }
 
 // spec: syntax.metadata
@@ -616,4 +649,22 @@ fn a_metadata_comment_after_a_pattern_ending_in_a_type_belongs_to_the_method() {
             found.len()
         );
     }
+}
+
+/// A where clause whose entry is `count` inference expressions, each but
+/// the innermost `returnType of (…)` around the next.
+fn nested_inference(count: usize) -> String {
+    let wrappers = count - 1;
+    format!(
+        "class A = () ( m: x <E> where {{ E :: {}arg 1{} }} = ( ^x ) )",
+        "returnType of (".repeat(wrappers),
+        ")".repeat(wrappers)
+    )
+}
+
+// spec: syntax.nesting-limit
+#[test]
+fn an_inference_expression_nests_at_most_as_deep_as_the_limit() {
+    module(&nested_inference(128));
+    refused_by(&nested_inference(129), "syntax.nesting-limit");
 }

@@ -75,7 +75,8 @@ r[syntax.nesting-limit]
 Primaries, class declarations, chains of setter keywords, pattern
 literals and types -- a block type, a tuple type, a type in
 parentheses or type arguments inside another
-([`syntax.type`](#r-syntax.type)) -- nest at
+([`syntax.type`](#r-syntax.type)), and an inference expression in
+another ([`syntax.where-clause`](#r-syntax.where-clause)) -- nest at
 most 128 deep. A source nesting one of them deeper is refused,
 `expression nested too deeply`, `class nesting too deep`, `pattern
 nested too deeply` or `type nested too deeply`. A chain of messages,

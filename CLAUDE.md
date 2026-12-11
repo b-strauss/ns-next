@@ -6,7 +6,9 @@ Rust 1.100.0, edition 2024, seven crates:
 
 - `crates/ns-syntax` — lexer, recursive-descent + Pratt parser, AST, `Span`;
   the AST is lossless except for layout -- parentheses, literal spellings,
-  type annotations as tokens, the prologue, `<-:`, members in source order,
+  structured types by the canonical type grammar (`parser/types.rs`), the
+  closing `>` of a type touching what follows split in one place
+  (`Parser::take_closing_angle`), the prologue, `<-:`, members in source order,
   a message's selector tokens' spans -- and every comment is attached to its node (`attach.rs`;
   `docs/design/frontend.md`, "AST", "Comments"); a doc comment's tags and
   summary are `doc_comment.rs`'s, the grammar the JetBrains plugin's

@@ -870,16 +870,15 @@ impl<'a> Parser<'a> {
     pub(super) fn split_negative_number(&mut self) {
         let token = self.current();
         let start = token.span.start;
-        self.tokens[self.position] = crate::token::Token {
-            kind: TokenKind::BinarySelector,
-            span: crate::span::Span::new(start, start + 1),
-        };
-        self.tokens.insert(
-            self.position + 1,
+        self.split_current(
             crate::token::Token {
+                kind: TokenKind::BinarySelector,
+                span: crate::span::Span::new(start, start + 1),
+            },
+            vec![crate::token::Token {
                 kind: TokenKind::Number,
                 span: crate::span::Span::new(start + 1, token.span.end),
-            },
+            }],
         );
     }
 

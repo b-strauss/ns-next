@@ -153,8 +153,8 @@ user that day:
   annotation's `>` touching the character after it (decision 28,
   above).
 
-Writing the grammar into the book raised four more, decided with the
-user the same day:
+Writing the grammar into the book and parsing it raised five more,
+decided with the user the same day:
 
 - **Type arguments follow every name the canonical `slotName` reads**
   (decision 29): the reserved words included, `self[T]`, `super[T]
@@ -177,6 +177,14 @@ user the same day:
   `where { R:: receiverType message of (arg 1) }` is accepted, where the
   canonical grammar's order refuses it -- an artefact of ordered choice,
   not a rule, recorded in the appendix of differences.
+- **A keyword ends a block type's argument type without a split**
+  (decision 35): where an argument type's last type primary and the
+  next argument type's `:` stand, a keyword token reads as that name and
+  that `:`, so `<[:Class:Symbol]>` is the argument types `Class` and
+  `Symbol` (`r[syntax.type]`). Bracha's canonical grammar is scannerless
+  and reads it so, `corpus/modules/NamespacingForSqueak.ns` writes it,
+  and it is decision 30's move: a production over the book's tokens,
+  decision 28's split staying the one split.
 
 **The language id selects the dialect**, as §8.1 says it identifies the
 language a compilation unit is written in: `Newspeak3` or no id, the

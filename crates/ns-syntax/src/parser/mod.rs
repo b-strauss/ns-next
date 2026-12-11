@@ -107,9 +107,12 @@ pub(crate) struct Checkpoint {
     splits: usize,
 }
 
-/// A binary selector split into a closing `>` and the tokens of the rest
-/// of its characters: the token at `index` was `original`, and the
-/// `inserted` tokens after it are the rest's.
+/// A token the parser split -- a binary selector into a closing `>` and
+/// the tokens of the rest of its characters, or a negative number into
+/// `-` and the number -- recorded so that `restore` undoes it: the token at
+/// `index` was `original`, and the `inserted` tokens after it are the
+/// split's. Every change to the token vector is one, so the splits are
+/// undone newest first and each index is exact.
 #[derive(Clone, Copy)]
 struct Split {
     index: usize,
@@ -359,18 +362,25 @@ impl<'a> Parser<'a> {
                 ),
             })
             .collect();
-        let index = self.position;
-        self.splits.push(Split {
-            index,
-            original,
-            inserted: rest_tokens.len(),
-        });
-        self.tokens[index] = Token {
+        let closing = Token {
             kind: TokenKind::GreaterThan,
             span: crate::span::Span::new(start, start + 1),
         };
-        self.tokens.splice(index + 1..index + 1, rest_tokens);
+        self.split_current(closing, rest_tokens);
         Some(self.bump().span)
+    }
+
+    /// Replaces the current token by `first` and the `rest` after it,
+    /// recorded so that [`Parser::restore`] undoes it.
+    pub(super) fn split_current(&mut self, first: Token, rest: Vec<Token>) {
+        let index = self.position;
+        self.splits.push(Split {
+            index,
+            original: self.current(),
+            inserted: rest.len(),
+        });
+        self.tokens[index] = first;
+        self.tokens.splice(index + 1..index + 1, rest);
     }
 
     /// Save the cursor position, the current diagnostics length and the
@@ -506,6 +516,72 @@ mod tests {
         let expression = parser.parse_expression_for_test();
         assert!(parser.diagnostics.is_empty(), "{:?}", parser.diagnostics);
         expression
+    }
+
+    /// The kinds and texts of `parser`'s tokens, the end of input left out.
+    fn token_texts(parser: &Parser) -> Vec<(TokenKind, String)> {
+        parser
+            .tokens
+            .iter()
+            .filter(|token| token.kind != TokenKind::EndOfInput)
+            .map(|token| (token.kind, parser.text(*token).to_string()))
+            .collect()
+    }
+
+    // spec: syntax.closing-angle
+    #[test]
+    fn a_split_closing_angle_is_undone_by_a_restore() {
+        let source = "x >=| y >| z";
+        let tokens = crate::lex(source).expect("lex");
+        let mut parser = Parser::new(source, tokens);
+        let before = token_texts(&parser);
+        parser.bump();
+        let checkpoint = parser.checkpoint();
+        assert!(parser.take_closing_angle().is_some());
+        // `=|` lexes again as one binary selector, split again by nothing.
+        assert_eq!(
+            token_texts(&parser)[1..3],
+            [
+                (TokenKind::GreaterThan, ">".to_string()),
+                (TokenKind::BinarySelector, "=|".to_string()),
+            ]
+        );
+        parser.bump();
+        parser.bump();
+        assert!(parser.take_closing_angle().is_some());
+        assert_eq!(token_texts(&parser)[5], (TokenKind::Bar, "|".to_string()));
+        parser.restore(checkpoint);
+        assert_eq!(token_texts(&parser), before);
+        assert_eq!(parser.current().span.text(source), ">=|");
+    }
+
+    // spec: syntax.literal.number
+    // spec: syntax.closing-angle
+    #[test]
+    fn a_split_negative_number_is_undone_by_a_restore_with_the_splits_after_it() {
+        let source = "x -4 >| y";
+        let tokens = crate::lex(source).expect("lex");
+        let mut parser = Parser::new(source, tokens);
+        let before = token_texts(&parser);
+        parser.bump();
+        let checkpoint = parser.checkpoint();
+        parser.split_negative_number();
+        parser.bump();
+        parser.bump();
+        assert!(parser.take_closing_angle().is_some());
+        assert_eq!(
+            token_texts(&parser),
+            [
+                (TokenKind::Identifier, "x".to_string()),
+                (TokenKind::BinarySelector, "-".to_string()),
+                (TokenKind::Number, "4".to_string()),
+                (TokenKind::GreaterThan, ">".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Identifier, "y".to_string()),
+            ]
+        );
+        parser.restore(checkpoint);
+        assert_eq!(token_texts(&parser), before);
     }
 
     // Sibling of `parse_expression` that does NOT assert a clean diagnostics
