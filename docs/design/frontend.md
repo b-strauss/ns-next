@@ -609,8 +609,10 @@ What a reader of the source sees beyond the meaning is therefore kept:
   (`setter_keyword`) and an `InferenceExpression`. The parser of the
   types is `parser/types.rs`; it splits a closing `>` touching what
   follows (`Parser::take_closing_angle` in `parser/mod.rs`,
-  `r[syntax.closing-angle]`), the one place a token is split, and undoes
-  a split when it backtracks past it. Nothing after the parser reads a
+  `r[syntax.closing-angle]`), one of the two places a token is split --
+  the other a `||` where a `|` is expected (`Parser::take_bar`,
+  `r[syntax.vertical-bar]`) -- and undoes a split when it backtracks past
+  it. Nothing after the parser reads a
   type: the resolver and the compiler ignore it.
 - **Pattern literals** are structured (`r[syntax.pattern]`; formal-model.md,
   decision 21): `Literal::Pattern` holds a `Pattern`, its `delimiters`, its

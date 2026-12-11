@@ -322,6 +322,39 @@ fn an_empty_simultaneous_section_holding_a_comment_keeps_its_bars() {
         assert_eq!(anchors, [anchor], "{body}");
         reprinted(&in_method(body));
     }
+    assert_eq!(
+        reprinted(&in_method("| (* c *) | | | ^1")),
+        indoc! {"
+            class A = () (
+              m = (
+                |
+                (* c *)
+                |
+                ||
+                ^1.
+              )
+            )
+        "}
+    );
+    let header = "class C = ( | (* c *) | | | ) ()";
+    assert!(
+        module(header)
+            .root_class
+            .instance_side
+            .header_slots
+            .is_empty()
+    );
+    assert_eq!(
+        reprinted(header),
+        indoc! {"
+            class C = (
+              |
+              (* c *)
+              |
+              ||
+            ) ()
+        "}
+    );
     // The sequential one keeps its two.
     let read = method_body("| (* c *) | ^1");
     let anchors: Vec<Anchor> = read.comments.iter().map(|comment| comment.anchor).collect();

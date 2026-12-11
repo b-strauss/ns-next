@@ -464,8 +464,8 @@ expression, `where { R:: receiverType }`, and a bound whose last type
 primary is a name the `::` touches ends in that setter keyword,
 `where { E <: B:: arg 1 }`, `where { E <: A | JS B:: arg 1 }`. This is
 no split of a token ([`syntax.closing-angle`](#r-syntax.closing-angle)
-names the one place a token is split): the productions take the setter
-keyword as it is. An inference expression is a message selector --
+and [`syntax.vertical-bar`](#r-syntax.vertical-bar) name the two places
+a token is split): the productions take the setter keyword as it is. An inference expression is a message selector --
 keywords, a binary operator or a unary selector, `receiverType`,
 `returnType`, `arg` and the reserved words among them, since the
 canonical grammar reads a unary selector there as any identifier --
@@ -531,8 +531,10 @@ with the `|` after the type, `[:count <Integer>| count]` ends the block's
 parameters, `| count <Integer>= 1. |` initializes the slot, `|| a <A>||`
 ends the simultaneous section with the `||`, `run ^<Integer>= ( ^1 )`
 reads the method's `=`, and `<x: <y: 1>>` and `<x: <y: <z: 1>>>` close
-each pattern with one `>`. Nowhere else is a binary selector split:
-`a >| b` and `a >= b` send `>|` and `>=`. Bracha's canonical grammar,
+each pattern with one `>`. Nowhere else is a binary selector split
+but a `||` where a `|` is expected
+([`syntax.vertical-bar`](#r-syntax.vertical-bar)): `a >| b` and
+`a >= b` send `>|` and `>=`. Bracha's canonical grammar,
 read over characters, takes `>` there as one character
 (`NewspeakGrammar.ns`, `rangleBracket`), as the Java Language
 Specification reduces `>>` to `>` where a type argument list closes

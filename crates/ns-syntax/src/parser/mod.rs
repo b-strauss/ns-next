@@ -127,9 +127,9 @@ pub(crate) struct Checkpoint {
 
 /// A token the parser split -- a binary selector into a closing `>` and
 /// the tokens of the rest of its characters, a `||` into two `|`, or a
-/// negative number into `-` and the number -- recorded so that `restore` undoes it: the token at
-/// `index` was `original`, and the `inserted` tokens after it are the
-/// split's. Every change to the token vector is one, so the splits are
+/// negative number into `-` and the number -- recorded so that `restore`
+/// undoes it: the token at `index` was `original`, and the `inserted`
+/// tokens after it are the split's. Every change to the token vector is one, so the splits are
 /// undone newest first and each index is exact.
 #[derive(Clone, Copy)]
 struct Split {

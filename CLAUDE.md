@@ -8,8 +8,9 @@ Rust 1.100.0, edition 2024, seven crates:
   the AST is lossless except for layout -- parentheses, literal spellings,
   structured types by the canonical type grammar (`parser/types.rs`),
   structured pattern literals, the
-  closing `>` of a type or a pattern touching what follows split in one
-  place (`Parser::take_closing_angle`), the prologue, `<-:`, members in
+  closing `>` of a type or a pattern touching what follows and a `||`
+  where a `|` is expected split in two places (`Parser::take_closing_angle`,
+  `Parser::take_bar`), the prologue, `<-:`, members in
   source order,
   a message's selector tokens' spans -- and every comment is attached to its node (`attach.rs`;
   `docs/design/frontend.md`, "AST", "Comments"); a doc comment's tags and

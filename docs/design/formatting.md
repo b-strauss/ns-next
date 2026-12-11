@@ -110,8 +110,8 @@ asks for nothing to be decided (a long line left long).
    between them (`r[syntax.vertical-bar]`); an initializer breaks by the
    expression rules relative to its slot. An empty slot list (`| |`,
    `|| ||`) is dropped, unless a comment stands between its bars, and
-   one kept so keeps its kind, a simultaneous one its `||` on each side. No alignment of `=` or `::=`.
-   Never on one line, however short. *Why:* one slot per line makes adding
+   one kept so keeps its kind, a simultaneous one its `||` on each side.
+   No alignment of `=` or `::=`. Never on one line, however short. *Why:* one slot per line makes adding
    or removing a slot a one-line diff, and alignment would make it touch
    every neighbour.
 6. **Periods.** In a multi-line sequence -- a method body, a multi-line
