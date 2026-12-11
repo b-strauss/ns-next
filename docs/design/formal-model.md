@@ -157,8 +157,9 @@ user the same day:
 - **Type arguments follow every name the canonical `slotName` reads**
   (decision 29): the reserved words included, `self[T]`, `super[T]
   foo`, `nil[T]`, `true[T]`, `false[T]`, `outer[T] N`, and `outer
-  N[T]` as a unary message with type arguments (`r[syntax.primary]`). Decision 27's "a
-  name" means the canonical grammar's positions, which these are.
+  N[T]` as a unary message with type arguments (`r[syntax.primary]`).
+  Decision 27's "a name" means the canonical grammar's positions,
+  which these are.
 - **A setter keyword ends a where clause's bound without a split**
   (decision 30): where the bound's last type primary and the `::`
   stand, a setter keyword token reads as that name and `::`, a
@@ -174,6 +175,24 @@ user the same day:
   `where { R:: receiverType message of (arg 1) }` is accepted, where the
   canonical grammar's order refuses it -- an artefact of ordered choice,
   not a rule, recorded in the appendix of differences.
+
+**The language id selects the dialect**, as §8.1 says it identifies the
+language a compilation unit is written in: `Newspeak3` or no id, the
+grammar of today; `NewspeakNext`, a dialect of its own
+(`r[syntax.language-id]`, `r[syntax.dialect]`). The lexical structure is
+shared, and a code body the debugger evaluates takes the dialect of the
+module its frame stands in. Two decisions with the user on 2026-12-11:
+
+- **Only the switch is built in this batch** (decision 33):
+  NewspeakNext's grammar is Newspeak3's until a later batch gives it
+  productions of its own, and the model, `ns-syntax`, the dumps and the
+  differential tests carry the dialect, so that the later batch adds
+  productions without rebuilding them.
+- **An unknown language id is refused** (decision 34,
+  `r[syntax.language-id.unknown]`): once the id means something, reading
+  a misspelt one silently as Newspeak3 is worse than refusing it, and no
+  source writes another id -- 203 modules of the corpus and one golden
+  write `Newspeak3`.
 
 **Two trees.** The relation speaks of derivation trees, and unambiguity
 is proved on them. A function proved in Lean maps a derivation tree to

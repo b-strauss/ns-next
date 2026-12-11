@@ -11,13 +11,21 @@ other construct Bracha requires that ns-next does not build yet.
 
 **Bracha §8.1:** `compilationUnit → languageId toplevelClass`, the
 language id required.
-**This book:** the language id and the class category are both optional
-and have no meaning
-([`syntax.language-id`](../language/grammar.md#r-syntax.language-id)).
-**Why:** nothing reads the id -- Bracha's canonical parser discards it
-(`NewspeakParsing.ns`, `compilationUnit`'s `wrapper: [:lid :u :e | u]`) --
-and every module of the repository leaves it out. Decided with the user on
-2026-11-23 (`docs/design/frontend.md`, "The module header").
+**This book:** the language id and the class category are both
+optional; the id, where it is written, selects the dialect -- `Newspeak3`
+or none Newspeak3, `NewspeakNext` NewspeakNext -- and any other id is
+refused, while the category has no meaning
+([`syntax.language-id`](../language/grammar.md#r-syntax.language-id),
+[`syntax.language-id.unknown`](../language/grammar.md#r-syntax.language-id.unknown),
+[`syntax.dialect`](../language/grammar.md#r-syntax.dialect)).
+**Why:** Bracha's canonical parser discards the id
+(`NewspeakParsing.ns`, `compilationUnit`'s `wrapper: [:lid :u :e | u]`),
+and every module of the repository leaves it out, so a module without
+one is read as the language they are all written in; where it is
+written, it does what §8.1 says it is for, and an id no dialect answers
+to is refused rather than guessed. Decided with the user on 2026-11-23
+(`docs/design/frontend.md`, "The module header") and, for the dialects,
+on 2026-12-11 (`docs/design/formal-model.md`, decisions 33 and 34).
 
 ## `///` begins a line comment
 

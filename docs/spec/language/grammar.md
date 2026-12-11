@@ -5,13 +5,18 @@ written over tokens: a quoted `"x"` is the token spelled `x`, a lowercase
 name is a production, `[x]` is optional, `!x` derives nothing and holds
 only where `x` does not begin there, `x ~ y` is `x` followed by `y` with
 `y`'s first token touching `x`'s last -- no whitespace and no comment
-between them --, `empty` derives nothing, and
+between them --, `x but not y` derives what `x` derives except where
+`y` derives the same tokens, `empty` derives nothing, and
 `identifier`, `keyword`, `setterKeyword`, `binarySelector`, `number`,
 `string` and `symbol` are the tokens of
-[Lexical structure](lexical-structure.md). `name` is an identifier or one
-of the words with tokens of their own
-([`syntax.unreserved-word`](#r-syntax.unreserved-word)), and
-`unarySelector` is a name.
+[Lexical structure](lexical-structure.md). `name` is an identifier --
+a reserved word among them, which is lexed as one
+([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words)) and
+which [`syntax.reserved-word`](#r-syntax.reserved-word) refuses where it
+would name something -- or one of the words with tokens of their own
+([`syntax.unreserved-word`](#r-syntax.unreserved-word)), `reservedWord`
+is one of `"self"`, `"super"`, `"outer"`, `"true"`, `"false"` and
+`"nil"`, and `unarySelector` is a name.
 
 ## How the grammar is read
 
@@ -40,8 +45,13 @@ A reserved word ([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-word
 may not name a parameter, a block parameter, a slot or a temporary, a
 class, a superclass, an enclosing class after `outer` in a superclass
 clause, a type parameter or a method, may not be the target of a setter
-send (`nil:: 3`), and may not stand as a unary selector (`3 nil`,
-`3 printString; self`).
+send (`nil:: 3`), and may not stand as a unary message's selector
+(`3 nil`, `3 printString; self`). Two places take one as Bracha's
+canonical grammar does, as any identifier: a type primary's name,
+`<Integer | nil>` ([`syntax.type`](#r-syntax.type)), and the unary
+selector of a where clause's message form,
+`where { R:: self message of (arg 1) }`
+([`syntax.where-clause`](#r-syntax.where-clause)).
 Each such use is refused naming what the word may not be:
 ``  `nil` is a reserved word and cannot name a parameter (§4.1) ``. A
 keyword that merely begins with a reserved word, `ifNil:` or `selfish:`,
@@ -80,15 +90,33 @@ classCategory → string
 ```
 
 r[syntax.language-id]
-The language id and the class category are both optional, and neither
-has a meaning: a module with them and the same module without them are
-the same program. Bracha §8.1 requires the language id; see the appendix.
-Because `class` and the access modifiers are names, a leading `class`,
-`public`, `protected` or `private` is the language id exactly when a class
-category or a class declaration follows it, and begins the class
-declaration otherwise: `class class Root = () ()` has the language id
-`class` and declares `Root`, `class class = () ()` declares the class
-named `class`.
+The language id names the dialect the module is written in, as Bracha
+§8.1 says it "identifies which language the compilation unit is written
+in" ([`syntax.dialect`](#r-syntax.dialect)): `Newspeak3`, and a module
+without a language id, select the dialect Newspeak3; `NewspeakNext`
+selects the dialect NewspeakNext. The id is optional, where Bracha §8.1
+requires it; see the appendix. The class category is optional too and
+has no meaning: a module with one and the same module without it are the
+same program. Because `class` and the access modifiers are names, a
+leading `class`, `public`, `protected` or `private` is the language id
+exactly when a class category or a class declaration follows it, and
+begins the class declaration otherwise: `class class = () ()` declares
+the class named `class`, while `class class Root = () ()` reads `class`
+as its language id and is refused
+([`syntax.language-id.unknown`](#r-syntax.language-id.unknown)).
+
+r[syntax.language-id.unknown]
+A language id other than `Newspeak3` and `NewspeakNext` is refused:
+`Newspeak2 class Root = () ()`, `NewspeakNxt class Root = () ()`.
+
+r[syntax.dialect]
+Every production of this chapter holds in both dialects, Newspeak3 and
+NewspeakNext, until a production says otherwise; none says otherwise
+yet, so a module headed `NewspeakNext` derives what the same module
+headed `Newspeak3` derives. The lexical structure
+([Lexical structure](lexical-structure.md)) is the same in both. A
+code body the debugger evaluates at a stop is read in the dialect of the
+module its frame stands in.
 
 r[syntax.module-class-access]
 The module's class takes no access modifier; only a nested class does:
@@ -591,7 +619,7 @@ alternatives that spell them, so each is derived in one place, its type
 arguments with it, and `super` without a message is no primary.
 
 ```text
-primary → name [typeArguments]
+primary → (name but not reservedWord) [typeArguments]
         | "self" [typeArguments]
         | literal
         | block
@@ -632,7 +660,9 @@ outerSend → "outer" [typeArguments] name [typeArguments] [message]
 
 r[syntax.literal]
 A literal is a number, a string, a symbol, a tuple, a pattern, or one of
-`true`, `false` and `nil`. Bracha's character constant is a one-character
+`true`, `false` and `nil`, each of which may be followed by type
+arguments, `nil[T]`, which have no meaning
+([`syntax.primary`](#r-syntax.primary)). Bracha's character constant is a one-character
 string ([`lex.string.one-character`](lexical-structure.md#r-lex.string.one-character)).
 
 r[syntax.literal.number]
