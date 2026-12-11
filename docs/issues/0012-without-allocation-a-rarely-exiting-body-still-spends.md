@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-01
 origin: "What road step 8's stages left to the ones after them, noted in their reviews and measurements, 2026-10-27 to 2026-11-01"
-related: [246, 331]
+related: [28, 246, 331]
 ---
 
 ### What is slow or unexplained

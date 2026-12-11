@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-09
 origin: "Machine-level experiments noted with the user on 2026-11-09, last of all on the road"
-related: [15]
+related: [15, 77]
 ---
 
 ### What is slow or unexplained

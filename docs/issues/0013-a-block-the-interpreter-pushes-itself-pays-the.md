@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-10-29
 origin: "Road step 8's entry at a send, 2026-10-29; accepted with the user until stage 4, which left these pushes"
+related: [16]
 ---
 
 ### What is slow or unexplained

@@ -599,8 +599,8 @@ of the open issues into `docs/issues/README.md` and with `--check`, the
 commit gate's step, checks the issue files -- every header, every body's
 headings and width, a closed issue's `### Resolution` and `### Rationale`
 at its end, every
-number, every link and path to an issue, every `Open:` paragraph naming
-open issues only -- and that the index is current (`issues.rs`; the
+number, every `related` number named back, every link and path to an
+issue, every `Open:` paragraph naming open issues only -- and that the index is current (`issues.rs`; the
 file's form in `docs/issues/TEMPLATE.md`).
 
 `docs/spec/` — the specification of ns-next, an mdBook of Markdown

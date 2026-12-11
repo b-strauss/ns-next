@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-10-05
 origin: "Road step 5, `become:` as an eager bulk forward, 2026-10-05; made a topic of its own 2026-11-24"
+related: [9]
 ---
 
 ### The question

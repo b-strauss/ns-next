@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-27
 origin: "2026-11-27, the complete install."
+related: [405, 406]
 ---
 
 ### What to do

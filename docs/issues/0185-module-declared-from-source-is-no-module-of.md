@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-27
 origin: "2026-11-27, the complete install (hot swap's batch A); both parts are batch C's, developing an application in an empty world."
-related: [2]
+related: [1, 2]
 ---
 
 ### What happens

@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-06
 origin: "Road step 9's second stage, speculation, 2026-11-06, none a wrong answer"
-related: [74]
+related: [74, 412, 413]
 ---
 
 ### What is slow or unexplained

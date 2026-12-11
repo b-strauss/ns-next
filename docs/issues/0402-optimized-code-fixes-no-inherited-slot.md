@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-05
 origin: "Road step 9's design, with the user, 2026-11-04 and 2026-11-05"
+related: [69]
 ---
 
 ### Motivation

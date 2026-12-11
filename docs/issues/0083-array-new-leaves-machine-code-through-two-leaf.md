@@ -8,6 +8,7 @@ opened: 2026-12-05
 closed: 2026-12-07
 resolution: "Closed by the branch feature/allocating-row-stubs: the send of `Array` answered by its builtin class's stub (`Node::BuiltinClass` in optimized code), and `new:` of a size from 0 to 253 by the row stub `ArrayNew`, which allocates in eden, and by `Node::NewArray` in optimized code, which leaves for a full eden by an exit that is no trap and is laid only at a site that recorded no decline; one iteration's mirror method leaf and leaf stub calls fall to none and none in Storage, 99 and none at the `Vector` initializer in DeltaBlue, 508 and 15 in CD, 1,336 and 13,750 (none of them `Array`'s) in Havlak, and the programs run 66.6%, 12.9%, 6.3% and 13.4% faster (execution.md, \"What the profile's findings moved\")"
 origin: "2026-12-05, the profile's readings after its findings."
+related: [15, 80, 240, 241]
 ---
 
 ### What is slow or unexplained

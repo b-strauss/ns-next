@@ -8,7 +8,7 @@ opened: 2026-11-05
 closed: 2026-12-08
 resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, the geometric mean 8.82% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
-related: [49, 50, 75, 76]
+related: [49, 50, 75, 76, 415, 416]
 ---
 
 ### Motivation

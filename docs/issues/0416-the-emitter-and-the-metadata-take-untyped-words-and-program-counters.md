@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-12-08
 origin: "Road step 9's stage 5 (branch feature/numbers-unboxed), with the user on 2026-12-08: whether Rust's type system could have prevented the stage's defects"
-related: [46]
+related: [46, 417]
 ---
 
 ### What to do
