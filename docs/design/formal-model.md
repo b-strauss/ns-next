@@ -66,12 +66,27 @@ about whether it reads what is meant.
 
 **The alphabet: tokens with an adjacency bit.** The grammar's terminals
 are tokens that carry whether they touch the token before, as Rust's
-`Spacing::Joint` and `Alone`: `-4` is a `-` joined to `4`, `>>` a `>`
-joined to a `>`, so the grammar splits no token -- a negative literal is
-a `-` joined to digits where a primary stands, a binary selector a run
-of joined operator characters. `ns-syntax`'s lexer keeps its tokens; a
-projection, joined tokens merged, is tested to map the model's tokens
-onto Rust's (decision 2).
+`Spacing::Joint` and `Alone`. The lexer reads a binary selector by
+maximal munch, `>>` one token, and the grammar joins where the lexer
+keeps apart what the language reads as one: a negative literal is a `-`
+joined to digits where a primary stands, and a binary selector that
+begins with `||` and goes on is the token `||` and the tokens joined
+after it, wherever the grammar expects a binary selector.
+`ns-syntax`'s lexer keeps its tokens; a projection, a sign merged with
+its number, is tested to map the model's tokens onto Rust's (decision
+2). The grammar splits one token only: where a type annotation, `<…>`
+or `^<…>`, closes, a binary selector that begins with `>` is read as
+the closing `>` followed by the rest of its characters, read by the
+lexical rules, so that `| count <Integer>| … |` and
+`run ^<Integer>= ( … )` read as Bracha's grammar, which reads without
+a scanner and takes `>` there as one character
+(`NewspeakGrammar.ns`, `rangleBracket`), reads them -- as the Java
+specification reduces `>>` to `>` where a type argument list closes
+(JLS §3.2) (decision 28, with the user on 2026-12-11: the lexer and its
+proofs unchanged; the alternative, every special character a token of
+its own and every selector the grammar's join, rebuilt the first
+batch's core for the same language, and refusing the reading left a
+deviation from the canonical grammar).
 
 **The lexer in two levels.** Lexically, a declarative segmentation of a
 text into tokens, whitespace and comments -- maximal munch, the book's
@@ -104,6 +119,35 @@ canonical grammar, and each source that does not conform goes to the
 user, to be changed or to widen the grammar (decision 5, revised
 2026-12-09: the first answer, balanced runs, rested on an inventory that
 had missed the canonical grammar's type productions).
+
+The inventory was taken on 2026-12-11: of the 16,914 annotations of the
+959 sources, every one but §6's `class Map <[K, V]> new: …` in the
+golden `spec_6_a_generic_class_declares_its_type_parameters.ns` is
+derived by its canonical production. Three decisions followed with the
+user that day:
+
+- **A class's type parameters take both forms** (decision 26): §6's
+  `<[K, V]>`, identifiers only, as the specification writes it, and the
+  canonical `[E <: Bound, …]`; the specification is not silent there,
+  so the canonical grammar does not displace it. Both on one class are
+  refused.
+- **What today's balanced runs accept beyond the canonical grammar is
+  refused** (decision 27, each case asked on its own): type arguments
+  after any primary but a name and a unary selector -- the book's
+  `(Box)[Integer]` among them, and the expression envelope's type
+  arguments after a `)` with it --; `<Type>` after a unary pattern's
+  selector, where only `[T]` and `^<…>` follow; a bound in a selector's
+  type parameters, which are identifiers; and inside `<…>` and
+  `where { … }` anything but one `typeExpr` and the canonical entries,
+  `<:` standing only in a type parameter and a where clause's entry.
+  None was ever decided -- each was a by-product of reading balanced
+  runs -- and no source uses one.
+- **The canonical forms `ns-syntax` refuses today are taken**, by
+  decision 5 itself: a generic keyword pattern and send,
+  `pick[T]: x or: y`, `self make[Integer]: 3`, and type arguments after
+  a superclass clause's unary message, `Object new[Integer]`; and an
+  annotation's `>` touching the character after it (decision 28,
+  above).
 
 **Two trees.** The relation speaks of derivation trees, and unambiguity
 is proved on them. A function proved in Lean maps a derivation tree to
@@ -484,10 +528,26 @@ with a golden or a test; where the rule itself is in question -- against
 the specification, the canonical grammar or evident intent -- it is a
 language question for the user, its answer a rule of the book and, where
 it departs from Bracha, an entry in the appendix of differences
-(decision 17). The first such question is known: the book's production
-of a class header writes `[messagePattern]`, which as a PEG never
-retries `class A = B () ()` without a factory pattern, where the prose
-and the parser's checkpoint try both readings.
+(decision 17).
+
+The first such question was decided before the batch began (decision
+25, with the user on 2026-12-11): a class declaration whose name an
+`=` follows reads as §6 writes it, two alternatives, the one with a
+message pattern tried over the whole declaration and the one without
+it only where that fails (`NewspeakGrammar.ns`, `classDecl`, whose
+comment says why `messagePattern opt` does not do). `class A = p = S
+() ()` has the factory `= p` and the superclass `S`, while `class A =
+p = S foo bar () ()`, `class A = p = 3 () ()` and `class A = p = (S)
+() ()` -- which `ns-syntax`'s local look-ahead refuses -- have the
+superclass `p` sent `=` with one argument, a unary expression, as
+Bracha's grammar reads them, `superclassClause` holding at most one
+message as a production there. The declarative grammar states it as a
+condition on the reading without a message pattern: the tokens are not
+derived with one. The book's `[messagePattern]`, which as a PEG never
+retried without it and so contradicted its own prose, becomes the two
+alternatives. Refusing the three left a deviation from §6 for their
+rarity, and refusing every declaration both readings derive refused
+`class Pair = other = Object new () ()`, which §6 allows.
 
 ## The book
 

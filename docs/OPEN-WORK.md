@@ -34,9 +34,10 @@ blocks generated from the model; and the parser joining a selector that
 begins with `||` and goes on, `|||` or `||>`, by the tokens' joined bit
 ([issue
 420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md)).
-Its first language question is known: a class header's
-`[messagePattern]`, which as a PEG never retries `class A = B () ()`
-without a factory pattern. It needs a plan of its own.
+The questions known before it began -- a class header's two readings
+and the type annotations against the canonical type grammar -- were
+decided with the user on 2026-12-11 (`formal-model.md`, decisions 25 to
+28). It needs a plan of its own.
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
