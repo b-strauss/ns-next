@@ -497,9 +497,9 @@ fixtures of `formal-model/fixtures/lexical`
 (`xtask/src/lexer_differential.rs`), and the generated texts, random
 ones from a seed fresh at every run, which the log prints and
 `NS_NEXT_LEXICAL_SEED` repeats, and every text of up to four
-characters, compared the same way, the plugin's fixed set of them
-written again and required byte for byte, about 90 seconds of the
-gate's two minutes ([formal-model.md](formal-model.md), "The
+characters, written at every run and never committed, compared the
+same way and then by the plugin's `lexerComparisonTest` over the same
+directory, about two minutes of the gate's three ([formal-model.md](formal-model.md), "The
 differential run"; `xtask/src/generated_texts.rs`); the commit
 group needs no Lean, so it is a group of its own, run at a commit
 touching the model or what it is held to. The stress modes run the suite again, each with one of the
@@ -634,10 +634,12 @@ once, and a broken build reached `master`.
   `crates/ns-analyzer/src/token_dump.rs` and
   `commands/dump_tokens.rs`, the sources the differential run
   compares (`corpus/`, `goldens/`, `benchmarks/`, the core library),
-  the plugin's generated set, `xtask/` or the workflow itself -- **and
+  the plugin's lexer, `NewspeakDocComments.kt`, `LexerComparisonTest`
+  and Gradle build, `xtask/` or the workflow itself -- **and
   every push to `master`** (`.github/workflows/lean.yml`): `lean` on
-  Linux, the pinned elan and Lean toolchain installed and Lake's
-  directory cached, saved on `master` only.
+  Linux, the pinned elan and Lean toolchain installed, a JDK 21 and
+  Gradle set up as for the commit gate, and Lake's directory cached,
+  saved on `master` only.
 - **Every push to `master`**: the commit gate, and `release-checks` and
   `codegen`, which build their profiles into the cache there. Every cache
   is saved on `master` only and only read on a pull request (decided with

@@ -128,14 +128,6 @@ val DEBUG_PROCESS_TEST = "io.github.bstrauss.newspeak.debugger.NewspeakDebugProc
 val BREAKPOINT_TYPES_TEST = "io.github.bstrauss.newspeak.debugger.NewspeakBreakpointTypesTest"
 val TRACED_RUN_END_TO_END_TEST = "io.github.bstrauss.newspeak.devtool.TracedRunEndToEndTest"
 
-// The generated lexer inputs are read from the checkout by
-// `LexerComparisonTest`, never as classpath resources: copied, their
-// 27,440 files would join the classpath of every test task, so that a
-// change to the set reran the tests that cannot read it.
-tasks.processTestResources {
-    exclude("generated-lexer-inputs/**")
-}
-
 // A failing test's whole exception, its message and stack, in the build's
 // output: a CI log is all a failure on another platform leaves.
 tasks.withType<Test>().configureEach {
@@ -244,8 +236,20 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
         "crates/ns-runtime/core-library",
         "benchmarks",
         "formal-model/fixtures/lexical",
-        "editors/jetbrains/src/test/resources/generated-lexer-inputs",
     )
+    // The formal model's generated texts, which the `lean` gate writes
+    // afresh at every run and names by this variable: given, the test
+    // compares them too, and the run is never up to date nor taken from a
+    // cache, since a draw is new each time. The directory is an input as a
+    // name, not as its files: fingerprinting hundreds of thousands of them
+    // took longer than the comparison and exhausted Gradle's heap when it
+    // kept their history.
+    providers.environmentVariable("NS_NEXT_GENERATED_LEXER_TEXTS").orNull?.let { directory ->
+        systemProperty("nsNext.generatedLexerTexts", directory)
+        inputs.property("generatedLexerTexts", directory)
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
 }
 
 /** The runtime the DAP session test debugs, a debug build for the reason the server's is. */

@@ -10,10 +10,6 @@ use std::process::Command;
 /// The one source that keeps a `(* … *)`: the golden that pins both forms.
 const BLOCK_COMMENT_GOLDEN: &str = "goldens/language/syntax/line_comment.ns";
 
-/// The texts the formal model's gate generates for the plugin's lexer
-/// comparison (`docs/design/formal-model.md`, "The differential run").
-const GENERATED_LEXER_INPUTS: &str = "editors/jetbrains/src/test/resources/generated-lexer-inputs/";
-
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -33,11 +29,7 @@ fn tracked_sources_outside_the_corpus(root: &Path) -> Vec<String> {
     let listing = String::from_utf8(output.stdout).expect("file names are UTF-8");
     listing
         .lines()
-        .filter(|name| {
-            !name.starts_with("corpus/")
-                && !name.starts_with("formal-model/fixtures/")
-                && !name.starts_with(GENERATED_LEXER_INPUTS)
-        })
+        .filter(|name| !name.starts_with("corpus/") && !name.starts_with("formal-model/fixtures/"))
         .map(str::to_string)
         .collect()
 }

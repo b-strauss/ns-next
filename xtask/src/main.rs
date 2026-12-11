@@ -61,7 +61,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
-  lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the compiled lexer over long inputs and against ns-syntax's over every source and over generated texts, the plugin's set of them checked current
+  lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the compiled lexer over long inputs and against ns-syntax's over every source and over generated texts, which the plugin's lexer comparison reads too
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
@@ -603,9 +603,9 @@ enum Part {
     LexerDifferential,
     /// The generated texts (`generated_texts.rs`): random sequences of
     /// atoms with their near misses and every short text over the reduced
-    /// alphabet written by the formal model's `generate-lexical`, the
-    /// plugin's checked-in set written again and held to it, and both
-    /// compared as the sources are.
+    /// alphabet written by the formal model's `generate-lexical`, compared
+    /// as the sources are, then the plugin's lexer compared with
+    /// `ns-syntax`'s over them by its `lexerComparisonTest`.
     GeneratedTexts,
 }
 
@@ -1382,20 +1382,22 @@ fn cargo() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string())
 }
 
+/// The plugin's Gradle wrapper, with no daemon that outlives a gate run.
+fn gradle_command(root: &Path) -> Command {
+    let wrapper = if cfg!(windows) {
+        "gradlew.bat"
+    } else {
+        "gradlew"
+    };
+    let mut command = Command::new(root.join("editors/jetbrains").join(wrapper));
+    command.arg("--no-daemon");
+    command
+}
+
 fn command_of(step: &Step, root: &Path) -> Command {
     let mut command = match step.program {
         Program::Cargo => Command::new(cargo()),
-        Program::Gradle => {
-            let wrapper = if cfg!(windows) {
-                "gradlew.bat"
-            } else {
-                "gradlew"
-            };
-            let mut command = Command::new(root.join("editors/jetbrains").join(wrapper));
-            // No daemon outlives a gate run.
-            command.arg("--no-daemon");
-            command
-        }
+        Program::Gradle => gradle_command(root),
         Program::Docker => Command::new("docker"),
         Program::ArchivedNsNext => Command::new(archive::ns_next(root)),
         Program::Lake => Command::new("lake"),

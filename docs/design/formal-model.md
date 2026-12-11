@@ -433,21 +433,25 @@ writes fewer texts than asked, fails twice over: `generate-lexical`
 exits with status 1 when it wrote fewer random texts, near misses or
 exhaustive texts than its arguments ask, and the gate counts the files
 in each directory it had written, so that a failed seed never leaves the
-exhaustive texts alone to compare. The plugin's lexer comparison reads
-a fixed set of them, 1,000 random texts from seed 417 and every text of up to three
-characters, 27,440 files in
-`editors/jetbrains/src/test/resources/generated-lexer-inputs/`, which the
-gate writes again and requires byte for byte, so that Gradle needs no
-Lean; `.gitattributes` keeps their bytes and no formatter or formatting
-test reads them.
+exhaustive texts alone to compare. Then the gate runs the plugin's
+`lexerComparisonTest` through its Gradle wrapper over the same
+directory, which the variable `NS_NEXT_GENERATED_LEXER_TEXTS` names to
+the build, which hands it to the test as a system property, declares
+the directory's name an input and the run never up to date nor cached,
+so that every fresh draw is compared -- not each text an input, whose
+fingerprints took longer than the comparison and exhausted Gradle's
+heap: the
+Kotlin lexer meets every text the model met. The texts are written at
+every run and never committed; without the variable, as in the commit
+gate, the test compares the sources and the fixtures alone.
 
-The last run, on 2026-12-10: the sources and the fixtures, 1,110 files,
-846,672 tokens and 34 refusals; the generated texts and the plugin's
-set, 649,321 files, 2,237,993 tokens and 265,993 refusals, the counts of
-the random ones varying with the seed; no disagreement. The
-whole gate took 2 minutes 5 seconds on the development machine, the
-generated texts 93 seconds of it, their writing 52 and their comparison
-39.
+The last run, on 2026-12-11: the sources and the fixtures, 1,125 files,
+846,688 tokens, 24,120 comments and 38 refusals; the generated texts,
+621,881 files, 2,093,995 tokens, 165,740 comments and 256,599 refusals,
+the counts of the random ones varying with the seed; no disagreement.
+The generated texts took about two minutes on the development machine:
+their writing 64 seconds, the model's comparison 35 and the plugin's
+about 20, of which the test itself took 11.
 
 The grammar's differential tests are the second batch's, not built
 yet. How they run: `ns-next-analyzer dump-syntax <files>`, a new command
@@ -467,9 +471,11 @@ SmallCheck) (decision 8). Chains as long as
 are among the generated programs.
 
 The plugin's lexer stays compared with `dump-tokens`, transitively held
-to the model; the generated texts join its inputs as a fixed set the
-Lean job writes and checks current, so that Gradle needs no Lean, and
-the generated programs join them in the same way (decision 23).
+to the model; the generated texts join its inputs in the `lean` gate,
+which writes them at every run and names their directory to its
+`lexerComparisonTest`, and the generated programs join them in the same
+way, never committed (decided with the user on 2026-12-11, in place of
+decision 23's checked-in set).
 
 **When they disagree**, the cause decides: where the model's rule follows
 the specification, or the canonical grammar where the specification is
@@ -523,16 +529,18 @@ refused after 60 seconds -- the proofs say nothing of the stack or of
 time, and a lexer that recursed as deep as its input would overflow the
 stack on one of them, a lexer or a projection quadratic in its input
 take hours on one (`xtask/src/long_inputs.rs`); the lexer's differential run over
-the sources and the fixtures; and the generated texts, the plugin's set
-written again and required byte for byte ("The differential run").
+the sources and the fixtures; and the generated texts, compared with
+the model and then by the plugin's `lexerComparisonTest`, which needs a
+JDK ("The differential run").
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, a source
-the differential run compares, the plugin's generated set, or the code
+the differential run compares, the plugin's lexer, its comparison test
+or its Gradle build, or the code
 in `xtask/` that defines the group -- as `analyzer` and `memory` are;
 the `commit` group needs no Lean (decision 10). A CI job,
 `.github/workflows/lean.yml`, runs it on Linux at every pull request
 touching those paths, any file under `xtask/` or the workflow, and at
-every push to `master`; its timeout of 30 minutes is an estimate until
+every push to `master`; its timeout of 45 minutes is an estimate until
 the pull request that adds it measures the job. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.

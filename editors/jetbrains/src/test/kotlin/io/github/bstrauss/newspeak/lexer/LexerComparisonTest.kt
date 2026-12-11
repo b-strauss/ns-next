@@ -33,22 +33,47 @@ class LexerComparisonTest {
     private val repositoryRoot: Path = Path.of(System.getProperty("nsNext.repositoryRoot"))
     private val languageServer: Path = Path.of(System.getProperty("nsNext.languageServer"))
 
-    private fun modules(): List<Path> {
-        val files = mutableListOf<Path>()
-        for (directory in MODULE_DIRECTORIES) {
-            Files.walk(repositoryRoot.resolve(directory)).use { paths ->
-                paths.filter { path -> path.isRegularFile() && path.extension == "ns" }.forEach { path -> files.add(path) }
-            }
+    /**
+     * The generated texts the formal model's gate writes, named by the
+     * system property `nsNext.generatedLexerTexts`, which the build sets
+     * from the variable `NS_NEXT_GENERATED_LEXER_TEXTS` and declares as an
+     * input; absent, the test compares the repository's sources and the
+     * fixtures alone.
+     */
+    private val generatedTexts: Path? = System.getProperty("nsNext.generatedLexerTexts")?.let { path -> Path.of(path) }
+
+    private fun filesUnder(directory: Path): List<Path> =
+        Files.walk(directory).use { paths ->
+            paths.filter { path -> path.isRegularFile() && path.extension == "ns" }.toList()
         }
-        return files.sorted()
-    }
+
+    private fun modules(): List<Path> =
+        MODULE_DIRECTORIES.flatMap { directory -> filesUnder(repositoryRoot.resolve(directory)) }.sorted()
 
     /**
-     * `dump-tokens` for one batch of files, in a single process. Splitting into
-     * batches is what keeps the whole run under Windows' command-line length
-     * limit -- the repository holds more than 600 `.ns` files, well past the
-     * couple of hundred a single command line can safely carry.
+     * `files` in batches whose names span at most [BATCH_CHARACTERS]
+     * characters, so that each `dump-tokens` command line stays under
+     * Windows' length limit, however long the paths are.
      */
+    private fun batches(files: List<Path>): List<List<Path>> {
+        val batches = mutableListOf<List<Path>>()
+        var current = mutableListOf<Path>()
+        var characters = 0
+        for (file in files) {
+            val length = file.toString().length + 1
+            if (current.isNotEmpty() && characters + length > BATCH_CHARACTERS) {
+                batches.add(current)
+                current = mutableListOf()
+                characters = 0
+            }
+            current.add(file)
+            characters += length
+        }
+        if (current.isNotEmpty()) batches.add(current)
+        return batches
+    }
+
+    /** `dump-tokens` for one batch of files, in a single process ([batches]). */
     private fun rustTokensBatch(files: List<Path>): Map<String, Dumped> {
         val output = Files.createTempFile("dump-tokens", ".jsonl")
         try {
@@ -80,19 +105,36 @@ class LexerComparisonTest {
         }
     }
 
-    private fun rustTokens(files: List<Path>): Map<String, Dumped> {
-        val merged = mutableMapOf<String, Dumped>()
-        for (batch in files.chunked(BATCH_SIZE)) {
-            merged.putAll(rustTokensBatch(batch))
-        }
-        return merged
-    }
-
     @Test
     fun theKotlinLexerAgreesWithNsSyntax() {
         val files = modules()
         assertTrue("found only ${files.size} modules", files.size > 200)
-        val expected = rustTokens(files)
+        compare(files)
+    }
+
+    /**
+     * The generated texts, when the gate names them: compared batch by
+     * batch, as many batches at a time as the machine has threads, so that
+     * the hundreds of thousands of texts neither wait on one `dump-tokens`
+     * after another nor stay in memory at once.
+     */
+    @Test
+    fun theKotlinLexerAgreesWithNsSyntaxOnTheGeneratedTexts() {
+        val directory = generatedTexts ?: return
+        val files = filesUnder(directory).sorted()
+        assertTrue("found no generated text under $directory", files.isNotEmpty())
+        batches(files).parallelStream().forEach { batch -> compareBatch(batch, rustTokensBatch(batch)) }
+        println("compared ${files.size} generated texts")
+    }
+
+    /** Every file of `files` lexed by both lexers and compared, one `dump-tokens` a batch. */
+    private fun compare(files: List<Path>) {
+        for (batch in batches(files)) {
+            compareBatch(batch, rustTokensBatch(batch))
+        }
+    }
+
+    private fun compareBatch(files: List<Path>, expected: Map<String, Dumped>) {
         for (file in files) {
             // Read exactly as the Rust lexer reads it: no line-ending conversion.
             val text = Files.readString(file)
@@ -136,16 +178,13 @@ class LexerComparisonTest {
     }
 
     companion object {
-        /** Files per `dump-tokens` invocation; see [rustTokens]. */
-        private const val BATCH_SIZE = 100
+        /** The characters of file names one `dump-tokens` takes; see [batches]. */
+        private const val BATCH_CHARACTERS = 28_000
 
         /**
          * Every directory of the repository's own Newspeak sources, walked for
          * `.ns` files, and the texts no source has: the formal model's lexical
-         * fixtures -- near ties and every lexical refusal -- and the generated
-         * texts the formal model's gate writes and checks current, random
-         * sequences of tokens with their near misses and every text of up to
-         * three characters over a reduced alphabet
+         * fixtures -- near ties and every lexical refusal
          * (`docs/design/formal-model.md`, "The differential run"). The build
          * declares the same `.ns` files as the test's inputs
          * (`build.gradle.kts`), so a change to any of them reruns it.
@@ -156,7 +195,6 @@ class LexerComparisonTest {
             "crates/ns-runtime/core-library",
             "benchmarks",
             "formal-model/fixtures/lexical",
-            "editors/jetbrains/src/test/resources/generated-lexer-inputs",
         )
     }
 }

@@ -3,10 +3,11 @@
 //! random sequences of atoms with their near misses, drawn from a seed
 //! fresh at every run and printed in the log, and every text of up to
 //! four characters over its reduced alphabet into
-//! `target/formal-model/generated/`; it writes the plugin's fixed set
-//! again into `target/formal-model/generated-lexer-inputs/`, which must
-//! equal the checked-in one byte for byte; and the differential run
-//! compares `ns-syntax`'s lexer with the model's over both.
+//! `target/formal-model/generated/`; the differential run compares
+//! `ns-syntax`'s lexer with the model's over them; and the plugin's
+//! `lexerComparisonTest` compares the Kotlin lexer with `ns-syntax`'s over
+//! the same texts, so that the second lexer meets every text the model
+//! met, generated afresh at every run and never committed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,19 +27,9 @@ const GENERATED: &str = "target/formal-model/generated";
 /// The dump of every compared text, relative to the repository's root.
 const DUMP: &str = "target/formal-model/generated-dump.jsonl";
 
-/// The checked-in set the plugin's lexer comparison reads, relative to
-/// the repository's root.
-pub const PLUGIN_SET: &str = "editors/jetbrains/src/test/resources/generated-lexer-inputs";
-
-/// Where the gate writes the plugin's set again, relative to the
-/// repository's root.
-const PLUGIN_SET_AGAIN: &str = "target/formal-model/generated-lexer-inputs";
-
-/// How many random sequences the plugin's set holds.
-const PLUGIN_RANDOM_TEXTS: u64 = 1_000;
-
-/// The seed the plugin's set is drawn from.
-const PLUGIN_SEED: u64 = 417;
+/// The variable that names the generated texts to the plugin's build,
+/// which hands them to `LexerComparisonTest` and declares them an input.
+const PLUGIN_TEXTS_VARIABLE: &str = "NS_NEXT_GENERATED_LEXER_TEXTS";
 
 /// How many near misses the generator writes beside each random text:
 /// `mutationsPerText` in `Generate.lean`.
@@ -47,9 +38,6 @@ const NEAR_MISSES_PER_TEXT: u64 = 6;
 /// How many characters the reduced alphabet of the exhaustive texts
 /// holds: `reducedAlphabet` in `Generate.lean`.
 const REDUCED_ALPHABET: u64 = 27;
-
-/// The longest exhaustive texts the plugin's set holds.
-const PLUGIN_EXHAUSTIVE_LENGTH: u64 = 3;
 
 /// The variable that names the seed of the random texts, so that a run's
 /// failure is repeated by setting it to the seed its log printed.
@@ -84,7 +72,7 @@ fn failure(what: &str, output: &std::process::Output) -> String {
 
 /// The generator's arguments for `random` sequences from `seed` and the
 /// exhaustive texts up to `length`, written into `directory`.
-pub fn generator_arguments(random: u64, seed: u64, length: u64, directory: &str) -> Vec<String> {
+fn generator_arguments(random: u64, seed: u64, length: u64, directory: &str) -> Vec<String> {
     vec![
         "--random".to_string(),
         random.to_string(),
@@ -176,36 +164,8 @@ fn files_under(directory: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The differences between the checked-in set and the one written again:
-/// the files only one of them has and those whose bytes differ, each a
-/// line.
-pub fn differences(checked_in: &Path, written: &Path) -> Result<Vec<String>, String> {
-    let expected = files_under(written)?;
-    let present = files_under(checked_in)?;
-    let mut found = Vec::new();
-    for name in &expected {
-        if present.binary_search(name).is_err() {
-            found.push(format!("missing: {name}"));
-        } else {
-            let read = |directory: &Path| {
-                std::fs::read(directory.join(name))
-                    .map_err(|error| format!("read {}: {error}", directory.join(name).display()))
-            };
-            if read(checked_in)? != read(written)? {
-                found.push(format!("differs: {name}"));
-            }
-        }
-    }
-    for name in &present {
-        if expected.binary_search(name).is_err() {
-            found.push(format!("not generated: {name}"));
-        }
-    }
-    Ok(found)
-}
-
-/// The texts generated, the plugin's set checked current, and both
-/// compared; each phase's time printed.
+/// The texts generated, compared with the model, then compared by the
+/// plugin's lexer comparison; each phase's time printed.
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     let lake = Command::new("lake")
         .args(["build", "generate-lexical"])
@@ -231,104 +191,23 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
         EXHAUSTIVE_LENGTH,
         GENERATED,
     )?;
-    generate(
-        root,
-        &generator,
-        PLUGIN_RANDOM_TEXTS,
-        PLUGIN_SEED,
-        PLUGIN_EXHAUSTIVE_LENGTH,
-        PLUGIN_SET_AGAIN,
-    )?;
     println!("generated in {:.1?}", started.elapsed());
-    let found = differences(&root.join(PLUGIN_SET), &root.join(PLUGIN_SET_AGAIN))?;
-    if !found.is_empty() {
-        let shown: Vec<&str> = found.iter().take(20).map(String::as_str).collect();
-        return Err(format!(
-            "{PLUGIN_SET} is not the set generate-lexical writes ({} differences; \
-             write it again with `lake exe generate-lexical {}` in formal-model/, \
-             the directory deleted first):\n{}",
-            found.len(),
-            generator_arguments(
-                PLUGIN_RANDOM_TEXTS,
-                PLUGIN_SEED,
-                PLUGIN_EXHAUSTIVE_LENGTH,
-                &format!("../{PLUGIN_SET}")
-            )
-            .join(" "),
-            shown.join("\n")
-        ));
-    }
     let compared = Instant::now();
-    let names = lexer_differential::names_under(root, &[GENERATED, PLUGIN_SET])?;
+    let names = lexer_differential::names_under(root, &[GENERATED])?;
     lexer_differential::compare(root, formal_model, &names, DUMP, None)?;
     println!("compared in {:.1?}", compared.elapsed());
+    let plugin = Instant::now();
+    let status = crate::gradle_command(root)
+        .args(["-p", "editors/jetbrains", "lexerComparisonTest"])
+        .env(PLUGIN_TEXTS_VARIABLE, root.join(GENERATED))
+        .current_dir(root)
+        .status()
+        .map_err(|error| format!("start the plugin's Gradle wrapper: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "the plugin's lexerComparisonTest over {GENERATED} failed ({status})"
+        ));
+    }
+    println!("compared by the plugin's lexer in {:.1?}", plugin.elapsed());
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The checked-in set is the one the gate writes again: the set's
-    /// directory holds the random texts and the exhaustive ones, so that
-    /// a moved directory cannot leave the plugin's comparison reading
-    /// nothing.
-    #[test]
-    fn the_plugin_set_holds_random_and_exhaustive_texts() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("the repository's root");
-        let names = files_under(&root.join(PLUGIN_SET)).expect("the set");
-        let random = names
-            .iter()
-            .filter(|name| name.starts_with("random/"))
-            .count();
-        let exhaustive = names
-            .iter()
-            .filter(|name| name.starts_with("exhaustive/"))
-            .count();
-        assert_eq!(
-            random as u64,
-            PLUGIN_RANDOM_TEXTS * (1 + NEAR_MISSES_PER_TEXT)
-        );
-        // Every text of up to three characters over 27: 1 + 27 + 27² + 27³.
-        assert_eq!(exhaustive, 1 + 27 + 729 + 19_683);
-        assert_eq!(names.len(), random + exhaustive);
-        assert_eq!(
-            names.len() as u64,
-            expected_files(PLUGIN_RANDOM_TEXTS, PLUGIN_EXHAUSTIVE_LENGTH)
-        );
-    }
-
-    /// Two sets compare equal only when they hold the same files with the
-    /// same bytes.
-    #[test]
-    fn the_sets_differ_by_files_and_bytes() {
-        let scratch =
-            std::env::temp_dir().join(format!("ns-next-generated-texts-{}", std::process::id()));
-        let checked_in = scratch.join("checked-in");
-        let written = scratch.join("written");
-        for directory in [&checked_in, &written] {
-            std::fs::create_dir_all(directory.join("random")).expect("a directory");
-        }
-        std::fs::write(checked_in.join("random/0.ns"), b"a").expect("a file");
-        std::fs::write(written.join("random/0.ns"), b"a").expect("a file");
-        assert!(
-            differences(&checked_in, &written)
-                .expect("compared")
-                .is_empty()
-        );
-        std::fs::write(written.join("random/0.ns"), b"b").expect("a file");
-        std::fs::write(written.join("random/1.ns"), b"c").expect("a file");
-        std::fs::write(checked_in.join("random/2.ns"), b"d").expect("a file");
-        assert_eq!(
-            differences(&checked_in, &written).expect("compared"),
-            [
-                "differs: random/0.ns",
-                "missing: random/1.ns",
-                "not generated: random/2.ns"
-            ]
-        );
-        std::fs::remove_dir_all(&scratch).expect("removed");
-    }
 }

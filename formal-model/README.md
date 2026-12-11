@@ -31,8 +31,9 @@ directory:
 - the generated texts, written by `generate-lexical` -- random ones from
   a seed fresh at every run, which the log prints and the variable
   `NS_NEXT_LEXICAL_SEED` repeats, and every text of up to four
-  characters -- and compared the same way, and the plugin's fixed set
-  written again and required byte for byte
+  characters -- compared the same way, and then by the plugin's
+  `lexerComparisonTest`, which the variable
+  `NS_NEXT_GENERATED_LEXER_TEXTS` points at them
   (`xtask/src/generated_texts.rs`).
 
 ## The layout
@@ -63,11 +64,9 @@ directory:
   --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
   random texts and their near misses into `random/`, every text of each
   length up to `<length>` into `exhaustive/<length>/`, each a `.ns`
-  file of its exact bytes. The plugin's lexer test reads the set
-  `--random 1000 --seed 417 --exhaustive 3` writes, checked in under
-  `editors/jetbrains/src/test/resources/generated-lexer-inputs/`; after a
-  change to the generator it is written again there, the directory
-  deleted first.
+  file of its exact bytes. The `lean` gate writes them into
+  `target/formal-model/generated/` at every run and compares them with
+  `ns-syntax` and with the plugin's lexer; none is committed.
 - `fixtures/lexical/`, texts the differential run compares beside the
   repository's modules: the near ties the book decides, every lexical
   refusal and characters no module holds, byte for byte

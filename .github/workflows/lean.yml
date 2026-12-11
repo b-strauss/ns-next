@@ -3,10 +3,11 @@
 # to Lean's standard axioms (`docs/design/formal-model.md`, "The project
 # and its gate", "Trust"), the compiled lexer over long inputs, and the
 # lexer's differential run over every source and over generated texts
-# ("The differential run"). A pull request runs it when it changes the
+# ("The differential run"), over which the plugin's lexer is compared
+# with `ns-syntax`'s too. A pull request runs it when it changes the
 # model, what the model is held to -- the book, the parser, the token
-# dump the differential run reads, the sources it compares and the
-# plugin's generated set it checks current -- or the tasks that run the
+# dump the differential run reads and the sources it compares -- the
+# plugin's lexer and its comparison, or the tasks that run the
 # gate and read the model's references to the book (xtask/); every push
 # to master runs it, so that a change that reached master another way is
 # checked and master's caches are written. The commit gate needs no Lean,
@@ -29,7 +30,13 @@ on:
       - "corpus/**"
       - "goldens/**"
       - "benchmarks/**"
-      - "editors/jetbrains/src/test/resources/generated-lexer-inputs/**"
+      - "editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/lexer/**"
+      - "editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/editor/NewspeakDocComments.kt"
+      - "editors/jetbrains/src/test/kotlin/io/github/bstrauss/newspeak/lexer/LexerComparisonTest.kt"
+      - "editors/jetbrains/build.gradle.kts"
+      - "editors/jetbrains/settings.gradle.kts"
+      - "editors/jetbrains/gradle.properties"
+      - "editors/jetbrains/gradle/**"
       - "xtask/**"
       - ".github/workflows/lean.yml"
   workflow_dispatch:
@@ -58,12 +65,13 @@ jobs:
     # (2026-12-10: Lake's directory deleted, the dependencies cloned, the
     # model and the trust check built and run) before the generated texts'
     # proofs joined them, which take about a minute more; the generated
-    # texts, written and compared, take about 90 s there, on 24 threads,
-    # several minutes on a runner's 4. The job's length is otherwise its
+    # texts, written and compared with the model, take about 100 s there,
+    # on 24 threads, and the plugin's comparison over them about 20 s more,
+    # several minutes each on a runner's 4. The job's length is otherwise its
     # other steps -- installing the toolchains and building xtask, and with
     # it the runtime, from the shared cache -- which the CI's first run
-    # measures; about three times an estimated ten minutes until then.
-    timeout-minutes: 30
+    # measures; about three times an estimated fifteen minutes until then.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -112,6 +120,16 @@ jobs:
           key: lake-${{ runner.os }}-${{ hashFiles('formal-model/lean-toolchain', 'formal-model/lake-manifest.json', 'formal-model/lakefile.toml') }}-${{ hashFiles('formal-model/**/*.lean') }}
           restore-keys: |
             lake-${{ runner.os }}-${{ hashFiles('formal-model/lean-toolchain', 'formal-model/lake-manifest.json', 'formal-model/lakefile.toml') }}-
+
+      # The gate runs the plugin's lexer comparison over the generated
+      # texts; the plugin's Gradle build asks for a JDK 21 toolchain.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # v5, for the reason `tests.yml`'s commit gate says.
+      - uses: gradle/actions/setup-gradle@v5
 
       - name: Build the tasks
         run: cargo build --package xtask
