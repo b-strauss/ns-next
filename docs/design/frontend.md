@@ -74,8 +74,9 @@ or `private` is the id exactly when a `toplevelClass` follows it -- a category,
 or `class` and a name, an access modifier before them included -- and opens
 the declaration otherwise: `class class Root = () ()` is the id `class` and the
 class `Root`, `class class = () ()` the class named `class`, and
-`public class Root = () ()` the id `public`, since the reading that refuses
-the module's access modifier is the one that fails.
+`public class Root = () ()` the id `public`, since `parse_module` takes a
+leading `class`, `public`, `protected` or `private` as the id whenever a
+`toplevelClass` follows it (`r[syntax.language-id]`).
 
 ## Grammar
 

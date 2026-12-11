@@ -108,22 +108,23 @@ and a reserved word where a name stands as a well-formedness relation
 over the tree (decision 4). Each condition stands where Bracha's PEG
 puts it: the module's class derives its access modifier
 (`NewspeakGrammar.ns`, `classDecl → accessModifier opt , …`,
-`toplevelClass → classCategory , classDecl`, lines 221-222), which §8.1
-refuses of the tree; the cascades are productions -- no cascade of an
-implicit keyword send, a cascade only after a primary and a message to
-it (`msgCascade → nonEmptyMessages , cascadeMsg star`,
+`toplevelClass → classCategory , classDecl`, lines 221-222), which
+§8.1 refuses of the tree; the cascades are productions -- no cascade
+of an implicit keyword send, a cascade only after a primary and a
+message to it (`msgCascade → nonEmptyMessages , cascadeMsg star`,
 `cascadedMessageExpression → primary , msgCascade opt`,
 `sendExpression → keywordHereSend | cascadedMessageExpression`, lines
 136-139) --; and at most one message in an inheritance clause is a
-production too (decision 25). The controller aligned the cascades and
-the module's access modifier so on 2026-12-11, following the user's
-decisions of that day to read as Bracha does. The reserved words moved from the terminals to the tree with the
-user on 2026-12-11: as Bracha's grammar reads them, a name is any
-identifier and his compiler refuses a reserved word after the parse, so
-a forbidden word is an error, never a reason to read the tokens another
-way -- `class A = p = nil () ()` keeps its factory and is refused for
-`nil`, and wherever the grammar chooses between two readings, the
-choice is decided by derivation alone. `primary`'s `name but not
+production too (decision 25). Each stands there because the grammar
+reads as Bracha's does, as the user decided on 2026-12-11 for the class
+declaration and the reserved words. The reserved words moved from the
+terminals to the tree with the user on 2026-12-11: as Bracha's grammar
+reads them, a name is any identifier and his compiler refuses a
+reserved word after the parse, so a forbidden word is an error, never a
+reason to read the tokens another way -- `class A = p = nil () ()`
+keeps its factory and is refused for `nil`, and wherever the grammar
+chooses between two readings, the choice is decided by derivation
+alone. `primary`'s `name but not
 reservedWord` stays a predicate on the terminal: it refuses nothing,
 only routing `self`, `nil` and the others to the alternatives that
 spell them.

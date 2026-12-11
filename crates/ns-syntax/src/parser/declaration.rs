@@ -776,8 +776,9 @@ impl<'a> Parser<'a> {
             None
         };
         // §8.1's `toplevelClass → classCategory classDeclaration`, with
-        // `classCategory → [string]`: the category is optional, and a module's
-        // class, which nothing encloses, takes no access modifier.
+        // `classCategory → [string]`: the category is optional, and an access
+        // modifier before the module's class, which nothing encloses, is
+        // derived with the class and refused (`r[syntax.module-class-access]`).
         let category = if self.at_kind(TokenKind::String) {
             let token = self.bump();
             Some(Category {
@@ -1494,7 +1495,11 @@ impl<'a> Parser<'a> {
     /// ( ^1 )` and `private lazy = ( ^1 )` are no lazy slot but methods named
     /// `lazy`, and `lazy lazy = 1.` is a lazy slot named `lazy`. The optional
     /// access modifier is taken whenever it stands there and never retried
-    /// as the name, so `lazy public = 1.` matches nothing.
+    /// as the name, so `lazy public = 1.` matches nothing. It states §6.3.3
+    /// as a production, deciding by derivation alone as the other choice
+    /// points do (`Parser::first_derivation_failure_since`); where it fails,
+    /// the side body's fallback reads the member as a lazy slot all the
+    /// same, so both give one outcome.
     fn at_lazy_slot(&mut self) -> bool {
         let checkpoint = self.checkpoint();
         let matched = self.lazy_slot_modifiers().is_some()
@@ -3566,8 +3571,22 @@ mod specification_tests {
     fn a_module_has_an_optional_category_and_no_access_modifier() {
         assert!(parse_module_source("Newspeak3\nclass Root = () ()\n").is_ok());
         assert!(parse_module_source("'T'\nclass Root = () ()\n").is_ok());
-        assert!(parse_module_source("Newspeak3\n'T'\npublic class Root = () ()\n").is_err());
-        assert!(parse_module_source("'T'\npublic class Root = () ()\n").is_err());
+        // The modifier is derived with the class and refused after, a
+        // condition on the tree.
+        for source in [
+            "Newspeak3\n'T'\npublic class Root = () ()\n",
+            "'T'\npublic class Root = () ()\n",
+        ] {
+            let diagnostics = crate::parse(source).expect_err(source);
+            assert_eq!(
+                diagnostics
+                    .iter()
+                    .map(|diagnostic| diagnostic.rule)
+                    .collect::<Vec<_>>(),
+                [Some("syntax.module-class-access")],
+                "{source}"
+            );
+        }
     }
 
     /// §8.1's `languageId`, which ns-next makes optional
