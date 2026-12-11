@@ -1,0 +1,300 @@
+# The lexical fixtures
+
+Texts the lexer's differential run compares beside the repository's
+modules (`docs/design/formal-model.md`, "The differential run"): the
+near ties the book decides, every lexical refusal, and characters no
+module holds. Each file is the text's exact bytes (`.gitattributes`),
+formatted by no one. Below, each is written with `\n`, `\r`, `\t`,
+`\xNN` and `\u{NNNN}` for the characters a page does not show, and
+says what it pins and under which rule of the book. A new fixture takes
+the next number and a line here: `xtask/src/lexer_differential.rs`
+holds this list to the files, one entry a file in their order.
+
+- `text-001.ns`, `a:=`: `:=` after an identifier, refused at the colon
+  (`lex.assignment-refused`).
+- `text-002.ns`, `x::=`: `::=` after an identifier, not the setter
+  keyword `x::` before `=` (`lex.setter-keyword`).
+- `text-003.ns`, `x:: y`: a setter keyword before a space
+  (`lex.setter-keyword`).
+- `text-004.ns`, `16r1F`: a radix number with an extended digit
+  (`lex.number.radix`).
+- `text-005.ns`, `16rZZ`: a radix number whose digits lie beyond its
+  radix, read and left to the grammar (`lex.number.radix`).
+- `text-006.ns`, `2r`: a radix with no digits: a number and the
+  identifier `r` (`lex.number.radix`).
+- `text-007.ns`, `1e`: an exponent with no digits: a number and the
+  identifier `e` (`lex.number`).
+- `text-008.ns`, `1.`: a point with no digits after it: a number and `.`
+  (`lex.number`).
+- `text-009.ns`, `x -4`: a `-` after a space before a digit: a sign
+  (`lex.number.sign`).
+- `text-010.ns`, `x-4`: a `-` after an identifier before a digit
+  (`lex.number.sign`).
+- `text-011.ns`, `3 - -4`: a binary selector `-` before a sign
+  (`lex.number.sign`).
+- `text-012.ns`, `>>`: a binary selector of two special characters
+  (`lex.binary-selector`).
+- `text-013.ns`, `|||`: `|||` as `||` and `|` (`lex.punctuation`).
+- `text-014.ns`, `////`: four slashes: a line comment
+  (`lex.comment.line`).
+- `text-015.ns`, `""""`: the one-character string `"""` before an
+  unclosed quote, refused at the fourth (`lex.string.double-quoted`).
+- `text-016.ns`, `(* (* *)`: a nested block comment left open
+  (`lex.comment.block`).
+- `text-017.ns`, `'it''s'`: a doubled quote inside a single-quoted
+  string (`lex.string.single-quoted`).
+- `text-018.ns`, `'open`: a single-quoted string left open
+  (`lex.string.single-quoted`).
+- `text-019.ns`, `"open`: a double-quoted string left open
+  (`lex.string.double-quoted`).
+- `text-020.ns`, `(* open`: a block comment left open
+  (`lex.comment.block`).
+- `text-021.ns`, `#(1)`: the literal array `#(` refused
+  (`lex.literal-array-refused`).
+- `text-022.ns`, `# x`: `#` before a space, refused (`lex.symbol`).
+- `text-023.ns`, `é`: a character outside ASCII outside a string or a
+  comment, refused (`lex.source`).
+- `text-024.ns`, `#||`: `#||`, one symbol (`lex.symbol`).
+- `text-025.ns`, `#at:=`: a symbol of a keyword before `=`, refused at
+  its colon (`lex.assignment-refused`).
+- `text-026.ns`, `#at::`: a symbol of a keyword before `::`, which does
+  not join it (`lex.symbol`).
+- `text-027.ns`, `#at:put::`: a symbol of keywords whose last keyword is
+  a setter keyword's start (`lex.symbol`).
+- `text-028.ns`, `#at:put`: a symbol of a keyword before an identifier
+  without a colon (`lex.symbol`).
+- `text-029.ns`, `-16rFF`: a sign before a radix number: a number and an
+  identifier (`lex.number.sign`).
+- `text-030.ns`, `#-4`: a symbol of `-` before a digit (`lex.symbol`,
+  `lex.number.sign`).
+- `text-031.ns`, `<-4`: `<` before a sign: no `<-:` (`lex.punctuation`,
+  `lex.number.sign`).
+- `text-032.ns`, `16r-1F`: a radix number with a negative mantissa
+  (`lex.number.radix`).
+- `text-033.ns`, `1e-4`: a negative exponent (`lex.number`).
+- `text-034.ns`, `-1.5e-3`: a signed number with a fraction and a
+  negative exponent (`lex.number`, `lex.number.sign`).
+- `text-035.ns`, `x::= 3`: `::=` after an identifier before a number
+  (`lex.punctuation`).
+- `text-036.ns`, `#'open`: a symbol's single-quoted string left open
+  (`lex.symbol`, `lex.string.single-quoted`).
+- `text-037.ns`, `$`: `$`, an ASCII character outside every token,
+  refused (`lex.source`).
+- `text-038.ns`, `\x0b`: a vertical tab, which is no whitespace, refused
+  (`lex.source`, `lex.whitespace`).
+- `text-039.ns`, `a\r\nb\rc`: a carriage return and a line feed together
+  and a carriage return alone (`lex.whitespace`).
+- `text-040.ns`, `\u{feff}name`: a byte-order mark at the start, refused
+  (`lex.source`).
+- `text-041.ns`, `'é' 𝔸`: a character of four bytes after a string of a
+  two-byte one, refused at its byte (`lex.source`).
+- `text-042.ns`, `#///`: `#` before a line comment, refused
+  (`lex.symbol`).
+- `text-043.ns`, `#|>`: a symbol of the binary selector `|>`
+  (`lex.symbol`).
+- `text-044.ns`, `"""`: the one-character string `"""`
+  (`lex.string.one-character`).
+- `text-045.ns`, `"a"b`: a double-quoted string before an identifier
+  (`lex.string.double-quoted`).
+- `text-046.ns`, `a|>b`: the binary selector `|>` between identifiers
+  (`lex.binary-selector`).
+- `text-047.ns`, `x--4`: a binary selector `-` before a sign, no space
+  between (`lex.number.sign`).
+- `text-048.ns`, `+-4`: `+` before a sign (`lex.number.sign`).
+- `text-049.ns`, `1.e`: a point before a letter: a number, `.` and an
+  identifier (`lex.number`).
+- `text-050.ns`, `16r1F.AB`: a radix number with a fraction
+  (`lex.number.radix`).
+- `text-051.ns`, `16r1F.`: a radix number before a point with no digits
+  (`lex.number.radix`).
+- `text-052.ns`, `2r1e-1`: a radix number with a negative exponent
+  (`lex.number.radix`).
+- `text-053.ns`, `(*:tag: x*)`: a metadata comment
+  (`lex.comment.metadata`).
+- `text-054.ns`, `|=`: `|=`, one binary selector
+  (`lex.binary-selector`).
+- `text-055.ns`, `||=`: `||` before `=` (`lex.punctuation`).
+- `text-056.ns`, `<:`: the mixin operator (`lex.punctuation`).
+- `text-057.ns`, `<-:`: the eventual send operator (`lex.punctuation`).
+- `text-058.ns`, `::`: two colons (`lex.punctuation`).
+- `text-059.ns`, `:::=`: a colon before `::=` (`lex.punctuation`).
+- `text-060.ns`, `a:b:c`: two keywords before an identifier
+  (`lex.keyword`).
+- `text-061.ns`, `#at:1x:`: a symbol of a keyword before a keyword that
+  begins with a digit (`lex.symbol`).
+- `text-062.ns`, `#at:1x`: a symbol of a keyword before a number and an
+  identifier (`lex.symbol`).
+- `text-063.ns`, `#a:_b:`: a symbol of two keywords, the second
+  beginning with `_` (`lex.symbol`).
+- `text-064.ns`, `#at:put::=`: a symbol of a keyword before an
+  identifier and `::=` (`lex.symbol`).
+- `text-065.ns`, `#|`: a symbol of `|` (`lex.symbol`).
+- `text-066.ns`, `#|||`: a symbol of `|||` (`lex.symbol`).
+- `text-067.ns`, `#||>`: a symbol of `||>` (`lex.symbol`).
+- `text-068.ns`, `#-`: a symbol of `-` (`lex.symbol`).
+- `text-069.ns`, `#--`: a symbol of `-` before `-`: a symbol's binary
+  selector is one character (`lex.symbol`).
+- `text-070.ns`, `#at::x`: a symbol of a keyword before `::x`
+  (`lex.symbol`).
+- `text-071.ns`, `#at:put:x`: a symbol of keywords before an identifier
+  (`lex.symbol`).
+- `text-072.ns`, `#at:put:`: a symbol of two keywords (`lex.symbol`).
+- `text-073.ns`, `x:=`: `:=` after an identifier, refused
+  (`lex.assignment-refused`).
+- `text-074.ns`, `a::=`: `::=` after the identifier `a`
+  (`lex.punctuation`).
+- `text-075.ns`, `##`: `##`, refused (`lex.symbol`).
+- `text-076.ns`, `#`: `#` alone, refused (`lex.symbol`).
+- `text-077.ns`, `'abc`: an unclosed single-quoted string
+  (`lex.string.single-quoted`).
+- `text-078.ns`, `"abc`: an unclosed double-quoted string
+  (`lex.string.double-quoted`).
+- `text-079.ns`, `(* x`: an unclosed block comment
+  (`lex.comment.block`).
+- `text-080.ns`, `:=`: `:=` alone, refused (`lex.assignment-refused`).
+- `text-081.ns`, `#(`: `#(` alone, refused
+  (`lex.literal-array-refused`).
+- `text-082.ns`, `3-4`: a `-` between two numbers, after a number: a
+  binary selector (`lex.number.sign`).
+- `text-083.ns`, `16r`: a radix with no digits after two
+  (`lex.number.radix`).
+- `text-084.ns`, `2e`: an exponent letter with no digits after `2`
+  (`lex.number`).
+- `text-085.ns`, `1.foo`: a point before an identifier (`lex.number`).
+- `text-086.ns`, `1e-`: an exponent's sign with no digits
+  (`lex.number`).
+- `text-087.ns`, `(*\x0b:a: b*) x`: a vertical tab inside a comment,
+  which makes it no metadata comment (`lex.comment.metadata`).
+- `text-088.ns`, `a \x0b b`: a vertical tab between spaces, refused
+  (`lex.source`).
+- `text-089.ns`, `x::y`: a setter keyword before an identifier
+  (`lex.setter-keyword`).
+- `text-090.ns`, `#at:_:`: a symbol of keywords, one of them `_:`
+  (`lex.symbol`).
+- `text-091.ns`, `#_:`: a symbol of the keyword `_:` (`lex.symbol`).
+- `text-092.ns`, `a:b:`: two keywords (`lex.keyword`).
+- `text-093.ns`, `#a1:b2:`: a symbol of keywords with digits
+  (`lex.symbol`).
+- `text-094.ns`, `#at:put:1`: a symbol of keywords before a number
+  (`lex.symbol`).
+- `text-095.ns`, `\u{feff}x`: a byte-order mark before an identifier,
+  refused (`lex.source`).
+- `text-096.ns`, `:`: a colon alone (`lex.punctuation`).
+- `text-097.ns`, `#:`: `#:`, refused (`lex.symbol`).
+- `text-098.ns`, `#:=`: `#:=`, refused (`lex.symbol`).
+- `text-099.ns`, `#::`: `#::`, refused (`lex.symbol`).
+- `text-100.ns`, `#->`: a symbol of `->` (`lex.symbol`).
+- `text-101.ns`, `#+///x`: a symbol of `+` before a line comment, which
+  ends it (`lex.symbol`, `lex.comment.line`).
+- `text-102.ns`, `#|//`: a symbol of `|//` (`lex.symbol`).
+- `text-103.ns`, `#a:/// c`: a symbol of a keyword before a line comment
+  (`lex.symbol`, `lex.comment.line`).
+- `text-104.ns`, `a:1`: a keyword before a number (`lex.keyword`).
+- `text-105.ns`, `x::1`: a setter keyword before a number
+  (`lex.setter-keyword`).
+- `text-106.ns`, `#at:put:1x:`: a symbol of keywords before a number and
+  a keyword (`lex.symbol`).
+- `text-107.ns`, `#_1:`: a symbol of the keyword `_1:` (`lex.symbol`).
+- `text-108.ns`, `#a:B:`: a symbol of keywords, the second uppercase
+  (`lex.symbol`).
+- `text-109.ns`, `#a:9`: a symbol of a keyword before a digit
+  (`lex.symbol`).
+- `text-110.ns`, `#a::=`: a symbol of an identifier before `::=`
+  (`lex.symbol`).
+- `text-111.ns`, `#a:b::`: a symbol of a keyword before a setter keyword
+  (`lex.symbol`).
+- `text-112.ns`, `#a:b:=`: a symbol of keywords before `=`, refused at
+  the colon (`lex.assignment-refused`).
+- `text-113.ns`, `a:b::=`: a keyword before the identifier before `::=`
+  (`lex.keyword`).
+- `text-114.ns`, `#\x0c`: `#` before a form feed, refused
+  (`lex.symbol`).
+- `text-115.ns`, `a\x0cb`: a form feed between identifiers
+  (`lex.whitespace`).
+- `text-116.ns`, `#=`: a symbol of `=` (`lex.symbol`).
+- `text-117.ns`, `#<`: a symbol of `<` (`lex.symbol`).
+- `text-118.ns`, `#<:`: a symbol of `<` before a colon: no `<:` in a
+  symbol (`lex.symbol`).
+- `text-119.ns`, `#<-:`: a symbol of `<` before `-:` (`lex.symbol`).
+- `text-120.ns`, `x<-:y`: the eventual send operator between identifiers
+  (`lex.punctuation`).
+- `text-121.ns`, `x<:y`: the mixin operator between identifiers
+  (`lex.punctuation`).
+- `text-122.ns`, `x <- 4`: `<` before `-` and a space: no `<-:`
+  (`lex.punctuation`).
+- `text-123.ns`, `#a:b:c`: a symbol of keywords before an identifier
+  (`lex.symbol`).
+- `text-124.ns`, `#'it''s'`: a symbol of a string with a doubled quote
+  (`lex.symbol`).
+- `text-125.ns`, `#"a"`: `#` before a double-quoted string, refused
+  (`lex.symbol`).
+- `text-126.ns`, `|x|`: bars around an identifier (`lex.punctuation`).
+- `text-127.ns`, `||x||`: double bars around an identifier
+  (`lex.punctuation`).
+- `text-128.ns`, `|>`: the binary selector `|>` (`lex.binary-selector`).
+- `text-129.ns`, `| >`: `|` and `>` apart (`lex.punctuation`).
+- `text-130.ns`, `#2`: `#` before a digit, refused (`lex.symbol`).
+- `text-131.ns`, `#é`: `#` before a character outside ASCII, refused
+  (`lex.symbol`).
+- `text-132.ns`, `"é"`: a character of two bytes in a double-quoted
+  string (`lex.string.one-character`).
+- `text-133.ns`, `'é'`: a character of two bytes in a single-quoted
+  string (`lex.string.single-quoted`).
+- `text-134.ns`, `(* é *)`: a character of two bytes in a block comment
+  (`lex.comment.block`).
+- `text-135.ns`, `/// é\nx`: a character of two bytes in a line comment
+  (`lex.comment.line`).
+- `text-136.ns`, `a//b`: `//` between identifiers: a binary selector,
+  not a line comment (`lex.binary-selector`).
+- `text-137.ns`, `a+///b`: `+` before a line comment, which ends the
+  selector (`lex.binary-selector`, `lex.comment.line`).
+- `text-138.ns`, `\t\n\r\x0c`: four of the book's whitespace characters
+  alone (`lex.whitespace`).
+- `text-139.ns`, `16r-FF`: a radix number with a negative mantissa of
+  extended digits (`lex.number.radix`).
+- `text-140.ns`, `16r-`: a radix's sign with no digits
+  (`lex.number.radix`).
+- `text-141.ns`, `16rFF.A`: a radix number with a fraction of extended
+  digits (`lex.number.radix`).
+- `text-142.ns`, `16rFF.`: a radix number before a point with no digits
+  (`lex.number.radix`).
+- `text-143.ns`, `1e5`: an exponent (`lex.number`).
+- `text-144.ns`, `1.5e-3`: a fraction and a negative exponent
+  (`lex.number`).
+- `text-145.ns`, `1.5e-`: a fraction before an exponent's sign with no
+  digits (`lex.number`).
+- `text-146.ns`, `x-1.5`: a sign after an identifier before a fraction
+  (`lex.number.sign`).
+- `text-147.ns`, `36rZ`: the largest radix (`lex.number.radix`).
+- `text-148.ns`, `37r1`: a radix beyond the largest, read and left to
+  the grammar (`lex.number.radix`).
+- `text-149.ns`, `99999999999999999999`: a number of twenty digits
+  (`lex.number`).
+- `text-150.ns`, `#at:_x:`: a symbol of keywords, one of them `_x:`
+  (`lex.symbol`).
+- `text-151.ns`, `` a`b ``: a backtick, an ASCII character outside every
+  token, refused (`lex.source`).
+- `text-152.ns`, `` '`' (*`*) "`" ``: a backtick in a single-quoted
+  string, a block comment and a double-quoted string
+  (`lex.string.single-quoted`, `lex.comment.block`,
+  `lex.string.one-character`).
+- `text-153.ns`, `\x00`: NUL outside a string or a comment, refused
+  (`lex.source`).
+- `text-154.ns`, `'\x00' (*\x00*)`: NUL in a string and in a comment
+  (`lex.string.single-quoted`, `lex.comment.block`).
+- `text-155.ns`, `a\x7f`: DEL after an identifier, refused
+  (`lex.source`).
+- `text-156.ns`, `'\x7f' (*\x7f*)`: DEL in a string and in a comment
+  (`lex.string.single-quoted`, `lex.comment.block`).
+- `text-157.ns`, `a\u{00a0}b`: a no-break space between identifiers,
+  which is no whitespace, refused (`lex.source`, `lex.whitespace`).
+- `text-158.ns`, `'\u{00a0}' (*\u{00a0}*)`: a no-break space in a string
+  and in a comment (`lex.string.single-quoted`, `lex.comment.block`).
+- `text-159.ns`, `!`: a binary selector of `!` alone
+  (`lex.binary-selector`).
+- `text-160.ns`, `x != y`: a binary selector beginning with `!` between
+  identifiers (`lex.binary-selector`).
+- `text-161.ns`, `#!=`: a symbol of a selector beginning with `!`
+  (`lex.symbol`).
+- `text-162.ns`, `!!x`: a selector of two `!` before an identifier
+  (`lex.binary-selector`).

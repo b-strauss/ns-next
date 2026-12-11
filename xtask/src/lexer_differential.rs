@@ -386,4 +386,35 @@ mod tests {
         );
         assert!(chunks_by_length(&[], 7).is_empty());
     }
+
+    /// The fixtures' index names every fixture, once and in order, and
+    /// nothing else, so that a fixture added without saying what it pins,
+    /// or a line left for one removed, fails here.
+    #[test]
+    fn the_fixtures_index_names_every_fixture() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the repository's root");
+        let directory = root.join("formal-model/fixtures/lexical");
+        let mut files: Vec<String> = std::fs::read_dir(&directory)
+            .expect("the fixtures")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.ends_with(".ns"))
+            .collect();
+        files.sort();
+        let index = std::fs::read_to_string(directory.join("README.md")).expect("the index");
+        let listed: Vec<String> = index
+            .lines()
+            .filter_map(|line| line.strip_prefix("- `"))
+            .map(|rest| rest.split('`').next().expect("a name").to_string())
+            .collect();
+        assert!(!files.is_empty());
+        assert_eq!(listed, files);
+    }
 }

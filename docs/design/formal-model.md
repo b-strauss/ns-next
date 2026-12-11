@@ -356,10 +356,13 @@ refusals compared. No module of the repository has a lexical error, so
 `formal-model/fixtures/lexical` holds short texts that do -- every
 lexical refusal -- beside the book's near ties, `a:=`, `#at:1x:`,
 `16rZZ`, `""""` and their like, a byte-order mark, a carriage return
-alone and characters outside ASCII among them, so that the refusal
+alone, characters outside ASCII, a backtick, NUL, DEL, a no-break space
+and binary selectors beginning with `!` among them, so that the refusal
 comparison runs at every gate. They are test inputs, not sources:
 neither `ns-next-analyzer fmt` nor a formatting test reads them, and
-`.gitattributes` keeps their bytes.
+`.gitattributes` keeps their bytes. Their index,
+`formal-model/fixtures/lexical/README.md`, says what each pins and
+under which rule, and an xtask test holds it to the files.
 
 Beside the sources and the fixtures the lexers are compared over
 generated texts (`formal-model/FormalModel/Lexical/Generate.lean`, the

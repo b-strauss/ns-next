@@ -69,9 +69,10 @@ directory:
   change to the generator it is written again there, the directory
   deleted first.
 - `fixtures/lexical/`, texts the differential run compares beside the
-  repository's modules: the near ties the book decides and every
-  lexical refusal, byte for byte (`.gitattributes`), formatted by no
-  one.
+  repository's modules: the near ties the book decides, every lexical
+  refusal and characters no module holds, byte for byte
+  (`.gitattributes`), formatted by no one; its `README.md` says what
+  each pins.
 - `LexFile.lean`, `lake exe lex-file <path>`: the lexer compiled, which
   prints the pieces of a file one a line -- `token <kind> <start>
   <stop> joined|alone`, `whitespace <start> <stop>`, `comment <start>
