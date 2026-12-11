@@ -292,7 +292,7 @@ fn pattern_text(pattern: &ast::MessagePattern) -> String {
         } => {
             format!("{} {}", selector.name, parameter.name.name)
         }
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}: {}", part.keyword.name, part.parameter.name.name))
             .collect::<Vec<_>>()
@@ -310,7 +310,7 @@ pub(crate) fn pattern_span(pattern: &ast::MessagePattern) -> Span {
             selector,
             parameter,
         } => selector.span.merge(parameter.name.span),
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| part.keyword.span.merge(part.parameter.name.span))
             .reduce(Span::merge)

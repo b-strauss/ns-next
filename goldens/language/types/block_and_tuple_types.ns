@@ -1,0 +1,32 @@
+/// A block type takes argument types, each `:` and a type term, with
+/// optionally `|` and a result, or a result alone; a tuple type takes type
+/// expressions separated by dots. A keyword between two argument types is
+/// the first one's name and the second one's `:`.
+class BlockAndTupleTypes = Object new () (
+  public main: platform args: arguments = (
+    |
+      t = platform transcript.
+      add <[:Integer :Integer | Integer]> = [:a :b | a + b].
+      answer <[Integer]> = [42].
+      nothing <[]> = [].
+      pair < { Integer.String }> = {1. 'one'}.
+      none < { }> = {}.
+      keyed <[:Class: Symbol]> = [:a :b | b].
+    |
+    t
+        show: (add value: 1 value: 2) printString;
+        newLine.
+    t
+        show: answer value printString;
+        newLine.
+    t
+        show: nothing value printString;
+        newLine.
+    t
+        show: pair size printString , ' ' , none size printString;
+        newLine.
+    t
+        show: (keyed value: 1 value: #done) printString;
+        newLine.
+  )
+)

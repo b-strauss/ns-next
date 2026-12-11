@@ -144,8 +144,10 @@ The productions, and what the parser does with each:
   own `parse_superclass_clause` and kept,
   in written order, in `ClassDeclaration::mixin_applications`. What the
   runtime builds from it is [object-model.md](object-model.md), "Mixin
-  application". Inside a `<...>` type body or a `where { ... }` clause `<:`
-  is the bound operator (`<Foo <: Bar>`), one of the annotation's tokens.
+  application". In a class's bracketed type parameters and a `where { … }`
+  clause's entry `<:` is the bound operator (`class List[E <: Bound]`),
+  and nowhere inside `<…>` (`r[syntax.type-parameters]`,
+  `r[syntax.where-clause]`).
 - `classBody → classHeader sideDecl [classSideDecl]` (§6.3,
   `r[syntax.class-body]`): the instance side is required, however empty --
   `class C = () ()` -- and the class side optional
@@ -358,7 +360,8 @@ that is the reader's business.
 syntax tree it belongs to (`attach.rs`, whose module documentation states
 the rule and, for each node, which tokens are its own). Each commentable
 node -- the module, a class, a class side, a slot, a method, a code body,
-a statement, an expression, a message, a block, a superclass clause --
+a statement, an expression, a message, a block, a superclass clause, a
+type expression --
 keeps its `comments`, each an `AttachedComment`: its form, its lines
 (a `///` block's text after each `///`; a `(* ... *)`'s lines as written),
 the column its `(*` stood at, its `Anchor` and its `Placement` (on its own
@@ -509,8 +512,10 @@ the runtime pays for comment attachment and discards the comments.
 `MessagePattern` (with `Parameter` and `KeywordPart`), `CodeBody`,
 `Statement`, `Expression` and its `ExpressionKind` (`Identifier`,
 `Literal`, `Send`, `Cascade`, `Assign`, `Block`, `DynamicArray`),
-`MessageSend`, `Selector`, `BlockExpression`, `Literal`, `TypeAnnotation`,
-`AttachedComment`.
+`MessageSend`, `Selector`, `BlockExpression`, `Literal`, the types
+(`TypeAnnotation`, `TypeExpression` and its `TypeExpressionKind`,
+`TypePrimary`, `TypeArguments`, `TypeParameters`, `WhereClause` with its
+`WhereEntry` and `InferenceExpression`), `AttachedComment`.
 
 **The tree is lossless except for layout.** A module printed from its tree
 alone, without the source ([formatting.md](formatting.md)), parses back to
@@ -527,12 +532,12 @@ What a reader of the source sees beyond the meaning is therefore kept:
   text.
 - **The expression envelope.** An `Expression` is its shape, `kind`, and
   what surrounds the shape without changing what it means: its
-  `parentheses`, innermost first, each with its `Delimiters` and the type
-  arguments written after its `)` (`(Box)[Integer]`); the `type_arguments`
-  written right after the shape (`Box[Integer]`); `synthesized`, set on a
-  node the parser made up, which nothing in the source spells (the implicit
-  receiver of a send); its `comments`; and its `span`, widened over the
-  parentheses. Parentheses sit beside the shape, not in a variant of their
+  `parentheses`, innermost first, each with its `Delimiters`; the
+  `type_arguments` written right after a name the shape reads
+  (`Box[Integer]`, `self[T]`), never after a `)` (`r[syntax.primary]`);
+  `synthesized`, set on a node the parser made up, which nothing in the
+  source spells (the implicit receiver of a send); its `comments`; and its
+  `span`, widened over the type arguments and the parentheses. Parentheses sit beside the shape, not in a variant of their
   own, so every match on the shape -- `(outer N) m` in the resolver,
   `ifTrue: ([…])` inlining, the primitive fast paths -- sees what it sees
   without them ([dispatch.md](dispatch.md)). `ExpressionKind::span` is the
@@ -547,19 +552,34 @@ What a reader of the source sees beyond the meaning is therefore kept:
   (`a foo[E]`).
 - **Selector tokens.** A `MessageSend` keeps the span of each of its selector
   tokens in source order, `selector_spans`: the identifier of a unary
-  selector, the operator of a binary one, each keyword with its colon. What
+  selector, the operator of a binary one, each keyword with its colon, a
+  generic keyword's name alone (`pick` of `pick[T]:`). What
   the debugger's send entries name (`debugger.md`); the printer and the
   analyzer read the selector as text.
-- **Type annotations** are `TypeAnnotation { tokens, span }`, each token
-  its lexer kind and text, from the opening `<`, `[` or `where` through the
-  closer that ends it, at every place one may stand: a class's type
-  parameters, its factory's return type and `where` clause, a slot's,
-  temporary's or parameter's type, a unary pattern's type parameters, a
-  method's return type and `where` clause, a superclass or `<:` clause's
-  receiver type arguments, and the value-site type arguments above. The
-  specification gives no type grammar and makes the annotations
-  documentation only, so an annotation the parser accepts is kept as its
-  tokens, not as a type AST.
+- **Types** are structured, by the canonical type grammar the book states
+  (`r[syntax.type]` and the rules after it), at every place one may stand.
+  A `TypeAnnotation`, `<…>`, is a slot's, temporary's or parameter's type
+  or a return type, its `delimiters` and one `TypeExpression`; a
+  `TypeExpression` is a `TypePrimary` (a name, a reserved word among them,
+  and optional `TypeArguments`), a term (a factor and the primaries
+  applied to it, `JS Array[String]`), terms combined by `|`, `;` and `/`,
+  kept in one flat list so that a union of any length is no deeper than
+  one, a block type, a tuple type or a type in parentheses; a block
+  type's `colons_in_keywords` records an argument type whose `:` ends the
+  keyword that spelled the name before it (`<[:Class:Symbol]>`). A class's
+  `TypeParameters` keep their form, §6's `<[K, V]>` or the canonical
+  `[E <: Bound]`, a unary pattern's are names; a generic keyword pattern
+  or message keeps its first keyword's `TypeArguments`
+  (`MessagePattern::Keyword::type_arguments`,
+  `MessageSend::type_arguments`); a superclass clause keeps its
+  receiver's, and a `WhereClause` its entries, each a name, an optional
+  bound, whether a setter keyword spelled the name before the `::`
+  (`setter_keyword`) and an `InferenceExpression`. The parser of the
+  types is `parser/types.rs`; it splits a closing `>` touching what
+  follows (`Parser::take_closing_angle` in `parser/mod.rs`,
+  `r[syntax.closing-angle]`), the one place a token is split, and undoes
+  a split when it backtracks past it. Nothing after the parser reads a
+  type: the resolver and the compiler ignore it.
 - **Members in source order.** See below.
 - **A lazy slot's modifier order.** `lazy public x` and `public lazy x`
   are the same declaration; `SlotDeclaration::access_before_lazy` records
@@ -613,12 +633,13 @@ syntax tree allocates every node and moves large nodes by value.
 ## What is kept but ignored, and what a reprint drops
 
 Typed-Newspeak declaration syntax parses and is kept in the syntax tree as
-the tokens written (`ast::TypeAnnotation`), not as a type AST, and nothing
-after the parser reads it: `<Type>` annotations on parameters and slots,
-`^<Type>` return annotations, `[T]` type parameters on class names and
-selectors, type arguments on a superclass or `<:` clause's receiver
-(`<: Collection[E]`) and at a value site (`Box[Integer] new`, `a foo[E]`,
-`(Box)[Integer]`), and `where { ... }` constraint clauses. §4.3
+structured types ("AST"), and nothing after the parser reads it: `<Type>`
+annotations on parameters and slots, `^<Type>` return annotations, type
+parameters on class names and selectors, type arguments on a superclass
+or `<:` clause's receiver (`<: Collection[E]`), on its unary messages
+(`Object new[Integer]`), at a value site (`Box[Integer] new`, `a foo[E]`,
+`self[T]`) and on a generic keyword (`self make[Integer]: 3`), and
+`where { ... }` constraint clauses. §4.3
 acknowledges this "built-in optional type annotation syntax based on the
 Strongtalk type system" without giving it a grammar, so the canonical
 grammar's is followed, and §6's own `typeParameterDecl`,
@@ -931,10 +952,11 @@ them.
    - a slot section ends at its bar or at a closing bracket, which no slot
      holds at its top level; a slot without its name is skipped to its `.`
      or the bar;
-   - a type annotation's nested groups are each closed by their own closer;
-     a closer the annotation did not open, `=`, `::=` or the end of input
-     ends it with one diagnostic, so in `| a <Foo |` then `)` the header's
-     `)` stays the header's.
+   - a type that does not follow the type grammar is refused with one
+     diagnostic and skipped, its nested groups each closed by their own
+     closer: a closer the type did not open, `=`, `::=` or the end of input
+     ends it, so in `| a <Foo |` then `)` the header's `)` stays the
+     header's.
 
    A parenthesis or a tuple element whose expression consumed nothing gets
    one diagnostic, not a second for the closer or the `.` missing after it.

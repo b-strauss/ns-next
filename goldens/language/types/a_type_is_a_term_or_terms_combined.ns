@@ -1,0 +1,22 @@
+/// A type is a type term -- a factor followed by type primaries, as `JS
+/// Array[String]` is the factor `JS` and the primary `Array[String]` --
+/// optionally combined with `|`, `;` or `/` and another type expression, a
+/// reserved word among the names. Types have no meaning, so the program runs
+/// as it would without them.
+class ATypeIsATermOrTermsCombined = Object new () (
+  public main: platform args: arguments = (
+    |
+      t <Transcript> = platform transcript.
+      names <JS Array[String]> = 'term'.
+      either <Integer | nil> = 3.
+      all <A | B;C / D> = 4.
+      nested <Map[Symbol, List[Integer | String]]> = 5.
+    |
+    t
+        show: names;
+        newLine.
+    t
+        show: (either + all + nested) printString;
+        newLine.
+  )
+)

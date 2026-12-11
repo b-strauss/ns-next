@@ -198,17 +198,19 @@ fn a_comment_right_after_the_caret_leads_the_returned_expression() {
     assert_eq!(value.comments[0].placement, Placement::Inline);
 }
 
+// spec: syntax.type
 #[test]
-fn a_comment_inside_a_type_annotation_is_inner_on_the_slot() {
+fn a_comment_inside_a_type_annotation_trails_the_type_it_follows() {
     let module = parsed(indoc! {"
         class A = (
             | count <Integer (* small *)> ::= 0. |
         ) ()
     "});
     let slot = &module.root_class.instance_side.header_slots[0];
-    assert_eq!(slot.comments.len(), 1);
-    // `count`, `<` and `Integer` stand before it.
-    assert_eq!(slot.comments[0].anchor, Anchor::Inner(3));
+    assert!(slot.comments.is_empty());
+    let annotation = slot.type_annotation.as_ref().expect("<Integer>");
+    assert_eq!(annotation.expression.comments.len(), 1);
+    assert_eq!(annotation.expression.comments[0].anchor, Anchor::After);
 }
 
 #[test]
@@ -293,24 +295,41 @@ fn comments_at_type_arguments_stay_with_their_owner() {
     let ExpressionKind::Send(inner) = &receiver.kind else {
         panic!("x foo[E]");
     };
-    assert_eq!(inner.message.comments.len(), 1);
-    // `foo`, `[` and `E` stand before it.
-    assert_eq!(inner.message.comments[0].anchor, Anchor::Inner(3));
+    assert!(inner.message.comments.is_empty());
+    let arguments = inner.message.type_arguments.as_ref().expect("[E]");
+    let argument = &arguments.arguments[0];
+    assert_eq!(lines_of(&argument.comments[0]), ["(* inside *)"]);
+    assert_eq!(argument.comments[0].anchor, Anchor::After);
 }
 
 #[test]
-fn a_comment_in_a_value_site_type_argument_is_inner_on_its_expression() {
+fn a_comment_after_a_value_site_type_argument_trails_the_type() {
     let module = parsed(indoc! {"
         class A = () (
-            public m = ( ^(Box)[Integer (* why *)] new )
+            public m = ( ^(Box[Integer (* why *)]) new )
         )
     "});
     let ExpressionKind::Send(send) = &returned_expression(&module).kind else {
         panic!("a send");
     };
-    // `(`, `Box`, `)`, `[` and `Integer` stand before it.
-    assert_eq!(send.receiver.comments.len(), 1);
-    assert_eq!(send.receiver.comments[0].anchor, Anchor::Inner(5));
+    assert!(send.receiver.comments.is_empty());
+    let arguments = send.receiver.type_arguments.as_ref().expect("[Integer]");
+    assert_eq!(arguments.arguments[0].comments.len(), 1);
+    assert_eq!(arguments.arguments[0].comments[0].anchor, Anchor::After);
+}
+
+#[test]
+fn a_comment_between_a_type_name_and_its_arguments_is_inner_on_the_type() {
+    let module = parsed(indoc! {"
+        class A = (
+            | items <List (* of what *) [E]> |
+        ) ()
+    "});
+    let slot = &module.root_class.instance_side.header_slots[0];
+    let expression = &slot.type_annotation.as_ref().expect("<List[E]>").expression;
+    assert_eq!(expression.comments.len(), 1);
+    // `List` stands before it.
+    assert_eq!(expression.comments[0].anchor, Anchor::Inner(1));
 }
 
 #[test]

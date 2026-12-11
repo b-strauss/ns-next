@@ -4526,7 +4526,7 @@ mod tests {
         let argument_count = match &method.pattern {
             ast::MessagePattern::Unary { .. } => 0,
             ast::MessagePattern::Binary { .. } => 1,
-            ast::MessagePattern::Keyword { parts } => parts.len(),
+            ast::MessagePattern::Keyword { parts, .. } => parts.len(),
         };
         lowerer_for(
             CodeKind::Method,

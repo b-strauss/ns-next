@@ -8,17 +8,23 @@
 //!
 //! The *commentable nodes* are `Module`, `ClassDeclaration`, `ClassBody`,
 //! `SlotDeclaration`, `MethodDeclaration`, `CodeBody`, `Statement`,
-//! `Expression`, `MessageSend`, `BlockExpression` and `SuperclassClause`.
-//! Every other part -- an `Identifier`, a `TypeAnnotation`, a `Category`, a
-//! keyword, a delimiter -- consists of *own tokens* of the innermost
-//! commentable node around it. Each node's own tokens and commentable
-//! children (in ‹ ›), in source order:
+//! `Expression`, `MessageSend`, `BlockExpression`, `SuperclassClause` and
+//! `TypeExpression`. Every other part -- an `Identifier`, a
+//! `TypeAnnotation`'s `<` and `>`, `TypeArguments`' brackets and commas,
+//! `TypeParameters`, a `WhereClause`, a `Category`, a keyword, a delimiter
+//! -- consists of *own tokens* of the innermost commentable node around it,
+//! the type expressions inside them its children. Each node's own tokens
+//! and commentable children (in ‹ ›), in source order; "‹a type›" is `<`
+//! ‹its type expression› `>`, "type arguments" `[` ‹each type expression›
+//! separated by `,` `]`:
 //!
 //! - `Module`: the language id, the category string; ‹the root class›.
 //! - `ClassDeclaration`: the access modifier, `class`, the name, the type
-//!   parameters' tokens, the factory pattern's tokens (as a method's
-//!   pattern below), `^` and the factory's return type's tokens, the
-//!   factory's `where` clause's tokens, `=`; ‹the superclass clause›; per
+//!   parameters -- `<` when angled, `[`, each name, `<:` ‹its bound›, the
+//!   `,` between them, `]`, `>` when angled --, the factory pattern's
+//!   tokens (as a method's pattern below), `^` ‹the factory's return
+//!   type›, the factory's `where` clause (as a method's below), `=`; ‹the
+//!   superclass clause›; per
 //!   mixin application `<:` ‹its clause›; then `.` (a mixin application
 //!   without a body) or ‹the instance side›; then `:` ‹the class side›.
 //! - `ClassBody`, instance side: `(`, the slot section's opening `|` or
@@ -27,14 +33,17 @@
 //!   member› (a lazy slot with its `.`), `)`. Class side: `(` ‹each
 //!   method› `)`.
 //! - `SlotDeclaration` (a header slot, a temporary or a lazy slot): the
-//!   access modifier and `lazy` as written, the name, the type
-//!   annotation's tokens, `=` or `::=` ‹the initializer›. The `.` after
-//!   the slot is its container's.
+//!   access modifier and `lazy` as written, the name, ‹its type›, `=` or
+//!   `::=` ‹the initializer›. The `.` after the slot is its container's.
 //! - `MethodDeclaration`: the access modifier; the pattern's tokens -- a
-//!   unary selector and the type tokens after it, a binary selector, its
-//!   parameter's name and type tokens, or each keyword, its parameter's
-//!   name and type tokens; `^` and the return type's tokens; the `where`
-//!   clause's tokens; `=`, `(` ‹the code body› and the `.` after its last
+//!   unary selector and its type parameters' `[`, names, `,` and `]`, a
+//!   binary selector, its parameter's name and ‹its type›, or each
+//!   keyword (a generic one's name, its type arguments and its `:`), its
+//!   parameter's name and ‹its type›; `^` ‹the return type›; the `where`
+//!   clause's `where`, `{`, and per entry its name, `<:` ‹its bound›, its
+//!   `:` `:` (none of its own where a setter keyword spells the name and
+//!   the `::`), every token of its inference expression, the `,` between
+//!   entries, `}`; `=`, `(` ‹the code body› and the `.` after its last
 //!   statement, `)`.
 //! - `CodeBody`: the temporaries' opening `|` or `||`, ‹each temporary›
 //!   and its `.`, their closing bar, ‹each statement› and the `.` between
@@ -49,19 +58,25 @@
 //!   element› followed by its `.` `}`, a cascade's ‹receiver› ‹first
 //!   message› then `;` ‹message› for each further one, a send's ‹receiver›
 //!   ‹message› and a block's ‹block› with no own token between; then the
-//!   type argument tokens after the shape (`Box[Integer]`); then each `)`,
-//!   innermost first, each followed by its parenthesis's type argument
-//!   tokens (`(Box)[Integer]`). An expression the parser made up (the
-//!   implicit receiver, `synthesized`) has no token.
+//!   type arguments after the shape (`Box[Integer]`); then each `)`,
+//!   innermost first. An expression the parser made up (the implicit
+//!   receiver, `synthesized`) has no token.
 //! - `MessageSend`: `<-:` when eventual; then a unary selector and the type
-//!   argument tokens after it, or a binary selector ‹the argument›, or each
-//!   keyword ‹its argument›.
-//! - `BlockExpression`: `[`, each parameter's `:`, name and type tokens, the
+//!   arguments after it, or a binary selector ‹the argument›, or each
+//!   keyword ‹its argument›, a generic first keyword its name, its type
+//!   arguments and its `:`.
+//! - `BlockExpression`: `[`, each parameter's `:`, name and ‹its type›, the
 //!   parameters' `|`; ‹the code body› and the `.` after its last
 //!   statement; `]`.
 //! - `SuperclassClause`: `self`, `super`, or `outer` and the name after
-//!   it; the receiver's name and the type argument tokens after it; ‹the
+//!   it; the receiver's name and the type arguments after it; ‹the
 //!   message›.
+//! - `TypeExpression`: a primary's name and type arguments; a term's
+//!   ‹factor› and each primary after it; a combination's ‹operands› with
+//!   each `|`, `;` or `/` between them; a block type's `[`, each argument
+//!   type's `:` (none where a keyword spelled the name before it and the
+//!   `:`) ‹the argument type›, `|` ‹the result› and `]`; a tuple type's
+//!   `{` ‹each element› followed by its `.` `}`; `(` ‹the type› `)`.
 //!
 //! A `.` right after a child goes with that child: it is an own token of
 //! the node around it, but one `Inner(n)` does not count, and as `P` below
@@ -334,8 +349,16 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             })
             .or_else(|| side.initializer_expressions.last().map(Node::Statement))
             .or_else(|| side.header_slots.last().map(Node::Slot)),
-        Node::Superclass(clause) => clause.messages.last().map(Node::Message),
-        Node::Slot(slot) => slot.initializer.as_ref().map(Node::Expression),
+        Node::Superclass(clause) => clause
+            .messages
+            .last()
+            .map(Node::Message)
+            .or_else(|| last_argument(&clause.receiver_type_arguments)),
+        Node::Slot(slot) => slot.initializer.as_ref().map(Node::Expression).or_else(|| {
+            slot.type_annotation
+                .as_ref()
+                .map(|annotation| Node::Type(&annotation.expression))
+        }),
         Node::Method(method) => Some(Node::Body(&method.body)),
         Node::Body(body) => body
             .statements
@@ -349,7 +372,9 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
         }
         Node::Expression(expression) if expression.synthesized => None,
         Node::Expression(expression) => match &expression.kind {
-            ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => None,
+            ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {
+                last_argument(&expression.type_arguments)
+            }
             ExpressionKind::Send(send) => Some(Node::Message(&send.message)),
             ExpressionKind::Cascade(cascade) => {
                 Some(Node::Message(cascade.rest.last().unwrap_or(&cascade.first)))
@@ -358,9 +383,35 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             ExpressionKind::Block(block) => Some(Node::Block(block)),
             ExpressionKind::DynamicArray { elements, .. } => elements.last().map(Node::Expression),
         },
-        Node::Message(message) => message.arguments.last().map(Node::Expression),
+        Node::Message(message) => message
+            .arguments
+            .last()
+            .map(Node::Expression)
+            .or_else(|| last_argument(&message.type_arguments)),
         Node::Block(block) => Some(Node::Body(&block.body)),
+        Node::Type(expression) => match &expression.kind {
+            TypeExpressionKind::Primary(primary) => last_argument(&primary.arguments),
+            TypeExpressionKind::Term { factor, operators } => operators
+                .iter()
+                .rev()
+                .find_map(|operator| last_argument(&operator.arguments))
+                .or(Some(Node::Type(factor))),
+            TypeExpressionKind::Combined { operands, .. } => operands.last().map(Node::Type),
+            TypeExpressionKind::Block {
+                parameters, result, ..
+            } => result.as_deref().or(parameters.last()).map(Node::Type),
+            TypeExpressionKind::Tuple(elements) => elements.last().map(Node::Type),
+            TypeExpressionKind::Parenthesized(inner) => Some(Node::Type(inner)),
+        },
     }
+}
+
+/// The last of a node's type arguments, its last child.
+fn last_argument(arguments: &Option<TypeArguments>) -> Option<Node<'_>> {
+    arguments
+        .as_ref()
+        .and_then(|arguments| arguments.arguments.last())
+        .map(Node::Type)
 }
 
 /// Whether `node` knows its own closer, the last token of its subtree, so
@@ -369,6 +420,8 @@ fn closes_itself(node: Node<'_>) -> bool {
     match node {
         Node::Expression(expression) => !expression.parentheses.is_empty(),
         Node::Block(_) | Node::Method(_) | Node::Side(_) => true,
+        // A type's span, which it knows, reaches its last token.
+        Node::Type(_) => true,
         _ => false,
     }
 }
@@ -398,6 +451,7 @@ enum Pending<'tree> {
     Expression(&'tree mut Expression),
     Message(&'tree mut MessageSend),
     Block(&'tree mut BlockExpression),
+    Type(&'tree mut TypeExpression),
 }
 
 /// What the extent of a node takes beyond its known span and its
@@ -559,6 +613,7 @@ enum Node<'tree> {
     Expression(&'tree Expression),
     Message(&'tree MessageSend),
     Block(&'tree BlockExpression),
+    Type(&'tree TypeExpression),
 }
 
 impl Pending<'_> {
@@ -575,6 +630,7 @@ impl Pending<'_> {
             Pending::Expression(expression) => Node::Expression(expression),
             Pending::Message(message) => Node::Message(message),
             Pending::Block(block) => Node::Block(block),
+            Pending::Type(expression) => Node::Type(expression),
         }
     }
 }
@@ -597,7 +653,7 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
         }
         Node::Superclass(clause) => {
             widen(&mut known, clause.span);
-            widen_annotation(&mut known, &clause.receiver_type_arguments);
+            widen_arguments(&mut known, &clause.receiver_type_arguments);
             Shape::Plain
         }
         Node::Slot(slot) => {
@@ -630,10 +686,9 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
                 Shape::Empty
             } else {
                 widen(&mut known, expression.span);
-                widen_annotation(&mut known, &expression.type_arguments);
+                widen_arguments(&mut known, &expression.type_arguments);
                 for parenthesis in expression.parentheses.iter() {
                     widen_delimiters(&mut known, Some(parenthesis.delimiters));
-                    widen_annotation(&mut known, &parenthesis.type_arguments);
                 }
                 match &expression.kind {
                     ExpressionKind::Identifier(identifier) => widen(&mut known, identifier.span),
@@ -648,7 +703,8 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
             }
         }
         Node::Message(message) => {
-            widen_annotation(&mut known, &message.type_arguments);
+            widen_arguments(&mut known, &message.type_arguments);
+            widen_generic_keyword(&mut known, message);
             Shape::Message {
                 selector: match message.selector {
                     Selector::Unary(_) => SelectorShape::Unary,
@@ -662,6 +718,10 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
         Node::Block(block) => {
             widen(&mut known, block.span);
             widen_delimiters(&mut known, block.delimiters);
+            Shape::Plain
+        }
+        Node::Type(expression) => {
+            widen(&mut known, expression.span);
             Shape::Plain
         }
     };
@@ -688,18 +748,31 @@ fn describe<'tree>(
         Pending::Class(class) => describe_class(class, children, parts),
         Pending::Side(side) => describe_side(side, children, parts),
         Pending::Superclass(clause) => {
+            push_arguments(&mut clause.receiver_type_arguments, children);
             children.extend(clause.messages.iter_mut().map(Pending::Message));
             &mut clause.comments
         }
         Pending::Slot(slot) => {
+            push_annotation(&mut slot.type_annotation, children);
             if let Some(initializer) = &mut slot.initializer {
                 children.push(Pending::Expression(initializer));
             }
             &mut slot.comments
         }
         Pending::Method(method) => {
-            children.push(Pending::Body(&mut method.body));
-            &mut method.comments
+            let MethodDeclaration {
+                pattern,
+                return_type,
+                where_clause,
+                body,
+                comments,
+                ..
+            } = method;
+            push_pattern(pattern, children);
+            push_annotation(return_type, children);
+            push_where_clause(where_clause, children);
+            children.push(Pending::Body(body));
+            comments
         }
         Pending::Body(body) => {
             if body.temporaries.is_empty()
@@ -719,13 +792,18 @@ fn describe<'tree>(
         }
         Pending::Expression(expression) => describe_expression(expression, children, parts),
         Pending::Message(message) => {
+            push_arguments(&mut message.type_arguments, children);
             children.extend(message.arguments.iter_mut().map(Pending::Expression));
             &mut message.comments
         }
         Pending::Block(block) => {
+            for parameter in &mut block.parameters {
+                push_annotation(&mut parameter.type_annotation, children);
+            }
             children.push(Pending::Body(&mut block.body));
             &mut block.comments
         }
+        Pending::Type(expression) => describe_type(expression, children),
     };
     Description {
         comments,
@@ -740,6 +818,10 @@ fn describe_class<'tree>(
     parts: Option<&mut Parts<'_>>,
 ) -> &'tree mut Vec<AttachedComment> {
     let ClassDeclaration {
+        type_parameters,
+        factory,
+        factory_return_type,
+        factory_where_clause,
         superclass,
         mixin_applications,
         instance_side,
@@ -752,6 +834,12 @@ fn describe_class<'tree>(
     {
         parts.drop_empty_class_side(side.delimiters);
     }
+    push_type_parameters(type_parameters, children);
+    if let Some(pattern) = factory {
+        push_pattern(pattern, children);
+    }
+    push_annotation(factory_return_type, children);
+    push_where_clause(factory_where_clause, children);
     if let Some(clause) = superclass {
         children.push(Pending::Superclass(clause));
     }
@@ -798,6 +886,7 @@ fn describe_expression<'tree>(
 ) -> &'tree mut Vec<AttachedComment> {
     let Expression {
         kind,
+        type_arguments,
         synthesized,
         comments,
         ..
@@ -805,6 +894,8 @@ fn describe_expression<'tree>(
     if *synthesized {
         return comments;
     }
+    // A name's type arguments, after the shape, which has no child then.
+    push_arguments(type_arguments, children);
     match kind {
         ExpressionKind::Identifier(_) => {}
         ExpressionKind::Literal(literal) => {
@@ -837,6 +928,108 @@ fn describe_expression<'tree>(
         }
     }
     comments
+}
+
+/// A type expression's children, in source order.
+fn describe_type<'tree>(
+    expression: &'tree mut TypeExpression,
+    children: &mut Vec<Pending<'tree>>,
+) -> &'tree mut Vec<AttachedComment> {
+    let TypeExpression { kind, comments, .. } = expression;
+    match kind {
+        TypeExpressionKind::Primary(primary) => push_arguments(&mut primary.arguments, children),
+        TypeExpressionKind::Term { factor, operators } => {
+            children.push(Pending::Type(factor));
+            for operator in operators {
+                push_arguments(&mut operator.arguments, children);
+            }
+        }
+        TypeExpressionKind::Combined { operands, .. } => {
+            children.extend(operands.iter_mut().map(Pending::Type));
+        }
+        TypeExpressionKind::Block {
+            parameters, result, ..
+        } => {
+            children.extend(parameters.iter_mut().map(Pending::Type));
+            if let Some(result) = result {
+                children.push(Pending::Type(result));
+            }
+        }
+        TypeExpressionKind::Tuple(elements) => {
+            children.extend(elements.iter_mut().map(Pending::Type))
+        }
+        TypeExpressionKind::Parenthesized(inner) => children.push(Pending::Type(inner)),
+    }
+    comments
+}
+
+/// The type expressions of `arguments`, each a child.
+fn push_arguments<'tree>(
+    arguments: &'tree mut Option<TypeArguments>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(arguments) = arguments {
+        children.extend(arguments.arguments.iter_mut().map(Pending::Type));
+    }
+}
+
+fn push_annotation<'tree>(
+    annotation: &'tree mut Option<TypeAnnotation>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(annotation) = annotation {
+        children.push(Pending::Type(&mut annotation.expression));
+    }
+}
+
+/// A message pattern's children: a generic keyword's type arguments, then
+/// each parameter's type.
+fn push_pattern<'tree>(pattern: &'tree mut MessagePattern, children: &mut Vec<Pending<'tree>>) {
+    match pattern {
+        MessagePattern::Unary { .. } => {}
+        MessagePattern::Binary { parameter, .. } => {
+            push_annotation(&mut parameter.type_annotation, children);
+        }
+        MessagePattern::Keyword {
+            parts,
+            type_arguments,
+        } => {
+            push_arguments(type_arguments, children);
+            for part in parts {
+                push_annotation(&mut part.parameter.type_annotation, children);
+            }
+        }
+    }
+}
+
+/// The bounds of a class's type parameters.
+fn push_type_parameters<'tree>(
+    parameters: &'tree mut Option<TypeParameters>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(parameters) = parameters {
+        children.extend(
+            parameters
+                .parameters
+                .iter_mut()
+                .filter_map(|parameter| parameter.bound.as_mut().map(Pending::Type)),
+        );
+    }
+}
+
+/// The bounds of a where clause's entries.
+fn push_where_clause<'tree>(
+    clause: &'tree mut Option<WhereClause>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(clause) = clause {
+        children.extend(
+            clause
+                .entries
+                .iter_mut()
+                .filter_map(|entry| entry.bound.as_mut().map(Pending::Type)),
+        );
+    }
 }
 
 /// What [`measure`] needs of a commentable node, recorded by the prepass in
@@ -1473,6 +1666,25 @@ fn widen_annotation(known: &mut Option<Span>, annotation: &Option<TypeAnnotation
     }
 }
 
+fn widen_arguments(known: &mut Option<Span>, arguments: &Option<TypeArguments>) {
+    if let Some(arguments) = arguments {
+        widen(known, arguments.span);
+    }
+}
+
+/// A generic keyword's name, which stands before the type arguments that
+/// are the message's first children: the extent of a keyword message
+/// otherwise starts at the token before its first child.
+fn widen_generic_keyword(known: &mut Option<Span>, message: &MessageSend) {
+    if let (Selector::Keyword(_), Some(_), Some(first)) = (
+        &message.selector,
+        &message.type_arguments,
+        message.selector_spans.first(),
+    ) {
+        widen(known, *first);
+    }
+}
+
 fn widen_delimiters(known: &mut Option<Span>, delimiters: Option<Delimiters>) {
     if let Some(delimiters) = delimiters {
         widen(known, delimiters.open);
@@ -1737,6 +1949,7 @@ mod tests {
                 Node::Expression(expression) => std::ptr::from_ref(expression).cast(),
                 Node::Message(message) => std::ptr::from_ref(message).cast(),
                 Node::Block(block) => std::ptr::from_ref(block).cast(),
+                Node::Type(expression) => std::ptr::from_ref(expression).cast(),
             })
         }
         for path in every_source() {

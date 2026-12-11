@@ -92,7 +92,7 @@ fn parameters_of(pattern: &MessagePattern) -> Vec<&str> {
     match pattern {
         MessagePattern::Unary { .. } => Vec::new(),
         MessagePattern::Binary { parameter, .. } => vec![parameter.name.name.as_str()],
-        MessagePattern::Keyword { parts } => parts
+        MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| part.parameter.name.name.as_str())
             .collect(),

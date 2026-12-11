@@ -73,7 +73,6 @@ impl<'a> Parser<'a> {
                 expression.span = open.merge(close.unwrap_or(expression.span));
                 expression.parentheses.push(Parenthesis {
                     delimiters: Delimiters { open, close },
-                    type_arguments: None,
                 });
                 expression
             }
@@ -84,40 +83,40 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Identifier => {
                 let token = self.current();
+                // Type arguments follow every word the canonical grammar
+                // reads as a name, the reserved words included
+                // (`r[syntax.primary]`): `self[T]`, `nil[T]`, `super[T] foo`,
+                // `outer[T] Bank`.
                 match self.text(token) {
                     "nil" => {
                         self.bump();
-                        bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
-                    }
-                    "true" => {
-                        self.bump();
-                        bare(ExpressionKind::Literal(Literal::Boolean {
-                            value: true,
+                        self.with_type_arguments(bare(ExpressionKind::Literal(Literal::Nil {
                             span: token.span,
-                        }))
+                        })))
                     }
-                    "false" => {
+                    "true" | "false" => {
                         self.bump();
-                        bare(ExpressionKind::Literal(Literal::Boolean {
-                            value: false,
+                        self.with_type_arguments(bare(ExpressionKind::Literal(Literal::Boolean {
+                            value: self.text(token) == "true",
                             span: token.span,
-                        }))
+                        })))
                     }
                     "super" => {
                         let identifier = self.identifier();
+                        let expression =
+                            self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)));
                         // §5.10: "A super send consists of the reserved word
                         // super, followed by a message clause"; alone it
                         // denotes nothing.
                         if !self.at_message() {
-                            self.push_error(
-                                identifier.span,
-                                "`super` is followed by a message (§5.10)",
-                            );
+                            self.push_error(token.span, "`super` is followed by a message (§5.10)");
                         }
-                        bare(ExpressionKind::Identifier(identifier))
+                        expression
                     }
                     "outer" => {
                         let identifier = self.identifier();
+                        let expression =
+                            self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)));
                         // §5.9: "An outer send consists of the reserved word
                         // outer, an identifier N, and a message clause". The
                         // name is required; the message is not, because
@@ -127,20 +126,24 @@ impl<'a> Parser<'a> {
                         // `docs/design/frontend.md`).
                         if !self.at_name() {
                             self.push_error(
-                                identifier.span,
+                                token.span,
                                 "`outer` is followed by the name of an enclosing class (§5.9)",
                             );
                         }
-                        bare(ExpressionKind::Identifier(identifier))
+                        expression
                     }
-                    _ => bare(ExpressionKind::Identifier(self.identifier())),
+                    _ => {
+                        let identifier = self.identifier();
+                        self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)))
+                    }
                 }
             }
             // `class` and the access modifiers have tokens of their own, but
             // in an expression they are names (`super::is_name`): `class
             // onContext: it`, a slot read `^public`.
             TokenKind::Class | TokenKind::Public | TokenKind::Protected | TokenKind::Private => {
-                bare(ExpressionKind::Identifier(self.identifier()))
+                let identifier = self.identifier();
+                self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)))
             }
             TokenKind::LessThan => {
                 let literal = self.parse_pattern_literal();
@@ -377,7 +380,7 @@ impl<'a> Parser<'a> {
             let name = self.declared_identifier("name a block parameter");
             // `[:x <T> :y <T> | ...]` — block parameters carry the same
             // declaration-position `<Type>` annotations as method parameters.
-            let type_annotation = self.take_type_annotation();
+            let type_annotation = self.take_type();
             parameters.extend(name.map(|name| Parameter {
                 name,
                 type_annotation,
@@ -485,7 +488,7 @@ impl<'a> Parser<'a> {
     /// follows a primary and at least one message sent to it, never an
     /// implicit-receiver keyword send and never a primary alone.
     fn parse_send_expression(&mut self) -> Expression {
-        if self.at_kind(TokenKind::Keyword) {
+        if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
             // `implicitKeywordSend`: a keyword message with no explicit
             // receiver (`foo: x bar: y`) is an implicit send to `self`, whose
             // receiver is modelled as the identifier `self` with a zero-width
@@ -547,17 +550,34 @@ impl<'a> Parser<'a> {
         })))
     }
 
-    /// A primary and the type arguments of the canonical grammar's generic
-    /// instantiation, `Array[E] new: n` (`NewspeakGrammar.ns:376`): after a
-    /// `)` they are its parenthesis's, otherwise the primary's own.
+    /// A primary, which takes its own type arguments when it is a name
+    /// (`parse_primary_inner`). Type arguments after any other primary --
+    /// a literal, a tuple, a block, a parenthesized expression -- are
+    /// refused (`r[syntax.primary]`) and skipped.
     fn parse_primary_operand(&mut self) -> Expression {
-        let mut primary = self.parse_primary();
-        let type_arguments = self.take_type_arguments();
-        match primary.parentheses.last_mut() {
-            Some(outermost) => outermost.type_arguments = type_arguments,
-            None => primary.type_arguments = type_arguments,
+        let primary = self.parse_primary();
+        if self.at_kind(TokenKind::LeftBracket) {
+            let start = self.current().span;
+            let _ = self.take_type_arguments();
+            self.push_refusal(
+                start.merge(self.previous_span()),
+                "type arguments follow only a name, `self`, `super`, `outer`, `true`, `false`, \
+                 `nil` or a unary selector, not a literal, a tuple, a block or an expression in \
+                 parentheses",
+                "syntax.primary",
+            );
         }
         primary
+    }
+
+    /// `expression` with the type arguments at the cursor, if any, its
+    /// span widened over them.
+    fn with_type_arguments(&mut self, mut expression: Expression) -> Expression {
+        expression.type_arguments = self.take_type_arguments();
+        if let Some(arguments) = &expression.type_arguments {
+            expression.span = expression.span.merge(arguments.span);
+        }
+        expression
     }
 
     /// `unarySelector* binaryMsg* [keywordMsg]` sent to `receiver`, and
@@ -591,8 +611,16 @@ impl<'a> Parser<'a> {
 
     fn parse_unary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
+            let before = self.checkpoint();
             let eventual = self.eat_eventual_send_operator(|parser| parser.at_name());
             if !self.at_name() {
+                return receiver;
+            }
+            // `unaryMessage → ["<-:"] unarySelector [typeArguments] !":"`: a
+            // name, type arguments and `:` are a generic keyword, the
+            // keyword message's (`r[syntax.generic-keyword]`).
+            if self.at_generic_keyword() {
+                self.restore(before);
                 return receiver;
             }
             let selector_token = self.bump();
@@ -600,7 +628,10 @@ impl<'a> Parser<'a> {
             self.refuse_reserved_word(&selector_name, selector_token.span, "be a message selector");
             // `foo bar[E]` — type arguments on a unary send result.
             let type_arguments = self.take_type_arguments();
-            let span = expression_span(&receiver).merge(selector_token.span);
+            let span = expression_span(&receiver).merge(through_arguments(
+                selector_token.span,
+                type_arguments.as_ref(),
+            ));
             receiver = bare(ExpressionKind::Send(Box::new(Send {
                 span,
                 receiver,
@@ -653,9 +684,12 @@ impl<'a> Parser<'a> {
 
     /// `keywordMsg → (keyword binaryExpression)+` sent to `receiver`.
     fn parse_keyword_messages(&mut self, receiver: Expression) -> Expression {
-        let eventual = self.eat_eventual_send_operator(|parser| parser.at_kind(TokenKind::Keyword));
+        let eventual = self.eat_eventual_send_operator(|parser| {
+            parser.at_kind(TokenKind::Keyword) || parser.at_generic_keyword()
+        });
         let start = expression_span(&receiver);
-        let (selector, selector_spans, arguments, end) = self.parse_keyword_parts(start);
+        let (selector, selector_spans, arguments, type_arguments, end) =
+            self.parse_keyword_parts(start);
         let span = start.merge(end);
         bare(ExpressionKind::Send(Box::new(Send {
             span,
@@ -664,7 +698,7 @@ impl<'a> Parser<'a> {
                 selector: Selector::Keyword(selector),
                 arguments,
                 eventual,
-                type_arguments: None,
+                type_arguments,
                 comments: Vec::new(),
                 selector_spans,
                 span,
@@ -672,22 +706,36 @@ impl<'a> Parser<'a> {
         })))
     }
 
-    /// The `(keyword binaryExpression)+` at the cursor: the selector, the
-    /// span of each keyword token, the arguments, and the span of the last
-    /// argument (`start` when there is none).
-    fn parse_keyword_parts(
+    /// The `(keyword binaryExpression)+` at the cursor, its first keyword
+    /// maybe a generic one (`r[syntax.generic-keyword]`): the selector, the
+    /// span of each keyword (a generic one's its name alone, without its
+    /// `:`), the arguments, the generic keyword's type arguments, and the
+    /// span of the last argument (`start` when there is none).
+    pub(super) fn parse_keyword_parts(
         &mut self,
         start: crate::span::Span,
     ) -> (
         String,
         Vec<crate::span::Span>,
         Vec<Expression>,
+        Option<TypeArguments>,
         crate::span::Span,
     ) {
         let mut selector = String::new();
         let mut selector_spans = Vec::new();
         let mut arguments = Vec::new();
+        let mut type_arguments = None;
         let mut end = start;
+        if !self.at_kind(TokenKind::Keyword) && self.at_generic_keyword() {
+            let (keyword, generic_arguments) = self.parse_generic_keyword();
+            type_arguments = generic_arguments;
+            selector_spans.push(keyword.span);
+            selector.push_str(&keyword.name);
+            selector.push(':');
+            let argument = self.parse_binary_message();
+            end = expression_span(&argument);
+            arguments.push(argument);
+        }
         while self.at_kind(TokenKind::Keyword) {
             let keyword = self.bump();
             selector_spans.push(keyword.span);
@@ -697,7 +745,7 @@ impl<'a> Parser<'a> {
             end = expression_span(&argument);
             arguments.push(argument);
         }
-        (selector, selector_spans, arguments, end)
+        (selector, selector_spans, arguments, type_arguments, end)
     }
 
     /// §5.4.3: a setter keyword begins an expression and is sent to the
@@ -722,13 +770,14 @@ impl<'a> Parser<'a> {
         let eventual = self.eat_eventual_send_operator(|parser| {
             parser.at_kind(TokenKind::Keyword) || parser.at_binary_operator() || parser.at_name()
         });
-        if self.at_kind(TokenKind::Keyword) {
-            let (selector, selector_spans, arguments, end) = self.parse_keyword_parts(start);
+        if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
+            let (selector, selector_spans, arguments, type_arguments, end) =
+                self.parse_keyword_parts(start);
             return Some(MessageSend {
                 selector: Selector::Keyword(selector),
                 arguments,
                 eventual,
-                type_arguments: None,
+                type_arguments,
                 comments: Vec::new(),
                 selector_spans,
                 span: start.merge(end),
@@ -750,14 +799,15 @@ impl<'a> Parser<'a> {
             let selector_token = self.bump();
             let selector_name = self.text(selector_token).to_string();
             self.refuse_reserved_word(&selector_name, selector_token.span, "be a message selector");
+            let type_arguments = self.take_type_arguments();
             return Some(MessageSend {
                 selector: Selector::Unary(selector_name),
                 arguments: Vec::new(),
                 eventual,
-                type_arguments: None,
                 comments: Vec::new(),
                 selector_spans: vec![selector_token.span],
-                span: selector_token.span,
+                span: through_arguments(selector_token.span, type_arguments.as_ref()),
+                type_arguments,
             });
         }
         let token = self.current();
@@ -778,9 +828,20 @@ impl<'a> Parser<'a> {
             || self.at_kind(TokenKind::EventualSendOperator)
     }
 
-    fn at_keyword_message(&self) -> bool {
-        self.at_kind(TokenKind::Keyword)
+    fn at_keyword_message(&mut self) -> bool {
+        if self.at_kind(TokenKind::Keyword)
             || (self.at_kind(TokenKind::EventualSendOperator) && self.peek2() == TokenKind::Keyword)
+        {
+            return true;
+        }
+        if self.at_kind(TokenKind::EventualSendOperator) {
+            let checkpoint = self.checkpoint();
+            self.bump();
+            let generic = self.at_generic_keyword();
+            self.restore(checkpoint);
+            return generic;
+        }
+        self.at_generic_keyword()
     }
 
     /// Whether a binary message starts here: a binary selector with an
@@ -830,7 +891,7 @@ impl<'a> Parser<'a> {
     /// kept but ignored, and what a reprint drops"). Answers whether the
     /// operator was consumed for a message of this kind, which then records
     /// `eventual`.
-    fn eat_eventual_send_operator(&mut self, message_follows: impl Fn(&Self) -> bool) -> bool {
+    fn eat_eventual_send_operator(&mut self, message_follows: impl Fn(&mut Self) -> bool) -> bool {
         if !self.at_kind(TokenKind::EventualSendOperator) {
             return false;
         }
@@ -870,6 +931,14 @@ pub(super) fn starts_primary(kind: TokenKind) -> bool {
 
 pub(super) fn expression_span(expression: &Expression) -> crate::span::Span {
     expression.span
+}
+
+/// `span` widened over the type arguments after it, if any.
+pub(super) fn through_arguments(
+    span: crate::span::Span,
+    arguments: Option<&crate::ast::TypeArguments>,
+) -> crate::span::Span {
+    arguments.map_or(span, |arguments| span.merge(arguments.span))
 }
 
 /// An expression of `kind` with nothing around it, spanning the shape.

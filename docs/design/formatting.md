@@ -270,10 +270,11 @@ asks for nothing to be decided (a long line left long).
     (`where { E <: Number }`), and two tokens that written together would lex
     as something else are always separated, so a reprinted type reads back
     as the same tokens. A type is never broken and stays with its name; its
-    spelling is kept and only these spaces are decided. *Why:* the
-    annotations are kept as tokens, not as a type AST
-    ([frontend.md](frontend.md), "What is kept but ignored, and what a
-    reprint drops"), so their spacing is decided from the tokens alone.
+    spelling is kept and only these spaces are decided. A comment inside a
+    type stays where it stood among its tokens. *Why:* the type is printed
+    from its structure ([frontend.md](frontend.md), "AST"), which decides
+    the tokens; their spacing is decided from the tokens alone, as it was
+    when types were kept as tokens, so that no formatted source changes.
 21. **Comments** stay with the node they are attached to
     ([frontend.md](frontend.md), "Comments"): a *leading* comment on its own
     lines belongs to the node after it and moves with it; a *trailing* one,

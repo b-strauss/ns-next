@@ -1,0 +1,4 @@
+rules = ["syntax.where-clause"]
+stdout = '''
+10
+'''

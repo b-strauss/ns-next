@@ -851,10 +851,10 @@ fn rule_20_types_in_patterns_and_slots() {
 
 #[test]
 fn rule_20_two_bracket_groups_in_one_annotation() {
-    let input = "class List[E] = () ( public List[E]<List[E]> = ( ^nil ) public reduce: function<[:RE def :RE|RE]> ^<Map[K,List[V]]> = ( ^nil ) )";
+    let input = "class List[E] = () ( public List[E]^<List[E]> = ( ^nil ) public reduce: function<[:RE def :RE|RE]> ^<Map[K,List[V]]> = ( ^nil ) )";
     let expected = indoc! {"
         class List[E] = () (
-          public List[E] <List[E]> = (
+          public List[E] ^<List[E]> = (
             ^nil.
           )
 
@@ -1037,13 +1037,13 @@ fn rule_3_a_mixin_chain_too_long_for_the_equals_line_breaks_before_each_operator
 #[test]
 fn rule_3_a_factory_keeps_its_return_type_and_where_clause() {
     assert_eq!(
-        formatted("class Box new: value<E> ^<Box[E]> where {E <: Object :: nil} = () ()"),
-        "class Box new: value <E> ^<Box[E]> where { E <: Object :: nil } = () ()\n"
+        formatted("class Box new: value<E> ^<Box[E]> where {E <: Object :: arg 1} = () ()"),
+        "class Box new: value <E> ^<Box[E]> where { E <: Object :: arg 1 } = () ()\n"
     );
-    let input = "class BoxWithALongerName new: initialValueWithAVeryLongParameterName <E> ^<Box[E]> where { E <: Object :: nil } = Object new ()()";
+    let input = "class BoxWithALongerName new: initialValueWithAVeryLongParameterName <E> ^<Box[E]> where { E <: Object :: arg 1 } = Object new ()()";
     let expected = indoc! {"
         class BoxWithALongerName
-            new: initialValueWithAVeryLongParameterName <E> ^<Box[E]> where { E <: Object :: nil }
+            new: initialValueWithAVeryLongParameterName <E> ^<Box[E]> where { E <: Object :: arg 1 }
             = Object new () ()
     "};
     assert_eq!(formatted(input), expected);
@@ -1096,13 +1096,13 @@ fn rule_24_a_lazy_slot_keeps_its_modifiers_in_written_order() {
 
 #[test]
 fn rule_25_an_eventual_send_and_type_arguments_as_written() {
-    let input = "class A = () ( public m = ( target <-: ping. target <-: at: 1 put: 2. ^(Box)[Integer] new: Box[Integer] new ) )";
+    let input = "class A = () ( public m = ( target <-: ping. target <-: at: 1 put: 2. ^(Box[Integer]) new: Box[Integer] new ) )";
     let expected = indoc! {"
         class A = () (
           public m = (
             target <-: ping.
             target <-: at: 1 put: 2.
-            ^(Box)[Integer] new: Box[Integer] new.
+            ^(Box[Integer]) new: Box[Integer] new.
           )
         )
     "};

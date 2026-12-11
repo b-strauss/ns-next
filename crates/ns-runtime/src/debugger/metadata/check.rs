@@ -476,7 +476,7 @@ fn pattern_selector(pattern: &ast::MessagePattern) -> String {
     match pattern {
         ast::MessagePattern::Unary { selector, .. }
         | ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}:", part.keyword.name))
             .collect(),

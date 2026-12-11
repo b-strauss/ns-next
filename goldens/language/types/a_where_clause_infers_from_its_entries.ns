@@ -1,0 +1,27 @@
+/// A where clause, after a pattern and its return type, names its entries'
+/// inference expressions: a selector and `message of`, `arg` and a number,
+/// `receiverType`, or `returnType of`. A setter keyword stands for the name
+/// it spells and the `::`, as an entry's name or as a bound's last name.
+class AWhereClauseInfersFromItsEntries = Object new () (
+  public first: element <E> ^<E> where { E <: Object :: arg 1 } = (
+    ^element.
+  )
+
+  public same: element <R> ^<R> where { R:: receiverType } = (
+    ^element.
+  )
+
+  public bounded: element <E> ^<E> where { E <: Object:: arg 1, R:: at: put: message of (arg 1) } = (
+    ^element.
+  )
+
+  public returned: element <E> ^<E> where { E :: returnType of (at: message of (arg 1)) } = (
+    ^element.
+  )
+
+  public main: platform args: arguments = (
+    platform transcript
+        show: ((first: 1) + (same: 2) + (bounded: 3) + (returned: 4)) printString;
+        newLine.
+  )
+)

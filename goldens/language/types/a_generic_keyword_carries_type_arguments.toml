@@ -1,0 +1,6 @@
+rules = ["syntax.generic-keyword"]
+stdout = '''
+1
+implicit
+1
+'''

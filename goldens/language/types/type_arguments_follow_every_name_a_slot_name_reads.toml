@@ -1,0 +1,7 @@
+rules = ["syntax.primary", "syntax.inheritance-clause"]
+stdout = '''
+11
+7
+18
+true false nil
+'''

@@ -11,7 +11,7 @@ pub(crate) struct PatternTypes {
     /// The `^<Type>`, the caret left out.
     pub(crate) return_type: Option<TypeAnnotation>,
     /// The `where { ... }` clause.
-    pub(crate) where_clause: Option<TypeAnnotation>,
+    pub(crate) where_clause: Option<WhereClause>,
 }
 
 impl<'a> Parser<'a> {
@@ -157,7 +157,13 @@ impl<'a> Parser<'a> {
         let Some(member_start) = member_start else {
             return Some(expression);
         };
+        // Found by its offset again after the restore, which puts back a
+        // closing `>` the parse split before it.
+        let member_offset = self.tokens[member_start].span.start;
         self.restore(checkpoint);
+        let member_start = (checkpoint.position..self.tokens.len())
+            .find(|index| self.tokens[*index].span.start == member_offset)
+            .unwrap_or(member_start);
         if member_start == checkpoint.position {
             return None;
         }
@@ -454,7 +460,7 @@ impl<'a> Parser<'a> {
         let pattern = if self.at_binary_selector_pattern() {
             let selector = self.identifier_from_bump();
             let name = self.declared_identifier("name a parameter");
-            let type_annotation = self.take_type_annotation();
+            let type_annotation = self.take_type();
             name.map(|name| MessagePattern::Binary {
                 selector,
                 parameter: Parameter {
@@ -462,49 +468,67 @@ impl<'a> Parser<'a> {
                     type_annotation,
                 },
             })
-        } else {
-            match self.peek() {
-                // `keywordMsgPattern → (keyword slotDecl)+` (§6.3.4): a setter
-                // keyword `name::` is not a keyword.
-                TokenKind::Keyword => {
-                    let mut parts = Vec::new();
-                    let mut missing = false;
-                    while self.at_kind(TokenKind::Keyword) {
-                        let keyword = self.bump();
-                        let keyword = Identifier {
-                            name: self.text(keyword).trim_end_matches(':').to_string(),
-                            span: keyword.span,
-                        };
-                        let name = self.declared_identifier("name a parameter");
-                        let type_annotation = self.take_type_annotation();
-                        match name {
-                            Some(name) => parts.push(KeywordPart {
-                                keyword,
-                                parameter: Parameter {
-                                    name,
-                                    type_annotation,
-                                },
-                            }),
-                            None => missing = true,
-                        }
+        } else if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
+            // `keywordPattern → genericKeywordPattern | (keyword parameter)+`
+            // (`r[syntax.message-pattern]`, `r[syntax.generic-keyword]`): a
+            // setter keyword `name::` is not a keyword.
+            let mut parts = Vec::new();
+            let mut missing = false;
+            let mut type_arguments = None;
+            loop {
+                let keyword = if self.at_kind(TokenKind::Keyword) {
+                    let keyword = self.bump();
+                    Identifier {
+                        name: self.text(keyword).trim_end_matches(':').to_string(),
+                        span: keyword.span,
                     }
-                    (!missing).then_some(MessagePattern::Keyword { parts })
-                }
-                _ => {
-                    let selector = self.declared_identifier("be a message selector");
-                    // `selectorTypeParameters` (`NewspeakGrammar.ns:446`):
-                    // `public List[E] = (...)` — type parameters on the
-                    // selector itself.
-                    let start = self.position;
-                    self.consume_type_arguments();
-                    self.consume_type_annotation();
-                    let type_parameters = self.type_annotation_since(start);
-                    selector.map(|selector| MessagePattern::Unary {
-                        selector,
-                        type_parameters,
-                    })
+                } else if parts.is_empty() && !missing && type_arguments.is_none() {
+                    let (keyword, arguments) = self.parse_generic_keyword();
+                    type_arguments = arguments;
+                    keyword
+                } else {
+                    break;
+                };
+                let name = self.declared_identifier("name a parameter");
+                let type_annotation = self.take_type();
+                match name {
+                    Some(name) => parts.push(KeywordPart {
+                        keyword,
+                        parameter: Parameter {
+                            name,
+                            type_annotation,
+                        },
+                    }),
+                    None => missing = true,
                 }
             }
+            (!missing).then_some(MessagePattern::Keyword {
+                parts,
+                type_arguments,
+            })
+        } else {
+            let selector = self.declared_identifier("be a message selector");
+            // `unaryPattern → name [selectorTypeParameters]`
+            // (`r[syntax.type-parameters]`): `echo[R] = (...)`.
+            let type_parameters = if self.at_kind(TokenKind::LeftBracket) {
+                Some(self.parse_selector_type_parameters())
+            } else {
+                None
+            };
+            if self.at_kind(TokenKind::LessThan) {
+                let start = self.current().span;
+                let _ = self.take_type();
+                self.push_refusal(
+                    start.merge(self.previous_span()),
+                    "a unary pattern's selector takes no type: a return type is written \
+                     `^<Type>`",
+                    "syntax.message-pattern",
+                );
+            }
+            selector.map(|selector| MessagePattern::Unary {
+                selector,
+                type_parameters,
+            })
         };
         let return_type = self.take_return_type();
         let where_clause = self.take_where_clause();
@@ -515,23 +539,6 @@ impl<'a> Parser<'a> {
                 where_clause,
             },
         )
-    }
-
-    /// §6's `typeParameterDecl → langleBracket lbracket identifier (comma
-    /// identifier)* rbracket rangleBracket`, the cursor at its `<`: the names
-    /// are checked; the caller keeps the declaration as its tokens.
-    fn parse_type_parameter_declaration(&mut self) {
-        self.bump(); // `<`
-        self.bump(); // `[`
-        loop {
-            let _ = self.declared_identifier("name a type parameter");
-            if !(self.at_kind(TokenKind::BinarySelector) && self.text(self.current()) == ",") {
-                break;
-            }
-            self.bump(); // `,`
-        }
-        self.expect(TokenKind::RightBracket);
-        self.expect(TokenKind::GreaterThan);
     }
 
     /// Whether the cursor is at a binary factory pattern whose selector is
@@ -547,28 +554,16 @@ impl<'a> Parser<'a> {
         matched
     }
 
-    /// A method/slot return type `^ <Type>` (grammar's `returnType`, e.g.
-    /// `storageKey ^<String> = (...)`, `seed: v <Value> ^<FarReference[Value]>
-    /// = (...)`), kept without its caret. A bare `^` with no following `<` is
-    /// left in place (it is then a syntax error the caller reports).
+    /// `returnType → "^" type` (`r[syntax.type-annotation]`), kept without
+    /// its caret: `storageKey ^<String> = (...)`. A bare `^` with no `<`
+    /// after it is left in place (it is then a syntax error the caller
+    /// reports).
     fn take_return_type(&mut self) -> Option<TypeAnnotation> {
-        let after_caret = self.position + 1;
-        if self.consume_return_type() {
-            self.type_annotation_since(after_caret)
-        } else {
-            None
-        }
-    }
-
-    /// `take_return_type` for a lookahead, which keeps nothing; answers
-    /// whether there was one.
-    fn consume_return_type(&mut self) -> bool {
         if self.at_kind(TokenKind::Caret) && self.peek2() == TokenKind::LessThan {
             self.bump(); // `^`
-            self.consume_type_annotation();
-            return true;
+            return self.take_type();
         }
-        false
+        None
     }
 
     /// A method, parsed whole; `None` when its pattern is missing a name,
@@ -679,7 +674,7 @@ impl<'a> Parser<'a> {
             // A name stands here (`at_name` above).
             let name = self.identifier();
             self.refuse_reserved_word(&name.name, name.span, "name a slot or a temporary");
-            let type_annotation = self.take_type_annotation();
+            let type_annotation = self.take_type();
             let (mutability, initializer) = match self.peek() {
                 TokenKind::Equals => {
                     self.bump();
@@ -880,15 +875,10 @@ impl<'a> Parser<'a> {
                 span: crate::span::Span::new(offset, offset),
             }
         });
-        // A generic class's type parameters: §6's `typeParameterDecl`,
-        // `class Map <[K, V]> ...`, and the canonical grammar's
-        // `class List[E] ...` (`NewspeakGrammar.ns:465`).
-        let type_parameters_start = self.position;
-        if self.at_kind(TokenKind::LessThan) && self.peek2() == TokenKind::LeftBracket {
-            self.parse_type_parameter_declaration();
-        }
-        self.consume_type_arguments();
-        let type_parameters = self.type_annotation_since(type_parameters_start);
+        // A generic class's type parameters: §6's `class Map <[K, V]> ...`
+        // or the canonical grammar's `class List[E <: Object] ...`
+        // (`r[syntax.type-parameters]`).
+        let type_parameters = self.take_class_type_parameters();
         // §6's two alternatives, `messagePattern equalSign ...` before
         // `empty equalSign ...`: an `=` here is the factory's binary selector
         // when a parameter and another `=` follow it (`class Pair = other =
@@ -1069,10 +1059,15 @@ impl<'a> Parser<'a> {
         let receiver_type_arguments = self.take_type_arguments();
         let mut messages = Vec::new();
         self.parse_trailing_sends(&mut messages);
-        let end = messages
-            .last()
-            .map(|module| module.span)
-            .unwrap_or(receiver.span);
+        let end = messages.last().map_or_else(
+            || {
+                super::expression::through_arguments(
+                    receiver.span,
+                    receiver_type_arguments.as_ref(),
+                )
+            },
+            |message| message.span,
+        );
         Some(SuperclassClause {
             prefix,
             receiver,
@@ -1088,16 +1083,34 @@ impl<'a> Parser<'a> {
     /// binaryMsg`): at most one message to the class the receiver names, whose
     /// arguments may be any binary or unary expressions.
     fn parse_trailing_sends(&mut self, out: &mut Vec<MessageSend>) {
-        if self.at_name() && !self.is_reserved_identifier(self.current()) {
+        if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
+            let start = self.current().span;
+            let (selector, selector_spans, arguments, type_arguments, end) =
+                self.parse_keyword_parts(start);
+            out.push(MessageSend {
+                selector: Selector::Keyword(selector),
+                arguments,
+                eventual: false,
+                type_arguments,
+                comments: Vec::new(),
+                selector_spans,
+                span: start.merge(end),
+            });
+        } else if self.at_name() && !self.is_reserved_identifier(self.current()) {
             let selector_token = self.bump();
+            // `Object new[Integer]` (`r[syntax.inheritance-clause]`).
+            let type_arguments = self.take_type_arguments();
             out.push(MessageSend {
                 selector: Selector::Unary(self.text(selector_token).to_string()),
                 arguments: Vec::new(),
                 eventual: false,
-                type_arguments: None,
                 comments: Vec::new(),
                 selector_spans: vec![selector_token.span],
-                span: selector_token.span,
+                span: super::expression::through_arguments(
+                    selector_token.span,
+                    type_arguments.as_ref(),
+                ),
+                type_arguments,
             });
         } else if self.at_binary_operator() {
             if self.at_kind(TokenKind::Number) {
@@ -1115,30 +1128,6 @@ impl<'a> Parser<'a> {
                     .span
                     .merge(super::expression::expression_span(&argument)),
                 arguments: vec![argument],
-            });
-        } else if self.at_kind(TokenKind::Keyword) {
-            let mut selector = String::new();
-            let mut selector_spans = Vec::new();
-            let mut arguments = Vec::new();
-            let start = self.current().span;
-            let mut end = start;
-            while self.at_kind(TokenKind::Keyword) {
-                let keyword = self.bump();
-                selector_spans.push(keyword.span);
-                selector.push_str(self.text(keyword).trim_end_matches(':'));
-                selector.push(':');
-                let argument = self.parse_binary_message();
-                end = super::expression::expression_span(&argument);
-                arguments.push(argument);
-            }
-            out.push(MessageSend {
-                selector: Selector::Keyword(selector),
-                arguments,
-                eventual: false,
-                type_arguments: None,
-                comments: Vec::new(),
-                selector_spans,
-                span: start.merge(end),
             });
         }
         if self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword) {
@@ -1408,7 +1397,7 @@ impl<'a> Parser<'a> {
             && self.at_name()
             && {
                 self.bump(); // the name
-                self.consume_type_annotation();
+                let _ = self.take_type();
                 self.eat(TokenKind::Equals) || self.eat(TokenKind::ColonColonEquals)
             }
             && {
@@ -1459,7 +1448,7 @@ impl<'a> Parser<'a> {
         let start = self.current().span;
         let (access, access_before_lazy) = self.lazy_slot_modifiers().unwrap_or((None, false));
         let name = self.declared_identifier("name a slot or a temporary");
-        let type_annotation = self.take_type_annotation();
+        let type_annotation = self.take_type();
         let mutability = if self.eat(TokenKind::ColonColonEquals) {
             SlotMutability::MutableInitialized
         } else {
@@ -1561,41 +1550,8 @@ impl<'a> Parser<'a> {
     }
 
     fn try_parse_message_pattern(&mut self) -> Option<()> {
-        // Mirror `parse_message_pattern`'s `<Type>` / `^<Type>` consuming and its
-        // `= < >`-as-binary-selector handling so the speculative
-        // `looks_like_method` lookahead lands on `=` `(`, not `<` / `^`.
-        let matched = if self.at_binary_selector_pattern() {
-            self.bump(); // selector
-            self.bump(); // parameter identifier
-            self.consume_type_annotation();
-            Some(())
-        } else {
-            match self.peek() {
-                TokenKind::Keyword => {
-                    while self.at_kind(TokenKind::Keyword) {
-                        self.bump();
-                        if self.at_name() {
-                            self.bump();
-                        } else {
-                            return None;
-                        }
-                        self.consume_type_annotation();
-                    }
-                    Some(())
-                }
-                kind if super::is_name(kind) => {
-                    self.bump();
-                    self.consume_type_arguments();
-                    self.consume_type_annotation();
-                    Some(())
-                }
-                _ => None,
-            }
-        };
-        matched?;
-        self.consume_return_type();
-        self.consume_where_clause();
-        Some(())
+        let (pattern, _) = self.parse_message_pattern();
+        pattern.map(|_| ())
     }
 }
 
@@ -2099,7 +2055,8 @@ mod class_tests {
         assert_eq!(module.language_id.expect("an id").name, "Newspeak3");
         assert_eq!(module.category.expect("a category").value, "App");
         assert_eq!(module.root_class.name.name, "Empty");
-        let MessagePattern::Keyword { parts } = &module.root_class.factory.as_ref().unwrap() else {
+        let MessagePattern::Keyword { parts, .. } = &module.root_class.factory.as_ref().unwrap()
+        else {
             panic!()
         };
         assert_eq!(parts[0].keyword.name, "usingPlatform");
@@ -2636,7 +2593,7 @@ mod method_tests {
     #[test]
     fn keyword_method_with_access() {
         let method = method("public at: k put: v = ( slot at: k put: v. ^ v )");
-        let MessagePattern::Keyword { parts } = &method.pattern else {
+        let MessagePattern::Keyword { parts, .. } = &method.pattern else {
             panic!()
         };
         assert_eq!(parts.len(), 2);
@@ -2657,7 +2614,7 @@ mod method_tests {
     #[test]
     fn keyword_method_parameter_type_annotation() {
         let method = method("at: k <Integer> put: v <Object> = ( ^ nil )");
-        let MessagePattern::Keyword { parts } = &method.pattern else {
+        let MessagePattern::Keyword { parts, .. } = &method.pattern else {
             panic!("{:?}", method.pattern)
         };
         assert_eq!(parts.len(), 2);
@@ -2721,20 +2678,20 @@ mod method_tests {
         }
     }
 
-    // spec: syntax.type-annotation
+    // spec: syntax.where-clause
     #[test]
     fn selector_type_parameters_and_where_clause() {
         let list = method("List[E] = ( ^ MutableArrayList[E] )");
         assert!(matches!(list.pattern, MessagePattern::Unary { .. }));
         let reduce =
-            method("reduce: f <[:RE :RE | RE]> ^<RE> where { C <: RE :: nil } = ( ^ nil )");
+            method("reduce: f <[:RE :RE | RE]> ^<RE> where { C <: RE :: arg 1 } = ( ^ nil )");
         assert!(matches!(reduce.pattern, MessagePattern::Keyword { .. }));
     }
 
     // spec: syntax.type-annotation
     #[test]
     fn unterminated_type_annotation_recovers_without_panic() {
-        // `take_type_annotation` must push a diagnostic and stop, not run away
+        // `take_type` must push a diagnostic and stop, not run away
         // or panic, on a malformed `<...>`.
         let tokens = crate::lex("foo: x <Bad = ( ^ nil )").unwrap();
         let mut parser = Parser::new("foo: x <Bad = ( ^ nil )", tokens);
@@ -3907,13 +3864,126 @@ mod type_annotation_tests {
         }
     }
 
-    fn type_text(annotation: &TypeAnnotation) -> String {
-        annotation
-            .tokens
-            .iter()
-            .map(|token| token.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
+    /// A type node's tokens, as its structure writes them, joined by
+    /// spaces.
+    fn type_text(node: &impl TypeText) -> String {
+        let mut tokens = Vec::new();
+        node.push_tokens(&mut tokens);
+        tokens.join(" ")
+    }
+
+    trait TypeText {
+        fn push_tokens(&self, tokens: &mut Vec<String>);
+    }
+
+    impl TypeText for TypeAnnotation {
+        fn push_tokens(&self, tokens: &mut Vec<String>) {
+            tokens.push("<".into());
+            self.expression.push_tokens(tokens);
+            tokens.push(">".into());
+        }
+    }
+
+    impl TypeText for TypeArguments {
+        fn push_tokens(&self, tokens: &mut Vec<String>) {
+            tokens.push("[".into());
+            for (index, argument) in self.arguments.iter().enumerate() {
+                if index > 0 {
+                    tokens.push(",".into());
+                }
+                argument.push_tokens(tokens);
+            }
+            tokens.push("]".into());
+        }
+    }
+
+    impl TypeText for TypePrimary {
+        fn push_tokens(&self, tokens: &mut Vec<String>) {
+            tokens.push(self.name.name.clone());
+            if let Some(arguments) = &self.arguments {
+                arguments.push_tokens(tokens);
+            }
+        }
+    }
+
+    impl TypeText for TypeParameters {
+        fn push_tokens(&self, tokens: &mut Vec<String>) {
+            let angled = self.form == TypeParameterForm::Angled;
+            if angled {
+                tokens.push("<".into());
+            }
+            tokens.push("[".into());
+            for (index, parameter) in self.parameters.iter().enumerate() {
+                if index > 0 {
+                    tokens.push(",".into());
+                }
+                tokens.push(parameter.name.name.clone());
+                if let Some(bound) = &parameter.bound {
+                    tokens.push("<:".into());
+                    bound.push_tokens(tokens);
+                }
+            }
+            tokens.push("]".into());
+            if angled {
+                tokens.push(">".into());
+            }
+        }
+    }
+
+    impl TypeText for TypeExpression {
+        fn push_tokens(&self, tokens: &mut Vec<String>) {
+            match &self.kind {
+                TypeExpressionKind::Primary(primary) => primary.push_tokens(tokens),
+                TypeExpressionKind::Term { factor, operators } => {
+                    factor.push_tokens(tokens);
+                    for operator in operators {
+                        operator.push_tokens(tokens);
+                    }
+                }
+                TypeExpressionKind::Combined {
+                    operands,
+                    operators,
+                } => {
+                    for (index, operand) in operands.iter().enumerate() {
+                        if index > 0 {
+                            tokens.push(operators[index - 1].text().into());
+                        }
+                        operand.push_tokens(tokens);
+                    }
+                }
+                TypeExpressionKind::Block {
+                    parameters, result, ..
+                } => {
+                    tokens.push("[".into());
+                    for parameter in parameters {
+                        tokens.push(":".into());
+                        parameter.push_tokens(tokens);
+                    }
+                    if let Some(result) = result {
+                        if !parameters.is_empty() {
+                            tokens.push("|".into());
+                        }
+                        result.push_tokens(tokens);
+                    }
+                    tokens.push("]".into());
+                }
+                TypeExpressionKind::Tuple(elements) => {
+                    tokens.push("{".into());
+                    for (index, element) in elements.iter().enumerate() {
+                        if index > 0 {
+                            tokens.push(".".into());
+                        }
+                        element.push_tokens(tokens);
+                    }
+                    tokens.push("}".into());
+                }
+                TypeExpressionKind::Parenthesized(inner) => {
+                    tokens.push("(".into());
+                    inner.push_tokens(tokens);
+                    tokens.push(")".into());
+                }
+            }
+        }
     }
 
     // spec: syntax.type-annotation
@@ -3939,6 +4009,7 @@ mod type_annotation_tests {
         );
         let Some(MessagePattern::Keyword {
             parts: factory_parts,
+            ..
         }) = &class.factory
         else {
             panic!("new:");
@@ -3961,7 +4032,7 @@ mod type_annotation_tests {
             "< Integer >"
         );
         let methods: Vec<&MethodDeclaration> = class.instance_side.methods().collect();
-        let MessagePattern::Keyword { parts } = &methods[0].pattern else {
+        let MessagePattern::Keyword { parts, .. } = &methods[0].pattern else {
             panic!("at:put:");
         };
         assert_eq!(parts[1].keyword.name, "put");
@@ -4033,7 +4104,7 @@ mod type_annotation_tests {
                 .is_none()
         );
         let method = class.instance_side.methods().next().expect("at:");
-        let MessagePattern::Keyword { parts } = &method.pattern else {
+        let MessagePattern::Keyword { parts, .. } = &method.pattern else {
             panic!("at:");
         };
         assert!(parts[0].parameter.type_annotation.is_none());
@@ -4104,7 +4175,7 @@ mod type_annotation_tests {
     fn a_where_clause_is_kept() {
         let source = indoc! {"
             class Reducer = () (
-                public reduce: function <[:RE :RE | RE]> ^<RE> where { C <: RE :: nil } = ( ^nil )
+                public reduce: function <[:RE :RE | RE]> ^<RE> where { C <: RE :: arg 1 } = ( ^nil )
             )
         "};
         let module = module(source);
@@ -4115,20 +4186,21 @@ mod type_annotation_tests {
             .next()
             .expect("reduce:");
         let where_clause = method.where_clause.as_ref().expect("where { ... }");
-        assert_eq!(where_clause.span.text(source), "where { C <: RE :: nil }");
-        assert_eq!(
-            where_clause.tokens.first().map(|token| token.text.as_str()),
-            Some("where")
-        );
-        assert_eq!(
-            where_clause.tokens.last().map(|token| token.kind),
-            Some(TokenKind::RightBrace)
-        );
+        assert_eq!(where_clause.span.text(source), "where { C <: RE :: arg 1 }");
+        let [entry] = where_clause.entries.as_slice() else {
+            panic!("one entry");
+        };
+        assert_eq!(entry.name.name, "C");
+        assert_eq!(type_text(entry.bound.as_ref().expect("RE")), "RE");
+        assert!(matches!(
+            &entry.inference,
+            InferenceExpression::Argument { index, argument: None, .. } if index == "1"
+        ));
         assert_eq!(
             type_text(method.return_type.as_ref().expect("^<RE>")),
             "< RE >"
         );
-        let MessagePattern::Keyword { parts } = &method.pattern else {
+        let MessagePattern::Keyword { parts, .. } = &method.pattern else {
             panic!("reduce:");
         };
         assert_eq!(
@@ -4147,7 +4219,7 @@ mod type_annotation_tests {
     #[test]
     fn a_factory_keeps_its_return_type_and_where_clause() {
         let source = indoc! {"
-            class Box new: value <E> ^<Box[E]> where { E <: Object :: nil } = () ()
+            class Box new: value <E> ^<Box[E]> where { E <: Object :: arg 1 } = () ()
         "};
         let module = module(source);
         let class = &module.root_class;
@@ -4162,7 +4234,7 @@ mod type_annotation_tests {
                 .expect("where { ... }")
                 .span
                 .text(source),
-            "where { E <: Object :: nil }"
+            "where { E <: Object :: arg 1 }"
         );
     }
 

@@ -503,7 +503,7 @@ fn pattern_span(pattern: &ast::MessagePattern) -> Span {
             selector,
             parameter,
         } => selector.span.merge(parameter.name.span),
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| part.keyword.span.merge(part.parameter.name.span))
             .reduce(Span::merge)

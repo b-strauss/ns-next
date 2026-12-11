@@ -1,0 +1,4 @@
+rules = ["syntax.type-parameters"]
+stdout = '''
+1
+'''

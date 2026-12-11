@@ -207,7 +207,7 @@ fn selector_of(pattern: &ast::MessagePattern) -> String {
     match pattern {
         ast::MessagePattern::Unary { selector, .. }
         | ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}:", part.keyword.name))
             .collect(),
@@ -240,7 +240,7 @@ fn factory_span(declaration: &ast::ClassDeclaration) -> Span {
             selector,
             parameter,
         }) => Span::new(selector.span.start, parameter_end(parameter)),
-        Some(ast::MessagePattern::Keyword { parts }) => match (parts.first(), parts.last()) {
+        Some(ast::MessagePattern::Keyword { parts, .. }) => match (parts.first(), parts.last()) {
             (Some(first), Some(last)) => {
                 Span::new(first.keyword.span.start, parameter_end(&last.parameter))
             }
@@ -418,7 +418,7 @@ impl Classifier<'_> {
                     Some(factory),
                 );
             }
-            Some(ast::MessagePattern::Keyword { parts }) => {
+            Some(ast::MessagePattern::Keyword { parts, .. }) => {
                 for part in parts {
                     self.emit_to(
                         part.keyword.span,
@@ -597,7 +597,7 @@ impl Classifier<'_> {
             | ast::MessagePattern::Binary { selector, .. } => {
                 self.emit_to(selector.span, TokenCategory::Method, true, false, target);
             }
-            ast::MessagePattern::Keyword { parts } => {
+            ast::MessagePattern::Keyword { parts, .. } => {
                 for part in parts {
                     self.emit_to(
                         part.keyword.span,
@@ -907,7 +907,7 @@ impl Classifier<'_> {
     }
 
     /// Emits the selector tokens of `message`: inside the message's span, but
-    /// outside the receiver's and every argument's. A keyword message's span
+    /// outside the receiver's, every argument's and its type arguments'. A keyword message's span
     /// starts at its receiver, so the receiver has to be excluded explicitly.
     fn selector(
         &mut self,
@@ -917,8 +917,16 @@ impl Classifier<'_> {
         readonly: bool,
         target: Option<Span>,
     ) {
+        // A message's type arguments, `make[Integer]: 3`, name types, not
+        // the selector.
         let excluded: Vec<Span> = std::iter::once(receiver)
             .chain(message.arguments.iter().map(|argument| argument.span))
+            .chain(
+                message
+                    .type_arguments
+                    .iter()
+                    .map(|arguments| arguments.span),
+            )
             .collect();
         let message = message.span;
         // The selector follows the receiver, so the search starts past it:
@@ -1019,7 +1027,7 @@ fn pattern_parameters(pattern: &ast::MessagePattern) -> Vec<&ast::Parameter> {
     match pattern {
         ast::MessagePattern::Unary { .. } => Vec::new(),
         ast::MessagePattern::Binary { parameter, .. } => vec![parameter],
-        ast::MessagePattern::Keyword { parts } => {
+        ast::MessagePattern::Keyword { parts, .. } => {
             parts.iter().map(|part| &part.parameter).collect()
         }
     }
@@ -1321,6 +1329,42 @@ mod tests {
                 category_of(operator),
                 Some(TokenCategory::Method),
                 "`{operator}` is a binary message to an object"
+            );
+        }
+    }
+
+    // spec: syntax.generic-keyword
+    #[test]
+    fn a_message_type_arguments_are_not_its_selector() {
+        let text = indoc::indoc! {"
+            class Shapes = Object new (
+              | list = Object new. |
+            ) (
+              public make = ( ^list pick[Integer]: 1 or: 2 )
+              public first = ( ^list items[String] size )
+            ) : ()
+        "};
+        let analysis = crate::analysis::analyze(text);
+        let category_of = |needle: &str| {
+            let start = text.find(needle).expect("the token") as u32;
+            analysis
+                .classified
+                .iter()
+                .find(|classified| classified.span.start == start)
+                .map(|classified| classified.category)
+        };
+        for selector in ["pick", "or:", "items"] {
+            assert_eq!(
+                category_of(selector),
+                Some(TokenCategory::Method),
+                "`{selector}` is a message to an object"
+            );
+        }
+        for type_name in ["Integer", "String"] {
+            assert_eq!(
+                category_of(type_name),
+                None,
+                "`{type_name}` is a type argument"
             );
         }
     }

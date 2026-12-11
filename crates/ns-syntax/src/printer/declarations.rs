@@ -9,13 +9,13 @@ use super::comments::{
 };
 use super::document::{Document, concat, group, hard_line, indent, line, text};
 use super::expressions::{as_written, expression, message, statement};
+use super::types;
 use crate::ast::{
     AccessModifier, AttachedComment, ClassBody, ClassDeclaration, CodeBody, Member, MessagePattern,
     MethodDeclaration, Module, Parameter, SlotDeclaration, SlotMutability, SuperclassClause,
-    SuperclassPrefix, TypeAnnotation, TypeToken,
+    SuperclassPrefix,
 };
 use crate::positions::holds_a_comment;
-use crate::token::TokenKind;
 
 /// One indentation level.
 const LEVEL: u32 = 2;
@@ -107,11 +107,7 @@ fn class_header(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
     lead.push(tokens.next());
     lead.push(text(format!(" {}", class.name.name)));
     if let Some(type_parameters) = &class.type_parameters {
-        lead.push(annotation(
-            type_parameters,
-            tokens,
-            name_separator(type_parameters),
-        ));
+        lead.push(types::type_parameters(type_parameters, tokens));
     }
     let factory = match &class.factory {
         Some(pattern) => {
@@ -125,10 +121,10 @@ fn class_header(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
     if let Some(return_type) = &class.factory_return_type {
         tail.push(tokens.next());
         tail.push(text(" ^"));
-        tail.push(annotation(return_type, tokens, ""));
+        tail.push(types::annotation(return_type, tokens, ""));
     }
     if let Some(where_clause) = &class.factory_where_clause {
-        tail.push(annotation(where_clause, tokens, " "));
+        tail.push(types::where_clause(where_clause, tokens));
     }
     tail.push(tokens.next());
     let lead = Rc::new(concat(lead));
@@ -250,11 +246,7 @@ fn superclass_clause(clause: &SuperclassClause) -> Document {
     parts.push(tokens.next());
     parts.push(text(format!("{separator}{}", clause.receiver.name)));
     if let Some(type_arguments) = &clause.receiver_type_arguments {
-        parts.push(annotation(
-            type_arguments,
-            &mut tokens,
-            name_separator(type_arguments),
-        ));
+        parts.push(types::type_arguments(type_arguments, &mut tokens));
     }
     for sent in &clause.messages {
         parts.push(text(" "));
@@ -409,10 +401,10 @@ fn method_declaration(method: &MethodDeclaration) -> Document {
     if let Some(return_type) = &method.return_type {
         tail.push(tokens.next());
         tail.push(text(" ^"));
-        tail.push(annotation(return_type, &mut tokens, ""));
+        tail.push(types::annotation(return_type, &mut tokens, ""));
     }
     if let Some(where_clause) = &method.where_clause {
-        tail.push(annotation(where_clause, &mut tokens, " "));
+        tail.push(types::where_clause(where_clause, &mut tokens));
     }
     tail.push(tokens.next());
     tail.push(text(" ="));
@@ -533,11 +525,7 @@ fn pattern_parts(
         } => {
             let mut part = vec![text(&selector.name)];
             if let Some(type_parameters) = type_parameters {
-                part.push(annotation(
-                    type_parameters,
-                    tokens,
-                    name_separator(type_parameters),
-                ));
+                part.push(types::type_parameters(type_parameters, tokens));
             }
             vec![concat(part)]
         }
@@ -549,7 +537,10 @@ fn pattern_parts(
             part.push(parameter(argument, tokens, " "));
             vec![concat(part)]
         }
-        MessagePattern::Keyword { parts } => {
+        MessagePattern::Keyword {
+            parts,
+            type_arguments,
+        } => {
             let mut written: Vec<Vec<Document>> = Vec::new();
             for (index, part) in parts.iter().enumerate() {
                 if index > 0 {
@@ -563,10 +554,18 @@ fn pattern_parts(
                         previous.push(before_keyword);
                     }
                 }
-                written.push(vec![
-                    text(format!("{}:", part.keyword.name)),
-                    parameter(&part.parameter, tokens, " "),
-                ]);
+                let keyword = match (index, type_arguments) {
+                    // A generic keyword: its name, its type arguments and
+                    // its `:`, each an own token.
+                    (0, Some(arguments)) => concat(vec![
+                        text(&part.keyword.name),
+                        types::type_arguments(arguments, tokens),
+                        tokens.next(),
+                        text(":"),
+                    ]),
+                    _ => text(format!("{}:", part.keyword.name)),
+                };
+                written.push(vec![keyword, parameter(&part.parameter, tokens, " ")]);
             }
             written.into_iter().map(concat).collect()
         }
@@ -586,11 +585,7 @@ pub(super) fn parameter(
         text(format!("{separator}{}", parameter.name.name)),
     ];
     if let Some(type_annotation) = &parameter.type_annotation {
-        parts.push(annotation(
-            type_annotation,
-            tokens,
-            name_separator(type_annotation),
-        ));
+        parts.push(types::annotation(type_annotation, tokens, " "));
     }
     concat(parts)
 }
@@ -621,11 +616,7 @@ pub(super) fn slot(slot: &SlotDeclaration) -> Document {
         }));
     }
     if let Some(type_annotation) = &slot.type_annotation {
-        parts.push(annotation(
-            type_annotation,
-            &mut tokens,
-            name_separator(type_annotation),
-        ));
+        parts.push(types::annotation(type_annotation, &mut tokens, " "));
     }
     let assignment = match slot.mutability {
         SlotMutability::Immutable => Some(" ="),
@@ -665,104 +656,5 @@ fn access_word(access: AccessModifier) -> &'static str {
         AccessModifier::Public => "public",
         AccessModifier::Protected => "protected",
         AccessModifier::Private => "private",
-    }
-}
-
-/// What separates an annotation from the name it follows: one space before
-/// an opening `<`, none before a `[`.
-pub(super) fn name_separator(annotation: &TypeAnnotation) -> &'static str {
-    match annotation.tokens.first() {
-        Some(first) if first.kind == TokenKind::LessThan => " ",
-        _ => "",
-    }
-}
-
-/// An annotation after `separator`, its tokens spaced as `type_text` spaces
-/// them and counted in `tokens`, with the comments between them.
-pub(super) fn annotation(
-    annotation: &TypeAnnotation,
-    tokens: &mut OwnTokens,
-    separator: &str,
-) -> Document {
-    let mut parts = Vec::new();
-    let all = &annotation.tokens;
-    for (index, token) in all.iter().enumerate() {
-        let space = match index.checked_sub(1) {
-            None => separator,
-            Some(previous) => {
-                let before_previous = previous.checked_sub(1).map(|before| &all[before]);
-                if spaced(before_previous, &all[previous], token) {
-                    " "
-                } else {
-                    ""
-                }
-            }
-        };
-        parts.push(match token.kind {
-            TokenKind::LessThan
-            | TokenKind::LeftBracket
-            | TokenKind::LeftBrace
-            | TokenKind::LeftParenthesis => tokens.next_opener(),
-            TokenKind::GreaterThan
-            | TokenKind::RightBracket
-            | TokenKind::RightBrace
-            | TokenKind::RightParenthesis => tokens.next_closer(),
-            _ => tokens.next(),
-        });
-        parts.push(text(format!("{space}{}", token.text)));
-    }
-    concat(parts)
-}
-
-/// Whether one space separates `previous` from `next` inside a type. The
-/// annotation keeps no whitespace, so the spacing is decided here, from
-/// the tokens alone: rule 20's spaces, the spacing expressions have (after
-/// a keyword, around a binary operator, a `where` clause's `::` and its
-/// braces), and a space wherever the two written together would lex as
-/// something else, so a reprinted type always reads back the same. The
-/// token before `previous` tells the second `:` of `::` from a block
-/// type's `:`.
-fn spaced(before_previous: Option<&TypeToken>, previous: &TypeToken, next: &TypeToken) -> bool {
-    use TokenKind::{
-        Bar, BinarySelector, Colon, DoubleBar, Identifier, Keyword, LeftBrace, LeftBracket,
-        LeftParenthesis, LessThan, MixinOperator, RightBrace, RightBracket,
-    };
-    let is_comma = |token: &TypeToken| token.kind == BinarySelector && token.text == ",";
-    let is_double_colon = before_previous.is_some_and(|before| before.kind == Colon);
-    let wanted = if is_comma(next) || (previous.kind == Colon && next.kind == Colon) {
-        false
-    } else if is_comma(previous) || (previous.kind == Colon && is_double_colon) {
-        true
-    } else {
-        match (previous.kind, next.kind) {
-            (Bar | DoubleBar | MixinOperator | BinarySelector | Keyword | LeftBrace, _)
-            | (_, Bar | DoubleBar | MixinOperator | BinarySelector | LeftBrace | RightBrace) => {
-                true
-            }
-            (Identifier | RightBracket, LessThan) | (Identifier, LeftParenthesis) => true,
-            (LeftBracket | LeftParenthesis, Colon) => false,
-            (_, Colon) => true,
-            _ => false,
-        }
-    };
-    wanted || !joins_cleanly(previous, next)
-}
-
-/// Whether `previous` and `next` written without a space lex back as the
-/// same two tokens.
-fn joins_cleanly(previous: &TypeToken, next: &TypeToken) -> bool {
-    let joined = format!("{}{}", previous.text, next.text);
-    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined).run();
-    if !diagnostics.is_empty() {
-        return false;
-    }
-    match tokens.as_slice() {
-        [first, second, end] => {
-            first.kind == previous.kind
-                && second.kind == next.kind
-                && end.kind == TokenKind::EndOfInput
-                && first.span.text(&joined) == previous.text
-        }
-        _ => false,
     }
 }

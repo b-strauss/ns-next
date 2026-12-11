@@ -2,7 +2,6 @@
 
 use crate::comment::CommentKind;
 use crate::span::Span;
-use crate::token::TokenKind;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
@@ -40,14 +39,13 @@ pub enum AccessModifier {
 pub struct ClassDeclaration {
     pub access: Option<AccessModifier>,
     pub name: Identifier,
-    /// The type parameters after the name, `<[K, V]>`, `[E]` or both, as
-    /// written: one annotation may hold two bracket groups.
-    pub type_parameters: Option<TypeAnnotation>,
+    /// The type parameters after the name, `<[K, V]>` or `[E <: Bound]`.
+    pub type_parameters: Option<TypeParameters>,
     pub factory: Option<MessagePattern>, // absent form: `class C = Super (...)`
     /// The factory's `^<Type>`, the caret left out.
     pub factory_return_type: Option<TypeAnnotation>,
     /// The factory's `where { ... }` clause.
-    pub factory_where_clause: Option<TypeAnnotation>,
+    pub factory_where_clause: Option<WhereClause>,
     pub superclass: Option<SuperclassClause>,
     /// The `<:` clauses of a mixin application (§6.2), in written order; empty
     /// for a declaration with no `<:` at all. Each has the same shape as
@@ -184,7 +182,7 @@ pub struct SuperclassClause {
     pub prefix: Option<SuperclassPrefix>,
     pub receiver: Identifier, // the unaryMsg receiver identifier
     /// Type arguments written right after the receiver, `Collection[E]`.
-    pub receiver_type_arguments: Option<TypeAnnotation>,
+    pub receiver_type_arguments: Option<TypeArguments>,
     pub messages: Vec<MessageSend>, // trailing `message?` (0 or more sends)
     /// The comments attached to the clause, in source order (the rule is
     /// `attach.rs`'s).
@@ -244,7 +242,7 @@ pub struct MethodDeclaration {
     /// The `^<Type>` after the pattern, the caret left out.
     pub return_type: Option<TypeAnnotation>,
     /// The `where { ... }` clause after the pattern.
-    pub where_clause: Option<TypeAnnotation>,
+    pub where_clause: Option<WhereClause>,
     pub body: CodeBody,
     /// The body's `( )`.
     pub body_delimiters: Option<Delimiters>,
@@ -258,10 +256,9 @@ pub struct MethodDeclaration {
 pub enum MessagePattern {
     Unary {
         selector: Identifier,
-        /// What follows the selector: the type parameters, `List[E]`, and a
-        /// `<Type>` after them, in one annotation as written, which may
-        /// therefore hold two bracket groups.
-        type_parameters: Option<TypeAnnotation>,
+        /// The selector's type parameters, `echo[R]`: names only, in the
+        /// bracketed form.
+        type_parameters: Option<TypeParameters>,
     },
     Binary {
         selector: Identifier,
@@ -269,6 +266,8 @@ pub enum MessagePattern {
     },
     Keyword {
         parts: Vec<KeywordPart>,
+        /// The type arguments of a generic first keyword, `pick[T]: x`.
+        type_arguments: Option<TypeArguments>,
     },
 }
 
@@ -344,9 +343,9 @@ pub struct Expression {
     pub kind: ExpressionKind,
     /// The parentheses around the shape, innermost first.
     pub parentheses: Vec<Parenthesis>,
-    /// Value-site type arguments written right after the shape, before any
-    /// `)` around it: `Box[Integer]`.
-    pub type_arguments: Option<TypeAnnotation>,
+    /// Type arguments written right after a name, `self`, `super`, `outer`
+    /// or `true`, `false` and `nil`: `Box[Integer]`.
+    pub type_arguments: Option<TypeArguments>,
     /// The parser made this node up; nothing in the source spells it (the
     /// implicit receiver of a send).
     pub synthesized: bool,
@@ -374,28 +373,193 @@ impl Expression {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parenthesis {
     pub delimiters: Delimiters,
-    /// Type arguments written right after this `)`, `(Box)[Integer]`.
-    pub type_arguments: Option<TypeAnnotation>,
 }
 
-/// A type annotation, kept as the tokens written: the specification gives
-/// no type grammar and the annotations document only (§4.3, "optional type
-/// annotation syntax based on the Strongtalk type system"). Nothing after
-/// the parser reads one: the resolver and the compiler ignore every annotation.
+/// A type, `<…>`, after a slot's, a temporary's or a parameter's name, or
+/// a return type's `^` (`r[syntax.type]`). Like every annotation it has no
+/// meaning (`r[syntax.type-annotation]`): the resolver and the compiler
+/// ignore it. Its `<` and `>` are own tokens of the node it annotates, so
+/// a comment around an annotation attaches as it does around a name; the
+/// type expression inside is a node of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeAnnotation {
-    /// Every token from the opening `<`, `[` or `where` through the closer
-    /// that ends it, in order; a recovered annotation without its closer
-    /// ends at the last token taken.
-    pub tokens: Vec<TypeToken>,
+    pub expression: TypeExpression,
+    /// The `<` and the `>`, which may be the first character of a binary
+    /// selector the parser split (`r[syntax.closing-angle]`); `close` is
+    /// `None` when recovery found none.
+    pub delimiters: Delimiters,
+    pub span: Span,
+}
+
+/// A type expression of the canonical type grammar (`r[syntax.type]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeExpression {
+    pub kind: TypeExpressionKind,
+    /// The comments attached to the type expression, in source order (the
+    /// rule is `attach.rs`'s).
+    pub comments: Vec<AttachedComment>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct TypeToken {
-    /// The lexer's kind of the token.
-    pub kind: TokenKind,
-    pub text: String,
+pub enum TypeExpressionKind {
+    /// `typePrimary`: a name and its type arguments, `Map[K, V]`.
+    Primary(TypePrimary),
+    /// `typeTerm` with at least one primary after its factor, each applied
+    /// to what stands before it: `JS Array[String]`.
+    Term {
+        factor: Box<TypeExpression>,
+        operators: Vec<TypePrimary>,
+    },
+    /// `typeExpr` with at least one operator: `A | B ; C`, which the
+    /// grammar groups to the right, `A | (B ; C)`. Kept as the list of its
+    /// operands, one more than its operators, so that a union of any length
+    /// is no deeper than one node.
+    Combined {
+        operands: Vec<TypeExpression>,
+        operators: Vec<TypeOperator>,
+    },
+    /// `blockType`: `[:A :B | R]`, `[R]`, `[]`. Each parameter is a type
+    /// term.
+    Block {
+        parameters: Vec<TypeExpression>,
+        /// One for each parameter: whether its `:` is the end of the
+        /// keyword that spells the previous parameter's last name,
+        /// `[:Class:Symbol]` (`r[syntax.type]`), rather than a token of
+        /// its own.
+        colons_in_keywords: Vec<bool>,
+        result: Option<Box<TypeExpression>>,
+    },
+    /// `tupleType`: `{A. B}`, `{}`.
+    Tuple(Vec<TypeExpression>),
+    /// `"(" typeExpr ")"`.
+    Parenthesized(Box<TypeExpression>),
+}
+
+/// `typePrimary`: a name -- a reserved word among them (`<Integer | nil>`)
+/// -- and optional type arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypePrimary {
+    pub name: Identifier,
+    pub arguments: Option<TypeArguments>,
+}
+
+/// The operator of a combined type expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeOperator {
+    /// `|`
+    Bar,
+    /// `;`
+    Semicolon,
+    /// `/`
+    Slash,
+}
+
+impl TypeOperator {
+    /// The operator as written.
+    pub fn text(self) -> &'static str {
+        match self {
+            TypeOperator::Bar => "|",
+            TypeOperator::Semicolon => ";",
+            TypeOperator::Slash => "/",
+        }
+    }
+}
+
+/// `typeArguments`: `[`, type expressions separated by `,`, and `]`, after
+/// a name, a unary selector or a generic keyword's name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeArguments {
+    pub arguments: Vec<TypeExpression>,
+    /// From the `[` through the `]`.
+    pub span: Span,
+}
+
+/// A class's or a unary selector's type parameters
+/// (`r[syntax.type-parameters]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeParameters {
+    pub form: TypeParameterForm,
+    pub parameters: Vec<TypeParameter>,
+    /// From the first `<` or `[` through the last `]` or `>`.
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeParameterForm {
+    /// The canonical grammar's `[E <: Bound, …]`, and a selector's `[R]`.
+    Bracketed,
+    /// Bracha §6's `<[K, V]>`, names only.
+    Angled,
+}
+
+/// A type parameter's name and its bound after `<:`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeParameter {
+    pub name: Identifier,
+    pub bound: Option<TypeExpression>,
+}
+
+/// `where { … }` after a message pattern and its return type
+/// (`r[syntax.where-clause]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhereClause {
+    pub entries: Vec<WhereEntry>,
+    /// From `where` through the `}`.
+    pub span: Span,
+}
+
+/// A where clause's entry: a name, an optional bound and an inference
+/// expression after the `::`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhereEntry {
+    pub name: Identifier,
+    pub bound: Option<TypeExpression>,
+    /// The `::` was written as part of a setter keyword, `R:: receiverType`
+    /// or `E <: B:: arg 1`, touching the name before it -- the entry's own
+    /// or the bound's last primary's -- rather than as two `:` tokens.
+    pub setter_keyword: bool,
+    pub inference: InferenceExpression,
+    pub span: Span,
+}
+
+/// A where clause's inference expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InferenceExpression {
+    /// `selector message of (inference)`.
+    Message {
+        selector: Selector,
+        /// One span per selector token: a unary selector, a binary
+        /// operator, or each keyword with its colon.
+        selector_spans: Vec<Span>,
+        argument: Box<InferenceExpression>,
+        span: Span,
+    },
+    /// `arg n`, optionally `of (inference)`.
+    Argument {
+        /// The number as written.
+        index: String,
+        argument: Option<Box<InferenceExpression>>,
+        span: Span,
+    },
+    /// `receiverType`.
+    ReceiverType { span: Span },
+    /// `returnType of (inference)`.
+    ReturnType {
+        argument: Box<InferenceExpression>,
+        span: Span,
+    },
+}
+
+impl InferenceExpression {
+    pub fn span(&self) -> Span {
+        match self {
+            InferenceExpression::Message { span, .. }
+            | InferenceExpression::Argument { span, .. }
+            | InferenceExpression::ReceiverType { span }
+            | InferenceExpression::ReturnType { span, .. } => *span,
+        }
+    }
 }
 
 /// A comment, kept in the AST at the node it belongs to.
@@ -592,8 +756,9 @@ pub struct MessageSend {
     /// Sent with `<-:` (§5.6). The runtime evaluates its receiver and
     /// arguments and then signals that it builds no actors.
     pub eventual: bool,
-    /// Type arguments written right after a unary selector, `foo bar[E]`.
-    pub type_arguments: Option<TypeAnnotation>,
+    /// Type arguments written right after a unary selector, `foo bar[E]`,
+    /// or a generic first keyword's, `self make[Integer]: 3`.
+    pub type_arguments: Option<TypeArguments>,
     /// The comments attached to the message, in source order (the rule is
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,

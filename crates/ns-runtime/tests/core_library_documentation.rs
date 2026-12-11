@@ -310,7 +310,7 @@ fn parameters_of(pattern: &MessagePattern) -> Vec<String> {
     match pattern {
         MessagePattern::Unary { .. } => Vec::new(),
         MessagePattern::Binary { parameter, .. } => vec![parameter.name.name.clone()],
-        MessagePattern::Keyword { parts } => parts
+        MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| part.parameter.name.name.clone())
             .collect(),
@@ -398,7 +398,7 @@ fn selector_of(pattern: &MessagePattern) -> (String, u32) {
     match pattern {
         MessagePattern::Unary { selector, .. } => (selector.name.clone(), selector.span.start),
         MessagePattern::Binary { selector, .. } => (selector.name.clone(), selector.span.start),
-        MessagePattern::Keyword { parts } => {
+        MessagePattern::Keyword { parts, .. } => {
             let selector = parts
                 .iter()
                 .map(|part| format!("{}:", part.keyword.name))

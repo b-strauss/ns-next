@@ -369,7 +369,7 @@ impl Collector {
         match pattern {
             ast::MessagePattern::Unary { .. } => {}
             ast::MessagePattern::Binary { parameter, .. } => self.declared(&parameter.name),
-            ast::MessagePattern::Keyword { parts } => {
+            ast::MessagePattern::Keyword { parts, .. } => {
                 for part in parts {
                     self.declared(&part.parameter.name);
                 }

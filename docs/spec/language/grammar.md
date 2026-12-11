@@ -72,11 +72,15 @@ and `public private = ( ^1 )` are accepted, `| public |` and
 `public = ( ^1 )` are refused.
 
 r[syntax.nesting-limit]
-Primaries, class declarations, chains of setter keywords and pattern
-literals nest at most 128 deep. A source nesting one of them deeper is
-refused, `expression nested too deeply`, `class nesting too deep` or
-`pattern nested too deeply`. A chain of messages, `a b c + d …`, is not a
-nesting in this sense: every length of it is accepted.
+Primaries, class declarations, chains of setter keywords, pattern
+literals and types -- a block type, a tuple type, a type in
+parentheses or type arguments inside another
+([`syntax.type`](#r-syntax.type)) -- nest at
+most 128 deep. A source nesting one of them deeper is refused,
+`expression nested too deeply`, `class nesting too deep`, `pattern
+nested too deeply` or `type nested too deeply`. A chain of messages,
+`a b c + d …`, is not a nesting in this sense: every length of it is
+accepted, nor is a type expression's chain of terms, `<A | B | C …>`.
 
 ## Modules
 
@@ -352,7 +356,15 @@ primary `Array[String]`. A type factor is a type primary; a block type,
 optionally `|` and a result type, or an optional result type alone, and
 `]`: `<[:A :B | R]>`, `<[R]>`, `<[]>`; a tuple type, `{`, type
 expressions separated by single dots, none after the last, and `}`:
-`<{A. B}>`, `<{}>`; or a type expression in parentheses. A type primary
+`<{A. B}>`, `<{}>`; or a type expression in parentheses. A name the
+next argument type's `:` touches is read by the lexer as a keyword
+([`lex.keyword`](lexical-structure.md#r-lex.keyword)), so a keyword
+standing where an argument type's last type primary and the next
+argument type's `:` stand is that name and that `:`:
+`<[:Class:Symbol]>` is the block type of the argument types `Class` and
+`Symbol`, as `<[:Class :Symbol]>` is. As a where clause's setter keyword
+is ([`syntax.where-clause`](#r-syntax.where-clause)), this is no split
+of a token: the productions take the keyword as it is. A type primary
 is a name and optional type arguments, `[`, type expressions separated
 by `,`, and `]`: `<List[E]>`, `<Map[K, V]>`. Its name may be a reserved
 word, which the canonical grammar reads as any identifier there:
@@ -373,8 +385,9 @@ typePrimary → name [typeArguments]
 typeArguments → "[" typeExpr ("," typeExpr)* "]"
 tupleType → "{" [typeExpr ("." typeExpr)*] "}"
 blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"
-nonEmptyBlockArgList → blockArgType+ ["|" blockReturnType]
-blockArgType → ":" typeTerm
+nonEmptyBlockArgList → ":" blockArgTypes ["|" blockReturnType]
+blockArgTypes → typeTerm [":" blockArgTypes] | keywordTerm blockArgTypes
+keywordTerm → keyword | typeFactor typePrimary* keyword
 blockReturnType → typeExpr
 ```
 

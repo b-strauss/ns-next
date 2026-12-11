@@ -116,11 +116,11 @@ with `|`, `;` and `/`, type arguments, tuple and block types, type
 parameter declarations, `where` clauses, generic keywords), and where
 the specification is silent the canonical implementation decides. The
 book, the model and `ns-syntax` take it, and the abstract syntax carries
-structured types, the ground of the later type checker. Today's parser
-reads balanced token runs instead; before it changes, the corpus, the
-core library, the goldens and the benchmarks are checked against the
-canonical grammar, and each source that does not conform goes to the
-user, to be changed or to widen the grammar (decision 5, revised
+structured types, the ground of the later type checker; `ns-syntax`
+parses them so ([frontend.md](frontend.md), "AST"). Before it did, the
+corpus, the core library, the goldens and the benchmarks were checked
+against the canonical grammar, and each source that did not conform went
+to the user, to be changed or to widen the grammar (decision 5, revised
 2026-12-09: the first answer, balanced runs, rested on an inventory that
 had missed the canonical grammar's type productions).
 

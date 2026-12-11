@@ -6,8 +6,9 @@
 use std::rc::Rc;
 
 use super::comments::{OwnTokens, after, before, on_its_line};
-use super::declarations::{annotation, code_body, name_separator, parameter};
+use super::declarations::{code_body, parameter};
 use super::document::{Document, concat, group, hard_line, indent, line, soft_line, text};
+use super::types;
 use crate::ast::{
     Anchor, AttachedComment, BlockExpression, Cascade, Expression, ExpressionKind, Literal,
     MessageSend, Placement, Selector, Send, Statement, StatementKind,
@@ -143,18 +144,11 @@ fn enveloped(expression: &Expression, write: impl FnOnce(&mut OwnTokens) -> Docu
     }
     parts.push(write(&mut tokens));
     if let Some(arguments) = &expression.type_arguments {
-        parts.push(annotation(
-            arguments,
-            &mut tokens,
-            name_separator(arguments),
-        ));
+        parts.push(types::type_arguments(arguments, &mut tokens));
     }
-    for parenthesis in &expression.parentheses {
+    for _ in &expression.parentheses {
         parts.push(tokens.next_closer());
         parts.push(text(")"));
-        if let Some(arguments) = &parenthesis.type_arguments {
-            parts.push(annotation(arguments, &mut tokens, ""));
-        }
     }
     parts.push(tokens.end());
     concat(parts)
@@ -401,11 +395,7 @@ fn sent_message(message: &MessageSend, with_trailing: bool) -> Document {
             parts.push(tokens.next());
             parts.push(text(format!("{space}{selector}")));
             if let Some(arguments) = &message.type_arguments {
-                parts.push(annotation(
-                    arguments,
-                    &mut tokens,
-                    name_separator(arguments),
-                ));
+                parts.push(types::type_arguments(arguments, &mut tokens));
             }
         }
         Selector::Binary(selector) => {
@@ -489,7 +479,7 @@ impl Head {
 /// eventual operator, and the comments due before each further keyword
 /// (after the argument before it) and after the last argument.
 struct KeywordParts {
-    keywords: Vec<String>,
+    keywords: Vec<Rc<Document>>,
     lead: Rc<Document>,
     /// A comment leading the message ends its line or stands on one of its
     /// own: the message starts the next line.
@@ -508,9 +498,20 @@ impl KeywordParts {
         let space = if message.eventual { " " } else { "" };
         lead.push(tokens.next());
         lead.push(text(space));
-        let keywords: Vec<String> = selector
+        let keywords: Vec<Rc<Document>> = selector
             .split_terminator(':')
-            .map(|keyword| format!("{keyword}: "))
+            .enumerate()
+            .map(|(index, keyword)| match (index, &message.type_arguments) {
+                // A generic keyword: its name, its type arguments and its
+                // `:`, each an own token.
+                (0, Some(arguments)) => Rc::new(concat(vec![
+                    text(keyword),
+                    types::type_arguments(arguments, &mut tokens),
+                    tokens.next(),
+                    text(": "),
+                ])),
+                _ => Rc::new(text(format!("{keyword}: "))),
+            })
             .collect();
         let mut between = Vec::new();
         for index in 0..keywords.len() {
@@ -658,7 +659,7 @@ fn standard(head: &Head, parts: &KeywordParts, arguments: &[Argument], broken: b
             ),
         };
         if index == 0 {
-            first.push(text(keyword));
+            first.push(Document::Shared(Rc::clone(keyword)));
             first.push(argument);
             // The comments after the first argument of a message with more
             // go with the keywords after it: one on a line of its own then
@@ -668,7 +669,7 @@ fn standard(head: &Head, parts: &KeywordParts, arguments: &[Argument], broken: b
             after_argument.push(parts.between(index));
         } else {
             rest.push(if broken { hard_line() } else { line() });
-            rest.push(text(keyword));
+            rest.push(Document::Shared(Rc::clone(keyword)));
             rest.push(argument);
             rest.push(trailing);
             rest.push(parts.between(index));
@@ -697,7 +698,7 @@ fn hugged(head: &Head, parts: &KeywordParts, arguments: &[Argument]) -> Document
         if index > 0 {
             part.push(text(" "));
         }
-        part.push(text(keyword));
+        part.push(Document::Shared(Rc::clone(keyword)));
         match argument {
             Argument::Block(block) => part.push(block_frame(block, true)),
             Argument::Other {

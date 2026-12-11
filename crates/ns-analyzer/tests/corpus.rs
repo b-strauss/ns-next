@@ -365,7 +365,7 @@ fn declared_names_of_pattern(pattern: &ast::MessagePattern, names: &mut Vec<Stri
             names.push(selector.name.clone());
             names.push(parameter.name.name.clone());
         }
-        ast::MessagePattern::Keyword { parts } => {
+        ast::MessagePattern::Keyword { parts, .. } => {
             for part in parts {
                 names.push(part.keyword.name.clone());
                 names.push(part.parameter.name.name.clone());

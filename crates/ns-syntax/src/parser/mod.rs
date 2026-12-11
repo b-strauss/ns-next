@@ -2,6 +2,7 @@
 
 mod declaration;
 mod expression;
+mod types;
 
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
@@ -83,6 +84,10 @@ pub struct Parser<'a> {
     /// as text: nothing inside is recorded. Balanced by construction, so no
     /// checkpoint keeps it.
     pattern_depth: u32,
+    /// The closing `>`s split off a binary selector
+    /// ([`Parser::take_closing_angle`]), in the order split, so that
+    /// [`Parser::restore`] puts back the token a speculative parse split.
+    splits: Vec<Split>,
     /// Every step the parse takes -- each token bumped, each position the
     /// recovery scans or checks for a member, each closer it looks up -- so
     /// a test can hold the parse's work to a bound without timing it.
@@ -99,6 +104,17 @@ pub(crate) struct Checkpoint {
     empty_bars: usize,
     empty_class_sides: usize,
     patterns: usize,
+    splits: usize,
+}
+
+/// A binary selector split into a closing `>` and the tokens of the rest
+/// of its characters: the token at `index` was `original`, and the
+/// `inserted` tokens after it are the rest's.
+#[derive(Clone, Copy)]
+struct Split {
+    index: usize,
+    original: Token,
+    inserted: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -118,6 +134,7 @@ impl<'a> Parser<'a> {
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
             pattern_depth: 0,
+            splits: Vec::new(),
             #[cfg(test)]
             steps: 0,
         }
@@ -291,202 +308,69 @@ impl<'a> Parser<'a> {
             .push(crate::diagnostic::Diagnostic::error(span, message));
     }
 
-    /// The tokens consumed since `start`, as a type annotation; `None` when
-    /// there are none.
-    fn type_annotation_since(&self, start: usize) -> Option<TypeAnnotation> {
-        let tokens = self.tokens.get(start..self.position)?;
-        let (first, last) = (tokens.first()?, tokens.last()?);
-        Some(TypeAnnotation {
-            tokens: tokens
-                .iter()
-                .map(|token| TypeToken {
-                    kind: token.kind,
-                    text: self.text(*token).to_string(),
-                })
-                .collect(),
-            span: first.span.merge(last.span),
-        })
+    /// An error the book's rule `rule` refuses the text under.
+    fn push_refusal(&mut self, span: crate::span::Span, message: &str, rule: &'static str) {
+        self.diagnostics
+            .push(Diagnostic::refusal(span, message.to_string(), rule));
     }
 
-    /// A method pattern's `where { ... }` type-constraint clause
-    /// (`whereClause`, `NewspeakGrammar.ns:443`; the `<:` / `::` inference
-    /// grammar of lines 382-434), kept as its tokens: the sub-grammar is large
-    /// and only documents, so the clause is taken by balancing `{}` / `[]` /
-    /// `()` until its closing brace. On an unterminated clause it pushes a
-    /// diagnostic and stops at `EndOfInput` (parity with
-    /// [`Parser::take_type_annotation`] / [`Parser::take_type_arguments`]).
-    fn take_where_clause(&mut self) -> Option<TypeAnnotation> {
-        let start = self.position;
-        self.consume_where_clause();
-        self.type_annotation_since(start)
+    /// Whether the cursor is at a `>` that can close a type, a class's §6
+    /// type parameters or a pattern literal: the `>` token, or a binary
+    /// selector that begins with one (`r[syntax.closing-angle]`).
+    pub(super) fn at_closing_angle(&self) -> bool {
+        self.at_kind(TokenKind::GreaterThan)
+            || (self.at_kind(TokenKind::BinarySelector)
+                && self.text(self.current()).starts_with('>'))
     }
 
-    fn consume_where_clause(&mut self) {
-        if !(self.at_kind(TokenKind::Identifier)
-            && self.text(self.current()) == "where"
-            && self.peek2() == TokenKind::LeftBrace)
-        {
-            return;
+    /// Consumes the `>` that closes a type, a class's §6 type parameters or
+    /// a pattern literal, and answers its span; `None`, consuming nothing,
+    /// when no `>` stands at the cursor. A binary selector that begins
+    /// with `>` is split: its first character is the `>` consumed, and the
+    /// rest of its characters are read by the lexical rules into the
+    /// tokens that follow it, so that `| count <Integer>| … |` closes the
+    /// slot section with the `|` and `<x: <y: 1>>` closes both patterns
+    /// (`r[syntax.closing-angle]`; a closing `>` further out may split the
+    /// rest again). The one place a token is split for the grammar; the
+    /// split is undone by [`Parser::restore`] when a speculative parse made
+    /// it.
+    pub(super) fn take_closing_angle(&mut self) -> Option<crate::span::Span> {
+        if self.at_kind(TokenKind::GreaterThan) {
+            return Some(self.bump().span);
         }
-        self.bump(); // `where`
-        let open = self.bump(); // `{`
-        let mut depth: u32 = 1;
-        loop {
-            match self.peek() {
-                TokenKind::EndOfInput => {
-                    self.push_error(open.span, "unterminated `where { ... }` clause");
-                    return;
-                }
-                TokenKind::LeftBrace | TokenKind::LeftBracket | TokenKind::LeftParenthesis => {
-                    depth += 1;
-                    self.bump();
-                }
-                TokenKind::RightBrace | TokenKind::RightBracket | TokenKind::RightParenthesis => {
-                    self.bump();
-                    depth -= 1;
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {
-                    self.bump();
-                }
-            }
+        if !self.at_closing_angle() {
+            return None;
         }
-    }
-
-    /// A balanced `[...]` type-argument / type-parameter list
-    /// (`typeArguments`, `NewspeakGrammar.ns:376`; `typeParameterDecl`,
-    /// `:465`) — e.g. the `[E]` in `class List[E] ...` or `Collection[E] new`,
-    /// or `[K, V]` in `Map[K, V]` -- kept as its tokens. Nested `[...]` are
-    /// balanced; the scan stops at `EndOfInput`.
-    fn take_type_arguments(&mut self) -> Option<TypeAnnotation> {
-        let start = self.position;
-        self.consume_type_arguments();
-        self.type_annotation_since(start)
-    }
-
-    fn consume_type_arguments(&mut self) {
-        if !self.at_kind(TokenKind::LeftBracket) {
-            return;
-        }
-        let open = self.bump(); // `[`
-        let mut depth: u32 = 1;
-        loop {
-            match self.peek() {
-                TokenKind::EndOfInput => {
-                    self.push_error(open.span, "unterminated `[...]` type arguments");
-                    return;
-                }
-                TokenKind::LeftBracket => {
-                    depth += 1;
-                    self.bump();
-                }
-                TokenKind::RightBracket => {
-                    self.bump();
-                    depth -= 1;
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {
-                    self.bump();
-                }
-            }
-        }
-    }
-
-    /// A declaration-position `<Type>` annotation, kept as its tokens.
-    ///
-    /// Typed Newspeak3 annotates declarations with `<Type>` — method/block
-    /// parameters (`selector: platform <Platform>`, `+ other <Foo>`), slot
-    /// names (`public foo <Bar> = expression.`), and return positions. The
-    /// vendored grammar wires these in via `typeArguments = lbracket ,
-    /// (typeExpr ...) , rbracket` (`corpus/reference/NewspeakGrammar.ns:376`)
-    /// and the `<:` bound operator (`:49`, `:216`); type bodies therefore nest
-    /// through `<...>` and `[...]` (`<Tuple[String]>`, `<Map[K, V]>`, `<Foo <:
-    /// Bar>`).
-    ///
-    /// The specification gives no type grammar, so the annotation is kept as
-    /// the tokens written, not parsed further. Nested `<`, `[`, `{` and `(`
-    /// groups are consumed until
-    /// the `>` that closes the annotation, each closer matching the group it
-    /// closes; the `<:` bound operator is one token, so it is not a nesting
-    /// open. The scan never runs past a declaration boundary (`=`, `::=`, a
-    /// closer the annotation did not open) or `EndOfInput`: on a malformed /
-    /// unterminated `<...>` it pushes a diagnostic and returns without
-    /// panicking. Every branch consumes a token or returns, so the loop
-    /// always terminates.
-    fn take_type_annotation(&mut self) -> Option<TypeAnnotation> {
-        let start = self.position;
-        self.consume_type_annotation();
-        self.type_annotation_since(start)
-    }
-
-    fn consume_type_annotation(&mut self) {
-        if !self.at_kind(TokenKind::LessThan) {
-            return;
-        }
-        let open = self.bump(); // `<`
-        let mut expected_closers = vec![TokenKind::GreaterThan];
-        loop {
-            match self.peek() {
-                TokenKind::EndOfInput => {
-                    self.push_error(open.span, "unterminated `<...>` type annotation");
-                    return;
-                }
-                TokenKind::LessThan => {
-                    expected_closers.push(TokenKind::GreaterThan);
-                    self.bump();
-                }
-                // The bound operator `<:` inside a type body (`<Foo <: Bar>`)
-                // lexes as one token, so it never opens a nesting level; it
-                // falls through to the default arm below and is taken with
-                // the rest of the annotation.
-                TokenKind::LeftBracket => {
-                    expected_closers.push(TokenKind::RightBracket);
-                    self.bump();
-                }
-                TokenKind::LeftBrace => {
-                    expected_closers.push(TokenKind::RightBrace);
-                    self.bump();
-                }
-                TokenKind::LeftParenthesis => {
-                    expected_closers.push(TokenKind::RightParenthesis);
-                    self.bump();
-                }
-                kind @ (TokenKind::GreaterThan
-                | TokenKind::RightBracket
-                | TokenKind::RightBrace
-                | TokenKind::RightParenthesis) => {
-                    // A closer the annotation did not open belongs to the
-                    // declaration around it: `| a <Foo |` then `)` must leave
-                    // the header's `)` to the header.
-                    if expected_closers.last() != Some(&kind) {
-                        self.push_error(open.span, "unterminated `<...>` type annotation");
-                        return;
-                    }
-                    self.bump();
-                    expected_closers.pop();
-                    if expected_closers.is_empty() {
-                        return;
-                    }
-                }
-                // Safety net: a declaration boundary means the `<` never opened
-                // an annotation — bail rather than eat the declaration. `.` is a legal
-                // tuple-type separator (`<{String. Namespace}>`) and `(` `)`
-                // wrap arrow-type groups (`<[:(E | X) :E | X def]>`), so those
-                // are not boundaries; a malformed `<...>` instead runs to a
-                // closer it did not open or to `EndOfInput`.
-                TokenKind::Equals | TokenKind::ColonColonEquals => {
-                    self.push_error(open.span, "unterminated `<...>` type annotation");
-                    return;
-                }
-                _ => {
-                    self.bump();
-                }
-            }
-        }
+        let original = self.current();
+        let start = original.span.start;
+        let rest_start = start as usize + 1;
+        let rest = &self.source[rest_start..original.span.end as usize];
+        // The rest of a binary selector's characters are special characters
+        // alone, which the lexer reads without any context.
+        let (lexed, _) = crate::lexer::Lexer::new(rest).run();
+        let rest_tokens: Vec<Token> = lexed
+            .into_iter()
+            .filter(|token| token.kind != TokenKind::EndOfInput)
+            .map(|token| Token {
+                kind: token.kind,
+                span: crate::span::Span::from_offsets(
+                    rest_start + token.span.start as usize,
+                    rest_start + token.span.end as usize,
+                ),
+            })
+            .collect();
+        let index = self.position;
+        self.splits.push(Split {
+            index,
+            original,
+            inserted: rest_tokens.len(),
+        });
+        self.tokens[index] = Token {
+            kind: TokenKind::GreaterThan,
+            span: crate::span::Span::new(start, start + 1),
+        };
+        self.tokens.splice(index + 1..index + 1, rest_tokens);
+        Some(self.bump().span)
     }
 
     /// Save the cursor position, the current diagnostics length and the
@@ -499,6 +383,7 @@ impl<'a> Parser<'a> {
             empty_bars: self.exclusions.empty_bars.len(),
             empty_class_sides: self.exclusions.empty_class_sides.len(),
             patterns: self.exclusions.patterns.len(),
+            splits: self.splits.len(),
         }
     }
 
@@ -514,6 +399,18 @@ impl<'a> Parser<'a> {
             .empty_class_sides
             .truncate(checkpoint.empty_class_sides);
         self.exclusions.patterns.truncate(checkpoint.patterns);
+        while self.splits.len() > checkpoint.splits {
+            let Some(split) = self.splits.pop() else {
+                break;
+            };
+            debug_assert_eq!(
+                self.tokens[split.index].span.start, split.original.span.start,
+                "a split is undone where it was made"
+            );
+            self.tokens
+                .drain(split.index + 1..split.index + 1 + split.inserted);
+            self.tokens[split.index] = split.original;
+        }
     }
 
     /// Records an exclusion, unless the parse is inside a pattern literal,
@@ -531,7 +428,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The tokens as the parser ended with them (after it split `-4` and
-    /// `>>`), and its diagnostics. Comments are attached against these
+    /// a closing `>`), and its diagnostics. Comments are attached against these
     /// tokens, so a reader that prints `-` and `4` apart counts as the
     /// attachment did.
     pub(crate) fn into_parts(self) -> (Vec<Token>, Vec<Diagnostic>) {
@@ -912,7 +809,8 @@ mod tests {
     // spec: syntax.type-annotation
     #[test]
     fn typed_block_parameters() {
-        let expression = parse_expression("[:x <Integer> :y <{A. B}> | x + y ]");
+        let source = "[:x <Integer> :y <{A. B}> | x + y ]";
+        let expression = parse_expression(source);
         let ExpressionKind::Block(block) = expression.kind else {
             panic!("{expression:?}")
         };
@@ -922,14 +820,22 @@ mod tests {
                 .iter()
                 .map(|parameter| (
                     parameter.name.name.as_str(),
-                    parameter.type_annotation.as_ref().map(type_text)
+                    parameter
+                        .type_annotation
+                        .as_ref()
+                        .map(|annotation| annotation.span.text(source))
                 ))
                 .collect::<Vec<_>>(),
-            [
-                ("x", Some("< Integer >".to_string())),
-                ("y", Some("< { A . B } >".to_string()))
-            ]
+            [("x", Some("<Integer>")), ("y", Some("<{A. B}>"))]
         );
+        let annotation = block.parameters[1]
+            .type_annotation
+            .as_ref()
+            .expect("<{A. B}>");
+        assert!(matches!(
+            &annotation.expression.kind,
+            TypeExpressionKind::Tuple(elements) if elements.len() == 2
+        ));
     }
 
     // spec: syntax.unreserved-word
@@ -1093,7 +999,8 @@ mod tests {
     #[test]
     fn generic_instantiation_keeps_type_arguments() {
         // `Array[E] new: n` — `[E]` type arguments on a primary.
-        let expression = parse_expression("Array[E] new: 3");
+        let source = "Array[E] new: 3";
+        let expression = parse_expression(source);
         let ExpressionKind::Send(send) = expression.kind else {
             panic!("{expression:?}")
         };
@@ -1102,10 +1009,9 @@ mod tests {
             panic!("{:?}", send.receiver)
         };
         assert_eq!(receiver.name, "Array");
-        assert_eq!(
-            type_text(send.receiver.type_arguments.as_ref().expect("[E]")),
-            "[ E ]"
-        );
+        let arguments = send.receiver.type_arguments.as_ref().expect("[E]");
+        assert_eq!(arguments.span.text(source), "[E]");
+        assert_eq!(arguments.arguments.len(), 1);
     }
 
     // spec: syntax.primary
@@ -1137,15 +1043,6 @@ mod tests {
         assert!(!expression.synthesized);
     }
 
-    fn type_text(annotation: &TypeAnnotation) -> String {
-        annotation
-            .tokens
-            .iter()
-            .map(|token| token.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
     // spec: syntax.type-annotation
     #[test]
     fn type_arguments_after_a_unary_selector_are_kept() {
@@ -1161,39 +1058,28 @@ mod tests {
         };
         assert_eq!(inner.message.selector, Selector::Unary("foo".into()));
         let type_arguments = inner.message.type_arguments.as_ref().expect("[E]");
-        assert_eq!(type_text(type_arguments), "[ E ]");
+        assert_eq!(type_arguments.arguments.len(), 1);
         assert_eq!(type_arguments.span.text(source), "[E]");
         assert!(outer.receiver.type_arguments.is_none());
     }
 
-    // spec: syntax.type-annotation
+    // spec: syntax.primary
     #[test]
-    fn type_arguments_after_a_parenthesis_are_kept() {
-        let expression = parse_expression("(Box)[Integer] new");
+    fn type_arguments_stand_inside_a_parenthesis_not_after_it() {
+        let source = "(Box[Integer]) new";
+        let expression = parse_expression(source);
         let ExpressionKind::Send(send) = &expression.kind else {
             panic!("a send");
         };
-        let receiver = &send.receiver;
-        assert!(receiver.type_arguments.is_none());
-        assert_eq!(receiver.parentheses.len(), 1);
-        assert_eq!(
-            type_text(
-                receiver.parentheses[0]
-                    .type_arguments
-                    .as_ref()
-                    .expect("[Integer]")
-            ),
-            "[ Integer ]"
+        let arguments = send.receiver.type_arguments.as_ref().expect("[Integer]");
+        assert_eq!(arguments.span.text(source), "[Integer]");
+        let (_, diagnostics) = parse_with_diagnostics("(Box)[Integer] new");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule == Some("syntax.primary")),
+            "{diagnostics:?}"
         );
-        let expression = parse_expression("(Box[Integer]) new");
-        let ExpressionKind::Send(send) = &expression.kind else {
-            panic!("a send");
-        };
-        assert_eq!(
-            type_text(send.receiver.type_arguments.as_ref().expect("[Integer]")),
-            "[ Integer ]"
-        );
-        assert!(send.receiver.parentheses[0].type_arguments.is_none());
     }
 
     // spec: syntax.eventual-send
