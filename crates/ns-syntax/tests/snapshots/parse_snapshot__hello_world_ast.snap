@@ -5,6 +5,7 @@ expression: module
 ---
 Module {
     language_id: None,
+    dialect: Newspeak3,
     category: None,
     root_class: ClassDeclaration {
         access: None,

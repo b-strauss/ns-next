@@ -57,26 +57,36 @@ expressions), the instance side, and — after `) : (` — the class side.
 A module may open with §8.1's language id (`Newspeak3`) and its class
 category (`'App'`), in that order, and may leave out either or both. The
 specification requires the language id; ns-next does not, which the
-specification of ns-next adopts as its rule `r[syntax.language-id]`. The id names the language a compilation unit is written
-in, for a later version to announce itself, but nothing reads it: the
-canonical parser discards it (`NewspeakParsing.ns`, `compilationUnit`'s
-`wrapper: [:lid :u :e | u]`), and here it reaches `Module::language_id` and no
-further. The category is the canonical IDE's grouping of modules, which the
-specification itself calls a temporary expedient, and nothing here reads it
-either. Every module the repository writes -- the core library, the goldens,
-the benchmarks, the tests' inline modules -- leaves both out; the corpus keeps
-its headers, and they parse as before.
+specification of ns-next adopts as its rule `r[syntax.language-id]`. The id
+names the dialect the compilation unit is written in, as §8.1 says it
+identifies its language: `Newspeak3`, or no id, selects Newspeak3, and
+`NewspeakNext` selects NewspeakNext (`ast::Dialect`, `Module::dialect`,
+decided by `Dialect::of_language_id`). Any other id is refused, under
+`r[syntax.language-id.unknown]`, a condition on the derived tree:
+`parse_module` reads the id first and refuses it afterwards, and the editor's
+recovered module of such a source is read as Newspeak3. The two dialects
+derive the same trees until a production of NewspeakNext's own says
+otherwise, and none does yet (`r[syntax.dialect]`): the parser carries the
+dialect as one field, set by the module's id, or for a code body standing
+alone by `parse_code_body`'s caller -- the debugger's evaluation passes the
+dialect of the module text its frame's metadata is compiled again from
+(`DeclarationChain::dialect`) -- and nothing branches on it yet. The printer
+writes the id as the source wrote it. The category is the canonical IDE's
+grouping of modules, which the specification itself calls a temporary
+expedient, and nothing here reads it. The modules the repository writes --
+the core library, the benchmarks, the tests' inline modules -- leave both
+out, but for the goldens that pin a header; the corpus keeps its headers,
+every one `Newspeak3`.
 
 Making the id optional makes the start of a module ambiguous, because `class`
-and the access modifiers are unreserved words (§4.1) and so valid ids. A
-leading identifier is always the id. A leading `class`, `public`, `protected`
-or `private` is the id exactly when a `toplevelClass` follows it -- a category,
+and the access modifiers are unreserved words (§4.1) and so names. A leading
+identifier is always the id. A leading `class`, `public`, `protected` or
+`private` is the id exactly when a `toplevelClass` follows it -- a category,
 or `class` and a name, an access modifier before them included -- and opens
-the declaration otherwise: `class class Root = () ()` is the id `class` and the
-class `Root`, `class class = () ()` the class named `class`, and
-`public class Root = () ()` the id `public`, since `parse_module` takes a
-leading `class`, `public`, `protected` or `private` as the id whenever a
-`toplevelClass` follows it (`r[syntax.language-id]`).
+the declaration otherwise: `class class = () ()` is the class named `class`,
+while `class class Root = () ()` and `public class Root = () ()` read `class`
+and `public` as their ids, which no dialect answers, and are refused
+(`r[syntax.language-id]`, `r[syntax.language-id.unknown]`).
 
 ## Grammar
 
@@ -126,8 +136,8 @@ The productions, and what the parser does with each:
 
 - `compilationUnit → languageId toplevelClass`, `toplevelClass →
   classCategory classDeclaration`, `classCategory → [string]` (§8.1,
-  `r[syntax.compilation-unit]`): the language id is optional too ("The
-  module header"), and the module's class derives an access modifier, as
+  `r[syntax.compilation-unit]`): the language id is optional too, selects
+  the dialect and is refused when unknown ("The module header"), and the module's class derives an access modifier, as
   every `classDecl → accessModifier opt , …` does, which is refused after
   as a condition on the tree (`r[syntax.module-class-access]`): only a
   nested class takes one.

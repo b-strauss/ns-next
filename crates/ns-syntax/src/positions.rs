@@ -49,6 +49,7 @@ enum Pending<'tree> {
 fn erase(module: &mut Module) {
     let Module {
         language_id,
+        dialect: _,
         category,
         root_class,
         comments,

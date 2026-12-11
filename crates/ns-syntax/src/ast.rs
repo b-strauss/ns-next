@@ -8,6 +8,10 @@ pub struct Module {
     /// The language id that opens the module, e.g. `Newspeak3`; `None` when
     /// the source leaves it out.
     pub language_id: Option<Identifier>,
+    /// The dialect the language id selects (`r[syntax.language-id]`):
+    /// Newspeak3 for no id and for an id the parser refused, which only an
+    /// editor's recovered module carries.
+    pub dialect: Dialect,
     /// The category string before the root class; `None` when the source
     /// leaves it out.
     pub category: Option<Category>,
@@ -16,6 +20,32 @@ pub struct Module {
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,
     pub span: Span,
+}
+
+/// The dialect a module is written in, which its language id selects
+/// (`r[syntax.language-id]`, `r[syntax.dialect]`). Both derive the same
+/// trees until a production says otherwise; the parser carries the dialect
+/// to where such a production will branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dialect {
+    /// Bracha's Newspeak3, selected by `Newspeak3` and by a module without
+    /// a language id.
+    #[default]
+    Newspeak3,
+    /// ns-next's own dialect, selected by `NewspeakNext`.
+    NewspeakNext,
+}
+
+impl Dialect {
+    /// The dialect the language id `id` names; `None` for an id the
+    /// grammar refuses (`r[syntax.language-id.unknown]`).
+    pub fn of_language_id(id: &str) -> Option<Dialect> {
+        match id {
+            "Newspeak3" => Some(Dialect::Newspeak3),
+            "NewspeakNext" => Some(Dialect::NewspeakNext),
+            _ => None,
+        }
+    }
 }
 
 /// The module's category string (§8.1's `classCategory`).

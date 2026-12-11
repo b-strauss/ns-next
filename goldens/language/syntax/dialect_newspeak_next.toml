@@ -1,0 +1,5 @@
+stdout = '''
+6
+3
+'''
+rules = ["syntax.language-id", "syntax.dialect", "syntax.compilation-unit", "semantics.program.main"]

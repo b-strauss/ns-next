@@ -106,6 +106,11 @@ pub struct Parser<'a> {
     /// so that [`Parser::restore`] puts back the token a speculative parse
     /// split.
     splits: Vec<Split>,
+    /// The dialect the source is written in (`r[syntax.dialect]`): a
+    /// module's, decided by its language id, or the one a code body
+    /// standing alone is read in. A production NewspeakNext changes will
+    /// branch on it; none does yet.
+    dialect: Dialect,
     /// Every step the parse takes -- each token bumped, each position the
     /// recovery scans or checks for a member, each closer it looks up -- so
     /// a test can hold the parse's work to a bound without timing it.
@@ -157,9 +162,18 @@ impl<'a> Parser<'a> {
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
             splits: Vec::new(),
+            dialect: Dialect::Newspeak3,
             #[cfg(test)]
             steps: 0,
         }
+    }
+
+    /// The parser over a source written in `dialect`, for a code body
+    /// standing alone; a module's own language id decides its dialect.
+    pub fn in_dialect(source: &'a str, tokens: Vec<Token>, dialect: Dialect) -> Parser<'a> {
+        let mut parser = Parser::new(source, tokens);
+        parser.dialect = dialect;
+        parser
     }
 
     /// Enter a guarded recursive production. Returns `false` once the nesting

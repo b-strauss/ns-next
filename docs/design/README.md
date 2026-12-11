@@ -374,7 +374,7 @@ reason is required, and a blank one fails.
 | Directory | What belongs in it |
 |---|---|
 | `language/` | what the compiler, the resolver and the object model decide |
-| `language/syntax/` | the grammar's rules: the unreserved words, literals and their signs, symbols' forms, precedence, cascades, type parameters |
+| `language/syntax/` | the grammar's rules: the unreserved words, literals and their signs, symbols' forms, precedence, cascades, type parameters, a module headed `NewspeakNext` |
 | `language/module/` | a module's root: every kind of root the root rule refuses, a module with a language id and no category, and `main:args:`'s arguments |
 | `language/builtin-names/` | which names a program sees: no `Character`, no `Top`, no mirror class, and a member of a program's own named like a builtin, which wins |
 | `language/class/` | classes and their objects |

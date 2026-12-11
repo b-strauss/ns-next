@@ -173,7 +173,9 @@ pub(crate) fn compile(
     let marks = stop.values.marks().to_vec();
     let frames = stop.frames(mutator);
     let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
-    compile_with(mutator, stack_frame, text, &marks, |_| parsed(text))
+    compile_with(mutator, stack_frame, text, &marks, |_, dialect| {
+        parsed(text, dialect)
+    })
 }
 
 /// The pause stress mode's evaluations, compiled once for each body,
@@ -238,7 +240,7 @@ pub(crate) fn compile_for_stress(
         stack_frame,
         text,
         &[],
-        |_| parsed(text),
+        |_, dialect| parsed(text, dialect),
         |variables| {
             kept.iter()
                 .find(|(table, _)| table.as_slice() == variables)
@@ -265,7 +267,9 @@ pub(crate) fn compile_in(
     text: &str,
 ) -> Result<Compiled, String> {
     let marks = mutator.breakpoints.marks().to_vec();
-    compile_with(mutator, frame, text, &marks, |_| parsed(text))
+    compile_with(mutator, frame, text, &marks, |_, dialect| {
+        parsed(text, dialect)
+    })
 }
 
 /// The assignment `name:: expression` compiled as `compile` compiles an
@@ -289,19 +293,25 @@ pub(crate) fn compile_assignment(
     let marks = stop.values.marks().to_vec();
     let frames = stop.frames(mutator);
     let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
-    compile_with(mutator, stack_frame, expression, &marks, |variables| {
-        let shown = variables.iter().find(|entry| entry.name.as_str() == name);
-        match shown {
-            Some(entry) if entry.assignable => assignment(name, expression),
-            _ => Err(format!("{name} {NOT_ASSIGNABLE}")),
-        }
-    })
+    compile_with(
+        mutator,
+        stack_frame,
+        expression,
+        &marks,
+        |variables, dialect| {
+            let shown = variables.iter().find(|entry| entry.name.as_str() == name);
+            match shown {
+                Some(entry) if entry.assignable => assignment(name, expression, dialect),
+                _ => Err(format!("{name} {NOT_ASSIGNABLE}")),
+            }
+        },
+    )
 }
 
-/// `text` parsed as a code body standing alone, or the refusal of an
-/// expression that does not compile.
-fn parsed(text: &str) -> Result<ast::CodeBody, String> {
-    crate::compiler::evaluation::parse_expression(text)
+/// `text` parsed as a code body standing alone in `dialect`, or the
+/// refusal of an expression that does not compile.
+fn parsed(text: &str, dialect: ast::Dialect) -> Result<ast::CodeBody, String> {
+    crate::compiler::evaluation::parse_expression(text, dialect)
         .map_err(|message| format!("{DOES_NOT_COMPILE}{message}"))
 }
 
@@ -310,8 +320,12 @@ fn parsed(text: &str) -> Result<ast::CodeBody, String> {
 /// the value of an assignment to `name`, whose target's span lies past the
 /// expression's text, so that no binding of the expression's is keyed by
 /// it.
-fn assignment(name: &str, expression: &str) -> Result<ast::CodeBody, String> {
-    let mut body = parsed(expression)?;
+fn assignment(
+    name: &str,
+    expression: &str,
+    dialect: ast::Dialect,
+) -> Result<ast::CodeBody, String> {
+    let mut body = parsed(expression, dialect)?;
     if !body.temporaries.is_empty() || body.statements.len() != 1 {
         return Err(format!("{DOES_NOT_COMPILE}{ONE_EXPRESSION}"));
     }
@@ -356,28 +370,29 @@ fn assignment(name: &str, expression: &str) -> Result<ast::CodeBody, String> {
 
 /// `compile` of the code body `body` answers for the variables of
 /// `stack_frame` in scope at its program counter
-/// (`BodyMetadata::variables_at`), or its refusal: `text`, the
-/// expression's text, names the labels of `marks` the block takes as its
-/// parameters.
+/// (`BodyMetadata::variables_at`) and the dialect of the module the frame
+/// stands in, or its refusal: `text`, the expression's text, names the
+/// labels of `marks` the block takes as its parameters.
 fn compile_with(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&[&VariableEntry]) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[&VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
 ) -> Result<Compiled, String> {
     compile_against(mutator, stack_frame, text, marks, body, |_| None).map(|(compiled, _)| compiled)
 }
 
 /// `compile_with`, answering beside the compilation the variable table it
 /// was resolved against, or the compilation `earlier` answers for that
-/// table, which is taken instead of compiling.
+/// table, which is taken instead of compiling: the text compiled under the
+/// same table, which parsed then as it would now.
 fn compile_against(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&[&VariableEntry]) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[&VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
     earlier: impl FnOnce(&[FrameVariable]) -> Option<Compiled>,
 ) -> Result<(Compiled, Vec<FrameVariable>), String> {
     // Decided before the metadata is asked for, which compiles the body
@@ -389,7 +404,6 @@ fn compile_against(
     let (code, _, metadata) = stack::body(mutator, stack_frame);
     let metadata = metadata.ok_or(NO_SOURCE)?;
     let in_scope = stack::shown_variables(mutator, stack_frame, &metadata);
-    let mut expression = body(&in_scope)?;
     let assignabilities = assignabilities(mutator, stack_frame, &code, &in_scope);
     let available = stack::available(
         &mutator.heap,
@@ -415,7 +429,11 @@ fn compile_against(
     // and reading it compares the module's whole text with the one its
     // kept chain was read from, at every stop.
     let chain = declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;
+    // Read in the dialect of the module's text the chain was read from, the
+    // one the frame's metadata is compiled again from (`r[syntax.dialect]`).
+    let mut expression = body(&in_scope, chain.dialect)?;
     let classes: Vec<EnclosingClass<'_>> = chain
+        .classes
         .iter()
         .map(|(name, members)| EnclosingClass {
             name: *name,

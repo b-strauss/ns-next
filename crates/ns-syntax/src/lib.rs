@@ -68,9 +68,14 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
 /// Parse `source` as a code body standing alone -- temporaries, then
 /// statements, as a method's or a block's body is written -- the whole of
 /// it, for a tool that compiles code outside any module, as the
-/// debugger's evaluation does. Returns `Err` on any error-severity
-/// diagnostic, as [`parse`] does; its comments are not attached.
-pub fn parse_code_body(source: &str) -> Result<ast::CodeBody, Vec<Diagnostic>> {
+/// debugger's evaluation does, read in `dialect`, the dialect of the module
+/// the code stands in (`r[syntax.dialect]`). Returns `Err` on any
+/// error-severity diagnostic, as [`parse`] does; its comments are not
+/// attached.
+pub fn parse_code_body(
+    source: &str,
+    dialect: ast::Dialect,
+) -> Result<ast::CodeBody, Vec<Diagnostic>> {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return Err(vec![diagnostic]);
     }
@@ -78,7 +83,7 @@ pub fn parse_code_body(source: &str) -> Result<ast::CodeBody, Vec<Diagnostic>> {
     if has_error(&lexer_diagnostics) {
         return Err(lexer_diagnostics);
     }
-    let mut parser = parser::Parser::new(source, tokens);
+    let mut parser = parser::Parser::in_dialect(source, tokens, dialect);
     let body = parser.parse_whole_code_body();
     let (_, diagnostics) = parser.into_parts();
     if has_error(&diagnostics) {
@@ -157,6 +162,7 @@ fn empty_module() -> Module {
     };
     Module {
         language_id: None,
+        dialect: ast::Dialect::Newspeak3,
         category: None,
         root_class: ast::ClassDeclaration {
             access: None,
@@ -204,11 +210,15 @@ pub fn source_too_long(length: usize) -> Option<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    use super::ast::Dialect;
     use super::{parse_code_body, source_too_long};
 
     #[test]
     fn a_code_body_standing_alone_parses_with_its_temporaries() {
-        let Ok(body) = parse_code_body("| total ::= 0. | total:: total + 1. total") else {
+        let Ok(body) = parse_code_body(
+            "| total ::= 0. | total:: total + 1. total",
+            Dialect::Newspeak3,
+        ) else {
             panic!("the code body parses");
         };
         assert_eq!(body.temporaries.len(), 1);
@@ -217,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_code_body_standing_alone_is_the_whole_input() {
-        let Err(diagnostics) = parse_code_body("count ) foo") else {
+        let Err(diagnostics) = parse_code_body("count ) foo", Dialect::Newspeak3) else {
             panic!("a closing parenthesis ends no body here");
         };
         assert_eq!(

@@ -54,8 +54,9 @@ fn resolve_mixin_path(
 ///
 /// Sniffing the content rather than the file extension is deliberate: an
 /// artifact has no required extension, and `build` writes whatever path it
-/// is given. The magic alone does not decide, because a module may open with
-/// the language id `NSNX`; the version's first byte, a control character no
+/// is given. The magic alone does not decide, because a source may open with
+/// `NSNX`, which must be read as source and refused for its language id
+/// rather than decoded; the version's first byte, a control character no
 /// source text has there, does.
 fn looks_like_an_artifact(bytes: &[u8]) -> bool {
     // The version is written little-endian; a version whose low byte were

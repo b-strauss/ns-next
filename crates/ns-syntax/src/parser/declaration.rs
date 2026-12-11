@@ -768,11 +768,12 @@ impl<'a> Parser<'a> {
     /// parsing continues (recovery).
     pub(crate) fn parse_module(&mut self) -> Module {
         let start = self.current().span;
-        // §8.1 requires the language id; ns-next makes it optional, because
-        // nothing reads it (`docs/design/frontend.md`, "The module header").
-        // An identifier can only be the id, but `class` and the access
-        // modifiers are unreserved words that also open a declaration: one
-        // of them is the id only when a `toplevelClass` follows it.
+        // §8.1 requires the language id; ns-next makes it optional, a
+        // module without one written in Newspeak3 (`r[syntax.language-id]`;
+        // `docs/design/frontend.md`, "The module header"). An identifier can
+        // only be the id, but `class` and the access modifiers are unreserved
+        // words that also open a declaration: one of them is the id only when
+        // a `toplevelClass` follows it.
         let is_language_id = match self.peek() {
             TokenKind::Identifier => true,
             kind if super::is_name(kind) => self.toplevel_class_starts_at(self.position + 1),
@@ -787,6 +788,22 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if let Some(identifier) = &language_id {
+            // The id is read once the tree has it, a condition on the
+            // derived tree: an unknown one is refused and the module read
+            // on, as Newspeak3, for an editor.
+            match Dialect::of_language_id(&identifier.name) {
+                Some(dialect) => self.dialect = dialect,
+                None => self.push_refusal(
+                    identifier.span,
+                    &format!(
+                        "unknown language id `{}`: a module is written in `Newspeak3` or `NewspeakNext`",
+                        identifier.name
+                    ),
+                    "syntax.language-id.unknown",
+                ),
+            }
+        }
         // §8.1's `toplevelClass → classCategory classDeclaration`, with
         // `classCategory → [string]`: the category is optional, and an access
         // modifier before the module's class, which nothing encloses, is
@@ -824,6 +841,7 @@ impl<'a> Parser<'a> {
         }
         Module {
             language_id,
+            dialect: self.dialect,
             category,
             root_class,
             comments: Vec::new(),
@@ -3609,8 +3627,10 @@ mod specification_tests {
     /// (`docs/design/frontend.md`, "The module header"). `class` and the
     /// access modifiers are unreserved words (§4.1), so each is a language id
     /// exactly when a `toplevelClass` follows it, and opens the declaration
-    /// otherwise.
+    /// otherwise -- an id refused, since only `Newspeak3` and `NewspeakNext`
+    /// are known.
     // spec: syntax.language-id
+    // spec: syntax.language-id.unknown
     #[test]
     fn a_module_may_leave_its_language_id_out() {
         let language_id_of = |source: &str| {
@@ -3619,20 +3639,68 @@ mod specification_tests {
                 .language_id
                 .map_or_else(String::new, |identifier| identifier.name)
         };
-        assert_eq!(language_id_of("class Root = () ()\n"), "");
-        assert_eq!(language_id_of("'T'\nclass Root = () ()\n"), "");
-        assert_eq!(language_id_of("class class = () ()\n"), "");
-        assert_eq!(language_id_of("class class Root = () ()\n"), "class");
-        assert_eq!(language_id_of("class\n'T'\nclass Root = () ()\n"), "class");
-        assert_eq!(language_id_of("public class Root = () ()\n"), "public");
         assert_eq!(
-            language_id_of("Newspeak3\nclass Root = () ()\n"),
+            language_id_of(
+                "class Root = () ()
+"
+            ),
+            ""
+        );
+        assert_eq!(
+            language_id_of(
+                "'T'
+class Root = () ()
+"
+            ),
+            ""
+        );
+        assert_eq!(
+            language_id_of(
+                "class class = () ()
+"
+            ),
+            ""
+        );
+        assert_eq!(
+            language_id_of(
+                "Newspeak3
+class Root = () ()
+"
+            ),
             "Newspeak3"
         );
         assert_eq!(
-            language_id_of("Newspeak3\n'T'\nclass Root = () ()\n"),
+            language_id_of(
+                "Newspeak3
+'T'
+class Root = () ()
+"
+            ),
             "Newspeak3"
         );
+        for source in [
+            "class class Root = () ()
+",
+            "class
+'T'
+class Root = () ()
+",
+            "public class Root = () ()
+",
+        ] {
+            let mut parser = Parser::new(source, crate::lex(source).expect("lexes"));
+            let module = parser.parse_module();
+            let (_, diagnostics) = parser.into_parts();
+            assert!(module.language_id.is_some(), "{source}");
+            assert_eq!(
+                diagnostics
+                    .iter()
+                    .map(|diagnostic| diagnostic.rule)
+                    .collect::<Vec<_>>(),
+                [Some("syntax.language-id.unknown")],
+                "{source}"
+            );
+        }
     }
 
     // spec: syntax.language-id

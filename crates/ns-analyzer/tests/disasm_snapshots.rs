@@ -102,11 +102,13 @@ fn disasm_rejects_an_unknown_selector_and_conflicting_arguments() {
     assert!(String::from_utf8_lossy(&both.stderr).contains("exactly one"));
 }
 
-/// A module whose language id begins with the image format's magic is still
-/// a module: `disasm` tells an artifact from source by more than its first
-/// four bytes.
+/// A source that opens with the image format's magic is still read as
+/// source: `disasm` tells an artifact from source by more than its first
+/// four bytes, so such a source is refused by the parser, for its unknown
+/// language id, and never decoded as an image.
+// spec: syntax.language-id.unknown
 #[test]
-fn disasm_reads_a_module_whose_language_id_is_the_image_magic_as_source() {
+fn disasm_reads_a_source_opening_with_the_image_magic_as_source() {
     let directory = ScratchDirectory::new("disasm-magic-language-id");
     let path = directory.join("magic.ns");
     std::fs::write(
@@ -125,11 +127,9 @@ fn disasm_reads_a_module_whose_language_id_is_the_image_magic_as_source() {
         .arg("value")
         .output()
         .expect("run ns-next-analyzer disasm");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown language id `NSNX`"), "{stderr}");
 }
 
 /// `--class` addresses a nested class's own method and a class side's own

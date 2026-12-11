@@ -20,8 +20,8 @@ refused, while the category has no meaning
 [`syntax.dialect`](../language/grammar.md#r-syntax.dialect)).
 **Why:** Bracha's canonical parser discards the id
 (`NewspeakParsing.ns`, `compilationUnit`'s `wrapper: [:lid :u :e | u]`),
-and every module of the repository leaves it out, so a module without
-one is read as the language they are all written in; where it is
+and the modules ns-next writes leave it out, so a module without one is
+read as the language they are all written in; where it is
 written, it does what §8.1 says it is for, and an id no dialect answers
 to is refused rather than guessed. Decided with the user on 2026-11-23
 (`docs/design/frontend.md`, "The module header") and, for the dialects,

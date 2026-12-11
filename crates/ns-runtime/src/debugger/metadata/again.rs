@@ -371,8 +371,9 @@ pub(crate) fn declaration_path(
 /// The declarations an implicit receiver send of a body of `running`'s
 /// declaration resolves against, innermost first -- the declaration's
 /// own, then each enclosing one out to the module's root -- each named
-/// with its members, read from the module's current text as the body's
-/// metadata is compiled again from it. `None` for a mixin no heap
+/// with its members, and the dialect the module is written in, read from
+/// the module's current text as the body's metadata is compiled again
+/// from it. `None` for a mixin no heap
 /// registered, and for a module without a text or whose text no longer
 /// parses or holds the declaration.
 ///
@@ -398,23 +399,34 @@ pub(crate) fn declaration_chain(
     chain
 }
 
-/// The declarations an implicit receiver send resolves against, innermost
-/// first, each named with its members: the root's and those `path` names
-/// from it.
-pub(crate) type DeclarationChain = Vec<(Symbol, HashSet<Symbol>)>;
+/// What an evaluation in a frame of a declaration reads of its module's
+/// current text.
+pub(crate) struct DeclarationChain {
+    /// The dialect the module's language id selects, which the evaluated
+    /// code body is read in (`r[syntax.dialect]`): taken from the text the
+    /// chain is read from, so that it never stands apart from the module.
+    pub(crate) dialect: ast::Dialect,
+    /// The declarations an implicit receiver send resolves against,
+    /// innermost first, each named with its members: the root's and those
+    /// the path names from it.
+    pub(crate) classes: Vec<(Symbol, HashSet<Symbol>)>,
+}
 
 /// `declaration_chain` read from `text`, the declaration at `path` below
 /// the module's root.
 fn chain_in(text: &str, path: &[Symbol]) -> Option<DeclarationChain> {
     let module = ns_syntax::parse(text).ok()?;
     let mut declaration = &module.root_class;
-    let mut chain = vec![declared_members(declaration)];
+    let mut classes = vec![declared_members(declaration)];
     for name in path {
         declaration = find_declaration(declaration, std::slice::from_ref(name))?;
-        chain.push(declared_members(declaration));
+        classes.push(declared_members(declaration));
     }
-    chain.reverse();
-    Some(chain)
+    classes.reverse();
+    Some(DeclarationChain {
+        dialect: module.dialect,
+        classes,
+    })
 }
 
 /// `declaration`'s name and its own members (`resolver::own_member_names`).
@@ -633,5 +645,41 @@ impl Pairing<'_> {
             .entry(address(again))
             .or_insert_with(|| self.collector.take(again).map(Rc::new))
             .clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chain carries the dialect of the text it was read from, which
+    /// an evaluation in the module's frames is read in.
+    // spec: syntax.dialect
+    #[test]
+    fn a_declaration_chain_carries_its_module_s_dialect() {
+        let dialect_of = |text: &str| chain_in(text, &[]).map(|chain| chain.dialect);
+        assert_eq!(
+            dialect_of(
+                "NewspeakNext
+class Root = () ()
+"
+            ),
+            Some(ast::Dialect::NewspeakNext)
+        );
+        assert_eq!(
+            dialect_of(
+                "Newspeak3
+class Root = () ()
+"
+            ),
+            Some(ast::Dialect::Newspeak3)
+        );
+        assert_eq!(
+            dialect_of(
+                "class Root = () ()
+"
+            ),
+            Some(ast::Dialect::Newspeak3)
+        );
     }
 }

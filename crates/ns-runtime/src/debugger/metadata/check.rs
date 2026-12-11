@@ -149,7 +149,7 @@ fn check_every_level(mutator: &mut Mutator<'_>, shipped: bool) -> Result<usize, 
                 mixin.name
             ));
         };
-        count += check_level(mutator, &mixin, &bodies, &text, declaration)?;
+        count += check_level(mutator, &mixin, &bodies, &text, module.dialect, declaration)?;
     }
     Ok(count)
 }
@@ -187,6 +187,7 @@ fn check_level(
     mixin: &Rc<Mixin>,
     bodies: &[Checked],
     text: &str,
+    dialect: ast::Dialect,
     declaration: &ast::ClassDeclaration,
 ) -> Result<usize, String> {
     let level = format!("{}", mixin.name);
@@ -233,6 +234,7 @@ fn check_level(
                 body,
                 &metadata,
                 text,
+                dialect,
                 declaration,
                 item_ranges
                     .get(&address(&body.code))
@@ -352,9 +354,9 @@ struct InlineBlock {
 }
 
 /// The inline block whose literal stands at `block` in `text`, read from
-/// its own text, parsed again, so that what a copy must record never
-/// comes from the records.
-fn inline_block(text: &str, block: Span) -> Result<InlineBlock, String> {
+/// its own text, parsed again in the module's `dialect`, so that what a
+/// copy must record never comes from the records.
+fn inline_block(text: &str, dialect: ast::Dialect, block: Span) -> Result<InlineBlock, String> {
     let unparsed = || format!("the inline block at {block:?} does not parse alone");
     // Between the brackets: an inlined block takes no parameters.
     let body_start = block.start + 1;
@@ -362,7 +364,7 @@ fn inline_block(text: &str, block: Span) -> Result<InlineBlock, String> {
     let source = text
         .get(body_start as usize..body_end as usize)
         .ok_or_else(unparsed)?;
-    let body = ns_syntax::parse_code_body(source).map_err(|_| unparsed())?;
+    let body = ns_syntax::parse_code_body(source, dialect).map_err(|_| unparsed())?;
     Ok(InlineBlock {
         items: code_body_items(&body, body_start),
         temporaries: body
@@ -420,9 +422,10 @@ fn body_items(
     body: &Checked,
     declaration: &ast::ClassDeclaration,
     text: &str,
+    dialect: ast::Dialect,
 ) -> Result<Vec<Span>, String> {
     if !body.enclosing.is_empty() {
-        return block_items(declaration, text, body.code.source);
+        return block_items(declaration, text, dialect, body.code.source);
     }
     match &body.member {
         Member::Factory => Ok(Vec::new()),
@@ -493,6 +496,7 @@ fn pattern_selector(pattern: &ast::MessagePattern) -> String {
 fn block_items(
     declaration: &ast::ClassDeclaration,
     text: &str,
+    dialect: ast::Dialect,
     block: Span,
 ) -> Result<Vec<Span>, String> {
     let unparsed = || format!("the block at {block:?} does not parse alone");
@@ -500,7 +504,7 @@ fn block_items(
         .get(block.start as usize..block.end as usize)
         .ok_or_else(unparsed)?;
     if source.starts_with('[') {
-        let body = ns_syntax::parse_code_body(source).map_err(|_| unparsed())?;
+        let body = ns_syntax::parse_code_body(source, dialect).map_err(|_| unparsed())?;
         let [statement] = &body.statements[..] else {
             return Err(unparsed());
         };
@@ -526,7 +530,7 @@ fn block_items(
     }
     const OPENING: &str = "|| ";
     let clause = format!("{OPENING}{source} ||");
-    let body = ns_syntax::parse_code_body(&clause).map_err(|_| unparsed())?;
+    let body = ns_syntax::parse_code_body(&clause, dialect).map_err(|_| unparsed())?;
     let [temporary] = &body.temporaries[..] else {
         return Err(unparsed());
     };
@@ -850,6 +854,7 @@ fn check_inline_records(
     code: &CompiledCode,
     metadata: &BodyMetadata,
     text: &str,
+    dialect: ast::Dialect,
     inline_blocks: &[Span],
     item_ranges: &[ItemRange],
 ) -> Result<(), String> {
@@ -872,7 +877,9 @@ fn check_inline_records(
     recorded.sort_unstable();
     for range in item_ranges {
         let declared = inline_blocks.contains(&range.block)
-            && inline_block(text, range.block)?.items.contains(&range.span);
+            && inline_block(text, dialect, range.block)?
+                .items
+                .contains(&range.span);
         if !declared {
             return Err(format!(
                 "the lowering measured {:?} at {:?} as an item of the inline block {:?}, which declares no such item",
@@ -959,7 +966,14 @@ fn check_tables(
     item_ranges: &[ItemRange],
 ) -> Result<(), String> {
     let module = ns_syntax::parse(text).map_err(|_| "the module's text does not parse")?;
-    check_body(body, metadata, text, &module.root_class, item_ranges)
+    check_body(
+        body,
+        metadata,
+        text,
+        module.dialect,
+        &module.root_class,
+        item_ranges,
+    )
 }
 
 /// Holds `metadata`, the tables of `body`, to their invariants;
@@ -968,6 +982,7 @@ fn check_body(
     body: &Checked,
     metadata: &BodyMetadata,
     text: &str,
+    dialect: ast::Dialect,
     declaration: &ast::ClassDeclaration,
     item_ranges: &[ItemRange],
 ) -> Result<(), String> {
@@ -1129,7 +1144,7 @@ fn check_body(
                             statement.instructions
                         ));
                     }
-                    let block = inline_block(text, taken.span)?;
+                    let block = inline_block(text, dialect, taken.span)?;
                     if check_inline_copy(code, metadata, &block, instructions)? {
                         complete.insert(taken.span);
                     }
@@ -1222,7 +1237,7 @@ fn check_body(
     // is refused. And every record is one of the body's items or of a
     // block it lowers inline, whose copies `check_inline_copy` held to
     // its items.
-    let expected = body_items(body, declaration, text)?;
+    let expected = body_items(body, declaration, text, dialect)?;
     let inline_blocks: Vec<Span> = metadata
         .block_sends
         .iter()
@@ -1302,7 +1317,7 @@ fn check_body(
     }
     let mut declared: HashSet<Span> = expected.into_iter().collect();
     for block in &inline_blocks {
-        declared.extend(inline_block(text, *block)?.items);
+        declared.extend(inline_block(text, dialect, *block)?.items);
     }
     if let Some(statement) = metadata
         .statements
@@ -1314,7 +1329,7 @@ fn check_body(
             statement.instructions, statement.span
         ));
     }
-    check_inline_records(code, metadata, text, &inline_blocks, item_ranges)?;
+    check_inline_records(code, metadata, text, dialect, &inline_blocks, item_ranges)?;
     let incomplete = metadata
         .block_sends
         .iter()
@@ -2173,7 +2188,14 @@ mod tests {
                     };
                     let metadata = (*metadata).clone();
                     assert_eq!(
-                        check_body(&body, &metadata, source, declaration, ranges),
+                        check_body(
+                            &body,
+                            &metadata,
+                            source,
+                            module.dialect,
+                            declaration,
+                            ranges
+                        ),
                         Ok(())
                     );
                     let records = metadata.statements.to_vec();
@@ -2206,7 +2228,9 @@ mod tests {
                         }
                         let mut altered = metadata.clone();
                         altered.statements = statements.into();
-                        if check_body(&body, &altered, source, declaration, ranges).is_ok() {
+                        if check_body(&body, &altered, source, module.dialect, declaration, ranges)
+                            .is_ok()
+                        {
                             accepted.push(format!("{lowering:?} {described}: {what}"));
                         }
                     }
