@@ -116,6 +116,7 @@ impl<'tree> Tree<'tree> {
             nodes: Vec::new(),
             pending: Vec::new(),
             dropped: Vec::new(),
+            joined: Vec::new(),
             tokens,
             comments,
         };
@@ -136,25 +137,44 @@ impl<'tree> Tree<'tree> {
             builder.flatten(node, parent);
         }
         let Builder {
-            nodes, mut dropped, ..
+            nodes,
+            mut dropped,
+            mut joined,
+            ..
         } = builder;
         dropped.sort_by_key(|span| span.start);
+        joined.sort_by_key(|span| span.start);
         let mut kept = Tokens {
             starts: Vec::with_capacity(tokens.len()),
             ends: Vec::with_capacity(tokens.len()),
             kinds: Vec::with_capacity(tokens.len()),
         };
+        // A joined selector is one token, as the printer writes it: its
+        // first token stands for the run, and the others are passed over.
         for token in tokens {
+            let inside_joined = joined
+                .iter()
+                .any(|span| span.start < token.span.start && token.span.end <= span.end);
             if token.kind == TokenKind::EndOfInput
+                || inside_joined
                 || dropped
                     .binary_search_by_key(&token.span.start, |span| span.start)
                     .is_ok()
             {
                 continue;
             }
-            kept.starts.push(token.span.start);
-            kept.ends.push(token.span.end);
-            kept.kinds.push(token.kind);
+            match joined.iter().find(|span| span.start == token.span.start) {
+                Some(span) => {
+                    kept.starts.push(span.start);
+                    kept.ends.push(span.end);
+                    kept.kinds.push(TokenKind::BinarySelector);
+                }
+                None => {
+                    kept.starts.push(token.span.start);
+                    kept.ends.push(token.span.end);
+                    kept.kinds.push(token.kind);
+                }
+            }
         }
         Tree {
             nodes,
@@ -329,6 +349,8 @@ struct Builder<'tree, 'input> {
     pending: Vec<(Pending<'tree>, usize)>,
     /// The tokens of the empty parts.
     dropped: Vec<Span>,
+    /// The binary selectors the parser joined from several tokens.
+    joined: Vec<Span>,
     tokens: &'input [Token],
     comments: &'input [Comment],
 }
@@ -482,6 +504,10 @@ impl<'tree> Builder<'tree, '_> {
                     // A generic keyword's name, before its type arguments.
                     widen(&mut known, *first);
                 }
+                if let (Selector::Binary(name), Some(first)) = (&*selector, selector_spans.first())
+                {
+                    self.join(name, *first);
+                }
                 let shape = Shape::Message {
                     selector: match selector {
                         Selector::Unary(_) => SelectorShape::Unary,
@@ -615,7 +641,11 @@ impl<'tree> Builder<'tree, '_> {
     fn pattern(&mut self, pattern: &'tree mut MessagePattern, parent: usize) {
         match pattern {
             MessagePattern::Unary { .. } => {}
-            MessagePattern::Binary { parameter, .. } => {
+            MessagePattern::Binary {
+                selector,
+                parameter,
+            } => {
+                self.join(&selector.name, selector.span);
                 self.annotation(&mut parameter.type_annotation, parent);
             }
             MessagePattern::Keyword {
@@ -634,10 +664,43 @@ impl<'tree> Builder<'tree, '_> {
     fn where_clause(&mut self, clause: &'tree mut Option<WhereClause>, parent: usize) {
         if let Some(clause) = clause {
             for entry in &mut clause.entries {
+                let mut inference = &entry.inference;
+                loop {
+                    let next = match inference {
+                        InferenceExpression::Message {
+                            selector,
+                            selector_spans,
+                            argument,
+                            ..
+                        } => {
+                            if let (Selector::Binary(name), Some(first)) =
+                                (selector, selector_spans.first())
+                            {
+                                self.join(name, *first);
+                            }
+                            Some(argument)
+                        }
+                        InferenceExpression::Argument { argument, .. } => argument.as_ref(),
+                        InferenceExpression::ReturnType { argument, .. } => Some(argument),
+                        InferenceExpression::ReceiverType { .. } => None,
+                    };
+                    match next {
+                        Some(argument) => inference = argument,
+                        None => break,
+                    }
+                }
                 if let Some(bound) = &mut entry.bound {
                     self.pending.push((Pending::Type(bound), parent));
                 }
             }
+        }
+    }
+
+    /// Records a binary selector that begins with `||` and goes on, which
+    /// the lexer reads as several tokens and the printer writes as one.
+    fn join(&mut self, name: &str, span: Span) {
+        if name.len() > 2 && name.starts_with("||") {
+            self.joined.push(span);
         }
     }
 

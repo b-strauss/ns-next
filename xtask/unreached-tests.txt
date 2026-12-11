@@ -1591,6 +1591,7 @@ ns-syntax attach::tests::a_comment_between_cascade_messages_leads_the_next
 ns-syntax attach::tests::a_comment_in_a_pattern_s_tuple_is_attached_as_anywhere
 ns-syntax attach::tests::a_crlf_block_comment_has_no_carriage_return
 ns-syntax attach::tests::a_dangling_comment_in_a_method_body_is_inner_on_the_method
+ns-syntax attach::tests::a_joined_selector_is_one_token_to_every_path
 ns-syntax attach::tests::a_line_block_keeps_its_text_after_the_markers
 ns-syntax attach::tests::a_node_keeps_its_comments_in_source_order_across_two_expansions
 ns-syntax attach::tests::a_period_after_an_element_is_not_counted
@@ -1951,6 +1952,9 @@ ns-syntax::format_properties a_long_chain_formats_on_a_small_stack
 ns-syntax::format_properties comments_everywhere_keep_their_owners
 ns-syntax::format_properties formatting_is_idempotent
 ns-syntax::format_properties formatting_preserves_the_module
+ns-syntax::format_rules a_comment_after_a_pattern_s_joined_selector_stays_after_it
+ns-syntax::format_rules a_comment_before_a_joined_selector_stays_before_it
+ns-syntax::format_rules a_comment_inside_a_chain_of_joined_selectors_stays_in_place
 ns-syntax::format_rules a_double_bar_selector_prints_as_one_selector
 ns-syntax::format_rules a_long_chain_formats_on_a_small_stack
 ns-syntax::format_rules a_source_with_an_error_is_refused

@@ -1564,3 +1564,158 @@ fn a_double_bar_selector_prints_as_one_selector() {
     "};
     formats_to_a_fixed_point(input, expected);
 }
+
+/// The anchors of the comments attached to the messages of the first
+/// statement of `source`'s first method -- each message of a chain of
+/// sends, or a cascade's second -- and to the method itself.
+fn joined_selector_anchors(
+    source: &str,
+) -> (Vec<ns_syntax::ast::Anchor>, Vec<ns_syntax::ast::Anchor>) {
+    use ns_syntax::ast::{ExpressionKind, StatementKind};
+    let module = match ns_syntax::parse(source) {
+        Ok(module) => module,
+        Err(diagnostics) => panic!("{diagnostics:?}"),
+    };
+    let method = module
+        .root_class
+        .instance_side
+        .methods()
+        .next()
+        .expect("a method");
+    let anchors = |comments: &[ns_syntax::ast::AttachedComment]| -> Vec<ns_syntax::ast::Anchor> {
+        comments.iter().map(|comment| comment.anchor).collect()
+    };
+    let mut messages = Vec::new();
+    if let Some(statement) = method.body.statements.first() {
+        let (StatementKind::Return(value) | StatementKind::Expression(value)) = &statement.kind;
+        let mut expression = value;
+        loop {
+            match &expression.kind {
+                ExpressionKind::Send(send) => {
+                    messages.extend(anchors(&send.message.comments));
+                    expression = &send.receiver;
+                }
+                ExpressionKind::Cascade(cascade) => {
+                    messages.extend(anchors(&cascade.rest[0].comments));
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+    (messages, anchors(&method.comments))
+}
+
+/// A comment on its own line before a joined selector leads the message,
+/// as before any other binary selector, and stays before it: the
+/// attachment counts the selector's tokens as the one token the printer
+/// writes.
+// spec: syntax.double-bar-selector
+#[test]
+fn a_comment_before_a_joined_selector_stays_before_it() {
+    use ns_syntax::ast::Anchor;
+    let cases = [
+        (
+            "^self\n(* lead *)\n||| 1",
+            indoc! {"
+                ^self
+                    (* lead *)
+                    ||| 1.
+            "},
+        ),
+        (
+            "^self\n(* lead *)\n||> 1",
+            indoc! {"
+                ^self
+                    (* lead *)
+                    ||> 1.
+            "},
+        ),
+        (
+            "^self foo;\n(* lead *)\n||| 1",
+            indoc! {"
+                ^self
+                    foo;
+                    (* lead *)
+                    ||| 1.
+            "},
+        ),
+        (
+            "^self\n(* lead *)\n||| 1 + 2",
+            indoc! {"
+                ^self
+                    (* lead *)
+                    ||| 1
+                    + 2.
+            "},
+        ),
+    ];
+    for (statements, lines) in cases {
+        let input = in_method(statements);
+        let (message, method) = joined_selector_anchors(&input);
+        assert_eq!(message, [Anchor::Before], "{statements}");
+        assert!(method.is_empty(), "{statements}");
+        formats_to_a_fixed_point(&input, &method_text(lines));
+    }
+}
+
+/// In a chain of joined selectors a comment before the second leads the
+/// second message.
+// spec: syntax.double-bar-selector
+#[test]
+fn a_comment_inside_a_chain_of_joined_selectors_stays_in_place() {
+    use ns_syntax::ast::Anchor;
+    let input = in_method("^self ||| 1\n(* lead *)\n||| 2");
+    let (message, method) = joined_selector_anchors(&input);
+    assert_eq!(message, [Anchor::Before]);
+    assert!(method.is_empty());
+    formats_to_a_fixed_point(
+        &input,
+        &method_text(indoc! {"
+            ^self
+                ||| 1
+                (* lead *)
+                ||| 2.
+        "}),
+    );
+}
+
+/// A comment after a binary pattern's joined selector stays between the
+/// selector and the parameter, wherever it stands: inline, and on a line
+/// of its own.
+// spec: syntax.double-bar-selector
+// spec: syntax.message-pattern
+#[test]
+fn a_comment_after_a_pattern_s_joined_selector_stays_after_it() {
+    use ns_syntax::ast::Anchor;
+    let cases = [
+        (
+            "class A = () (\n||> (* d *) other = ( ^other )\n)\n",
+            indoc! {"
+                class A = () (
+                  ||> (* d *) other = (
+                    ^other.
+                  )
+                )
+            "},
+        ),
+        (
+            "class A = () (\n(* lead *)\n||| other = ( ^other )\n)\n",
+            indoc! {"
+                class A = () (
+                  (* lead *)
+                  ||| other = (
+                    ^other.
+                  )
+                )
+            "},
+        ),
+    ];
+    let (_, method) = joined_selector_anchors(cases[0].0);
+    assert_eq!(method, [Anchor::Inner(1)]);
+    let (_, method) = joined_selector_anchors(cases[1].0);
+    assert_eq!(method, [Anchor::Before]);
+    for (input, expected) in cases {
+        formats_to_a_fixed_point(input, expected);
+    }
+}

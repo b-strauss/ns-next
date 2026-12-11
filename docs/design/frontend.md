@@ -479,9 +479,11 @@ extent follows the node's last child, that child's last child and on,
 iteratively, until a node that closes itself -- parentheses, a block, a
 method's body, a class side (`widen_by_the_right_edge`, `last_child`,
 which a test holds to the child `describe` appends last). What the
-prepass collected besides, the empty parts, the parser records as it
-parses them (`attach::Exclusions`), rolled back with the speculative
-parses its checkpoints undo. A recovered tree's
+prepass collected besides, the empty parts and the selectors joined
+from several tokens (`|||`, `||>`, which the attachment counts as the one
+token the printer writes, `r[syntax.double-bar-selector]`), the parser
+records as it parses them (`attach::Exclusions`), rolled back with the
+speculative parses its checkpoints undo. A recovered tree's
 nodes need not span their children, which is why the walk stays for it.
 The argument is not what holds the clean path: the oracle tests hold it
 to the reference over every source and over hand-written sources for

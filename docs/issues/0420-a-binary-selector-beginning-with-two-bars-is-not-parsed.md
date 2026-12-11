@@ -92,6 +92,15 @@ binary message pattern (`parse_trailing_sends`,
 The lexer, the JetBrains plugin's lexer and the printer are unchanged:
 the printer writes the selector's text, so `a ||| b` and
 `public ||| other = (` print as one selector and read back the same.
+The comment attachment counts a joined selector as the one token the
+printer writes: the parser records each joined selector's span in
+`attach::Exclusions::joined_selectors` for the clean path, the walk's
+prepass and the reference attachment collect them from the tree, and
+`Tokens::kept` keeps each run as one binary selector, so that a comment
+before or after one stays where it stands and a reprint is a fixed
+point (`format_rules.rs`, `a_comment_before_a_joined_selector_stays_before_it`
+and its neighbours; `attach.rs`,
+`a_joined_selector_is_one_token_to_every_path`).
 
 The book's gap `syntax.gap.double-bar-selector` became the rule
 `r[syntax.double-bar-selector]`, with the productions

@@ -5,7 +5,8 @@ written over tokens: a quoted `"x"` is the token spelled `x`, a lowercase
 name is a production, `[x]` is optional, `!x` derives nothing and holds
 only where `x` does not begin there, `x ~ y` is `x` followed by `y` with
 `y`'s first token touching `x`'s last -- no whitespace and no comment
-between them --, `x but not y` derives what `x` derives except where
+between them --, `x (~ y)*` is `x` followed by any number of `y`, each
+touching the token before it, `x but not y` derives what `x` derives except where
 `y` derives the same tokens, `empty` derives nothing, and
 `identifier`, `keyword`, `setterKeyword`, `binarySelector`, `number`,
 `string` and `symbol` are the tokens of
@@ -28,7 +29,8 @@ repetition `x*` or `x+` takes as many as match; of alternatives `a | b`
 the first that matches in full wins. A not-predicate `!x` consumes no
 token and succeeds only where `x` does not match at that point; a joined
 sequence `x ~ y` is the sequence `x y` that fails where a whitespace or a
-comment stands between the two. Where a production could be read two
+comment stands between the two, and in `x (~ y)*` each `y` is so joined to
+the token before it, the repetition ending at the first that is not. Where a production could be read two
 ways, the production written first is tried in full and the other only
 when it fails. A module whose tokens the production `compilationUnit`
 does not derive, followed by the end of input, is refused.
@@ -648,7 +650,10 @@ binary selector that does not begin with `-`, since `-` begins a binary
 selector but continues none: `a ||-1` sends `||` with the argument `-1`.
 The selector ends where a whitespace or a comment does, so `a || > b`
 is `a ||` followed by `> b` and refused, and before `///`, which begins
-a line comment. Where the grammar expects simultaneous slots
+a line comment. It ends before `<:` and `<-:` too, which the lexer reads
+as tokens of their own
+([`lex.punctuation`](lexical-structure.md#r-lex.punctuation)), so that
+`a ||<: b` is refused. Where the grammar expects simultaneous slots
 ([`syntax.slot-section`](#r-syntax.slot-section)), `||` stays the
 delimiter: `|| a = b ||| c. ||` declares the slot `a`, initialized to
 `b ||| c`, and a code body that begins with `|||` begins with an empty

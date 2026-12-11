@@ -16,7 +16,10 @@
 //! the type expressions inside them its children. Each node's own tokens
 //! and commentable children (in ‹ ›), in source order; "‹a type›" is `<`
 //! ‹its type expression› `>`, "type arguments" `[` ‹each type expression›
-//! separated by `,` `]`:
+//! separated by `,` `]`. A binary selector is one own token wherever it
+//! stands, a selector the parser joins from `||` and the tokens touching
+//! it -- `|||`, `||>` -- among them, as the printer writes it
+//! (`r[syntax.double-bar-selector]`; `Exclusions::joined_selectors`):
 //!
 //! - `Module`: the language id, the category string; ‹the root class›.
 //! - `ClassDeclaration`: the access modifier, `class`, the name, the type
@@ -167,8 +170,8 @@ fn attach(module: &mut Module, tokens: &[Token], comments: &[Comment], source: &
     let mut work = 0;
     let mut parts = Parts::new(tokens, comments);
     let records = prepass(module, &mut parts, &mut work);
-    let dropped = parts.sorted();
-    let kept = Tokens::kept(tokens, &dropped);
+    let changes = parts.sorted();
+    let kept = Tokens::kept(tokens, &changes);
     let entries = measure(&records, &kept, &mut work);
     let placed = (0..comments.len()).collect();
     let context = Context {
@@ -244,8 +247,8 @@ fn attach_clean(
         return 0;
     }
     let mut work = 0;
-    let dropped = Parts::from_exclusions(tokens, comments, exclusions).sorted();
-    let kept = Tokens::kept(tokens, &dropped);
+    let changes = Parts::from_exclusions(tokens, comments, exclusions).sorted();
+    let kept = Tokens::kept(tokens, &changes);
     let placed = (0..comments.len()).collect();
     let context = Context {
         tokens: &kept,
@@ -493,6 +496,17 @@ struct Parts<'input> {
     comments: &'input [Comment],
     /// The tokens of the empty parts.
     dropped: Vec<Span>,
+    /// The spans of the selectors joined from several tokens.
+    joined: Vec<Span>,
+}
+
+/// What the attachment changes in the parser's tokens before it places a
+/// comment among them: the tokens it drops and the runs it joins into
+/// one, each by start.
+#[derive(Debug, PartialEq)]
+struct Changes {
+    dropped: Vec<Span>,
+    joined: Vec<Span>,
 }
 
 impl<'input> Parts<'input> {
@@ -501,14 +515,38 @@ impl<'input> Parts<'input> {
             tokens,
             comments,
             dropped: Vec::new(),
+            joined: Vec::new(),
         }
     }
 
-    /// The dropped tokens, by start.
-    fn sorted(self) -> Vec<Span> {
+    /// The dropped tokens and the joined selectors, by start.
+    fn sorted(self) -> Changes {
         let mut dropped = self.dropped;
         dropped.sort_by_key(|span| span.start);
-        dropped
+        let mut joined = self.joined;
+        joined.sort_by_key(|span| span.start);
+        Changes { dropped, joined }
+    }
+
+    /// Records the selector `name` at `span` as one token when it is one
+    /// the parser joined from several (`is_joined_selector`).
+    fn join(&mut self, name: &str, span: Span) {
+        if is_joined_selector(name) {
+            self.joined.push(span);
+        }
+    }
+
+    /// Records the joined selectors of a message pattern and of the
+    /// inference expressions of the where clause after it.
+    fn join_pattern(&mut self, pattern: &MessagePattern, where_clause: Option<&WhereClause>) {
+        if let MessagePattern::Binary { selector, .. } = pattern {
+            self.join(&selector.name, selector.span);
+        }
+        for entry in where_clause.into_iter().flat_map(|clause| &clause.entries) {
+            for (selector, span) in inference_selectors(&entry.inference) {
+                self.join(selector, span);
+            }
+        }
     }
 
     /// Drops the tokens of an empty part's `delimiters` when no comment
@@ -566,6 +604,7 @@ impl<'input> Parts<'input> {
         exclusions: &Exclusions,
     ) -> Parts<'input> {
         let mut parts = Parts::new(tokens, comments);
+        parts.joined.clone_from(&exclusions.joined_selectors);
         for delimiters in &exclusions.empty_bars {
             parts.drop_if_empty(Some(*delimiters));
         }
@@ -586,6 +625,48 @@ impl<'input> Parts<'input> {
 pub(crate) struct Exclusions {
     pub(crate) empty_bars: Vec<Delimiters>,
     pub(crate) empty_class_sides: Vec<Delimiters>,
+    /// The spans of the binary selectors joined from several tokens,
+    /// `|||` or `||>` (`r[syntax.double-bar-selector]`).
+    pub(crate) joined_selectors: Vec<Span>,
+}
+
+/// Whether the binary selector `name` is one the parser joins from
+/// several tokens: `||` and the special characters after it, which the
+/// lexer reads apart and the printer writes as one token
+/// (`r[syntax.double-bar-selector]`). The attachment counts it as one
+/// token, as the printer writes it.
+pub(crate) fn is_joined_selector(name: &str) -> bool {
+    name.len() > 2 && name.starts_with("||")
+}
+
+/// The binary selectors of an inference expression's message forms, each
+/// with its span, the expression walked along its one argument chain.
+pub(crate) fn inference_selectors(
+    mut expression: &InferenceExpression,
+) -> impl Iterator<Item = (&str, Span)> {
+    let mut found = Vec::new();
+    loop {
+        match expression {
+            InferenceExpression::Message {
+                selector,
+                selector_spans,
+                argument,
+                ..
+            } => {
+                if let (Selector::Binary(name), Some(span)) = (selector, selector_spans.first()) {
+                    found.push((name.as_str(), *span));
+                }
+                expression = argument;
+            }
+            InferenceExpression::Argument {
+                argument: Some(argument),
+                ..
+            }
+            | InferenceExpression::ReturnType { argument, .. } => expression = argument,
+            _ => break,
+        }
+    }
+    found.into_iter()
 }
 
 /// A commentable node read through a shared reference: what
@@ -766,6 +847,9 @@ fn describe<'tree>(
                 comments,
                 ..
             } = method;
+            if let Some(parts) = parts {
+                parts.join_pattern(pattern, where_clause.as_ref());
+            }
             push_pattern(pattern, children);
             push_annotation(return_type, children);
             push_where_clause(where_clause, children);
@@ -790,6 +874,11 @@ fn describe<'tree>(
         }
         Pending::Expression(expression) => describe_expression(expression, children),
         Pending::Message(message) => {
+            if let (Some(parts), Selector::Binary(name), Some(span)) =
+                (parts, &message.selector, message.selector_spans.first())
+            {
+                parts.join(name, *span);
+            }
             push_arguments(&mut message.type_arguments, children);
             children.extend(message.arguments.iter_mut().map(Pending::Expression));
             &mut message.comments
@@ -828,10 +917,15 @@ fn describe_class<'tree>(
         comments,
         ..
     } = class;
-    if let (Some(parts), Some(side)) = (parts, class_side.as_ref())
-        && side.members.is_empty()
-    {
-        parts.drop_empty_class_side(side.delimiters);
+    if let Some(parts) = parts {
+        if let Some(pattern) = factory.as_ref() {
+            parts.join_pattern(pattern, factory_where_clause.as_ref());
+        }
+        if let Some(side) = class_side.as_ref()
+            && side.members.is_empty()
+        {
+            parts.drop_empty_class_side(side.delimiters);
+        }
     }
     push_type_parameters(type_parameters, children);
     if let Some(pattern) = factory {
@@ -1627,24 +1721,44 @@ struct Tokens {
 
 impl Tokens {
     /// The parser's `tokens` without the end of input and without those
-    /// `dropped` (sorted by start) holds.
-    fn kept(tokens: &[Token], dropped: &[Span]) -> Tokens {
+    /// `changes` drops, each run of tokens a joined selector of `changes`
+    /// spans one binary selector, as the printer writes it.
+    fn kept(tokens: &[Token], changes: &Changes) -> Tokens {
         let mut kept = Tokens {
             starts: Vec::with_capacity(tokens.len()),
             ends: Vec::with_capacity(tokens.len()),
             kinds: Vec::with_capacity(tokens.len()),
         };
+        let mut joined_until = 0;
         for token in tokens {
             if token.kind == TokenKind::EndOfInput
-                || dropped
+                || token.span.start < joined_until
+                || changes
+                    .dropped
                     .binary_search_by_key(&token.span.start, |span| span.start)
                     .is_ok()
             {
                 continue;
             }
-            kept.starts.push(token.span.start);
-            kept.ends.push(token.span.end);
-            kept.kinds.push(token.kind);
+            let joined = changes
+                .joined
+                .binary_search_by_key(&token.span.start, |span| span.start)
+                .ok()
+                .map(|index| changes.joined[index])
+                .filter(|span| span.end > token.span.end);
+            match joined {
+                Some(span) => {
+                    joined_until = span.end;
+                    kept.starts.push(span.start);
+                    kept.ends.push(span.end);
+                    kept.kinds.push(TokenKind::BinarySelector);
+                }
+                None => {
+                    kept.starts.push(token.span.start);
+                    kept.ends.push(token.span.end);
+                    kept.kinds.push(token.kind);
+                }
+            }
         }
         kept
     }
@@ -1907,6 +2021,57 @@ mod tests {
             let source = std::fs::read_to_string(&path).expect("read");
             attaches_cleanly_as_the_reference(&source, &path.display().to_string());
         }
+    }
+
+    /// A selector that begins with `||` and goes on, which the lexer reads
+    /// as several tokens and the printer writes as one, is one token to
+    /// the attachment wherever it stands: a send, a cascade, a superclass
+    /// clause, a binary pattern, a factory's and a where clause's message
+    /// form. The parser records each for the clean path, as the prepass
+    /// collects it, and both attach as the reference does.
+    // spec: syntax.double-bar-selector
+    #[test]
+    fn a_joined_selector_is_one_token_to_every_path() {
+        let source = indoc::indoc! {"
+            class A ||| (* f *) x = S
+              (* s *)
+              ||| 1 (
+              || a = x
+                (* h *)
+                ||> 2. ||
+            ) (
+              public ||| (* d *)
+              other = (
+                self foo;
+                  (* c *)
+                  ||= other.
+                ^other
+                  (* e *)
+                  ||| 1
+              )
+
+              public m: x ^<R> where { R:: (* w *) ||| message of (arg 1) } = (
+                ^x
+              )
+            )
+        "};
+        let (mut module, tokens, comments, exclusions) = unattached(source);
+        let mut parts = Parts::new(&tokens, &comments);
+        let mut work = 0;
+        prepass(&mut module, &mut parts, &mut work);
+        let expected = parts.sorted();
+        let actual = Parts::from_exclusions(&tokens, &comments, &exclusions).sorted();
+        assert!(actual == expected, "exclusions differ");
+        let joined: Vec<&str> = actual.joined.iter().map(|span| span.text(source)).collect();
+        assert_eq!(joined, ["|||", "|||", "||>", "|||", "||=", "|||", "|||"]);
+        let kept = Tokens::kept(&tokens, &actual);
+        assert_eq!(
+            kept.len(),
+            tokens.len() - 1 - joined.len(),
+            "each joined selector of two tokens kept as one"
+        );
+        attaches_cleanly_as_the_reference(source, "joined selectors");
+        attaches_as_the_reference(source, "joined selectors");
     }
 
     /// A body's extent runs from its first child to its last, whichever

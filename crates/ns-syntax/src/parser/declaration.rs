@@ -4819,7 +4819,13 @@ mod double_bar_selector_tests {
     // spec: syntax.double-bar-selector
     #[test]
     fn a_double_bar_with_whitespace_or_a_comment_before_what_follows_is_two_selectors() {
-        for body in ["a || > b", "a ||(* c *)> b", "a || | b", "a |||  > b"] {
+        for body in [
+            "a || > b",
+            "a ||(* c *)> b",
+            "a || | b",
+            "a |||  > b",
+            "a ||<: b",
+        ] {
             assert!(
                 crate::parse(&with_body(body)).is_err(),
                 "`{body}` parsed as one send"

@@ -109,6 +109,7 @@ pub(crate) struct Checkpoint {
     pub(crate) diagnostics: usize,
     empty_bars: usize,
     empty_class_sides: usize,
+    joined_selectors: usize,
     splits: usize,
 }
 
@@ -465,7 +466,13 @@ impl<'a> Parser<'a> {
         while self.position < end {
             span = span.merge(self.bump().span);
         }
-        (span.text(self.source).to_string(), span)
+        let selector = span.text(self.source).to_string();
+        // The printer writes the selector as one token, so the attachment
+        // counts it as one (`attach::is_joined_selector`).
+        if crate::attach::is_joined_selector(&selector) {
+            self.exclusions.joined_selectors.push(span);
+        }
+        (selector, span)
     }
 
     /// Save the cursor position, the current diagnostics length and the
@@ -477,6 +484,7 @@ impl<'a> Parser<'a> {
             diagnostics: self.diagnostics.len(),
             empty_bars: self.exclusions.empty_bars.len(),
             empty_class_sides: self.exclusions.empty_class_sides.len(),
+            joined_selectors: self.exclusions.joined_selectors.len(),
             splits: self.splits.len(),
         }
     }
@@ -492,6 +500,9 @@ impl<'a> Parser<'a> {
         self.exclusions
             .empty_class_sides
             .truncate(checkpoint.empty_class_sides);
+        self.exclusions
+            .joined_selectors
+            .truncate(checkpoint.joined_selectors);
         while self.splits.len() > checkpoint.splits {
             let Some(split) = self.splits.pop() else {
                 break;
