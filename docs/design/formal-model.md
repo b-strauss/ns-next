@@ -1258,6 +1258,18 @@ second token decides. `parse_complete_of_residue` states strong
 completeness from a start symbol of the book's under the residue's
 obligations and `PointComplete` at every PEG point, which, with the
 reverse bridges, is what remains open.
+
+**The literal tables.** The kernel checks the three tables the analyses
+read -- `relationLookahead`, `relationFollow` and `grammarStarts` --
+and the list `residueOwners` as literals, far faster than it would run
+the iterations that find them, and checks each table closed, which
+keeps it sound whatever it holds. `Grammar/Tables.lean` computes the
+least solution each literal must be, by the same iterations in Lean's
+interpreter, and holds every literal to it with `#guard`, so that a
+grammar change that leaves a table sound but no longer the least fails
+the build, naming the table; its last check then fails with the
+computed tables as the Lean source of the literals, which replaces
+them. No proof depends on the iterations.
 `FirstAlternativeExcluded` is discharged from completeness once that
 holds for a prefix with any continuation the second alternative's
 success allows, and obligation (c) follows from `parse_complete` with
