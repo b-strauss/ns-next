@@ -34,8 +34,12 @@ abstract syntax"), the grammar over tokens with its side conditions
 ("The grammar as a declarative relation"), and the book's PEG as data
 with its interpreter, the reference parser ("The reference parser").
 Built of the reference parser's theorem are the interpreter's weight
-invariant (`Weight.lean`) and the levels' stabilization and prefix-level
-completeness (`Levels.lean`). Not built yet are its soundness
+invariant (`Weight.lean`), the levels' stabilization and prefix-level
+completeness (`Levels.lean`), the PEG's big-step meaning, proved
+deterministic (`Semantics.lean`), the interpreter's frame loop proved to
+compute it (`FrameLoop.lean`), and `parseText`, the lexer composed with
+the parser, proved to accept only a text whose start symbol succeeds in
+that meaning (`Composition.lean`). Not built yet are its soundness
 (`parse_sound`), its strong completeness (`parse_complete`), the
 soundness of its refusals (`parse_refusal_sound`), the grammar's
 unambiguity (`valid_unique`), the obligation that every throw stands
@@ -982,8 +986,59 @@ proves with `propext`, do not reduce to constructors, so `decide
 `lake build`: every accepted example's tree is the relation's, and every
 refused example is refused under the rule the book names; and so is each
 kind of nesting at the limit and past it, the four that memoization
-reads once among them. These are tests, not theorems (decision 19), and
-the reference parser's soundness and completeness are not proved yet.
+reads once among them. These are tests, not theorems (decision 19).
+
+**The PEG's meaning** (`Grammar/Semantics.lean`). `Evaluates` says what
+an expression answers at a position, `depth` levels deep, as plain
+recursion over the expression: no weight, no rank bound, no frames, a
+nonterminal its production's alternatives in order, each failure handed
+on as the book's choice hands it (`EvaluatesAlternatives`,
+`afterFailure`). It is deterministic (`Evaluates.deterministic`), a
+success never leaves a heavier input (`Evaluates.lighter`), and a
+success that reads nothing comes from an expression the nullable
+analysis calls nullable (`Evaluates.nullable`, the fixpoint closed).
+
+**The interpreter computes it** (`Grammar/FrameLoop.lean`). Under
+`Admits` -- the nullable nonterminals closed, every call at a
+production's own position ranking below it, every rank below the top,
+every production with an alternative, which `grammarTable_admits`
+derives from `grammarTable_admissible` and a `decide +kernel` check of
+both dialects -- `evaluate_sound` proves that what `evaluate` answers
+for an expression entered with its input's weight, every call it makes
+at its position ranking below the bound, is what `Evaluates` says, and
+`step_sound` the same of the frame loop, by mutual theorems with the
+interpreter's measures. A waiting frame is read as what its alternative
+answers once the tail call has answered (`FrameSound`), the descent into
+an alternative proves it (`descend_sound`), a level's success or failure
+carries through the waiting frames to the outermost level's node
+(`propagate_success`, `propagate_unwind`), and a tail call that read
+nothing would be a call the ranks forbid, so the frame loop's refusal of
+it never happens. `parse_evaluates` follows: what `parse` accepts, the
+start symbol derives in the PEG's meaning from the beginning of the
+tokens, leaving only the end-of-input token, its tree breaking no
+condition. `Grammar/Composition.lean` defines `parseText` -- `lex`,
+`tokensOf`, `parseModule` -- and `parseCodeBodyText`, and proves of an
+accepted text that its pieces are its one segmentation (`lex_sound`) and
+`parse_evaluates` of its terminals (`parseText_evaluates`), and of a
+refused one that the lexer's refusal is the segmentation's
+(`parseText_lexRefused`).
+
+**What `parse_sound` still needs.** `parse_sound` -- an accepted tree is
+`Valid`: a derivation of the declarative relation, `WellFormed` -- is
+the step from `Evaluates` to `Derives`, nonterminal by nonterminal, and
+it is not proved. It cannot be proved apart from completeness: the
+relation's negative premises -- `classDeclarationWithoutFactory`, no
+reading with a message pattern derives from any prefix, and
+`slotSectionSequential` -- ask that no derivation exists, and the PEG's
+failure of the first alternative says that only once every derivation
+of the relation is known to make the PEG succeed where it began, which
+is completeness at a lower weight, a greedy part's derivation ending
+where the PEG's does by the tokens that may follow it. So the two
+directions are one induction on the input's weight, with the levels of
+`Levels.lean` as its measure; and `WellFormed` asks, besides that the
+tree breaks no condition (`firstCondition`), that its nesting stays
+within the limit, which the PEG's level marks give as depth, to be
+proved equal to `nestingDepth` (decision 37).
 
 ## Trust
 
