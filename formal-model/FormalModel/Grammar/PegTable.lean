@@ -1,0 +1,384 @@
+import FormalModel.Grammar.Peg
+
+/-!
+# The book's PEG, as a table
+
+`grammarTable dialect nonterminal` is the book's production for
+`nonterminal` (`docs/spec/language/grammar.md`), written as a
+`PegExpression`: its alternatives in the book's order, its labels where
+the book throws them, its predicates, joins and splits, and the levels
+`r[syntax.nesting-limit]` counts, placed as `nestingWeight` and
+`insideCount` place them on the tree (`Conditions.lean`). A top-level
+choice numbers the production's alternatives as `Derives` numbers its
+constructors; an inner choice is told apart by its children.
+
+The dialects share every production but the compilation unit's: a
+module is derived in the dialect its language id selects
+(`r[syntax.dialect]`, `selectedDialect`), so the NewspeakNext table
+reads a module only where its language id is `NewspeakNext`, and the
+Newspeak3 table every other module.
+-/
+
+namespace FormalModel.Grammar
+
+open FormalModel.Lexical PegExpression
+
+/-- `("|" | ";" | "/")`, a type expression's operators. -/
+def typeOperator : PegExpression :=
+  .choice [.token .bar, .token .semicolon, .selector "/"]
+
+/-- `("=" | "::=")`, a slot's initializer's operator. -/
+def initializerOperator : PegExpression :=
+  .choice [.token .equals, .token .colonColonEquals]
+
+/-- The book's PEG in `dialect` (`r[syntax.peg]`), production by
+production. -/
+-- spec: syntax.peg
+-- spec: syntax.dialect
+-- spec: syntax.compilation-unit
+-- spec: syntax.language-id
+-- spec: syntax.class-declaration
+-- spec: syntax.inheritance-clause
+-- spec: syntax.mixin-application
+-- spec: syntax.class-body
+-- spec: syntax.class-header
+-- spec: syntax.instance-side
+-- spec: syntax.class-side
+-- spec: syntax.slot-section
+-- spec: syntax.slot-definition
+-- spec: syntax.lazy-slot
+-- spec: syntax.method
+-- spec: syntax.message-pattern
+-- spec: syntax.type-annotation
+-- spec: syntax.type
+-- spec: syntax.type-parameters
+-- spec: syntax.where-clause
+-- spec: syntax.generic-keyword
+-- spec: syntax.closing-angle
+-- spec: syntax.vertical-bar
+-- spec: syntax.code-body
+-- spec: syntax.statements
+-- spec: syntax.expression
+-- spec: syntax.implicit-keyword-send
+-- spec: syntax.precedence
+-- spec: syntax.binary-operator
+-- spec: syntax.double-bar-selector
+-- spec: syntax.cascade
+-- spec: syntax.eventual-send
+-- spec: syntax.primary
+-- spec: syntax.super
+-- spec: syntax.outer.send
+-- spec: syntax.literal
+-- spec: syntax.literal.number
+-- spec: syntax.tuple
+-- spec: syntax.block
+-- spec: syntax.pattern
+-- spec: syntax.nesting-limit
+-- spec: syntax.gap.object-literal
+def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
+  | .compilationUnit =>
+    let guard : PegExpression :=
+      match dialect with
+      | .newspeak3 => .notFollowedBy (.word "NewspeakNext")
+      | .newspeakNext => .followedBy (.word "NewspeakNext")
+    .sequence [guard, .optional (.rule .languageId), .optional (.rule .classCategory),
+      .rule .classDeclaration]
+  | .languageId =>
+    .choice [
+      .sequence [.choice [.token .classWord, .terminal .accessModifier],
+        .followedBy (.choice [.rule .classCategory,
+          .sequence [.optional (.terminal .accessModifier), .token .classWord,
+            .terminal .name]])],
+      .sequence [.notFollowedBy (.choice [.token .classWord, .terminal .accessModifier]),
+        .terminal .name]]
+  | .classCategory => .terminal .string
+  | .classDeclaration =>
+    .labeledChoice [
+      .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name,
+        .optional (.rule .classTypeParameters), .rule .messagePattern, .token .equals,
+        .rule .inheritanceListAndOrBody],
+      .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name,
+        .optional (.rule .classTypeParameters), .throwing (.token .equals) .classDeclaration,
+        .throwing (.rule .inheritanceListAndOrBody) .classDeclaration]]
+  | .inheritanceListAndOrBody =>
+    .choice [
+      .rule .classBody,
+      .sequence [.rule .inheritanceClause,
+        .throwing (.choice [.rule .classBody, .rule .mixinApplications]) .inheritanceClause]]
+  | .inheritanceClause =>
+    .choice [
+      .sequence [.rule .inheritancePrefix, .throwing (.terminal .name) .inheritanceClause,
+        .optional (.rule .typeArguments), .optional (.rule .message)],
+      .sequence [.notFollowedBy (.choice [.word "outer", .word "self", .word "super"]),
+        .terminal .name, .optional (.rule .typeArguments), .optional (.rule .message)]]
+  | .inheritancePrefix =>
+    .choice [
+      .sequence [.word "outer", .throwing (.terminal .name) .inheritanceClause],
+      .word "self",
+      .word "super"]
+  | .message => .choice [.rule .unaryMessage, .rule .binaryMessage, .rule .keywordMessage]
+  | .mixinApplications =>
+    .sequence [
+      .plus (.sequence [.token .mixinOperator,
+        .throwing (.rule .inheritanceClause) .mixinApplication]),
+      .throwing (.choice [.token .dot, .rule .classBody]) .mixinApplication]
+  | .classBody =>
+    .sequence [.token .leftParenthesis, .rule .classHeader,
+      .throwing (.token .rightParenthesis) .classHeader,
+      .throwing (.token .leftParenthesis) .classBody, .rule .instanceSide,
+      .throwing (.token .rightParenthesis) .instanceSide,
+      .optional (.sequence [.token .colon, .throwing (.token .leftParenthesis) .classSide,
+        .rule .classSide, .throwing (.token .rightParenthesis) .classSide])]
+  | .classHeader =>
+    .sequence [.optional (.rule .slotSection),
+      .optional (.sequence [.rule .expression,
+        .star (.sequence [.token .dot, .rule .expression]), .optional (.token .dot)])]
+  | .instanceSide =>
+    .star (.choice [.rule .nestedClass, .labeledChoice [.rule .lazySlot, .rule .method]])
+  | .nestedClass => .level (.rule .classDeclaration)
+  | .classSide => .star (.rule .method)
+  | .slotSection =>
+    .labeledChoice [
+      .sequence [.terminal .expectedBar, .terminal .expectedBar, .star (.rule .slotDefinition),
+        .throwing (.terminal .expectedBar) .slotSection,
+        .throwing (.terminal .expectedBar) .slotSection],
+      .sequence [.terminal .expectedBar, .star (.rule .slotDefinition),
+        .throwing (.terminal .expectedBar) .slotSection]]
+  | .slotDefinition =>
+    .sequence [
+      .choice [
+        .sequence [.terminal .accessModifier, .throwing (.rule .slotName) .slotDefinition],
+        .sequence [.notFollowedBy (.terminal .accessModifier), .rule .slotName]],
+      .optional (.choice [
+        .sequence [initializerOperator, .throwing (.rule .expression) .slotDefinition,
+          .throwing (.token .dot) .slotDefinition],
+        .token .dot])]
+  | .slotName => .sequence [.terminal .name, .optional (.rule .type)]
+  | .lazySlot =>
+    .sequence [
+      .choice [
+        .sequence [.word "lazy", .optional (.terminal .accessModifier)],
+        .sequence [.terminal .accessModifier, .word "lazy"]],
+      .rule .slotName, .throwing initializerOperator .lazySlot,
+      .throwing (.rule .expression) .lazySlot, .throwing (.token .dot) .lazySlot]
+  | .method =>
+    .sequence [.optional (.terminal .accessModifier), .rule .messagePattern, .token .equals,
+      .token .leftParenthesis, .rule .codeBody, .throwing (.token .rightParenthesis) .method]
+  | .messagePattern =>
+    .sequence [
+      .choice [.rule .keywordPattern, .rule .binaryPattern, .rule .unaryPattern],
+      .optional (.rule .returnType), .optional (.rule .whereClause)]
+  | .keywordPattern =>
+    .choice [
+      .rule .genericKeywordPattern,
+      .plus (.sequence [.token .keyword, .throwing (.rule .parameter) .messagePattern])]
+  | .binaryPattern => .sequence [.rule .binaryOperator, .rule .parameter]
+  | .unaryPattern =>
+    .sequence [.terminal .name, .optional (.rule .selectorTypeParameters),
+      .throwing (.notFollowedBy (.token .lessThan)) .messagePattern]
+  | .parameter => .sequence [.terminal .name, .optional (.rule .type)]
+  | .returnType => .sequence [.token .caret, .rule .type]
+  | .type =>
+    .sequence [.token .lessThan, .throwing (.rule .typeExpr) .type,
+      .throwing (.terminal .closingAngle) .type]
+  | .typeExpr =>
+    .sequence [.rule .typeTerm,
+      .optional (.sequence [typeOperator, .throwing (.rule .typeExpr) .type])]
+  | .typeTerm => .sequence [.rule .typeFactor, .star (.rule .typePrimary)]
+  | .typeFactor =>
+    .choice [
+      .rule .typePrimary,
+      .level (.rule .blockType),
+      .level (.rule .tupleType),
+      .level (.sequence [.token .leftParenthesis, .throwing (.rule .typeExpr) .type,
+        .throwing (.token .rightParenthesis) .type])]
+  | .typePrimary => .sequence [.terminal .name, .optional (.rule .typeArguments)]
+  | .typeArguments =>
+    .level (.sequence [.token .leftBracket, .throwing (.rule .typeExpr) .type,
+      .star (.sequence [.selector ",", .throwing (.rule .typeExpr) .type]),
+      .throwing (.token .rightBracket) .type])
+  | .tupleType =>
+    .sequence [.token .leftBrace,
+      .optional (.sequence [.rule .typeExpr,
+        .star (.sequence [.token .dot, .throwing (.rule .typeExpr) .type])]),
+      .throwing (.token .rightBrace) .type]
+  | .blockType =>
+    .sequence [.token .leftBracket,
+      .choice [.rule .nonEmptyBlockArgList, .optional (.rule .blockReturnType)],
+      .throwing (.token .rightBracket) .type]
+  | .nonEmptyBlockArgList =>
+    .sequence [.token .colon, .rule .blockArgTypes,
+      .optional (.sequence [.token .bar, .rule .blockReturnType])]
+  | .blockArgTypes =>
+    .choice [
+      .sequence [.rule .keywordTerm, .rule .blockArgTypes],
+      .sequence [.rule .typeTerm, .optional (.sequence [.token .colon, .rule .blockArgTypes])]]
+  | .keywordTerm =>
+    .choice [
+      .token .keyword,
+      .sequence [.rule .typeFactor, .star (.rule .typePrimary), .token .keyword]]
+  | .blockReturnType => .rule .typeExpr
+  | .classTypeParameters =>
+    .choice [
+      .sequence [.token .lessThan, .token .leftBracket,
+        .throwing (.terminal .name) .typeParameters,
+        .star (.sequence [.selector ",", .throwing (.terminal .name) .typeParameters]),
+        .throwing (.token .rightBracket) .typeParameters,
+        .throwing (.terminal .closingAngle) .typeParameters],
+      .rule .typeParameterDecl]
+  | .typeParameterDecl =>
+    .sequence [.token .leftBracket, .throwing (.rule .typeParameter) .typeParameters,
+      .star (.sequence [.selector ",", .throwing (.rule .typeParameter) .typeParameters]),
+      .throwing (.token .rightBracket) .typeParameters]
+  | .typeParameter =>
+    .sequence [.terminal .name,
+      .optional (.sequence [.token .mixinOperator, .throwing (.rule .typeExpr) .type])]
+  | .selectorTypeParameters =>
+    .sequence [.token .leftBracket, .throwing (.terminal .name) .type,
+      .star (.sequence [.selector ",", .throwing (.terminal .name) .type]),
+      .throwing (.token .rightBracket) .type]
+  | .whereClause =>
+    .sequence [.word "where", .token .leftBrace,
+      .throwing (.rule .whereClauseEntry) .whereClause,
+      .star (.sequence [.selector ",", .throwing (.rule .whereClauseEntry) .whereClause]),
+      .throwing (.token .rightBrace) .whereClause]
+  | .whereClauseEntry =>
+    .labeledChoice [
+      .sequence [.terminal .name, .token .mixinOperator, .rule .setterBound,
+        .throwing (.rule .inferenceExpr) .whereClause],
+      .sequence [.terminal .name,
+        .optional (.sequence [.token .mixinOperator, .rule .typeExpr]), .token .colon,
+        .touching (.token .colon), .rule .inferenceExpr],
+      .sequence [.token .setterKeyword, .rule .inferenceExpr]]
+  | .setterBound =>
+    .choice [
+      .rule .setterTerm,
+      .sequence [.rule .typeTerm, typeOperator, .rule .setterBound]]
+  | .setterTerm =>
+    .choice [
+      .token .setterKeyword,
+      .sequence [.rule .typeFactor, .star (.rule .typePrimary), .token .setterKeyword]]
+  | .inferenceExpr =>
+    .choice [
+      .level (.rule .messageInferenceExpr),
+      .level (.rule .argInferenceExpr),
+      .level (.rule .receiverTypeInferenceExpr),
+      .level (.rule .returnTypeInferenceExpr)]
+  | .argInferenceExpr =>
+    .sequence [.word "arg", .rule .number,
+      .optional (.sequence [.word "of", .token .leftParenthesis, .rule .inferenceExpr,
+        .token .rightParenthesis])]
+  | .receiverTypeInferenceExpr => .word "receiverType"
+  | .returnTypeInferenceExpr =>
+    .sequence [.word "returnType", .word "of", .token .leftParenthesis, .rule .inferenceExpr,
+      .token .rightParenthesis]
+  | .messageInferenceExpr =>
+    .sequence [.rule .messageSelector, .word "message", .word "of", .token .leftParenthesis,
+      .rule .inferenceExpr, .token .rightParenthesis]
+  | .messageSelector =>
+    .choice [.plus (.token .keyword), .rule .binaryOperator, .terminal .name]
+  | .genericKeyword => .sequence [.terminal .name, .rule .typeArguments, .token .colon]
+  | .genericKeywordMessage =>
+    .sequence [.optional (.token .eventualSendOperator), .rule .genericKeyword,
+      .rule .keywordArgument, .star (.sequence [.token .keyword, .rule .keywordArgument])]
+  | .genericKeywordPattern =>
+    .sequence [.rule .genericKeyword, .throwing (.rule .parameter) .messagePattern,
+      .star (.sequence [.token .keyword, .throwing (.rule .parameter) .messagePattern])]
+  | .keywordArgument =>
+    .sequence [.throwing (.rule .primary) .primary, .star (.rule .unaryMessage),
+      .star (.rule .binaryMessage)]
+  | .codeBody => .sequence [.optional (.rule .slotSection), .rule .statements]
+  | .statements =>
+    .choice [
+      .sequence [.token .caret, .throwing (.rule .expression) .statements,
+        .optional (.token .dot)],
+      .sequence [.rule .expression, .optional (.sequence [.token .dot, .rule .statements])],
+      .throwing (.notFollowedBy (.token .dot)) .statements]
+  | .expression =>
+    .sequence [.star (.opensLevel (.token .setterKeyword)), .rule .sendExpression,
+      .throwing (.notFollowedBy (.token .setterKeyword)) .expression,
+      .throwing (.notFollowedBy (.token .eventualSendOperator)) .eventualSend]
+  | .sendExpression =>
+    .choice [
+      .sequence [.rule .keywordMessage,
+        .throwing (.notFollowedBy (.token .semicolon)) .implicitKeywordSend],
+      .sequence [.rule .primary,
+        .choice [.rule .messages, .throwing (.notFollowedBy (.token .semicolon)) .cascade]]]
+  | .messages =>
+    .choice [
+      .sequence [.plus (.rule .unaryMessage), .star (.rule .binaryMessage),
+        .optional (.rule .keywordMessage), .optional (.rule .cascade)],
+      .sequence [.plus (.rule .binaryMessage), .optional (.rule .keywordMessage),
+        .optional (.rule .cascade)],
+      .sequence [.rule .keywordMessage, .optional (.rule .cascade)]]
+  | .unaryMessage =>
+    .sequence [.optional (.token .eventualSendOperator), .terminal .name,
+      .optional (.rule .typeArguments), .notFollowedBy (.token .colon)]
+  | .binaryMessage =>
+    .sequence [.optional (.token .eventualSendOperator), .rule .binaryOperator, .rule .primary,
+      .star (.rule .unaryMessage)]
+  | .keywordMessage =>
+    .choice [
+      .rule .genericKeywordMessage,
+      .sequence [.optional (.token .eventualSendOperator),
+        .plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
+          .star (.rule .unaryMessage), .star (.rule .binaryMessage)])]]
+  | .binaryOperator =>
+    .choice [.token .binarySelector, .token .equals, .token .lessThan, .token .greaterThan,
+      .token .bar, .rule .doubleBarSelector]
+  | .doubleBarSelector =>
+    .sequence [.token .doubleBar, .star (.touching (.rule .specialToken))]
+  | .specialToken =>
+    .choice [.terminal .selectorButNotMinus, .token .equals, .token .lessThan,
+      .token .greaterThan, .token .bar, .token .doubleBar]
+  | .cascade =>
+    .plus (.sequence [.token .semicolon,
+      .throwing (.choice [.rule .keywordMessage, .rule .binaryMessage, .rule .unaryMessage])
+        .cascade])
+  | .primary =>
+    .choice [
+      .level (.sequence [.terminal .nameButNotReserved, .optional (.rule .typeArguments)]),
+      .level (.sequence [.word "self", .optional (.rule .typeArguments)]),
+      .level (.rule .literal),
+      .level (.rule .block),
+      .level (.sequence [.token .leftParenthesis, .throwing (.rule .expression) .primary,
+        .throwing (.token .rightParenthesis) .primary]),
+      .sequence [.level (.sequence [.word "super", .optional (.rule .typeArguments)]),
+        .throwing (.followedBy (.rule .message)) .super],
+      .rule .outerSend]
+  | .literal =>
+    .choice [.rule .number, .terminal .string, .token .symbol, .rule .tuple, .rule .pattern,
+      .sequence [.choice [.word "true", .word "false", .word "nil"],
+        .optional (.rule .typeArguments)]]
+  | .number =>
+    .choice [.token .decimalNumber, .token .radixNumber,
+      .sequence [.selector "-", .touching (.token .decimalNumber)]]
+  | .outerSend =>
+    .sequence [.level (.sequence [.word "outer", .optional (.rule .typeArguments)]),
+      .throwing (.terminal .name) .outerSend, .optional (.rule .typeArguments)]
+  | .tuple =>
+    .sequence [.token .leftBrace,
+      .optional (.sequence [.rule .expression,
+        .star (.sequence [.token .dot, .rule .expression]), .optional (.token .dot)]),
+      .throwing (.token .rightBrace) .tuple]
+  | .block =>
+    .sequence [.token .leftBracket,
+      .optional (.sequence [
+        .plus (.sequence [.token .colon, .throwing (.rule .parameter) .messagePattern]),
+        .throwing (.terminal .expectedBar) .block]),
+      .rule .codeBody, .throwing (.token .rightBracket) .block]
+  | .pattern =>
+    .level (.sequence [.token .lessThan,
+      .throwing (.choice [.word "_", .rule .patternLiteral,
+        .plus (.sequence [.token .keyword, .optional (.rule .patternValue)])]) .pattern,
+      .throwing (.terminal .closingAngle) .pattern])
+  | .patternLiteral =>
+    .choice [.rule .number, .token .symbol, .terminal .string, .rule .tuple]
+  | .patternValue =>
+    .choice [.word "_", .rule .patternLiteral, .sequence [.selector "?", .terminal .name],
+      .rule .pattern]
+  | .objectLiteral =>
+    .sequence [.optional (.sequence [.terminal .name, .optional (.rule .keywordMessage)]),
+      .rule .classBody]
+
+end FormalModel.Grammar

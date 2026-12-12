@@ -30,9 +30,11 @@ begins with `||` and goes on, the dialect the language id selects,
 which the parser carries, and every parser diagnostic naming the rule
 of the book that refuses its text; and the model has the grammar's
 alphabet and the abstract syntax ("The grammar's alphabet and the
-abstract syntax") and the grammar over tokens with its side conditions
-("The grammar as a declarative relation"). Not built yet are the PEG as
-data and the reference parser, the theorem that
+abstract syntax"), the grammar over tokens with its side conditions
+("The grammar as a declarative relation"), and the book's PEG as data
+with its interpreter, the reference parser ("The reference parser").
+Not built yet are the reference parser's soundness and completeness,
+the theorem that
 composes the lexer with the grammar, the two trees, `dump-syntax` and
 the grammar's differential tests, the grammar's derivations carrying
 the dialect, the dumps and the differential tests (decision 33), and the book's
@@ -287,18 +289,49 @@ ordinary mistakes. Three rules govern the labels:
   next label met, or the start symbol's rule, `syntax.compilation-unit`,
   or `syntax.code-body` for a code body standing alone. A side
   condition on the derived tree -- a reserved word, a module's class's
-  access modifier, an unknown language id, a radix number's digits, the
-  nesting limit -- names its own rule and decides no choice.
+  access modifier, an unknown language id, a radix number's digits --
+  names its own rule and decides no choice (decision 37).
 - **An optional part keeps its greedy commitment.** Where a label stands
   after an optional part, `[accessModifier] slotName`, the production is
   written `accessModifier slotName^r | !accessModifier slotName`, so that
   the predicate, not the label, refuses what the optional part's
   commitment refuses (`| public |`, `class A = self () ()`).
 
-The reference parser's PEG, not built yet, gains the throw and the
-labeled choice beside its other operators, and the labels are to be
-proved safe -- the grammar with them derives exactly what it derives
-without them -- with the model's soundness and completeness.
+The reference parser's PEG has the throw and the labeled choice beside
+its other operators, and the labels are to be proved safe -- the grammar
+with them derives exactly what it derives without them -- with the
+model's soundness and completeness.
+
+**A failure to derive comes before a condition** (decision 37, the
+user's decision of 2026-12-12). A side condition applies to a derived
+tree only. Where the tokens do not derive, the refusal is the label the
+PEG meets -- a throw, a labeled choice's first label, or the start
+symbol's rule -- whatever condition the tokens read so far break; where
+they derive, it is the condition the tree breaks first in the text, the
+one whose token comes first; where they derive and the tree breaks
+none, the module is accepted (`r[syntax.peg]`). The alternative, the
+first refusal in the text whatever it is, makes a condition met in a
+part the parse later gives up name the module's refusal, and asks of
+the model a reading of where a failure to derive stands, which a PEG's
+answer does not carry. `ns-syntax` follows: `parse` and
+`parse_code_body` answer a failure to derive first, as the parser met
+them, and the conditions only where the module derives, by position
+(`parser::derivation_failures_first`); a choice between two readings
+asks only whether a reading failed to derive, a number that denotes none
+counted as the condition it is; `parse_for_editor` answers every
+diagnostic it met, in the order it met them, the conditions of a module
+that does not derive among them. **The nesting limit is a throw**: the
+first token read inside a 129th level throws `syntax.nesting-limit`,
+which a labeled choice catches as any label of its first alternative --
+`ns-syntax`'s choices between two readings count it a failure to derive
+and try the other -- and nothing else does. It is no condition on a
+derived tree, since a parser that reads by recursion stops at the
+limit and has no tree to hold to it. That the throw changes no
+derivation of a text within the limit -- a choice, an optional part or
+a repetition that the throw ends where the grammar without the limit
+would have tried another reading derives nothing there either -- is an
+obligation of the reference parser's theorem, beside level
+stabilization and prefix-level completeness, and not proved yet.
 
 **Two trees.** The relation speaks of derivation trees, and unambiguity
 is proved on them. A function proved in Lean maps a derivation tree to
@@ -793,13 +826,90 @@ what they prove.
 ## The reference parser
 
 The PEG is data: a table of expressions, interpreted by one generic
-function `parse`, proved equal to the recognition relation. It
-terminates without fuel, by Ford's admissibility -- no left recursion, no
-repetition that consumes nothing -- the table's admissibility a
-certificate the kernel checks. Because the grammar is data, the book's
-blocks are generated from it and the enumeration of short programs runs
-over it. Packrat memoization is optional, for the generated tests' speed,
-and proved equal to the plain interpreter (decision 18).
+function, to be proved equal to the recognition relation. Because the
+grammar is data, the book's blocks are to be generated from it and the
+enumeration of short programs to run over it. Packrat memoization is
+optional, for the generated tests' speed, and proved equal to the plain
+interpreter where it is built (decision 18); it is not built.
+
+**The expressions** (`Grammar/Peg.lean`, `PegExpression`) are the
+book's notation: a terminal class of `Terminal`, read whole or, at the
+closing `>` and the expected `|`, split as `Matches` splits it
+(decision 28); a nonterminal; a sequence; the ordered choice; the
+labeled choice, whose `L` is every label thrown beneath its first
+alternative; `x*` and `x+`; an optional part; the predicates `!x` and
+`&x`; the throw `x^r`; the join `~ x`; and the nesting limit's two marks,
+`level x`, inside which `x` stands one level deeper, and `opensLevel x`,
+after whose match the rest of its production does, as a setter keyword
+of an expression's chain. An expression answers a success with its
+children and the input it left, a plain failure, or a throw; a choice
+passes a throw on, a labeled choice tries its next alternative after one
+and refuses with the first label where none derives, a predicate never
+turns a throw into a success, and an optional part and a repetition end
+only at a plain failure. A nonterminal's node is the relation's
+`DerivationTree`, numbered by the alternative of its top-level choice.
+
+**The table** (`Grammar/PegTable.lean`, `grammarTable dialect`) is the
+book's productions, their labels and the predicates the relation leaves
+out because they only label -- `!":"` after a unary message, `!"<"`
+after a unary pattern, `!setterKeyword`, `!"<-:"`, `!";"` and `!"."` --
+with the levels placed where `nestingWeight` and `insideCount` place
+them on the tree. The dialects differ in the compilation unit only:
+NewspeakNext's begins `&"NewspeakNext"`, Newspeak3's `!"NewspeakNext"`,
+and `parseModule` takes the dialect the first token selects.
+
+**Admissibility** (`Grammar/Admissible.lean`) is Ford's well-formedness
+(Ford 2004, §3.6): the nullable nonterminals are the least fixpoint, a
+predicate, an optional part and a repetition nullable and a throw, a
+join and a level as their expression; a nonterminal's calls at its own
+position are its first parts' through every nullable part before them,
+a predicate's operand among them; and `admissible table rank` holds
+where every such call ranks below its caller and no repetition repeats a
+nullable expression. `grammarRanks`, each nonterminal one above the
+highest it calls at its position, is the certificate, which
+`grammarTable_admissible` checks by `decide +kernel` for both dialects.
+
+**Termination without fuel.** The interpreter carries the weight of the
+input left, each terminal weighing the square of its byte width and
+one, so that a read terminal and a split -- whose pieces after the first
+cover the token's other bytes, each at least one, as `touchesThrough`
+states -- both lower it, and whether an expression read is one
+comparison. Its recursion is well founded on the weight, then the rank
+bound -- a nonterminal entered at the position its caller was must rank
+below the caller, a call the ranks forbid failing, which admissibility
+proves never happens -- then the expression's size; the carried weight
+is the input's own weight at every call, the invariant the reference
+parser's theorem rests on. A repetition, a sequence and a choice are
+loops over their parts, and a nonterminal's own call last in an
+alternative -- `statements`, `typeExpr`, `setterBound`,
+`blockArgTypes` -- runs in a loop over a stack of frames on the heap,
+decreasing a potential of the alternatives each frame has left, and
+builds the right-nested tree `Derives` gives when the innermost
+alternative completes. So the native stack grows only with the nesting
+the limit bounds: a hundred thousand statements, unary or binary
+messages, type alternatives, setter bound terms or block argument
+keywords parse in the compiled interpreter, and a million.
+
+**`parse dialect start tokens`** runs the start symbol; where it
+derives the tokens up to their end-of-input token, it answers the tree,
+or the first condition the tree breaks in the order of the text
+(`firstCondition`, a loop over the tree's forests); where it throws, the
+label; and where it fails or stops before the end, the start symbol's
+rule, so that it never answers a plain failure (`parse_ne_failure`;
+decision 37). `parseNonterminal` runs any nonterminal and checks no
+condition.
+
+**The checks by evaluation.** The interpreter is defined by
+well-founded recursion, which the kernel does not unfold: its
+accessibility proofs, over a lexicographic order of naturals whose
+decreasing steps `omega` proves with `propext`, do not reduce to
+constructors, so `decide +kernel` cannot evaluate `parse` on the
+relation's examples (`Grammar/Examples.lean`). They are checked by `#guard` in `Grammar/PegExamples.lean`,
+which the compiled interpreter evaluates at `lake build`: every
+accepted example's tree is the relation's, and every refused example
+is refused under the rule the book names. These are tests, not
+theorems (decision 19), and the reference parser's soundness and
+completeness are not proved yet.
 
 ## Trust
 

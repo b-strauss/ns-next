@@ -780,22 +780,28 @@ rule `syntax.reserved-word`, and every place the parser chooses between
 two readings of the same tokens -- a class header both of §6's
 alternatives begin, a `||` slot section, a lazy slot, a generic keyword
 -- and the recovery's trigger (`parse_statement`) ask
-`Parser::first_derivation_failure_since`, which passes over it, never
-whether any error was pushed. So `class A = p = nil () ()` keeps its
+`Parser::first_derivation_failure_since`, which passes over every
+condition on the tree (`parser::is_condition`), never whether any error
+was pushed. So `class A = p = nil () ()` keeps its
 factory and is refused for `nil`, and a superclass clause's unary
 message is any name, `Object nil` refused for `nil` rather than as a
 second message. The module's class's access modifier is the other
 side condition (`r[syntax.module-class-access]`): `parse_module` refuses
 it before the class declaration, which derives the modifier and is
 parsed as it would be without the refusal, and no choice of a reading
-encloses it. The other refusals are failures to derive, which do
-steer: the radix and digit checks, `but not` predicates on terminals;
-decision 27's type refusals, forms the canonical type grammar does not
+encloses it; an unknown language id is a third, and a number that
+denotes none -- a radix outside 2 to 36, a digit not below the radix --
+the fourth (`r[syntax.literal.number]`), which steers no reading either.
+The other refusals are failures to derive, which do steer: the `but
+not` predicates on terminals; decision 27's type refusals, forms the canonical type grammar does not
 derive; the cascade's and the implicit keyword send's, which neither
 Bracha's `msgCascade` and `sendExpression` nor the book's `messages`
 and `sendExpression` derive; the
 inheritance clause's one message, a production (decision 25); and the
-nesting limit, where the parser stops deriving.
+nesting limit, where the parser stops deriving, the book's throw at the
+first token of a 129th level, which a choice between two readings
+counts as a failure of the reading it ends (`r[syntax.nesting-limit]`;
+`formal-model.md`, decision 37).
 
 ## Words that are not reserved
 
@@ -950,7 +956,17 @@ labeled failures throw where they refuse the text (`r[syntax.peg]`;
 [formal-model.md](formal-model.md), decision 36) -- or the rule of the
 side condition the derived tree breaks, a recovery's diagnostics
 included, so that a refusal compares with the formal model's by rule
-(`crates/ns-syntax/tests/parser_refusals.rs`).
+(`crates/ns-syntax/tests/parser_refusals.rs`). `parse` and
+`parse_code_body` answer them in the reference parser's order
+(`r[syntax.peg]`; `formal-model.md`, decision 37,
+`parser::derivation_failures_first`): where the source fails to derive,
+its failures as the parser met them and no condition on a tree, since a
+condition is one of a derived module, so that the first names the label
+the grammar meets; where it derives, the conditions its tree breaks by
+position, the first the one whose token comes first. `parse_for_editor`
+answers every diagnostic the lexer and the parser met, in the order
+they met them, the conditions of a source that fails to derive among
+them, for an editor shows each where it stands.
 
 **Resynchronisation.** Two means:
 

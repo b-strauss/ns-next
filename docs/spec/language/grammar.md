@@ -63,8 +63,18 @@ rule, `syntax.compilation-unit`, and a code body standing alone
 ([`syntax.code-body`](#r-syntax.code-body)) under `syntax.code-body`. A
 side condition on the derived tree -- a reserved word where a name stands,
 an unknown language id, a module's class with an access modifier, a radix
-number's digits, the nesting limit -- is refused under its own rule and
-decides no choice.
+number's digits -- is refused under its own rule and decides no choice. A
+failure to derive is refused before any condition: where the tokens do
+not derive, the refusal is the label the grammar throws, a labeled
+choice's first label, or the start symbol's rule, whatever condition the
+tokens read so far break; where they derive, the refusal is the condition
+the derived tree breaks first in the text, the one whose token comes
+first, and where it breaks none, the module is accepted. The nesting
+limit ([`syntax.nesting-limit`](#r-syntax.nesting-limit)) is no condition
+on a derived tree but a throw: the first token read inside a 129th level
+throws `syntax.nesting-limit`, which a labeled choice catches as it
+catches every label thrown beneath its first alternative, and no ordered
+choice, optional part or repetition does.
 
 r[syntax.whitespace-free]
 Whitespace and comments never appear in a production: they only separate
@@ -126,7 +136,9 @@ another ([`syntax.where-clause`](#r-syntax.where-clause)) -- nest
 together at most 128 deep: each of them opens one level of one depth,
 whichever of them encloses it, so that a parser reading them by
 recursion never recurses more than 128 levels. A source nesting deeper
-is refused naming the kind whose level exceeds the limit,
+is refused at the first token read inside the 129th level, a throw of
+this rule ([`syntax.peg`](#r-syntax.peg)), naming the kind whose level
+exceeds the limit,
 `expression nested too deeply`, `class nesting too deep`, `pattern
 nested too deeply` or `type nested too deeply`. A chain of messages,
 `a b c + d …`, is not a nesting in this sense: every length of it is

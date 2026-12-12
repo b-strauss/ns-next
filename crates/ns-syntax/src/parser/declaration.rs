@@ -3601,6 +3601,16 @@ mod specification_tests {
         parse_module_source(&member_source(member))
     }
 
+    /// Every diagnostic the editor's parse of `member` meets, the
+    /// conditions of a module that fails to derive among them.
+    fn editor_messages(member: &str) -> Vec<String> {
+        crate::parse_for_editor(&member_source(member))
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    }
+
     fn parse_module_source(source: &str) -> Result<Module, Vec<String>> {
         crate::parse(source).map_err(|diagnostics| {
             diagnostics
@@ -4091,10 +4101,14 @@ mod specification_tests {
     /// chosen, never a reason to choose the other: Bracha's grammar reads
     /// it as an identifier, so the reading with a factory derives each of
     /// these, and the text is refused with it -- `nil` as a superclass
-    /// under the reserved words' rule, `self` as a method's name likewise,
-    /// and the `()` after the declaration it derived as no member.
+    /// under the reserved words' rule; and where the `()` after the
+    /// declaration it derived is no member, that alone, which `parse`
+    /// answers since a condition is one of a derived module
+    /// (`r[syntax.peg]`), the editor beside it `self` as a method's name
+    /// refused likewise.
     // spec: syntax.class-declaration
     // spec: syntax.reserved-word
+    // spec: syntax.peg
     #[test]
     fn a_reserved_word_never_steers_the_reading_of_a_class() {
         let errors = parse_member("class A = p = nil () ()").expect_err("refused");
@@ -4115,16 +4129,18 @@ mod specification_tests {
                 .map(|clause| clause.receiver.name.as_str()),
             Some("nil")
         );
-        let errors = parse_member("class A = p = (S) (self = (1)) ()").expect_err("refused");
+        let member = "class A = p = (S) (self = (1)) ()";
+        let errors = parse_member(member).expect_err("refused");
         assert!(
-            errors
+            !errors.is_empty() && errors.iter().all(|error| !error.contains("reserved word")),
+            "the trailing `()` alone: {errors:?}"
+        );
+        let messages = editor_messages(member);
+        assert!(
+            messages
                 .iter()
                 .any(|error| error.contains("`self` is a reserved word")),
-            "{errors:?}"
-        );
-        assert!(
-            errors.iter().any(|error| !error.contains("reserved word")),
-            "the trailing `()`: {errors:?}"
+            "{messages:?}"
         );
         // The superclass clause's one message is any identifier, as
         // Bracha's `unaryMsg` reads it, and a reserved word refused there.
@@ -4143,7 +4159,8 @@ mod specification_tests {
     /// side body reports a lazy slot that fails as one, since no method
     /// begins `lazy x =`, so this outcome is the same either way --; and
     /// a class header whose factory reading names a parameter `nil`
-    /// keeps that reading, its `()` after the declaration no member.
+    /// keeps that reading, its `()` after the declaration no member,
+    /// which `parse` answers and the editor beside the `nil`.
     // spec: syntax.slot-section
     // spec: syntax.lazy-slot
     // spec: syntax.class-declaration
@@ -4171,15 +4188,14 @@ mod specification_tests {
         assert!(steered.is_empty(), "read another way: {steered:?}");
         let member = "class A = p = (S) (foo: nil = (1)) ()";
         let errors = parse_member(member).map(|_| ()).expect_err(member);
-        assert_eq!(
-            errors[0], "`nil` is a reserved word and cannot name a parameter (§4.1)",
-            "{member}"
-        );
         assert!(
-            errors[1..]
-                .iter()
-                .any(|error| !error.contains("reserved word")),
-            "{member}, the trailing `()`: {errors:?}"
+            !errors.is_empty() && errors.iter().all(|error| !error.contains("reserved word")),
+            "{member}, the trailing `()` alone: {errors:?}"
+        );
+        let messages = editor_messages(member);
+        assert_eq!(
+            messages[0], "`nil` is a reserved word and cannot name a parameter (§4.1)",
+            "{member}"
         );
     }
 

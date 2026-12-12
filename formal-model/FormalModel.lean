@@ -14,6 +14,10 @@ import FormalModel.Grammar.Syntax
 import FormalModel.Grammar.Derivation
 import FormalModel.Grammar.Conditions
 import FormalModel.Grammar.Examples
+import FormalModel.Grammar.Peg
+import FormalModel.Grammar.PegTable
+import FormalModel.Grammar.Admissible
+import FormalModel.Grammar.PegExamples
 
 /-!
 # The formal model of ns-next

@@ -43,7 +43,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
 /// Parse `source` into a [`Module`], every comment attached to the node it
 /// belongs to (`ast::AttachedComment`). Returns `Err` on any error-severity
 /// diagnostic (from either the lexer or the parser), or if `source` is
-/// longer than a `Span` can address.
+/// longer than a `Span` can address. The parser's diagnostics come in the
+/// reference parser's order (`r[syntax.peg]`): a failure to derive first,
+/// without the conditions on a tree, and where the module derives, the
+/// conditions it breaks by position.
 pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return Err(vec![diagnostic]);
@@ -59,7 +62,7 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     let exclusions = parser.take_exclusions();
     let (tokens, diagnostics) = parser.into_parts();
     if has_error(&diagnostics) {
-        return Err(diagnostics);
+        return Err(parser::derivation_failures_first(diagnostics));
     }
     attach::attach_clean_comments(&mut module, &tokens, &lexed.comments, source, &exclusions);
     Ok(module)
@@ -70,7 +73,7 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
 /// it, for a tool that compiles code outside any module, as the
 /// debugger's evaluation does, read in `dialect`, the dialect of the module
 /// the code stands in (`r[syntax.dialect]`). Returns `Err` on any
-/// error-severity diagnostic, as [`parse`] does; its comments are not
+/// error-severity diagnostic, ordered as [`parse`] orders them; its comments are not
 /// attached.
 pub fn parse_code_body(
     source: &str,
@@ -87,7 +90,7 @@ pub fn parse_code_body(
     let body = parser.parse_whole_code_body();
     let (_, diagnostics) = parser.into_parts();
     if has_error(&diagnostics) {
-        return Err(diagnostics);
+        return Err(parser::derivation_failures_first(diagnostics));
     }
     Ok(body)
 }
@@ -113,8 +116,10 @@ pub struct EditorParse {
 /// Parse `source` for an editor, which shows a file while it is typed: a
 /// lexer error does not stop the parse, and the module is answered even
 /// when the source has errors, its comments attached as [`parse`] attaches
-/// them. Nothing compiles such a module; [`parse`]
-/// is the entry for that.
+/// them. Its diagnostics are every one the lexer and the parser met, each
+/// in the order it was met, the conditions on a tree among them where the
+/// recovered module fails to derive. Nothing compiles such a module;
+/// [`parse`] is the entry for that.
 pub fn parse_for_editor(source: &str) -> EditorParse {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return EditorParse {

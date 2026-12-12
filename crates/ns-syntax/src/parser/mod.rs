@@ -368,7 +368,7 @@ impl<'a> Parser<'a> {
 
     /// Where the first diagnostic since `checkpoint` that fails a
     /// derivation starts: an error, but not a side condition's refusal
-    /// over the derived tree, a reserved word where a name stands. Every
+    /// over the derived tree ([`is_condition`]). Every
     /// choice between two readings of the same tokens asks this, never
     /// whether any error was pushed, so that a side condition never steers
     /// it.
@@ -383,8 +383,7 @@ impl<'a> Parser<'a> {
     fn first_derivation_failure_index(&self, checkpoint: Checkpoint) -> Option<usize> {
         (checkpoint.diagnostics..self.diagnostics.len()).find(|index| {
             let diagnostic = &self.diagnostics[*index];
-            diagnostic.severity == crate::diagnostic::Severity::Error
-                && diagnostic.rule != Some(RESERVED_WORD)
+            diagnostic.severity == crate::diagnostic::Severity::Error && !is_condition(diagnostic)
         })
     }
 
@@ -737,6 +736,47 @@ impl<'a> Parser<'a> {
 /// The rule a reserved word where a name stands is refused under, a side
 /// condition over the derived tree, not a failure to derive.
 const RESERVED_WORD: &str = "syntax.reserved-word";
+
+/// The rules of the conditions on a derived tree (`r[syntax.peg]`): a
+/// reserved word where a name stands, a number that denotes none, an
+/// unknown language id and an access modifier on the module's class. A
+/// refusal under one of them never fails a derivation, so no choice asks
+/// it, and the module's first diagnostic is one only where the module
+/// derives (decision 37 of `docs/design/formal-model.md`).
+const CONDITION_RULES: [&str; 4] = [
+    RESERVED_WORD,
+    "syntax.literal.number",
+    "syntax.language-id.unknown",
+    "syntax.module-class-access",
+];
+
+/// Whether `diagnostic` refuses a condition on the derived tree rather
+/// than failing its derivation.
+pub(crate) fn is_condition(diagnostic: &crate::diagnostic::Diagnostic) -> bool {
+    diagnostic
+        .rule
+        .is_some_and(|rule| CONDITION_RULES.contains(&rule))
+}
+
+/// The diagnostics of a source `parse` or `parse_code_body` refuses, in the
+/// order the reference parser answers its refusal (`r[syntax.peg]`,
+/// decision 37 of `docs/design/formal-model.md`): where the derivation
+/// failed, its failures as the parser met them and no condition, since a
+/// condition is one of a derived tree; where it derived, the conditions
+/// the tree breaks in the order of the text.
+pub(crate) fn derivation_failures_first(
+    mut diagnostics: Vec<crate::diagnostic::Diagnostic>,
+) -> Vec<crate::diagnostic::Diagnostic> {
+    let derivation_failed = diagnostics.iter().any(|diagnostic| {
+        diagnostic.severity == crate::diagnostic::Severity::Error && !is_condition(diagnostic)
+    });
+    if derivation_failed {
+        diagnostics.retain(|diagnostic| !is_condition(diagnostic));
+    } else {
+        diagnostics.sort_by_key(|diagnostic| diagnostic.span.start);
+    }
+    diagnostics
+}
 
 pub(super) const RESERVED_WORDS: [&str; 6] = ["self", "super", "outer", "true", "false", "nil"];
 

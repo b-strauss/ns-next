@@ -131,6 +131,43 @@ fn a_module_is_refused_under_the_rules_of_its_header() {
     );
 }
 
+/// A failure to derive comes before a condition on the tree, wherever the
+/// condition stands: a module that does not derive is refused under the
+/// rule of the production that fails, and only a module that derives is
+/// refused under a condition its tree breaks, the first in the text
+/// (`r[syntax.peg]`, decision 37 of `docs/design/formal-model.md`).
+// spec: syntax.peg
+// spec: syntax.method
+// spec: syntax.reserved-word
+#[test]
+fn a_failure_to_derive_comes_before_a_condition_on_the_tree() {
+    let source = "class A = () ( m = ( 3 nil. ] ) )";
+    assert_refused(
+        source,
+        "expected `)` to end the method body",
+        "syntax.method",
+    );
+    let Err(diagnostics) = ns_syntax::parse(source) else {
+        panic!("{source:?} is refused");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.rule != Some("syntax.reserved-word")),
+        "{source:?}: a condition of a module that does not derive: {diagnostics:?}"
+    );
+    assert_refused(
+        "class A = () ( m = ( 3 nil. ) )",
+        "`nil` is a reserved word and cannot be a message selector",
+        "syntax.reserved-word",
+    );
+    assert_refused(
+        "class A = () ( m: x = ( ^x foo: 37r1 bar: (nil:: 3) ) )",
+        "the radix of `37r1` is not between 2 and 36",
+        "syntax.literal.number",
+    );
+}
+
 /// A reserved word naming the enclosing class after `outer` is refused,
 /// with or without type arguments between them, and the places of a type
 /// and a generic keyword's name take one.
