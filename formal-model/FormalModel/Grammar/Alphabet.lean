@@ -231,28 +231,103 @@ theorem touchesThrough_covers :
         exact joined
       · exact allJoined member later
 
-/-- What a split guarantees: the first terminal begins where the token
-begins and is joined as it was, every later one is joined to the one
-before it, and together they are spelled as the token is and cover
-exactly its bytes. -/
-def SplitCovers (token first : GrammarToken) (rest : List GrammarToken) : Prop :=
-  first.start = token.start ∧ first.joined = token.joined ∧ rest ≠ [] ∧
-    (∀ later ∈ rest, later.joined = true) ∧
-    String.join ((first :: rest).map GrammarToken.text) = token.text ∧
-    (first :: rest).flatMap GrammarToken.bytes = token.bytes
-
 /-- A terminal moved `offset` bytes on, joined to the one before it. -/
 def GrammarToken.shiftedBy (offset : Nat) (token : GrammarToken) : GrammarToken :=
   { token with start := token.start + offset, stop := token.stop + offset, joined := true }
 
-/-- The rest of a closing `>`'s token: the terminals the lexer reads
-from `characters`, the characters after the `>`, moved to stand after
-the `>` at `start`, their end-of-input token dropped. -/
-def closingAngleRest (start : Nat) (characters : List Char) : Option (List GrammarToken) :=
+/-- The terminals the lexer reads from a token's characters after its
+first: `lex` on them, the end-of-input token dropped, each moved to
+stand after the first character, at `start`. -/
+def restRead (start : Nat) (characters : List Char) : Option (List GrammarToken) :=
   let restText := String.ofList characters
   match lex restText with
   | .ok pieces => some (((tokensOf restText pieces).dropLast).map (GrammarToken.shiftedBy start))
   | .error _ => none
+
+/-- What a split guarantees: the first terminal begins where the token
+begins and is joined as it was; the rest is what the lexer reads from the
+token's characters after the first, each terminal joined to the one
+before it (decision 28); and together they are spelled as the token is
+and cover exactly its bytes. -/
+def SplitCovers (token first : GrammarToken) (rest : List GrammarToken) : Prop :=
+  first.start = token.start ∧ first.joined = token.joined ∧ rest ≠ [] ∧
+    (∀ later ∈ rest, later.joined = true) ∧
+    (∃ pieces, lex (String.ofList (token.text.toList.drop 1)) = .ok pieces ∧
+      rest = ((tokensOf (String.ofList (token.text.toList.drop 1)) pieces).dropLast).map
+        (GrammarToken.shiftedBy (token.start + 1))) ∧
+    String.join ((first :: rest).map GrammarToken.text) = token.text ∧
+    (first :: rest).flatMap GrammarToken.bytes = token.bytes
+
+/-- A token split after its first character, `character`: a terminal of
+`kind` for it, and the terminals the lexer reads from the characters
+after it; none unless the token begins with `character` and the answer
+is checked to cover the token. -/
+def splitAfterFirst (kind : TokenKind) (character : Char) (token : GrammarToken) :
+    Option (GrammarToken × List GrammarToken) :=
+  match token.text.toList with
+  | first :: characters =>
+    if first = character then
+      match restRead (token.start + 1) characters with
+      | some rest =>
+        if !rest.isEmpty && touchesThrough (token.start + 1) token.stop rest &&
+            String.join (rest.map GrammarToken.text) == String.ofList characters then
+          some (⟨kind, String.ofList [character], token.start, token.start + 1, token.joined⟩,
+            rest)
+        else none
+      | none => none
+    else none
+  | [] => none
+
+/-- A character and the characters after it spell the token they came
+from. -/
+theorem join_after_first {character : Char} {characters : List Char} {text : String}
+    (spelled : text.toList = character :: characters) :
+    String.ofList [character] ++ String.ofList characters = text := by
+  apply String.toList_injective
+  simp [spelled]
+
+/-- A split after the first character covers the token it splits. -/
+theorem splitAfterFirst_covers {kind : TokenKind} {character : Char}
+    {token first : GrammarToken} {rest : List GrammarToken}
+    (split : splitAfterFirst kind character token = some (first, rest)) :
+    first.kind = kind ∧ first.text = String.ofList [character] ∧
+      first.stop = first.start + 1 ∧ SplitCovers token first rest := by
+  unfold splitAfterFirst at split
+  split at split
+  · rename_i firstCharacter characters spelled
+    split at split
+    · rename_i same
+      subst same
+      split at split
+      · rename_i read
+        split at split
+        · rename_i checks
+          simp only [Option.some.injEq, Prod.mk.injEq] at split
+          obtain ⟨madeFirst, madeRest⟩ := split
+          subst madeFirst madeRest
+          simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff,
+            beq_iff_eq] at checks
+          obtain ⟨⟨nonempty, touches⟩, spelledRest⟩ := checks
+          obtain ⟨ordered, covered, allJoined⟩ := touchesThrough_covers touches
+          refine ⟨rfl, rfl, rfl, rfl, rfl, nonempty, allJoined, ?_, ?_, ?_⟩
+          · rw [spelled, List.drop_one, List.tail_cons]
+            dsimp only [restRead] at read
+            split at read
+            · rename_i pieces lexed
+              exact ⟨pieces, lexed, (Option.some.inj read).symm⟩
+            · cases read
+          · simp only [List.map_cons, String.join_cons, spelledRest]
+            exact join_after_first spelled
+          · rw [List.flatMap_cons, covered, GrammarToken.bytes, GrammarToken.bytes]
+            simp only
+            rw [show token.start + 1 - token.start = 1 by omega, List.range'_one,
+              List.singleton_append, ← List.range'_succ]
+            congr 1
+            omega
+        · cases split
+      · cases split
+    · cases split
+  · cases split
 
 /-- Decision 28's closing `>`: a binary selector that begins with `>`,
 where a type, a class's type parameters in Bracha §6's form or a pattern
@@ -264,28 +339,13 @@ the `>` and the selector `>=`, which a closing `>` further out may split
 again. -/
 -- spec: syntax.closing-angle
 def splitClosingAngle (token : GrammarToken) : Option (GrammarToken × List GrammarToken) :=
-  match token.kind, token.text.toList with
-  | .binarySelector, '>' :: characters =>
-    match closingAngleRest (token.start + 1) characters with
-    | some rest =>
-      if !rest.isEmpty && touchesThrough (token.start + 1) token.stop rest &&
-          String.join (rest.map GrammarToken.text) == String.ofList characters then
-        some (⟨.greaterThan, ">", token.start, token.start + 1, token.joined⟩, rest)
-      else none
-    | none => none
-  | _, _ => none
-
-/-- `>` and the characters after it spell the token they came from. -/
-theorem join_after_angle {characters : List Char} {text : String}
-    (spelled : text.toList = '>' :: characters) :
-    ">" ++ String.ofList characters = text := by
-  apply String.toList_injective
-  simp [spelled]
+  if token.kind == .binarySelector then splitAfterFirst .greaterThan '>' token else none
 
 /-- The closing `>` and the rest cover the selector they split: the `>`
-first, at the selector's start and joined as it was, then the rest, each
-joined to the one before it, spelled together as the selector and
-covering exactly its bytes. -/
+first, at the selector's start and joined as it was, then what the lexer
+reads from the selector's other characters, each joined to the one
+before it, spelled together as the selector and covering exactly its
+bytes. -/
 -- spec: syntax.closing-angle
 theorem splitClosingAngle_covers {token first : GrammarToken} {rest : List GrammarToken}
     (split : splitClosingAngle token = some (first, rest)) :
@@ -293,60 +353,53 @@ theorem splitClosingAngle_covers {token first : GrammarToken} {rest : List Gramm
       first.stop = first.start + 1 ∧ SplitCovers token first rest := by
   unfold splitClosingAngle at split
   split at split
-  · rename_i kind characters selector spelled
-    split at split
-    · rename_i read _
-      split at split
-      · rename_i checks
-        simp only [Option.some.injEq, Prod.mk.injEq] at split
-        obtain ⟨madeFirst, madeRest⟩ := split
-        subst madeFirst madeRest
-        simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff,
-          beq_iff_eq] at checks
-        obtain ⟨⟨nonempty, touches⟩, spelledRest⟩ := checks
-        obtain ⟨ordered, covered, allJoined⟩ := touchesThrough_covers touches
-        refine ⟨selector, rfl, rfl, rfl, rfl, rfl, nonempty, allJoined, ?_, ?_⟩
-        · simp only [List.map_cons, String.join_cons, spelledRest]
-          exact join_after_angle spelled
-        · rw [List.flatMap_cons, covered, GrammarToken.bytes, GrammarToken.bytes]
-          simp only
-          rw [show token.start + 1 - token.start = 1 by omega, List.range'_one,
-            List.singleton_append, ← List.range'_succ]
-          congr 1
-          omega
-      · cases split
-    · cases split
+  · rename_i selector
+    obtain ⟨kind, spelled, stops, covers⟩ := splitAfterFirst_covers split
+    exact ⟨by simpa using selector, kind, by rw [spelled], stops, covers⟩
   · cases split
 
 /-- Decision 28's bar: where a `|` is expected, the token `||` is two
-`|`, the second joined to the first; none for any other token. -/
+`|`, the second the bar the lexer reads after the first, joined to it;
+none for any other token. -/
 -- spec: syntax.vertical-bar
 def splitDoubleBar (token : GrammarToken) : Option (GrammarToken × List GrammarToken) :=
-  if token.kind == .doubleBar && token.text == "||" && token.stop == token.start + 2 then
-    some (⟨.bar, "|", token.start, token.start + 1, token.joined⟩,
-      [⟨.bar, "|", token.start + 1, token.start + 2, true⟩])
+  if token.kind == .doubleBar then
+    match splitAfterFirst .bar '|' token with
+    | some (first, rest) =>
+      if rest.map GrammarToken.kind == [.bar] then some (first, rest) else none
+    | none => none
   else none
 
 /-- The two bars cover the `||` they split: the first at its start and
-joined as it was, the second joined to the first, spelled together as
-the `||` and covering exactly its two bytes. -/
+joined as it was, the second what the lexer reads after it, joined to
+it, spelled together as the `||` and covering exactly its bytes. -/
 -- spec: syntax.vertical-bar
 theorem splitDoubleBar_covers {token first : GrammarToken} {rest : List GrammarToken}
     (split : splitDoubleBar token = some (first, rest)) :
-    token.kind = .doubleBar ∧ first.kind = .bar ∧ (∀ later ∈ rest, later.kind = .bar) ∧
-      rest.length = 1 ∧ SplitCovers token first rest := by
+    token.kind = .doubleBar ∧ first.kind = .bar ∧ first.text = "|" ∧
+      (∀ later ∈ rest, later.kind = .bar) ∧ rest.length = 1 ∧
+      SplitCovers token first rest := by
   unfold splitDoubleBar at split
   split at split
-  · rename_i checks
-    simp only [Bool.and_eq_true, beq_iff_eq] at checks
-    obtain ⟨⟨kind, spelled⟩, stops⟩ := checks
-    simp only [Option.some.injEq, Prod.mk.injEq] at split
-    obtain ⟨madeFirst, madeRest⟩ := split
-    subst madeFirst madeRest
-    refine ⟨kind, rfl, by simp, rfl, rfl, rfl, by simp, by simp, ?_, ?_⟩
-    · simp [spelled]
-    · simp only [List.flatMap_cons, List.flatMap_nil, GrammarToken.bytes, stops]
-      simp [List.range'_succ]
+  · rename_i bars
+    split at split
+    · rename_i madeFirst madeRest splitAfter
+      split at split
+      · rename_i kinds
+        simp only [Option.some.injEq, Prod.mk.injEq] at split
+        obtain ⟨sameFirst, sameRest⟩ := split
+        subst sameFirst sameRest
+        obtain ⟨kind, spelled, _, covers⟩ := splitAfterFirst_covers splitAfter
+        simp only [beq_iff_eq] at kinds
+        refine ⟨by simpa using bars, kind, by rw [spelled], ?_, ?_, covers⟩
+        · intro later member
+          have mapped : later.kind ∈ madeRest.map GrammarToken.kind :=
+            List.mem_map_of_mem member
+          rw [kinds] at mapped
+          simpa using mapped
+        · simpa using congrArg List.length kinds
+      · cases split
+    · cases split
   · cases split
 
 /-! ## The splits computed -/

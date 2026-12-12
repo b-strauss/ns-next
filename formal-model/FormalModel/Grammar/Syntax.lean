@@ -904,7 +904,8 @@ Each reader takes the levels of nesting it may still descend, `depth`,
 one used at every object, so that it terminates without a proof about
 the JSON's structure: a value nested deeper is refused. `FromJson` gives
 each `decodingDepth`, far more than any source the nesting limit admits
-nests. -/
+nests, and reads strictly (`strictly`): an object with a key the schema
+does not name is refused. -/
 
 /-- The levels of nesting `FromJson` reads. -/
 def decodingDepth : Nat := 1048576
@@ -1241,15 +1242,48 @@ def Module.fromJson (depth : Nat) (json : Json) : Except String Module := do
     ← optionalField Json.getStr? json "category",
     ← ClassDeclaration.fromJson depth (← fieldOf json "root_class")⟩
 
+/-- The first key of `actual` that `expected` does not have, at any depth
+both share, none when there is none: the strict reading's check that a
+decoded value's JSON, which has exactly the schema's keys, accounts for
+every key read. -/
+def unknownFieldIn : Nat → Json → Json → Option String
+  | 0, _, _ => none
+  | depth + 1, Json.obj expectedFields, Json.obj actualFields =>
+    actualFields.keys.findSome? fun key =>
+      match expectedFields.get? key, actualFields.get? key with
+      | none, _ => some key
+      | some expectedValue, some actualValue => unknownFieldIn depth expectedValue actualValue
+      | some _, none => none
+  | depth + 1, Json.arr expectedElements, Json.arr actualElements =>
+    (expectedElements.toList.zip actualElements.toList).findSome? fun pair =>
+      unknownFieldIn depth pair.fst pair.snd
+  | _ + 1, _, _ => none
+
+/-- `decode`, strictly: a value whose JSON holds a key the schema does
+not name is refused, naming the key, so that a field renamed on one side
+is never dropped without notice. A missing key is refused by the reader
+itself. -/
+def strictly {α : Type} (decode : Json → Except String α) (encode : α → Json) (json : Json) :
+    Except String α := do
+  let value ← decode json
+  match unknownFieldIn decodingDepth (encode value) json with
+  | some key => throw s!"unknown field {key}"
+  | none => return value
+
 instance : FromJson Dialect := ⟨Dialect.fromJson⟩
-instance : FromJson TypeExpression := ⟨TypeExpression.fromJson decodingDepth⟩
-instance : FromJson InferenceExpression := ⟨InferenceExpression.fromJson decodingDepth⟩
-instance : FromJson MessagePattern := ⟨MessagePattern.fromJson decodingDepth⟩
-instance : FromJson Expression := ⟨Expression.fromJson decodingDepth⟩
-instance : FromJson Pattern := ⟨Pattern.fromJson decodingDepth⟩
-instance : FromJson CodeBody := ⟨CodeBody.fromJson decodingDepth⟩
-instance : FromJson Statement := ⟨Statement.fromJson decodingDepth⟩
-instance : FromJson ClassDeclaration := ⟨ClassDeclaration.fromJson decodingDepth⟩
-instance : FromJson Module := ⟨Module.fromJson decodingDepth⟩
+instance : FromJson TypeExpression :=
+  ⟨strictly (TypeExpression.fromJson decodingDepth) TypeExpression.toJson⟩
+instance : FromJson InferenceExpression :=
+  ⟨strictly (InferenceExpression.fromJson decodingDepth) InferenceExpression.toJson⟩
+instance : FromJson MessagePattern :=
+  ⟨strictly (MessagePattern.fromJson decodingDepth) MessagePattern.toJson⟩
+instance : FromJson Expression :=
+  ⟨strictly (Expression.fromJson decodingDepth) Expression.toJson⟩
+instance : FromJson Pattern := ⟨strictly (Pattern.fromJson decodingDepth) Pattern.toJson⟩
+instance : FromJson CodeBody := ⟨strictly (CodeBody.fromJson decodingDepth) CodeBody.toJson⟩
+instance : FromJson Statement := ⟨strictly (Statement.fromJson decodingDepth) Statement.toJson⟩
+instance : FromJson ClassDeclaration :=
+  ⟨strictly (ClassDeclaration.fromJson decodingDepth) ClassDeclaration.toJson⟩
+instance : FromJson Module := ⟨strictly (Module.fromJson decodingDepth) Module.toJson⟩
 
 end FormalModel.Grammar

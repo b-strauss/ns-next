@@ -634,7 +634,7 @@ and `cargo xtask spec` refuses a pointer that names no rule of the book.
 (`docs/design/formal-model.md`): the grammar modelled and proved, held
 to `ns-syntax` by differential tests, the book's grammar generated from
 it, built in batches, of which the first, the lexer, is built and the
-second, the grammar, is next (`docs/OPEN-WORK.md`, "Next"). The library
+second, the grammar, is in progress (`docs/OPEN-WORK.md`, "Next"). The library
 `FormalModel`, whose root `FormalModel.lean` imports every module of
 the model, holds the lexical structure under `FormalModel/Lexical/`
 (formal-model.md, "The lexical model"): the book's lexical rules as a
@@ -647,7 +647,17 @@ and compiled as one pass over the text (`@[csimp]`
 refused text, which the differential run compares, proved a chain of
 lexemes up to where the refusal holds (`lexReading_refused`);
 and the generated texts' catalogue of atoms, proved to read back as
-themselves (`lex_print_arranged`). Four executables run it:
+themselves (`lex_print_arranged`); and under `FormalModel/Grammar/`
+(formal-model.md, "The grammar's alphabet and the abstract syntax") the
+grammar's alphabet -- `GrammarToken`, a token with its spelling, and
+`tokensOf`, proved to keep the lexer's tokens (`tokensOf_covers`) --
+decision 28's two splits, `splitClosingAngle` and `splitDoubleBar`,
+each proved to cover the token it splits with what `lex` reads after
+its first character (`SplitCovers`), the rules a refusal names
+(`RefusalRule`), `Dialect` and `dialectOfLanguageId`, and the abstract
+syntax, `ns-syntax`'s AST without layout, a chain of messages one send,
+with the JSON `dump-syntax` writes and `FromJson` reads strictly
+(formal-model.md, "The abstract syntax as JSON"). Four executables run it:
 `lake exe check-axioms` (`CheckAxioms.lean`), which fails naming every
 constant a module of the model declares -- theorems, definitions and
 instances alike, whatever its namespace, `private` ones included --

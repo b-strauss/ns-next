@@ -33,8 +33,8 @@ alphabet and the abstract syntax ("The grammar's alphabet and the
 abstract syntax"). Not built yet are the grammar over
 tokens and its side conditions, the PEG as data and the reference parser, the theorem that
 composes the lexer with the grammar, the two trees, `dump-syntax` and
-the grammar's differential tests, the dialect carried by the model,
-the dumps and the differential tests (decision 33), and the book's
+the grammar's differential tests, the grammar's derivations carrying
+the dialect, the dumps and the differential tests (decision 33), and the book's
 grammar blocks generated from the model. NewspeakNext's own
 productions are a later batch's (decision 33).
 
@@ -392,8 +392,8 @@ named by the declarations that state it in a `-- spec:` line, about
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
   `GenerateProofs.lean`): "The differential run", below.
 
-Every one of the 1,598 theorems the model declares depends on Lean's
-standard axioms only.
+Every theorem the lexical model declares depends on Lean's standard
+axioms only.
 
 What the first batch decided, beside the design above:
 
@@ -476,19 +476,23 @@ forward (`tokensOfLoop`, the `@[csimp]` theorem
 source takes linear time.
 
 The two splits of decision 28 are functions from a terminal to the
-terminals it is read as, or none: `splitClosingAngle`, a binary
-selector that begins with `>` read as `>` and the terminals `lex`
-reads from the rest of its characters (`r[syntax.closing-angle]`), and
-`splitDoubleBar`, a `||` read as two `|` (`r[syntax.vertical-bar]`).
-Each is proved to cover the terminal it splits
-(`splitClosingAngle_covers`, `splitDoubleBar_covers`, `SplitCovers`):
-the first terminal begins where the token began and is joined as it
-was, every later one is joined to the one before it, and together they
-are spelled as the token and cover exactly its bytes. A closing `>`'s
-rest is checked to cover it, rather than the lexer proved to read a
-selector's characters as touching tokens, so that the theorem holds for
-any terminal; `splitClosingAngle_twice`, `_equals`, `_double_bar` and
-`_again` compute the cases the book names, `>>`, `>=`, `>||` and `>>=`.
+terminals it is read as, or none, both a split after the token's first
+character (`splitAfterFirst`): `splitClosingAngle`, a binary selector
+that begins with `>` read as `>` and the terminals `lex` reads from the
+rest of its characters (`r[syntax.closing-angle]`), and
+`splitDoubleBar`, a `||` read as `|` and the `|` `lex` reads after it
+(`r[syntax.vertical-bar]`). Each is proved to cover the terminal it
+splits (`splitClosingAngle_covers`, `splitDoubleBar_covers`,
+`SplitCovers`): the first terminal begins where the token began and is
+joined as it was, the rest is exactly what `lex` reads from the token's
+characters after the first, moved behind it, every later terminal is
+joined to the one before it, and together they are spelled as the token
+and cover exactly its bytes. The rest is checked to cover the token,
+rather than the lexer proved to read a selector's characters as
+touching tokens, so that the theorem holds for any terminal;
+`splitClosingAngle_twice`, `_equals`, `_double_bar` and `_again`
+compute the cases the book names, `>>`, `>=`, `>||` and `>>=`, and
+`splitDoubleBar_two_bars` the `||`.
 The joins -- a `-` with its number, a `||` with the special characters
 it touches (`r[syntax.double-bar-selector]`) -- are productions over the
 joined bit, the grammar's.
@@ -545,7 +549,13 @@ field in some constructor is an object whose `"kind"` names the
 constructor, beside its fields; a type without fields in any is a
 string; an absent option is `null`, and every field is always written.
 `FromJson` refuses a value nested more deeply than `decodingDepth`
-levels, so that it terminates without a proof about the JSON.
+levels, so that it terminates without a proof about the JSON, and is
+strict: an object with a key the schema does not name is refused,
+naming the key (`strictly`), so that a field renamed on one side is
+never dropped without notice; a missing key is refused too. The
+differential run compares canonical JSON -- the model's tree and the
+tree read from the dump, each written by `ToJson` -- so that the order
+of an object's keys never counts.
 
 | Type | JSON |
 |---|---|
