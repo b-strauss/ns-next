@@ -1058,64 +1058,72 @@ success, and what `parse` accepts, derive, and `parse_valid_of` makes
 the tree `Valid`, the walk that finds no condition proving that no node
 breaks one (`firstCondition_none_unrefused`).
 
+**The nesting bound.** `parse_shallow` proves obligation (d)'s
+soundness half: what `parse` accepts nests no deeper than the limit.
+`calls_shallow` shows, by induction on the tree's weight, that a
+success entered `depth` levels deep, its tree breaking no condition by
+a node of its own, has `depth + nestingDepth tree` within the limit.
+The kernel checks every alternative's shape against `nestingWeight`
+(`grammarTable_nestingShapes`): where the weight is 0 the alternative
+opens no level among the parts whose children it keeps
+(`PegExpression.flat`), where it is 1 one level stands around all of
+them (`PegExpression.wrapped`), and the two others are proved on their
+own -- an expression's setter keywords open a level each with its send
+inside all of them (`expression_shallow`), and an outer send's class
+name and type arguments stand beside its level (`outerSend_shallow`),
+since the reserved-word condition refuses a name spelled `outer` there,
+which would count the type arguments after it inside. The bound needs
+the tree's conditions, as `parse_sound` has them.
+
 **What `parse_sound` still needs.** These theorems are conditional on
-two premises, which are what remains of `parse_sound`:
+one premise, which is what remains of `parse_sound`: the negative
+premises at every evaluation of the class declaration and the slot
+section the accepted run reaches (`ReachedPremises`), each in two
+halves (`NegativePremises`):
 
-- the negative premises at every evaluation of the class declaration
-  and the slot section the accepted run reaches (`ReachedPremises`),
-  each in two halves (`NegativePremises`):
-  - `FirstAlternativeExcluded`: where the first alternative failed or
-    threw a label other than the nesting limit's and the second
-    succeeded, no reading through the first derives from a prefix of
-    the input one level down. It is asked only where the second
-    alternative succeeds: where the first throws at a greedy tail --
-    `class A = x = (y) () : z` throws under the class side although a
-    factory's prefix derives -- the second throws too, and the PEG
-    takes neither. Discharging it is completeness at a lower weight:
-    where the relation derives a prefix through the first alternative
-    and the reading nests within the limit from the depth the run
-    reached, the PEG's first alternative succeeds or throws the nesting
-    limit's label. The relation lacks the PEG's predicates on what
-    follows (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends
-    where the PEG's does only by the tokens that may follow it, and the
-    choices that are not LL(1) -- `message`, `messagePattern`,
-    `blockArgTypes`, `setterBound`, `whereClauseEntry` and
-    `inferenceExpr` -- each need a lemma of their own. A labeled choice
-    inside the first alternative catches a nesting limit's throw, so
-    the first alternative can fail without that label because a reading
-    through it nests too deep; the discharge must show that the second
-    alternative's run then fails too;
-  - `NestingNotMasked`, part of obligation (d): where the first
-    alternative threw the nesting limit's label, the second did not
-    succeed. The relation has no depth, so a reading through the first
-    alternative that nests too deep still derives, and a second
-    alternative the PEG took there would be a tree the relation does
-    not derive. The argument it needs: the second alternative and what
-    follows it read the same tokens no shallower than the first did,
-    and so throw too;
+- `FirstAlternativeExcluded`: where the first alternative failed or
+  threw a label other than the nesting limit's and the second
+  succeeded, no reading through the first derives from a prefix of
+  the input one level down. It is asked only where the second
+  alternative succeeds: where the first throws at a greedy tail --
+  `class A = x = (y) () : z` throws under the class side although a
+  factory's prefix derives -- the second throws too, and the PEG
+  takes neither. Discharging it is completeness at a lower weight:
+  where the relation derives a prefix through the first alternative
+  and the reading nests within the limit from the depth the run
+  reached, the PEG's first alternative succeeds or throws the nesting
+  limit's label. The relation lacks the PEG's predicates on what
+  follows (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends
+  where the PEG's does only by the tokens that may follow it, and the
+  choices that are not LL(1) -- `message`, `messagePattern`,
+  `blockArgTypes`, `setterBound`, `whereClauseEntry` and
+  `inferenceExpr` -- each need a lemma of their own. A labeled choice
+  inside the first alternative catches a nesting limit's throw, so
+  the first alternative can fail without that label because a reading
+  through it nests too deep; the discharge must show that the second
+  alternative's run then fails too;
+- `NestingNotMasked`, part of obligation (d): where the first
+  alternative threw the nesting limit's label, the second did not
+  succeed. The relation has no depth, so a reading through the first
+  alternative that nests too deep still derives, and a second
+  alternative the PEG took there would be a tree the relation does
+  not derive. The argument it needs: the second alternative and what
+  follows it read the same tokens no shallower than the first did,
+  and so throw too.
 
-  an `#eval` search found no text breaking either half where the whole
-  text is accepted. For `NestingNotMasked`, the slot section opening a
-  block's code body nested 125 to 128 blocks deep and the class
-  declaration nested 125 to 128 classes deep, over about 1.24 million
-  slot sections and 194,000 class declarations, among them every slot
-  definition whose expression, type or setter keyword reaches the
-  limit; for `FirstAlternativeExcluded`, about 389,000 slot sections in
-  a method's body and 37,000 class declarations at the top and nested
-  one deep, and 74,000 slot sections and 111,000 class declarations
-  nested 125 to 128 deep, a bounded recognizer of the relation deciding
-  whether a reading through the first alternative derives -- the
-  hypotheses held for about 9,700 of the slot sections and 92 of the
-  class declarations of three fragments at depth 0;
-- the nesting bound, `nestingDepth tree ≤ nestingLimit`, obligation
-  (d)'s soundness half: a success entered `depth` levels deep, its tree
-  breaking no condition, has `depth + nestingDepth tree` within the
-  limit. It is a case analysis of every alternative's levels against
-  `nestingWeight` and `insideCount`: the `outer` send's class name
-  stands outside its level, and a name spelled `outer` there, which the
-  reserved-word condition refuses, would count the type arguments
-  after it inside -- so the bound needs the tree's conditions, as
-  `parse_sound` has them.
+An `#eval` search found no text breaking either half where the whole
+text is accepted. For `NestingNotMasked`, the slot section opening a
+block's code body nested 125 to 128 blocks deep and the class
+declaration nested 125 to 128 classes deep, over about 1.24 million
+slot sections and 194,000 class declarations, among them every slot
+definition whose expression, type or setter keyword reaches the
+limit; for `FirstAlternativeExcluded`, about 389,000 slot sections in
+a method's body and 37,000 class declarations at the top and nested
+one deep, and 74,000 slot sections and 111,000 class declarations
+nested 125 to 128 deep, a bounded recognizer of the relation deciding
+whether a reading through the first alternative derives -- the
+hypotheses held for about 9,700 of the slot sections and 92 of the
+class declarations of three fragments at depth 0.
 
 Not proved either: strong completeness (`parse_complete`), the
 soundness of refusals (`parse_refusal_sound`, decision 37), label
