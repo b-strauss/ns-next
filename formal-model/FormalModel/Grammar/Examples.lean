@@ -459,6 +459,12 @@ def classTwoMessagesTokens : List GrammarToken :=
     ⟨.rightParenthesis, ")", 29, 30, true⟩,
     ⟨.endOfInput, "", 30, 30, true⟩]
 
+/-- The terminals of `super <-:`. -/
+def superEventualTokens : List GrammarToken :=
+  [⟨.identifier, "super", 0, 5, false⟩,
+    ⟨.eventualSendOperator, "<-:", 6, 9, false⟩,
+    ⟨.endOfInput, "", 9, 9, true⟩]
+
 /-! ## The splits the texts need -/
 
 /-- A split the texts need, decided by evaluation. -/
@@ -1249,6 +1255,16 @@ theorem outer_alone_cascade_refused (dialect : Dialect) (tree : DerivationTree) 
     ¬ Valid dialect .codeBody outerAloneCascadeTokens tree := by
   rintro ⟨_, last, _, derivation, _⟩
   unfold Derived outerAloneCascadeTokens at derivation
+  refute_derivation
+
+/-- `super <-:` is refused (`r[syntax.super]`): a `<-:` no message follows
+begins no message, so `super` has none after it. -/
+-- spec: syntax.super
+-- spec: syntax.eventual-send
+theorem super_eventual_refused (dialect : Dialect) (tree : DerivationTree) :
+    ¬ Valid dialect .codeBody superEventualTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold Derived superEventualTokens at derivation
   refute_derivation
 
 /-! ## Review focus: the conditions on the tree -/

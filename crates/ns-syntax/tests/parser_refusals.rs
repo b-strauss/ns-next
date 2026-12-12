@@ -131,6 +131,32 @@ fn a_module_is_refused_under_the_rules_of_its_header() {
     );
 }
 
+/// A reserved word naming the enclosing class after `outer` is refused,
+/// with or without type arguments between them, and the places of a type
+/// and a generic keyword's name take one.
+// spec: syntax.reserved-word
+#[test]
+fn a_reserved_word_is_refused_after_outer_and_taken_where_a_type_stands() {
+    assert_refused(
+        &in_method("^outer nil bar"),
+        "`nil` is a reserved word and cannot name an enclosing class after `outer` (§4.1)",
+        "syntax.reserved-word",
+    );
+    assert_refused(
+        &in_method("^outer[T] nil"),
+        "`nil` is a reserved word and cannot name an enclosing class after `outer` (§4.1)",
+        "syntax.reserved-word",
+    );
+    for accepted in [
+        "class A = () ( m: x <Integer> ^<Integer> where { nil:: arg 1 } = ( ^x ) )",
+        "class A = () ( m = ( ^self nil[Integer]: 3 ) )",
+    ] {
+        if let Err(diagnostics) = ns_syntax::parse(accepted) {
+            panic!("{accepted:?} is accepted, not refused with {diagnostics:?}");
+        }
+    }
+}
+
 // spec: syntax.class-declaration
 // spec: syntax.message-pattern
 // spec: syntax.inheritance-clause
@@ -616,6 +642,7 @@ fn a_primary_is_refused_under_the_rule_of_its_form() {
 // spec: syntax.implicit-keyword-send
 // spec: syntax.cascade
 // spec: syntax.eventual-send
+// spec: syntax.super
 #[test]
 fn a_message_is_refused_under_the_rule_of_its_kind() {
     assert_refused(
@@ -654,6 +681,13 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
         &in_method("self <-:"),
         "expected a message after `<-:` (§5.6)",
         "syntax.eventual-send",
+    );
+    // A `<-:` no message follows is refused under the rule of the place
+    // the message was expected: after `super`, `super`'s.
+    assert_refused(
+        &in_method("super <-:"),
+        "`super` is followed by a message (§5.10)",
+        "syntax.super",
     );
 }
 

@@ -788,7 +788,11 @@ An asynchronous send writes `<-:` before its message, wherever a unary,
 binary or keyword message or a cascade's message stands: `self <-: foo`,
 `self <-: + 1`, `self <-: at: 1`, `self foo; <-: bar`: the optional `<-:` of the
 productions of [`syntax.precedence`](#r-syntax.precedence). A `<-:` with
-no message after it is refused, ``expected a message after `<-:` (§5.6)``. What an asynchronous
+no message after it begins no message, and is refused under the rule of
+the place a message was expected: after an expression under this rule,
+``expected a message after `<-:` (§5.6)``, `self <-:`; after a `;` under
+[`syntax.cascade`](#r-syntax.cascade), `x foo; <-:`; and after `super`
+under [`syntax.super`](#r-syntax.super), `super <-:`. What an asynchronous
 send does is the semantics' to say ([Semantics](semantics.md)).
 
 ## Primaries

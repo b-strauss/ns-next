@@ -295,10 +295,10 @@ ordinary mistakes. Three rules govern the labels:
   the predicate, not the label, refuses what the optional part's
   commitment refuses (`| public |`, `class A = self () ()`).
 
-The second batch's PEG gains the throw and the labeled choice beside its
-other operators (Task 9), and the labels are proved safe -- the grammar
-with them derives exactly what it derives without them -- with the
-model's soundness and completeness (Task 10).
+The reference parser's PEG, not built yet, gains the throw and the
+labeled choice beside its other operators, and the labels are to be
+proved safe -- the grammar with them derives exactly what it derives
+without them -- with the model's soundness and completeness.
 
 **Two trees.** The relation speaks of derivation trees, and unambiguity
 is proved on them. A function proved in Lean maps a derivation tree to
@@ -783,9 +783,9 @@ count`, `[:count <Integer>| count]`, `| count <Integer>= 1. |`, `|| a
 and `a >| b` and `a >= b` have one tree each, a binary selector
 whole; `class A = p = outer[T] B () ()` sends `=` to `p`, `class A =
 Object new foo () ()` is refused, `super foo; bar` and `outer A foo;
-bar` cascade to `super` and `outer A` and `outer A; bar` is refused,
-and a reserved word after `outer` and a where clause's malformed
-argument index break their conditions. Each theorem names the rules it
+bar` cascade to `super` and `outer A`, `outer A; bar` and `super <-:`
+are refused, and a reserved word after `outer` and a where clause's
+malformed argument index break their conditions. Each theorem names the rules it
 shows in its `-- spec:` lines. A derivation is found by a search tactic and a refusal by
 inverting every derivation a hypothesis could be; the kernel checks
 what they prove.

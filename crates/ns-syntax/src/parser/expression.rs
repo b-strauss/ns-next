@@ -666,7 +666,19 @@ impl<'a> Parser<'a> {
             }
             let selector_token = self.bump();
             let selector_name = self.text(selector_token).to_string();
-            self.refuse_reserved_word(&selector_name, selector_token.span, "be a message selector");
+            // The name after `outer` is the enclosing class's
+            // (`r[syntax.outer.send]`), though the tree sends it to
+            // `outer` as a unary message: the refusal names that place.
+            let names_enclosing_class = matches!(
+                &receiver.kind,
+                ExpressionKind::Identifier(identifier) if identifier.name == "outer"
+            );
+            let role = if names_enclosing_class {
+                "name an enclosing class after `outer`"
+            } else {
+                "be a message selector"
+            };
+            self.refuse_reserved_word(&selector_name, selector_token.span, role);
             // `foo bar[E]` — type arguments on a unary send result.
             let type_arguments = self.take_type_arguments();
             let span = expression_span(&receiver).merge(through_arguments(
@@ -871,11 +883,24 @@ impl<'a> Parser<'a> {
 
     /// Whether a message -- unary, binary or keyword, or `<-:` before one --
     /// starts at the cursor.
-    fn at_message(&self) -> bool {
-        self.at_name()
-            || self.at_binary_operator()
-            || self.at_kind(TokenKind::Keyword)
-            || self.at_kind(TokenKind::EventualSendOperator)
+    /// Whether a message begins here (`&message`, `r[syntax.primary]`): a
+    /// unary, binary or keyword message, after a `<-:` or not. A `<-:` no
+    /// message follows begins none, so that `super <-:` is refused as a
+    /// `super` without its message, under the rule of the place the
+    /// message was expected, as `x foo; <-:` is under the cascade's.
+    fn at_message(&mut self) -> bool {
+        if self.at_kind(TokenKind::EventualSendOperator) {
+            self.position += 1;
+            let message_follows = self.at_message_after_operator();
+            self.position -= 1;
+            return message_follows;
+        }
+        self.at_message_after_operator()
+    }
+
+    /// Whether a unary, binary or keyword message begins here.
+    fn at_message_after_operator(&self) -> bool {
+        self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword)
     }
 
     fn at_keyword_message(&mut self) -> bool {
@@ -963,9 +988,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Whether a token of this kind can begin a `primary` (§5.4.3): a name, a
-/// literal -- `<` opening a pattern -- a block or a parenthesized
-/// expression.
 /// Whether `expression` is an outer send's receiver alone, `outer Bank`:
 /// the class's name sent to `outer` and no message after it.
 fn names_enclosing_object(expression: &Expression) -> bool {
@@ -975,6 +997,9 @@ fn names_enclosing_object(expression: &Expression) -> bool {
     matches!(&send.receiver.kind, ExpressionKind::Identifier(identifier) if identifier.name == "outer")
 }
 
+/// Whether a token of this kind can begin a `primary` (§5.4.3): a name, a
+/// literal -- `<` opening a pattern -- a block or a parenthesized
+/// expression.
 pub(super) fn starts_primary(kind: TokenKind) -> bool {
     super::is_name(kind)
         || matches!(

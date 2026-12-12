@@ -510,8 +510,9 @@ language, the constructor carries it as a premise:
 - the class declaration's reading without a message pattern, only where
   no reading with one derives from the declaration's start
   (`classDeclarationWithoutFactory`, decision 25);
-- an inheritance clause without a prefix only where none begins
-  (`!inheritancePrefix`);
+- an inheritance clause without a prefix only where it begins with none
+  of `outer`, `self` and `super`, whatever follows them
+  (`!("outer" | "self" | "super")`, `beginsWithInheritancePrefix`);
 - the sequential slot section only where no simultaneous one derives from
   its start;
 - an access modifier's commitment: a slot, a lazy slot's name after
