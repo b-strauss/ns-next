@@ -34,7 +34,9 @@ blocks generated from the model.
 The questions known before it began -- a class header's two readings
 and the type annotations against the canonical type grammar -- were
 decided with the user on 2026-12-11 (`formal-model.md`, decisions 25 to
-28). It needs a plan of its own.
+28). It needs a plan of its own. NewspeakNext's own syntax, which a
+later batch builds, is an open design question ([issue
+421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)).
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
