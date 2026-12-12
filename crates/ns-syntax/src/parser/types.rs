@@ -288,7 +288,8 @@ impl<'a> Parser<'a> {
         } else if !self.at_kind(TokenKind::RightBracket) {
             result = Some(Box::new(self.parse_type_expression(false)?.0));
         }
-        let close = self.expect_in_type(TokenKind::RightBracket, "`]` to close the block type")?;
+        let close =
+            self.expect_in_type(TokenKind::RightBracket, "`]` to close the block type", TYPE)?;
         Some(TypeExpression {
             kind: TypeExpressionKind::Block {
                 parameters,
@@ -312,7 +313,8 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let close = self.expect_in_type(TokenKind::RightBrace, "`}` to close the tuple type")?;
+        let close =
+            self.expect_in_type(TokenKind::RightBrace, "`}` to close the tuple type", TYPE)?;
         Some(TypeExpression {
             kind: TypeExpressionKind::Tuple(elements),
             comments: Vec::new(),
@@ -324,7 +326,8 @@ impl<'a> Parser<'a> {
     fn parse_parenthesized_type(&mut self) -> Option<TypeExpression> {
         let open = self.bump().span;
         let (inner, _) = self.parse_type_expression(false)?;
-        let close = self.expect_in_type(TokenKind::RightParenthesis, "`)` to close the type")?;
+        let close =
+            self.expect_in_type(TokenKind::RightParenthesis, "`)` to close the type", TYPE)?;
         Some(TypeExpression {
             kind: TypeExpressionKind::Parenthesized(Box::new(inner)),
             comments: Vec::new(),
@@ -389,8 +392,11 @@ impl<'a> Parser<'a> {
             }
             self.bump();
         }
-        let close =
-            self.expect_in_type(TokenKind::RightBracket, "`]` to close the type arguments")?;
+        let close = self.expect_in_type(
+            TokenKind::RightBracket,
+            "`]` to close the type arguments",
+            TYPE,
+        )?;
         Some(TypeArguments {
             arguments,
             span: open.merge(close),
@@ -403,7 +409,7 @@ impl<'a> Parser<'a> {
 
     /// The token of `kind` that closes a part of a type, or a refusal
     /// naming `what` was expected.
-    fn expect_in_type(&mut self, kind: TokenKind, what: &str) -> Option<Span> {
+    fn expect_in_type(&mut self, kind: TokenKind, what: &str, rule: &'static str) -> Option<Span> {
         if let Some(token) = self.eat_token(kind) {
             return Some(token.span);
         }
@@ -411,7 +417,7 @@ impl<'a> Parser<'a> {
         self.push_refusal(
             token.span,
             &format!("expected {what}, found {}", self.found(token)),
-            TYPE,
+            rule,
         );
         None
     }
@@ -452,7 +458,11 @@ impl<'a> Parser<'a> {
             "§6's type parameters, `<[K, V]>`, are names only: a bound is written in the \
              form `[E <: Bound]`",
         );
-        self.expect_in_type(TokenKind::RightBracket, "`]` to close the type parameters");
+        self.expect_in_type(
+            TokenKind::RightBracket,
+            "`]` to close the type parameters",
+            TYPE_PARAMETERS,
+        );
         let close = match self.take_closing_angle() {
             Some(close) => close,
             None => {
@@ -499,7 +509,11 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         let close = self
-            .expect_in_type(TokenKind::RightBracket, "`]` to close the type parameters")
+            .expect_in_type(
+                TokenKind::RightBracket,
+                "`]` to close the type parameters",
+                TYPE_PARAMETERS,
+            )
             .unwrap_or_else(|| self.previous_span());
         TypeParameters {
             form: TypeParameterForm::Bracketed,
@@ -515,8 +529,15 @@ impl<'a> Parser<'a> {
         let parameters = self.parse_type_parameter_names(
             "a selector's type parameters are names only and take no bound",
         );
+        // Named by the type arguments' rule: the generic keyword pattern,
+        // tried before the unary one, reads the same `[` as type arguments
+        // and expects their `]` at the same token first (decision 36).
         let close = self
-            .expect_in_type(TokenKind::RightBracket, "`]` to close the type parameters")
+            .expect_in_type(
+                TokenKind::RightBracket,
+                "`]` to close the type parameters",
+                TYPE,
+            )
             .unwrap_or_else(|| self.previous_span());
         TypeParameters {
             form: TypeParameterForm::Bracketed,

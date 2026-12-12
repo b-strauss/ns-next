@@ -14,7 +14,12 @@ use ns_syntax::ast::Dialect;
 /// The identifiers of the rules of the book's grammar and lexical
 /// structure, read as `cargo xtask spec` reads them: a line `r[<identifier>]`
 /// alone.
-fn book_rules() -> BTreeSet<String> {
+fn book_rules() -> &'static BTreeSet<String> {
+    static RULES: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    RULES.get_or_init(read_book_rules)
+}
+
+fn read_book_rules() -> BTreeSet<String> {
     ["grammar.md", "lexical-structure.md"]
         .iter()
         .flat_map(|chapter| {
@@ -61,7 +66,7 @@ fn assert_refused(source: &str, message: &str, rule: &str) {
         "{source:?}: the first diagnostic says {message:?}, not {diagnostics:?}"
     );
     assert_eq!(first.rule, Some(rule), "{source:?}: {:?}", first.message);
-    assert_every_rule_in_the_book(source, &diagnostics, &book_rules());
+    assert_every_rule_in_the_book(source, &diagnostics, book_rules());
 }
 
 /// `source` is refused, a diagnostic after its first says `message` under
@@ -79,7 +84,7 @@ fn assert_refused_later(source: &str, message: &str, rule: &str) {
         panic!("{source:?}: a later diagnostic says {message:?}, not {diagnostics:?}");
     };
     assert_eq!(diagnostic.rule, Some(rule), "{source:?}: {message:?}");
-    assert_every_rule_in_the_book(source, &diagnostics, &book_rules());
+    assert_every_rule_in_the_book(source, &diagnostics, book_rules());
 }
 
 /// `body` as the body of a method `m` of a class `A`.
@@ -314,6 +319,31 @@ fn a_method_is_refused_under_the_rule_of_its_pattern_or_its_body() {
     );
 }
 
+// spec: syntax.type-parameters
+// spec: syntax.type
+// spec: syntax.generic-keyword
+#[test]
+fn an_unclosed_type_parameter_list_names_the_production_that_expects_its_bracket() {
+    assert_refused(
+        "class A[E = () ()",
+        "expected `]` to close the type parameters",
+        "syntax.type-parameters",
+    );
+    assert_refused(
+        "class A <[K = () ()",
+        "expected `]` to close the type parameters",
+        "syntax.type-parameters",
+    );
+    // The generic keyword pattern is tried before the unary one and reads
+    // `[R` as type arguments, whose `]` is the first expectation that
+    // fails at the `=` (decision 36).
+    assert_refused(
+        "class A = () ( echo[R = ( ^1 ) )",
+        "expected `]` to close the type parameters",
+        "syntax.type",
+    );
+}
+
 // spec: syntax.code-body
 // spec: syntax.statements
 // spec: syntax.primary
@@ -512,10 +542,10 @@ fn every_diagnostic_of_a_broken_module_names_a_rule_of_the_book() {
     );
     let check = |source: &str| {
         if let Err(diagnostics) = ns_syntax::parse(source) {
-            assert_every_rule_in_the_book(source, &diagnostics, &rules);
+            assert_every_rule_in_the_book(source, &diagnostics, rules);
         }
         let editor = ns_syntax::parse_for_editor(source);
-        assert_every_rule_in_the_book(source, &editor.diagnostics, &rules);
+        assert_every_rule_in_the_book(source, &editor.diagnostics, rules);
     };
     for end in (0..module.len()).filter(|end| module.is_char_boundary(*end)) {
         check(&module[..end]);
@@ -542,7 +572,7 @@ fn every_diagnostic_of_a_broken_code_body_names_a_rule_of_the_book() {
     for end in 0..body.len() {
         let source = &body[..end];
         if let Err(diagnostics) = ns_syntax::parse_code_body(source, Dialect::Newspeak3) {
-            assert_every_rule_in_the_book(source, &diagnostics, &rules);
+            assert_every_rule_in_the_book(source, &diagnostics, rules);
         }
     }
 }

@@ -24,22 +24,13 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    /// An error no rule of the specification names, for a tool outside
-    /// the lexer and the parser; theirs are [`Diagnostic::refusal`]s.
-    pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
+    /// An error the specification's rule `rule` refuses the text under.
+    pub fn refusal(span: Span, message: impl Into<String>, rule: &'static str) -> Diagnostic {
         Diagnostic {
             span,
             message: message.into(),
             severity: Severity::Error,
-            rule: None,
-        }
-    }
-
-    /// An error the specification's rule `rule` refuses the text under.
-    pub fn refusal(span: Span, message: impl Into<String>, rule: &'static str) -> Diagnostic {
-        Diagnostic {
             rule: Some(rule),
-            ..Diagnostic::error(span, message)
         }
     }
 }
