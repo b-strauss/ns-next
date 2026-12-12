@@ -16,6 +16,20 @@ pub(crate) struct PatternTypes {
 
 /// What a class declaration holds before its factory or its `=`, parsed
 /// once and handed to each reading of the rest.
+/// How the reading of a class declaration with a factory fares before its
+/// class body (`Parser::factory_reading_head`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FactoryHead {
+    /// The pattern, the `=` and the superclass clause derive, up to a `(`
+    /// or a `<:`.
+    Reaches,
+    /// A label beneath the head is thrown.
+    Throws,
+    /// The head fails where no label stands: no `=` after the pattern, or
+    /// nothing after it that begins a body or a superclass clause.
+    FailsWithoutLabel,
+}
+
 #[derive(Clone)]
 struct ClassHead {
     start: crate::span::Span,
@@ -42,17 +56,23 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Caret => {
                     let caret = self.bump();
-                    let expression = self.parse_statement().unwrap_or_else(|| {
-                        let token = self.current();
-                        self.push_refusal(
-                            token.span,
-                            &format!("expected an expression, found {}", self.found(token)),
-                            "syntax.primary",
-                        );
-                        super::expression::bare(ExpressionKind::Literal(Literal::Nil {
-                            span: caret.span,
-                        }))
-                    });
+                    // `statements → "^" expression^syntax.statements ["."]`
+                    // (`r[syntax.statements]`).
+                    let expression = self
+                        .with_expression_rule("syntax.statements", |parser| {
+                            parser.parse_statement()
+                        })
+                        .unwrap_or_else(|| {
+                            let token = self.current();
+                            self.push_refusal(
+                                token.span,
+                                &format!("expected an expression, found {}", self.found(token)),
+                                "syntax.statements",
+                            );
+                            super::expression::bare(ExpressionKind::Literal(Literal::Nil {
+                                span: caret.span,
+                            }))
+                        });
                     statements.push(Statement {
                         span: caret.span.merge(expression.span),
                         kind: StatementKind::Return(expression),
@@ -71,7 +91,9 @@ impl<'a> Parser<'a> {
                                 "expected the end of the body after a return (§7.2), found {}",
                                 self.found(token)
                             ),
-                            "syntax.statements",
+                            // What the book meets here is the closer of the
+                            // body the statements stand in (`r[syntax.peg]`).
+                            self.closer_rule,
                         );
                         self.skip_rest_of_body();
                     }
@@ -108,7 +130,7 @@ impl<'a> Parser<'a> {
                                 "expected `.` between statements, found {}",
                                 self.found(token)
                             ),
-                            "syntax.statements",
+                            self.closer_rule,
                         );
                     }
                     self.skip_rest_of_statement();
@@ -477,7 +499,11 @@ impl<'a> Parser<'a> {
         let pattern = if self.at_binary_selector_pattern() {
             let (name, span) = self.take_binary_selector();
             let selector = Identifier { name, span };
-            let name = self.declared_identifier("name a parameter", "syntax.message-pattern");
+            // `binaryPattern → binaryOperator parameter` carries no label:
+            // `class A = ( ... )` is read past the first alternative's `=`
+            // pattern without its parameter (`r[syntax.class-declaration]`).
+            let name = self
+                .declared_identifier_without_label("name a parameter", "syntax.message-pattern");
             let type_annotation = self.take_type();
             name.map(|name| MessagePattern::Binary {
                 selector,
@@ -525,8 +551,13 @@ impl<'a> Parser<'a> {
                 type_arguments,
             })
         } else {
-            let selector =
-                self.declared_identifier("be a message selector", "syntax.message-pattern");
+            // No form of a message pattern begins: a failure without a
+            // label, after which a member or a class declaration tries its
+            // next alternative.
+            let selector = self.declared_identifier_without_label(
+                "be a message selector",
+                "syntax.message-pattern",
+            );
             // `unaryPattern → name [selectorTypeParameters]`
             // (`r[syntax.type-parameters]`): `echo[R] = (...)`.
             let type_parameters = if self.at_kind(TokenKind::LeftBracket) {
@@ -580,7 +611,7 @@ impl<'a> Parser<'a> {
         let (pattern, types) = self.parse_message_pattern();
         self.expect(TokenKind::Equals, "syntax.method");
         let open = self.expect(TokenKind::LeftParenthesis, "syntax.method");
-        let body = self.parse_code_body();
+        let body = self.with_closer_rule("syntax.method", |parser| parser.parse_code_body());
         let close = self.close_method_body();
         let end = close.map_or_else(|| self.previous_span(), |token| token.span);
         pattern.map(|pattern| MethodDeclaration {
@@ -649,13 +680,21 @@ impl<'a> Parser<'a> {
         }
         let checkpoint = self.checkpoint();
         let section = self.parse_slot_section(true);
-        let simultaneous = self.first_derivation_failure_since(checkpoint).is_none();
-        self.slot_section_readings.insert(key, simultaneous);
-        if simultaneous {
+        if self.first_derivation_failure_since(checkpoint).is_none() {
+            self.slot_section_readings.insert(key, true);
             return section;
         }
         self.restore(checkpoint);
-        self.parse_slot_section(false)
+        let section = self.parse_slot_section(false);
+        if self.first_derivation_failure_since(checkpoint).is_none() {
+            self.slot_section_readings.insert(key, false);
+            return section;
+        }
+        // Neither reading derives: the two are the book's labeled choice,
+        // whose refusal is the first reading's label (`r[syntax.peg]`).
+        self.restore(checkpoint);
+        self.slot_section_readings.insert(key, true);
+        self.parse_slot_section(true)
     }
 
     /// One section, opened and closed by two bars when `simultaneous`, by
@@ -683,7 +722,16 @@ impl<'a> Parser<'a> {
             let access = self.parse_access_modifier();
             if !self.at_name() {
                 let token = self.current();
-                self.push_refusal(token.span, "expected a slot name", "syntax.slot-definition");
+                // After an access modifier the name is the slot
+                // definition's label; with none, no slot definition
+                // begins and the section's closing bar is met
+                // (`r[syntax.slot-section]`).
+                let rule = if access.is_some() {
+                    "syntax.slot-definition"
+                } else {
+                    "syntax.slot-section"
+                };
+                self.push_refusal(token.span, "expected a slot name", rule);
                 // The section's close stays for `expect` below, and an
                 // owner's bracket for its owner; a token the skip refuses
                 // that is neither is taken, so the loop always moves on.
@@ -702,13 +750,16 @@ impl<'a> Parser<'a> {
             let (mutability, initializer) = match self.peek() {
                 TokenKind::Equals => {
                     self.bump();
-                    (SlotMutability::Immutable, Some(self.parse_expression()))
+                    (
+                        SlotMutability::Immutable,
+                        Some(self.parse_slot_initializer()),
+                    )
                 }
                 TokenKind::ColonColonEquals => {
                     self.bump();
                     (
                         SlotMutability::MutableInitialized,
-                        Some(self.parse_expression()),
+                        Some(self.parse_slot_initializer()),
                     )
                 }
                 _ => (SlotMutability::MutableBare, None),
@@ -756,6 +807,12 @@ impl<'a> Parser<'a> {
             close = Some(first.merge(second.span));
         }
         (slots, Some(Delimiters { open, close }))
+    }
+
+    /// A slot's initializer, the expression after its `=` or `::=`, which
+    /// the slot definition's label requires (`r[syntax.slot-definition]`).
+    fn parse_slot_initializer(&mut self) -> Expression {
+        self.with_expression_rule("syntax.slot-definition", |parser| parser.parse_expression())
     }
 
     /// What ends a slot section's loop: a bar, which closes it, or a
@@ -908,11 +965,16 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_class_declaration(&mut self) -> ClassDeclaration {
         let start = self.current().span;
         let access = self.parse_access_modifier();
-        self.expect(TokenKind::Class, "syntax.class-declaration");
+        // A nested declaration is entered only at `class` and a name
+        // (`at_nested_class`), so these two refuse only the module's class,
+        // where no label stands before the name -- `class` and the access
+        // modifiers may also name a method -- and the start symbol's
+        // default is met (`r[syntax.peg]`).
+        self.expect(TokenKind::Class, "syntax.compilation-unit");
         // The root class is kept without a name: without it there is no
         // module. A nested one always has its name (`at_nested_class`).
         let name = self
-            .declared_identifier("name a class", "syntax.class-declaration")
+            .declared_identifier("name a class", "syntax.compilation-unit")
             .unwrap_or_else(|| {
                 let offset = self.current().span.start;
                 Identifier {
@@ -935,10 +997,45 @@ impl<'a> Parser<'a> {
         // name begin both; any other token begins one of them at most.
         if self.at_kind(TokenKind::Equals) && self.at_binary_selector_pattern() {
             self.parse_class_read_both_ways(head)
+        } else if self.at_kind(TokenKind::Equals) {
+            // `class A = 3 ...`: the first alternative's binary pattern has
+            // no parameter, a failure without a label, so the second
+            // alternative decides.
+            self.parse_class_declaration_rest(head, false)
         } else {
-            let with_factory = !self.at_kind(TokenKind::Equals);
-            self.parse_class_declaration_rest(head, with_factory)
+            self.parse_class_with_written_factory(head)
         }
+    }
+
+    /// A class declaration whose name is not followed by `=`: only the
+    /// first of §6's alternatives can derive it, with a message pattern.
+    /// Where the pattern fails without a label of its own -- no pattern
+    /// begins, a parameter is missing -- or no `=` follows it, the first
+    /// alternative fails and the second's `"="^syntax.class-declaration` is
+    /// met at the token after the class's name (`r[syntax.class-declaration]`).
+    /// Where the pattern throws a label -- a type's -- that label is the
+    /// refusal, the labeled choice's p1 (`r[syntax.peg]`).
+    fn parse_class_with_written_factory(&mut self, head: ClassHead) -> ClassDeclaration {
+        let first = self.current();
+        let checkpoint = self.checkpoint();
+        let (pattern, _) = self.parse_message_pattern();
+        let failure = self.first_failure_throws(checkpoint);
+        let consumed = self.position != checkpoint.position;
+        let equals_follows = self.at_kind(TokenKind::Equals);
+        self.restore(checkpoint);
+        let throws = failure == Some(true);
+        if throws || (pattern.is_some() && failure.is_none() && equals_follows) {
+            return self.parse_class_declaration_rest(head, true);
+        }
+        if !consumed {
+            return self.parse_class_declaration_rest(head, false);
+        }
+        self.push_refusal(
+            first.span,
+            &format!("expected Equals, found {}", self.found(first)),
+            "syntax.class-declaration",
+        );
+        self.parse_class_declaration_rest(head, true)
     }
 
     /// A class declaration both of §6's alternatives begin, `class A = p =
@@ -955,10 +1052,13 @@ impl<'a> Parser<'a> {
     /// (`Parser::first_derivation_failure_since`), so `class A = p = nil ()
     /// ()` keeps its factory and is refused for its `nil`, as Bracha's
     /// grammar, whose names are any identifier, reads it. Where neither
-    /// derives one, the error is
-    /// the first alternative's, as Bracha's grammar would give it, unless
-    /// the second's first error stands further on: it then names what the
-    /// text is more likely to have meant. The reading chosen is kept
+    /// derives one, the error is the first alternative's: the two are the
+    /// book's labeled choice, `p1 /{L} p2`, whose refusal where both fail is
+    /// p1's label (`r[syntax.peg]`). Where the first alternative fails in
+    /// its head without a label -- no `=` after its pattern, nothing after
+    /// that `=` that begins a body or a superclass clause -- the choice is
+    /// ordered and the second alternative's outcome stands, its refusal
+    /// included. The reading chosen is kept
     /// (`Parser::class_readings`), so that a nest of such declarations is
     /// not parsed again at each level of it.
     fn parse_class_read_both_ways(&mut self, head: ClassHead) -> ClassDeclaration {
@@ -974,47 +1074,69 @@ impl<'a> Parser<'a> {
         if let Some(with_factory) = self.class_readings.get(&key).copied() {
             return self.parse_class_declaration_rest(head, with_factory);
         }
-        if !self.factory_reading_reaches_a_body() {
+        let head_outcome = self.factory_reading_head();
+        if head_outcome == FactoryHead::FailsWithoutLabel {
             return self.parse_class_declaration_rest(head, false);
         }
         let checkpoint = self.checkpoint();
-        let with_factory = self.parse_class_declaration_rest(head.clone(), true);
-        let (with_factory, declaration) = match self.first_derivation_failure_since(checkpoint) {
-            None => (true, with_factory),
-            Some(factory_error) => {
-                self.restore(checkpoint);
-                let without_factory = self.parse_class_declaration_rest(head.clone(), false);
-                match self.first_derivation_failure_since(checkpoint) {
-                    Some(error) if error <= factory_error => {
-                        self.restore(checkpoint);
-                        (true, self.parse_class_declaration_rest(head, true))
-                    }
-                    _ => (false, without_factory),
-                }
+        if head_outcome == FactoryHead::Reaches {
+            let with_factory = self.parse_class_declaration_rest(head.clone(), true);
+            if self.first_derivation_failure_since(checkpoint).is_none() {
+                self.class_readings.insert(key, true);
+                return with_factory;
             }
-        };
-        self.class_readings.insert(key, with_factory);
-        declaration
+            self.restore(checkpoint);
+        }
+        let without_factory = self.parse_class_declaration_rest(head.clone(), false);
+        if self.first_derivation_failure_since(checkpoint).is_none() {
+            self.class_readings.insert(key, false);
+            return without_factory;
+        }
+        self.restore(checkpoint);
+        self.class_readings.insert(key, true);
+        self.parse_class_declaration_rest(head, true)
     }
 
-    /// Whether the reading with a factory gets past its header cleanly: the
+    /// How the reading with a factory fares up to its class body: the
     /// message pattern, the `=`, and the superclass clause if any, up to
-    /// the class body's `(` or a mixin application's `<:`. Where it does
-    /// not, the reading derives no declaration, and nothing of its body is
-    /// parsed: `class C = Object new ( ... ) ( ... )`, whose `= Object`
-    /// could begin a factory, is read once, without one. Nothing is kept.
-    fn factory_reading_reaches_a_body(&mut self) -> bool {
+    /// the class body's `(` or a mixin application's `<:`. Where it fails
+    /// without a label, the reading is never parsed further: `class C =
+    /// Object new ( ... ) ( ... )`, whose `= Object` could begin a factory,
+    /// is read once, without one. Nothing is kept.
+    fn factory_reading_head(&mut self) -> FactoryHead {
         let checkpoint = self.checkpoint();
         let _ = self.parse_message_pattern();
-        let reaches = self.first_derivation_failure_since(checkpoint).is_none()
-            && self.eat(TokenKind::Equals)
-            && (self.at_kind(TokenKind::LeftParenthesis)
-                || (self.parse_superclass_clause().is_some()
-                    && self.first_derivation_failure_since(checkpoint).is_none()
-                    && (self.at_kind(TokenKind::LeftParenthesis)
-                        || self.at_kind(TokenKind::MixinOperator))));
+        let outcome = if let Some(throws) = self.first_failure_throws(checkpoint) {
+            if throws {
+                FactoryHead::Throws
+            } else {
+                FactoryHead::FailsWithoutLabel
+            }
+        } else if !self.eat(TokenKind::Equals) {
+            FactoryHead::FailsWithoutLabel
+        } else if self.at_kind(TokenKind::LeftParenthesis) {
+            FactoryHead::Reaches
+        } else if !self.at_superclass_clause_start() {
+            FactoryHead::FailsWithoutLabel
+        } else {
+            let _ = self.parse_superclass_clause("syntax.class-declaration");
+            if self.first_derivation_failure_since(checkpoint).is_none()
+                && (self.at_kind(TokenKind::LeftParenthesis)
+                    || self.at_kind(TokenKind::MixinOperator))
+            {
+                FactoryHead::Reaches
+            } else {
+                FactoryHead::Throws
+            }
+        };
         self.restore(checkpoint);
-        reaches
+        outcome
+    }
+
+    /// Whether a superclass clause begins at the cursor: a name, or one
+    /// of the prefixes `outer`, `self` and `super`.
+    fn at_superclass_clause_start(&self) -> bool {
+        self.at_name()
     }
 
     /// A class declaration after its name and type parameters, read with a
@@ -1040,7 +1162,7 @@ impl<'a> Parser<'a> {
         let superclass = if self.at_kind(TokenKind::LeftParenthesis) {
             None
         } else {
-            self.parse_superclass_clause()
+            self.parse_superclass_clause("syntax.class-declaration")
         };
         // §6.2's mixin application, `class C = S someMessage <: M otherMessage`:
         //
@@ -1061,7 +1183,7 @@ impl<'a> Parser<'a> {
         let mut applies_mixin = false;
         while self.eat(TokenKind::MixinOperator) {
             applies_mixin = true;
-            mixin_applications.extend(self.parse_superclass_clause());
+            mixin_applications.extend(self.parse_superclass_clause("syntax.mixin-application"));
         }
         // `(dot | classBody)`: a mixin application may end at a `.` instead of
         // carrying a body. It then declares no slots, no methods, no nested
@@ -1096,11 +1218,21 @@ impl<'a> Parser<'a> {
         }
 
         // --- G1: classHeader body `( classComment? slotDecls? initExprs )` ---
-        let instance_open = self.expect(TokenKind::LeftParenthesis, "syntax.class-body");
+        // What follows a superclass clause is `(classBody |
+        // mixinApplications)^syntax.inheritance-clause`, what follows a
+        // mixin application `("." | classBody)^syntax.mixin-application`.
+        let body_rule = if applies_mixin {
+            "syntax.mixin-application"
+        } else if superclass.is_some() {
+            "syntax.inheritance-clause"
+        } else {
+            "syntax.class-declaration"
+        };
+        let instance_open = self.expect(TokenKind::LeftParenthesis, body_rule);
         let (header_slots, slot_delimiters, initializer_expressions, g1_span) =
             self.parse_header_body();
         let g1_end = self.end_of_group();
-        self.expect(TokenKind::RightParenthesis, "syntax.class-body");
+        self.expect(TokenKind::RightParenthesis, "syntax.class-header");
 
         // --- G2: sideDecl body `( ( classDecl | lazySlotDecl | methodDecl )* )` ---
         // §6.3's `classBody → classHeader sideDecl [classSideDecl]`: the
@@ -1110,7 +1242,7 @@ impl<'a> Parser<'a> {
                 let open = self.bump();
                 let members = self.parse_side_body();
                 let end = self.end_of_group();
-                let close = self.expect(TokenKind::RightParenthesis, "syntax.class-body");
+                let close = self.expect(TokenKind::RightParenthesis, "syntax.instance-side");
                 let delimiters = Delimiters {
                     open: open.span,
                     close: close.map(|token| token.span),
@@ -1141,9 +1273,9 @@ impl<'a> Parser<'a> {
 
         // --- G3: classSideDecl body `: ( methodDecl* )` ---
         let class_side = if self.eat(TokenKind::Colon) {
-            let open = self.expect(TokenKind::LeftParenthesis, "syntax.class-body");
+            let open = self.expect(TokenKind::LeftParenthesis, "syntax.class-side");
             let mut body = self.parse_class_side_body();
-            let close = self.expect(TokenKind::RightParenthesis, "syntax.class-body");
+            let close = self.expect(TokenKind::RightParenthesis, "syntax.class-side");
             body.delimiters = open.map(|open| Delimiters {
                 open: open.span,
                 close: close.map(|token| token.span),
@@ -1177,7 +1309,13 @@ impl<'a> Parser<'a> {
     /// name and at most one message to it (`Object new`, `superclass
     /// subclassMixin: m`). `None` when the receiver or the `outer` name is
     /// missing: the clause is left out rather than naming nothing.
-    pub(crate) fn parse_superclass_clause(&mut self) -> Option<SuperclassClause> {
+    /// `receiver_rule` is the label a missing receiver meets where no
+    /// prefix stands: the class declaration's after its `=`, the mixin
+    /// application's after a `<:`; after a prefix it is the clause's own.
+    pub(crate) fn parse_superclass_clause(
+        &mut self,
+        receiver_rule: &'static str,
+    ) -> Option<SuperclassClause> {
         let start = self.current().span;
         let prefix = match self.peek() {
             TokenKind::Identifier => match self.text(self.current()) {
@@ -1203,8 +1341,12 @@ impl<'a> Parser<'a> {
         // §6.1's `inheritanceClause → [inheritancePrefix] unarySelector
         // [message]`: the receiver is a unary selector, an identifier, never
         // a literal or a reserved word.
-        let receiver =
-            self.declared_identifier("name a superclass", "syntax.inheritance-clause")?;
+        let receiver_rule = if prefix.is_some() {
+            "syntax.inheritance-clause"
+        } else {
+            receiver_rule
+        };
+        let receiver = self.declared_identifier("name a superclass", receiver_rule)?;
         // `Collection[E] new` — type arguments on the superclass receiver.
         let receiver_type_arguments = self.take_type_arguments();
         let mut messages = Vec::new();
@@ -1330,7 +1472,9 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     let before = self.position;
-                    let expression = self.parse_expression();
+                    let expression = self.with_expression_rule("syntax.class-header", |parser| {
+                        parser.parse_expression()
+                    });
                     if !self.eat(TokenKind::Dot)
                         && !matches!(
                             self.peek(),
@@ -1641,7 +1785,8 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::Equals, "syntax.lazy-slot");
             SlotMutability::Immutable
         };
-        let initializer = Some(self.parse_expression());
+        let initializer =
+            Some(self.with_expression_rule("syntax.lazy-slot", |parser| parser.parse_expression()));
         // Without its `.` the slot ends at its own last token.
         let end = if self.at_kind(TokenKind::Dot) {
             self.current().span
@@ -1727,18 +1872,24 @@ impl<'a> Parser<'a> {
     fn looks_like_method(&mut self) -> bool {
         let checkpoint = self.checkpoint();
         self.parse_access_modifier();
-        // A bare `= (` starts no method: without a pattern there is none.
-        let is_method = self.try_parse_message_pattern().is_some()
-            && self.at_kind(TokenKind::Equals)
-            && self.tokens.get(self.position + 1).map(|token| token.kind)
-                == Some(TokenKind::LeftParenthesis);
+        // `method → [accessModifier] messagePattern "=" "(" codeBody
+        // ")"^syntax.method`: the method is the member where its pattern
+        // throws a label of its own, or derives with `= (` after it; where
+        // the pattern or the `= (` fails without a label, it is none, and
+        // the side's closer is met (`r[syntax.method]`). A bare `= (`
+        // starts no method: without a pattern there is none.
+        let (pattern, _) = self.parse_message_pattern();
+        let is_method = match self.first_failure_throws(checkpoint) {
+            Some(throws) => throws,
+            None => {
+                pattern.is_some()
+                    && self.at_kind(TokenKind::Equals)
+                    && self.tokens.get(self.position + 1).map(|token| token.kind)
+                        == Some(TokenKind::LeftParenthesis)
+            }
+        };
         self.restore(checkpoint);
         is_method
-    }
-
-    fn try_parse_message_pattern(&mut self) -> Option<()> {
-        let (pattern, _) = self.parse_message_pattern();
-        pattern.map(|_| ())
     }
 }
 
@@ -3999,20 +4150,22 @@ mod specification_tests {
     }
 
     /// Where neither reading derives the declaration, the error is the
-    /// reading with a factory's, as the alternative Bracha's grammar tries
-    /// first gives it, unless the reading without one got further.
+    /// reading with a factory's: the two are the book's labeled choice,
+    /// whose refusal is the first alternative's label, however far the
+    /// other got.
     // spec: syntax.class-declaration
+    // spec: syntax.peg
     #[test]
-    fn a_class_neither_reading_derives_reports_the_furthest_error() {
+    fn a_class_neither_reading_derives_reports_the_first_readings_label() {
         let first_error = |member: &str| {
             let source = member_source(member);
             let diagnostics = crate::parse(&source).expect_err("refused");
             let span = diagnostics[0].span;
             source[span.start as usize..span.end as usize].to_string()
         };
-        // The reading with a factory fails at `bar`, a second message to
-        // `S`; the other at `+`, a second message to `p`, further on.
-        assert_eq!(first_error("class A = p = S foo bar + 1 () ()"), "+");
+        // The reading with a factory throws at `bar`, a second message to
+        // `S`; the other fails at `+`, a second message to `p`, further on.
+        assert_eq!(first_error("class A = p = S foo bar + 1 () ()"), "bar");
         // The reading with a factory fails at `3`, which is no member; the
         // other at the empty parentheses before it.
         assert_eq!(first_error("class A = p = () ( 3 )"), "3");

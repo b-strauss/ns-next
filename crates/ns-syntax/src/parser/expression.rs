@@ -55,7 +55,8 @@ impl<'a> Parser<'a> {
             TokenKind::LeftParenthesis => {
                 let open = self.bump().span;
                 let before = self.position;
-                let mut expression = self.parse_expression();
+                let mut expression =
+                    self.with_expression_rule("syntax.primary", |parser| parser.parse_expression());
                 let mut close = self.eat_token(TokenKind::RightParenthesis);
                 if close.is_none() {
                     // An expression that consumed nothing has reported its
@@ -164,7 +165,7 @@ impl<'a> Parser<'a> {
                 self.push_refusal(
                     token.span,
                     &format!("expected an expression, found {}", self.found(token)),
-                    "syntax.primary",
+                    self.expression_rule,
                 );
                 bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
             }
@@ -401,7 +402,7 @@ impl<'a> Parser<'a> {
         while self.at_kind(TokenKind::Colon) {
             self.bump();
             has_parameters = true;
-            let name = self.declared_identifier("name a block parameter", "syntax.block");
+            let name = self.declared_identifier("name a block parameter", "syntax.message-pattern");
             // `[:x <T> :y <T> | ...]` — block parameters carry the same
             // declaration-position `<Type>` annotations as method parameters.
             let type_annotation = self.take_type();
@@ -413,7 +414,7 @@ impl<'a> Parser<'a> {
         if has_parameters {
             self.expect_bar("syntax.block");
         }
-        let body = self.parse_code_body();
+        let body = self.with_closer_rule("syntax.block", |parser| parser.parse_code_body());
         let right_bracket = self.expect(TokenKind::RightBracket, "syntax.block");
         let end = right_bracket.map_or_else(|| self.previous_span(), |token| token.span);
         let span = left_bracket.span.merge(end);
@@ -434,7 +435,9 @@ impl<'a> Parser<'a> {
         let mut elements = Vec::new();
         while !self.at_kind(TokenKind::RightBrace) && !self.at_body_close() {
             let before = self.position;
-            elements.push(self.parse_expression());
+            elements.push(
+                self.with_expression_rule("syntax.tuple", |parser| parser.parse_expression()),
+            );
             if self.eat(TokenKind::Dot) || self.at_kind(TokenKind::RightBrace) {
                 continue;
             }
@@ -645,7 +648,8 @@ impl<'a> Parser<'a> {
     fn parse_unary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
             let before = self.checkpoint();
-            let eventual = self.eat_eventual_send_operator(|parser| parser.at_name());
+            let eventual =
+                self.eat_eventual_send_operator("syntax.eventual-send", |parser| parser.at_name());
             if !self.at_name() {
                 return receiver;
             }
@@ -683,7 +687,9 @@ impl<'a> Parser<'a> {
 
     fn parse_binary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
-            let eventual = self.eat_eventual_send_operator(|parser| parser.at_binary_operator());
+            let eventual = self.eat_eventual_send_operator("syntax.eventual-send", |parser| {
+                parser.at_binary_operator()
+            });
             if !self.at_binary_operator() {
                 return receiver;
             }
@@ -711,13 +717,14 @@ impl<'a> Parser<'a> {
             self.split_negative_number();
         }
         let (operator, operator_span) = self.take_binary_selector();
-        let argument = self.parse_unary_message();
+        let argument =
+            self.with_expression_rule("syntax.primary", |parser| parser.parse_unary_message());
         (operator, operator_span, argument)
     }
 
     /// `keywordMsg → (keyword binaryExpression)+` sent to `receiver`.
     fn parse_keyword_messages(&mut self, receiver: Expression) -> Expression {
-        let eventual = self.eat_eventual_send_operator(|parser| {
+        let eventual = self.eat_eventual_send_operator("syntax.eventual-send", |parser| {
             parser.at_kind(TokenKind::Keyword) || parser.at_generic_keyword()
         });
         let start = expression_span(&receiver);
@@ -765,7 +772,8 @@ impl<'a> Parser<'a> {
             selector_spans.push(keyword.span);
             selector.push_str(&keyword.name);
             selector.push(':');
-            let argument = self.parse_binary_message();
+            let argument =
+                self.with_expression_rule("syntax.primary", |parser| parser.parse_binary_message());
             end = expression_span(&argument);
             arguments.push(argument);
         }
@@ -774,7 +782,8 @@ impl<'a> Parser<'a> {
             selector_spans.push(keyword.span);
             selector.push_str(self.text(keyword).trim_end_matches(':'));
             selector.push(':');
-            let argument = self.parse_binary_message();
+            let argument =
+                self.with_expression_rule("syntax.primary", |parser| parser.parse_binary_message());
             end = expression_span(&argument);
             arguments.push(argument);
         }
@@ -801,7 +810,7 @@ impl<'a> Parser<'a> {
     /// message the source does not have is left out.
     fn parse_cascade_message(&mut self) -> Option<MessageSend> {
         let start = self.current().span;
-        let eventual = self.eat_eventual_send_operator(|parser| {
+        let eventual = self.eat_eventual_send_operator("syntax.eventual-send", |parser| {
             parser.at_kind(TokenKind::Keyword) || parser.at_binary_operator() || parser.at_name()
         });
         if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
@@ -926,7 +935,11 @@ impl<'a> Parser<'a> {
     /// kept but ignored, and what a reprint drops"). Answers whether the
     /// operator was consumed for a message of this kind, which then records
     /// `eventual`.
-    fn eat_eventual_send_operator(&mut self, message_follows: impl Fn(&mut Self) -> bool) -> bool {
+    fn eat_eventual_send_operator(
+        &mut self,
+        rule: &'static str,
+        message_follows: impl Fn(&mut Self) -> bool,
+    ) -> bool {
         if !self.at_kind(TokenKind::EventualSendOperator) {
             return false;
         }
@@ -938,11 +951,7 @@ impl<'a> Parser<'a> {
             self.position -= 1;
             return false;
         }
-        self.push_refusal(
-            operator.span,
-            "expected a message after `<-:` (§5.6)",
-            "syntax.eventual-send",
-        );
+        self.push_refusal(operator.span, "expected a message after `<-:` (§5.6)", rule);
         false
     }
 }

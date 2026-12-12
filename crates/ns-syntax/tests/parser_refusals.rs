@@ -117,12 +117,12 @@ fn a_module_is_refused_under_the_rules_of_its_header() {
     assert_refused(
         "'category'",
         "expected Class, found EndOfInput",
-        "syntax.class-declaration",
+        "syntax.compilation-unit",
     );
     assert_refused(
         "class 3 = () ()",
         "expected a name to name a class",
-        "syntax.class-declaration",
+        "syntax.compilation-unit",
     );
     assert_refused(
         "class nil = () ()",
@@ -139,18 +139,18 @@ fn a_module_is_refused_under_the_rules_of_its_header() {
 fn a_class_declaration_is_refused_under_the_production_that_fails() {
     assert_refused(
         "class A () ()",
-        "expected a name to be a message selector",
-        "syntax.message-pattern",
+        "expected Equals, found LeftParenthesis",
+        "syntax.class-declaration",
     );
-    assert_refused_later(
-        "class A () ()",
-        "expected Equals",
+    assert_refused(
+        "class A foo () ()",
+        "expected Equals, found Identifier",
         "syntax.class-declaration",
     );
     assert_refused(
         "class A = 3 () ()",
         "expected a name to name a superclass",
-        "syntax.inheritance-clause",
+        "syntax.class-declaration",
     );
     assert_refused(
         "class A = outer 3 () ()",
@@ -165,7 +165,17 @@ fn a_class_declaration_is_refused_under_the_production_that_fails() {
     assert_refused(
         "class A = A",
         "expected LeftParenthesis, found EndOfInput",
-        "syntax.class-body",
+        "syntax.inheritance-clause",
+    );
+    assert_refused(
+        "class A = S <: M",
+        "expected LeftParenthesis, found EndOfInput",
+        "syntax.mixin-application",
+    );
+    assert_refused(
+        "class A = S <: 3 ()",
+        "expected a name to name a superclass",
+        "syntax.mixin-application",
     );
     assert_refused(
         "class A = ()",
@@ -175,22 +185,22 @@ fn a_class_declaration_is_refused_under_the_production_that_fails() {
     assert_refused(
         "class A = () ( m = ( ^1 )",
         "expected RightParenthesis, found EndOfInput",
-        "syntax.class-body",
+        "syntax.instance-side",
     );
     assert_refused(
         "class A = () () : m",
         "expected LeftParenthesis, found Identifier",
-        "syntax.class-body",
+        "syntax.class-side",
     );
     assert_refused(
         "class A = () () : ( m = ( ^1 )",
         "expected RightParenthesis, found EndOfInput",
-        "syntax.class-body",
+        "syntax.class-side",
     );
     assert_refused_later(
         "class A = ( ()",
         "expected RightParenthesis, found EndOfInput",
-        "syntax.class-body",
+        "syntax.class-header",
     );
 }
 
@@ -211,7 +221,7 @@ fn a_class_header_is_refused_under_its_rule() {
     assert_refused(
         "class A = ( ] ) ()",
         "expected an expression, found RightBracket",
-        "syntax.primary",
+        "syntax.class-header",
     );
     assert_refused_later(
         "class A = ( ] ) ()",
@@ -237,6 +247,11 @@ fn a_class_side_and_an_instance_side_are_refused_under_their_rules() {
     );
     assert_refused(
         "class A = () ( 3 )",
+        "expected a method, nested class, or lazy slot declaration",
+        "syntax.instance-side",
+    );
+    assert_refused(
+        "class A = () ( lazy 3 = 4. )",
         "expected a method, nested class, or lazy slot declaration",
         "syntax.instance-side",
     );
@@ -280,9 +295,23 @@ fn a_slot_is_refused_under_the_rule_of_its_section_or_its_definition() {
         "syntax.slot-definition",
     );
     assert_refused(
+        "class A = ( | a = | ) ()",
+        "expected an expression, found Bar",
+        "syntax.slot-definition",
+    );
+    // The simultaneous reading throws at `+`, where its closing bars are
+    // missing; the sequential one, an empty section, derives, and the
+    // statement `x` is followed by a `+` no operand follows, so the block's
+    // closer is met (`r[syntax.peg]`'s labeled choice).
+    assert_refused(
+        &in_method("^[:x | || x + ]"),
+        "expected `.` between statements, found BinarySelector",
+        "syntax.block",
+    );
+    assert_refused(
         "class A = () ( m = ( | 3 | ^1 ) )",
         "expected a slot name",
-        "syntax.slot-definition",
+        "syntax.slot-section",
     );
     assert_refused(
         "class A = () ( lazy a = 1 )",
@@ -305,7 +334,7 @@ fn a_method_is_refused_under_the_rule_of_its_pattern_or_its_body() {
     assert_refused(
         "class A = () ( m = ( ^1 2 ) n = ( ^1 ) )",
         "expected the end of the body after a return (§7.2)",
-        "syntax.statements",
+        "syntax.method",
     );
     assert_refused(
         "class A = () ( m = ( ^1 ] ) )",
@@ -316,6 +345,60 @@ fn a_method_is_refused_under_the_rule_of_its_pattern_or_its_body() {
         "class A[3] = () ()",
         "expected a name to name a type parameter",
         "syntax.type-parameters",
+    );
+}
+
+/// A message pattern throws its label where a keyword's parameter is
+/// missing or a unary selector is followed by a type; where no form of it
+/// begins or a binary selector's parameter is missing it fails without a
+/// label, and the member is no method: the side's closer is met, or for a
+/// factory the second alternative's `=` (`r[syntax.peg]`).
+// spec: syntax.message-pattern
+// spec: syntax.method
+// spec: syntax.instance-side
+// spec: syntax.class-declaration
+// spec: syntax.type
+#[test]
+fn a_message_pattern_throws_its_label_or_fails_without_one() {
+    assert_refused(
+        "class A = () ( foo: = ( ^1 ) )",
+        "expected a name to name a parameter",
+        "syntax.message-pattern",
+    );
+    assert_refused(
+        "class A = () ( foo <T> = ( ^1 ) )",
+        "a unary pattern's selector takes no type",
+        "syntax.message-pattern",
+    );
+    assert_refused(
+        "class A = () ( + = ( ^1 ) )",
+        "expected a method, nested class, or lazy slot declaration",
+        "syntax.instance-side",
+    );
+    assert_refused(
+        "class A = () ( foo bar = ( ^1 ) )",
+        "expected a method, nested class, or lazy slot declaration",
+        "syntax.instance-side",
+    );
+    assert_refused(
+        "class A foo: = () ()",
+        "expected a name to name a parameter",
+        "syntax.message-pattern",
+    );
+    assert_refused(
+        "class A + = () ()",
+        "expected Equals, found",
+        "syntax.class-declaration",
+    );
+    assert_refused(
+        "class A = () ( echo[3] = ( ^1 ) )",
+        "expected a name to name a type parameter",
+        "syntax.type",
+    );
+    assert_refused(
+        "class A = () ( echo[R <: Object] = ( ^self ) )",
+        "a selector's type parameters are names only",
+        "syntax.type",
     );
 }
 
@@ -335,8 +418,9 @@ fn an_unclosed_type_parameter_list_names_the_production_that_expects_its_bracket
         "syntax.type-parameters",
     );
     // The generic keyword pattern is tried before the unary one and reads
-    // `[R` as type arguments, whose `]` is the first expectation that
-    // fails at the `=` (decision 36).
+    // `[R` as type arguments, whose `]` label is thrown at the `=`; the
+    // labeled choice reports it where the unary pattern fails too
+    // (decision 36).
     assert_refused(
         "class A = () ( echo[R = ( ^1 ) )",
         "expected `]` to close the type parameters",
@@ -357,17 +441,27 @@ fn statements_are_refused_under_their_rule() {
     assert_refused(
         &in_method("1 2"),
         "expected `.` between statements",
-        "syntax.statements",
+        "syntax.method",
+    );
+    assert_refused(
+        &in_method("a 3"),
+        "expected `.` between statements",
+        "syntax.method",
+    );
+    assert_refused(
+        "class A = () ( m = ( [ 1 2 ] ) )",
+        "expected `.` between statements",
+        "syntax.block",
     );
     assert_refused(
         &in_method("^ )"),
         "expected an expression, found RightParenthesis",
-        "syntax.primary",
+        "syntax.statements",
     );
     assert_refused(
         "class A = () ( m = ( ^ public n = ( ^1 ) ) )",
         "expected an expression, found Public",
-        "syntax.primary",
+        "syntax.statements",
     );
     let Err(diagnostics) = ns_syntax::parse_code_body("count ) foo", Dialect::Newspeak3) else {
         panic!("a closing parenthesis ends no code body standing alone");
@@ -398,6 +492,11 @@ fn a_primary_is_refused_under_the_rule_of_its_form() {
     );
     assert_refused(
         &in_method("super"),
+        "`super` is followed by a message (§5.10)",
+        "syntax.super",
+    );
+    assert_refused(
+        &in_method("super )"),
         "`super` is followed by a message (§5.10)",
         "syntax.super",
     );
@@ -434,7 +533,7 @@ fn a_primary_is_refused_under_the_rule_of_its_form() {
     assert_refused(
         &in_method("[: | 1]"),
         "expected a name to name a block parameter",
-        "syntax.block",
+        "syntax.message-pattern",
     );
     assert_refused(
         &in_method("[:x | x"),

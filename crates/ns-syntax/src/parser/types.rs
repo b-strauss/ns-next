@@ -457,6 +457,7 @@ impl<'a> Parser<'a> {
         let parameters = self.parse_type_parameter_names(
             "§6's type parameters, `<[K, V]>`, are names only: a bound is written in the \
              form `[E <: Bound]`",
+            TYPE_PARAMETERS,
         );
         self.expect_in_type(
             TokenKind::RightBracket,
@@ -526,12 +527,15 @@ impl<'a> Parser<'a> {
     /// pattern's selector, the cursor at the `[`: names only.
     pub(super) fn parse_selector_type_parameters(&mut self) -> TypeParameters {
         let open = self.bump().span;
+        // Every refusal here is named by the type arguments' label: the
+        // generic keyword pattern, tried before the unary one, reads the
+        // same `[` as type arguments, and wherever these names fail, the
+        // type arguments throw their label first (`r[syntax.peg]`,
+        // decision 36).
         let parameters = self.parse_type_parameter_names(
             "a selector's type parameters are names only and take no bound",
+            TYPE,
         );
-        // Named by the type arguments' rule: the generic keyword pattern,
-        // tried before the unary one, reads the same `[` as type arguments
-        // and expects their `]` at the same token first (decision 36).
         let close = self
             .expect_in_type(
                 TokenKind::RightBracket,
@@ -547,14 +551,18 @@ impl<'a> Parser<'a> {
     }
 
     /// `name ("," name)*`, a bound after a name refused with
-    /// `bound_refused` and skipped.
-    fn parse_type_parameter_names(&mut self, bound_refused: &str) -> Vec<TypeParameter> {
+    /// `bound_refused` and skipped, each refusal under `rule`.
+    fn parse_type_parameter_names(
+        &mut self,
+        bound_refused: &str,
+        rule: &'static str,
+    ) -> Vec<TypeParameter> {
         let mut parameters = Vec::new();
         loop {
-            let name = self.declared_identifier("name a type parameter", TYPE_PARAMETERS);
+            let name = self.declared_identifier("name a type parameter", rule);
             if self.at_kind(TokenKind::MixinOperator) {
                 let operator = self.bump().span;
-                self.push_refusal(operator, bound_refused, TYPE_PARAMETERS);
+                self.push_refusal(operator, bound_refused, rule);
                 let _ = self.parse_type_expression(false);
             }
             parameters.extend(name.map(|name| TypeParameter { name, bound: None }));

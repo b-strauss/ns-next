@@ -106,11 +106,27 @@ pub struct Parser<'a> {
     /// so that [`Parser::restore`] puts back the token a speculative parse
     /// split.
     splits: Vec<Split>,
+    /// The indices in `diagnostics` of the refusals made where the book's
+    /// grammar fails without a label (`r[syntax.peg]`): a message pattern
+    /// none of whose forms begins, a binary pattern without its parameter.
+    /// A choice that meets one goes on to its next alternative, where a
+    /// thrown label would end the parse (`Parser::first_failure_throws`).
+    plain_failures: Vec<usize>,
     /// The dialect the source is written in (`r[syntax.dialect]`): a
     /// module's, decided by its language id, or the one a code body
     /// standing alone is read in. A production NewspeakNext changes will
     /// branch on it; none does yet.
     dialect: Dialect,
+    /// The rule of the label the book's grammar meets where the
+    /// expression being parsed cannot begin (`r[syntax.peg]`): the closer
+    /// of the body a statement stands in, `syntax.statements` after a `^`,
+    /// `syntax.primary` in parentheses and a keyword's argument, the
+    /// rule of the construct an initializer or an element stands in.
+    expression_rule: &'static str,
+    /// The rule of the label met where a statement of the body being
+    /// parsed is not followed by a `.` or the body's end: the closer of a
+    /// method's, a block's or a code body's standing alone.
+    closer_rule: &'static str,
     /// Every step the parse takes -- each token bumped, each position the
     /// recovery scans or checks for a member, each closer it looks up -- so
     /// a test can hold the parse's work to a bound without timing it.
@@ -162,7 +178,10 @@ impl<'a> Parser<'a> {
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
             splits: Vec::new(),
+            plain_failures: Vec::new(),
             dialect: Dialect::Newspeak3,
+            expression_rule: "syntax.compilation-unit",
+            closer_rule: "syntax.code-body",
             #[cfg(test)]
             steps: 0,
         }
@@ -339,14 +358,52 @@ impl<'a> Parser<'a> {
     /// whether any error was pushed, so that a side condition never steers
     /// it.
     pub(crate) fn first_derivation_failure_since(&self, checkpoint: Checkpoint) -> Option<u32> {
+        self.first_derivation_failure_rule_since(checkpoint)
+            .map(|(start, _)| start)
+    }
+
+    /// [`Parser::first_derivation_failure_since`], with the rule the
+    /// failure names, which says whether a label of the book's grammar
+    /// threw it or a production failed without one (`r[syntax.peg]`).
+    pub(crate) fn first_derivation_failure_rule_since(
+        &self,
+        checkpoint: Checkpoint,
+    ) -> Option<(u32, Option<&'static str>)> {
         self.diagnostics[checkpoint.diagnostics..]
             .iter()
             .filter(|diagnostic| {
                 diagnostic.severity == crate::diagnostic::Severity::Error
                     && diagnostic.rule != Some(RESERVED_WORD)
             })
-            .map(|diagnostic| diagnostic.span.start)
+            .map(|diagnostic| (diagnostic.span.start, diagnostic.rule))
             .next()
+    }
+
+    /// `parse` with `expression_rule` set to `rule` for its length, and
+    /// restored after it.
+    pub(super) fn with_expression_rule<T>(
+        &mut self,
+        rule: &'static str,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = std::mem::replace(&mut self.expression_rule, rule);
+        let result = parse(self);
+        self.expression_rule = saved;
+        result
+    }
+
+    /// `parse` with `closer_rule` and `expression_rule` set to `rule` for
+    /// its length -- a body whose statements end at that closer -- and
+    /// restored after it.
+    pub(super) fn with_closer_rule<T>(
+        &mut self,
+        rule: &'static str,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = std::mem::replace(&mut self.closer_rule, rule);
+        let result = self.with_expression_rule(rule, parse);
+        self.closer_rule = saved;
+        result
     }
 
     /// `identifier`, refused if it is a reserved word (`refuse_reserved_word`)
@@ -354,6 +411,34 @@ impl<'a> Parser<'a> {
     /// declaration without its name is left out, never given an empty one
     /// the resolver would call a duplicate. A missing name is refused under
     /// `rule`, the rule of the production that declares it.
+    /// [`Parser::declared_identifier`] at a place where the book's grammar
+    /// fails without a label: its refusal is recorded as a plain failure
+    /// (`Parser::plain_failures`).
+    fn declared_identifier_without_label(
+        &mut self,
+        role: &str,
+        rule: &'static str,
+    ) -> Option<Identifier> {
+        let index = self.diagnostics.len();
+        let identifier = self.declared_identifier(role, rule);
+        if identifier.is_none() {
+            self.plain_failures.push(index);
+        }
+        identifier
+    }
+
+    /// Whether the first derivation failure since `checkpoint` throws a
+    /// label, `Some(false)` where it is a plain failure, `None` where
+    /// nothing failed.
+    pub(crate) fn first_failure_throws(&self, checkpoint: Checkpoint) -> Option<bool> {
+        let index = (checkpoint.diagnostics..self.diagnostics.len()).find(|index| {
+            let diagnostic = &self.diagnostics[*index];
+            diagnostic.severity == crate::diagnostic::Severity::Error
+                && diagnostic.rule != Some(RESERVED_WORD)
+        })?;
+        Some(!self.plain_failures.contains(&index))
+    }
+
     fn declared_identifier(&mut self, role: &str, rule: &'static str) -> Option<Identifier> {
         if !self.at_name() {
             let token = self.current();
@@ -574,6 +659,13 @@ impl<'a> Parser<'a> {
     pub(crate) fn restore(&mut self, checkpoint: Checkpoint) {
         self.position = checkpoint.position;
         self.diagnostics.truncate(checkpoint.diagnostics);
+        while self
+            .plain_failures
+            .last()
+            .is_some_and(|index| *index >= checkpoint.diagnostics)
+        {
+            self.plain_failures.pop();
+        }
         self.exclusions.empty_bars.truncate(checkpoint.empty_bars);
         self.exclusions
             .empty_class_sides

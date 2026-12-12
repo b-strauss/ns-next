@@ -124,7 +124,10 @@ its own prose decides, and otherwise the canonical grammar:
   leaves the simultaneous one unreachable, though §6.3.2 defines it. The
   canonical grammar tries `simSlotDecls` first; so does the parser, falling
   back to the sequential clause when no simultaneous one matches
-  (`[:x | || x + 1]`, an empty one). The reading a section takes is kept
+  (`[:x | || x + 1]`, an empty one): the book's labeled choice
+  (`r[syntax.peg]`), whose refusal where both fail would be the
+  simultaneous reading's label -- the sequential one derives an empty
+  section from any two bars. The reading a section takes is kept
   by where it starts (`Parser::slot_section_readings`), as a class
   header's is, so that a nest of sections whose simultaneous reading fails
   is not read both ways afresh at every level.
@@ -152,14 +155,18 @@ The productions, and what the parser does with each:
   ()` is refused, its first reading ending before the last `()`
   (`formal-model.md`, decision 25). Only an `=` and a name after the
   class's name begin both readings: `Parser::parse_class_read_both_ways`
-  checks first that the reading with a factory gets past its header
-  cleanly to a `(` or a `<:` -- `class C = Object new ( … ) ( … )` is
-  read once --, then parses that reading speculatively, under a
-  checkpoint whose restore undoes every token split, and the other
-  where it fails -- fails to derive: a reserved word's refusal does not
-  count (below, "The six reserved words") --; where both fail, the
-  first's error is reported unless the second's first failure stands
-  further on. The reading each
+  checks first how the reading with a factory fares up to its body
+  (`Parser::factory_reading_head`) -- where it fails there without a
+  label, `class C = Object new ( … ) ( … )`, the other reading is read
+  once --, then parses that reading speculatively, under a checkpoint
+  whose restore undoes every token split, and the other where it fails
+  -- fails to derive: a reserved word's refusal does not count (below,
+  "The six reserved words") --; where both fail, the first's diagnostics
+  are reported, the book's labeled choice (`r[syntax.peg]`; decision
+  36). A failure without a label -- no form of a message pattern begins,
+  a binary pattern's parameter is missing -- is recorded as such
+  (`Parser::plain_failures`), so that a choice reads past it to its next
+  alternative where a thrown label would end it. The reading each
   declaration takes is kept by the offset of its `=`, the innermost
   recovery bound and the depth (`Parser::class_readings`), so a nest of
   such declarations that each fail is not read both ways again at every
@@ -938,11 +945,11 @@ them.
 
 Every diagnostic either entry answers names the rule of the book that
 refuses its text (`Diagnostic::rule`): the lexer's a rule of the lexical
-structure, the parser's the rule of the production that fails to derive
-where the diagnostic stands -- a generic `expected X, found Y` the rule
-of the production that expects `X` there -- or of the side condition
-the derived tree breaks, a recovery's diagnostics included, so that a
-refusal compares with the formal model's by rule
+structure, the parser's the book's label -- the rule the grammar's
+labeled failures throw where they refuse the text (`r[syntax.peg]`;
+[formal-model.md](formal-model.md), decision 36) -- or the rule of the
+side condition the derived tree breaks, a recovery's diagnostics
+included, so that a refusal compares with the formal model's by rule
 (`crates/ns-syntax/tests/parser_refusals.rs`).
 
 **Resynchronisation.** Two means:

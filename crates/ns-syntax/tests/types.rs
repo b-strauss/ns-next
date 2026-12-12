@@ -231,6 +231,7 @@ fn a_class_takes_one_form_of_type_parameters_at_most() {
 }
 
 // spec: syntax.type-parameters
+// spec: syntax.type
 #[test]
 fn a_selector_type_parameter_takes_no_bound() {
     let accepted = module("class A = () ( echo[R] ^<R> = ( ^self ) )");
@@ -243,7 +244,7 @@ fn a_selector_type_parameter_takes_no_bound() {
     assert_eq!(type_parameters.as_ref().expect("[R]").parameters.len(), 1);
     refused_by(
         "class A = () ( echo[R <: Object] = ( ^self ) )",
-        "syntax.type-parameters",
+        "syntax.type",
     );
 }
 

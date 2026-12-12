@@ -35,6 +35,31 @@ ways, the production written first is tried in full and the other only
 when it fails. A module whose tokens the production `compilationUnit`
 does not derive, followed by the end of input, is refused.
 
+A refusal names a rule of this chapter, its label, as Maidl, Medeiros,
+Mascarenhas and Ierusalimschy's labeled failures name one ("Error
+reporting in Parsing Expression Grammars", Science of Computer
+Programming, 2016). `e^r` is a throw: where `e` fails at that point, the
+parse ends there and is refused under the rule `r`, and no alternative,
+optional part or repetition around it tries anything else, nor does a
+not-predicate turn it into a success; only a labeled choice catches it.
+`p1 /{L} p2` is a labeled choice: where `p1` derives, its derivation
+stands; where `p1` fails without a label, `p2` is tried, as in `p1 | p2`;
+where `p1` throws a label of `L`, `p2` is tried, its derivation standing
+where it derives, and where it fails or throws, the refusal is `p1`'s
+label. Every choice whose first alternative can throw a label while a
+later alternative can still derive is written as a labeled choice, `L`
+the labels that can be thrown beneath its first alternative; every other
+throw stands only where no alternative, optional part or repetition
+around it could derive the input in its place. So the labels change no
+module's derivation, only the rule a refusal names. A module the grammar
+refuses where no label is thrown is refused under the start symbol's
+rule, `syntax.compilation-unit`, and a code body standing alone
+([`syntax.code-body`](#r-syntax.code-body)) under `syntax.code-body`. A
+side condition on the derived tree -- a reserved word where a name stands,
+an unknown language id, a module's class with an access modifier, a radix
+number's digits, the nesting limit -- is refused under its own rule and
+decides no choice.
+
 r[syntax.whitespace-free]
 Whitespace and comments never appear in a production: they only separate
 tokens ([`lex.whitespace`](lexical-structure.md#r-lex.whitespace)). A
@@ -181,12 +206,22 @@ refused after it ([`syntax.reserved-word`](#r-syntax.reserved-word)),
 so `class A = p = nil () ()` and `class A = p = (S) (self = (1)) ()`
 are read with the factory `= p` and refused, the first for `nil`, the
 second for `self` and for the `()` after the declaration. A declaration
-without a message pattern has the factory `new`.
+without a message pattern has the factory `new`. The two alternatives
+are a labeled choice ([`syntax.peg`](#r-syntax.peg)): where the first
+throws a label and the second derives no declaration either, the
+refusal is the first's label, so `class A = p = S foo bar + 1 () ()` is
+refused at `bar`, the second message the first alternative's superclass
+clause sends, though the second alternative gets as far as `+`. The
+first alternative's `=` and what follows it carry no label of their own,
+so where its pattern derives and no `=`, body or superclass clause
+follows, the second alternative decides: `class A = Object new ( ] )
+()` is refused in its class header, `class A () ()` and `class A foo ()
+()` at the token after the class's name.
 
 ```text
 classDeclaration → [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
-                 | [accessModifier] "class" name [classTypeParameters] "=" inheritanceListAndOrBody
-inheritanceListAndOrBody → classBody | inheritanceClause (classBody | mixinApplications)
+                   /{L} [accessModifier] "class" name [classTypeParameters] "="^syntax.class-declaration inheritanceListAndOrBody^syntax.class-declaration
+inheritanceListAndOrBody → classBody | inheritanceClause (classBody | mixinApplications)^syntax.inheritance-clause
 ```
 
 r[syntax.inheritance-clause]
@@ -198,8 +233,9 @@ expressions. A second message is refused, `a superclass clause sends at
 most one message to the class it names (§6.1)`: `Object new foo`.
 
 ```text
-inheritanceClause → [inheritancePrefix] name [typeArguments] [message]
-inheritancePrefix → "outer" name | "self" | "super"
+inheritanceClause → inheritancePrefix name^syntax.inheritance-clause [typeArguments] [message]
+                  | name [typeArguments] [message]
+inheritancePrefix → "outer" name^syntax.inheritance-clause | "self" | "super"
 message → unaryMessage | binaryMessage | keywordMessage
 ```
 
@@ -211,7 +247,7 @@ a declaration that adds no members of its own, by `.`:
 `class C = S new <: M new.` The clauses keep their written order.
 
 ```text
-mixinApplications → ("<:" inheritanceClause)+ ("." | classBody)
+mixinApplications → ("<:" inheritanceClause^syntax.mixin-application)+ ("." | classBody)^syntax.mixin-application
 ```
 
 r[syntax.class-body]
@@ -222,7 +258,7 @@ without the instance side after it is refused, ``expected the instance side's `(
 header (§6.3)``.
 
 ```text
-classBody → "(" classHeader ")" "(" instanceSide ")" [":" "(" classSide ")"]
+classBody → "(" classHeader ")"^syntax.class-header "("^syntax.class-body instanceSide ")"^syntax.instance-side [":" "("^syntax.class-side classSide ")"^syntax.class-side]
 ```
 
 r[syntax.class-header]
@@ -242,7 +278,7 @@ between two members is refused, ``no `.` stands between a class's
 members (§6.3)``.
 
 ```text
-instanceSide → (nestedClass | lazySlot | method)*
+instanceSide → (nestedClass | (lazySlot /{L} method))*
 nestedClass → classDeclaration
 ```
 
@@ -273,10 +309,15 @@ sequential section: `[:x | || x + 1]` and `( | | ^1 )` have an empty
 temporary section, and `( | | a = 1. | | ^a )` a simultaneous one
 (Bracha §6.3.2 writes the sequential form first, which over characters
 would make the simultaneous one unreachable; Bracha's canonical grammar
-tries the simultaneous form first, and so does this one).
+tries the simultaneous form first, and so does this one). The two forms
+are a labeled choice ([`syntax.peg`](#r-syntax.peg)); since the
+sequential form derives an empty section from any two bars, no refusal
+comes from the choice itself: `[:x | || x + ]` is refused where the
+statement `x` ends.
 
 ```text
-slotSection → "|" "|" slotDefinition* "|" "|" | "|" slotDefinition* "|"
+slotSection → "|" "|" slotDefinition* "|"^syntax.slot-section "|"^syntax.slot-section
+              /{L} "|" slotDefinition* "|"^syntax.slot-section
 ```
 
 r[syntax.slot-definition]
@@ -287,7 +328,7 @@ slot. The dot after an initializer is required, ``expected `.` after a
 slot's initializer (§6.3.2)``; after an uninitialized slot it is optional.
 
 ```text
-slotDefinition → [accessModifier] slotName [("=" | "::=") expression "." | "."]
+slotDefinition → (accessModifier slotName^syntax.slot-definition | slotName) [("=" | "::=") expression^syntax.slot-definition "."^syntax.slot-definition | "."]
 slotName → name [type]
 ```
 
@@ -298,10 +339,13 @@ It is a member of the instance side, not of the header. A member is a lazy
 slot only if all of that matches: `lazy lazy = 1.` is a lazy slot named
 `lazy`, `lazy public public = 1.` a public one named `public`, while
 `lazy = ( ^1 )` and `private lazy = ( ^1 )` are methods named `lazy`, and
-`lazy public = 1.` is refused.
+`lazy public = 1.` is refused. A lazy slot and a method are a labeled
+choice ([`syntax.peg`](#r-syntax.peg)): `lazy a 1.` is refused under the
+lazy slot's label, while `lazy 3 = 4.`, in which no lazy slot gets past
+its modifiers, is no member at all, the instance side's closer met.
 
 ```text
-lazySlot → ("lazy" [accessModifier] | accessModifier "lazy") slotName ("=" | "::=") expression "."
+lazySlot → ("lazy" [accessModifier] | accessModifier "lazy") slotName ("=" | "::=")^syntax.lazy-slot expression^syntax.lazy-slot "."^syntax.lazy-slot
 ```
 
 ## Methods
@@ -312,7 +356,7 @@ method's code body in parentheses. A method whose body is not closed is
 refused, ``expected `)` to end the method body``.
 
 ```text
-method → [accessModifier] messagePattern "=" "(" codeBody ")"
+method → [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method
 ```
 
 r[syntax.message-pattern]
@@ -331,9 +375,9 @@ unary `pick[T]`.
 
 ```text
 messagePattern → (keywordPattern | binaryPattern | unaryPattern) [returnType] [whereClause]
-keywordPattern → genericKeywordPattern | (keyword parameter)+
+keywordPattern → genericKeywordPattern | (keyword parameter^syntax.message-pattern)+
 binaryPattern → binaryOperator parameter
-unaryPattern → name [selectorTypeParameters]
+unaryPattern → name [selectorTypeParameters] !"<"^syntax.message-pattern
 parameter → name [type]
 ```
 
@@ -414,14 +458,14 @@ Where a type's `>` touches the characters after it, `<Integer>=`,
 [`syntax.closing-angle`](#r-syntax.closing-angle) reads it.
 
 ```text
-type → "<" typeExpr ">"
-typeExpr → typeTerm [("|" | ";" | "/") typeExpr]
+type → "<" typeExpr^syntax.type ">"^syntax.type
+typeExpr → typeTerm [("|" | ";" | "/") typeExpr^syntax.type]
 typeTerm → typeFactor typePrimary*
-typeFactor → typePrimary | blockType | tupleType | "(" typeExpr ")"
+typeFactor → typePrimary | blockType | tupleType | "(" typeExpr^syntax.type ")"^syntax.type
 typePrimary → name [typeArguments]
-typeArguments → "[" typeExpr ("," typeExpr)* "]"
-tupleType → "{" [typeExpr ("." typeExpr)*] "}"
-blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"
+typeArguments → "[" typeExpr^syntax.type ("," typeExpr^syntax.type)* "]"^syntax.type
+tupleType → "{" [typeExpr ("." typeExpr^syntax.type)*] "}"^syntax.type
+blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"^syntax.type
 nonEmptyBlockArgList → ":" blockArgTypes ["|" blockReturnType]
 blockArgTypes → typeTerm [":" blockArgTypes] | keywordTerm blockArgTypes
 keywordTerm → keyword | typeFactor typePrimary* keyword
@@ -440,13 +484,17 @@ class takes one form at most: `class M <[K]>[E] = ( ) ( )` is refused.
 A unary message pattern's selector may be followed by type parameters,
 `[`, names separated by `,`, and `]`, which take no bound:
 `echo[R] ^<R> = ( ^self )`, while `echo[R <: Object] = ( ^self )` is
-refused.
+refused. The generic keyword pattern, tried first, reads the same `[` as
+type arguments, which throw their label wherever these names fail, so a
+selector's type parameters are refused under
+[`syntax.type`](#r-syntax.type).
 
 ```text
-classTypeParameters → "<" "[" name ("," name)* "]" ">" | typeParameterDecl
-typeParameterDecl → "[" typeParameter ("," typeParameter)* "]"
-typeParameter → name ["<:" typeExpr]
-selectorTypeParameters → "[" name ("," name)* "]"
+classTypeParameters → "<" "[" name^syntax.type-parameters ("," name^syntax.type-parameters)* "]"^syntax.type-parameters ">"^syntax.type-parameters
+                    | typeParameterDecl
+typeParameterDecl → "[" typeParameter^syntax.type-parameters ("," typeParameter^syntax.type-parameters)* "]"^syntax.type-parameters
+typeParameter → name ["<:" typeExpr^syntax.type]
+selectorTypeParameters → "[" name^syntax.type ("," name^syntax.type)* "]"^syntax.type
 ```
 
 r[syntax.where-clause]
@@ -517,7 +565,7 @@ and parameters are those of the plain forms.
 genericKeyword → name typeArguments ":"
 genericKeywordMessage → ["<-:"] genericKeyword keywordArgument (keyword keywordArgument)*
 genericKeywordPattern → genericKeyword parameter (keyword parameter)*
-keywordArgument → primary unaryMessage* binaryMessage*
+keywordArgument → primary^syntax.primary unaryMessage* binaryMessage*
 ```
 
 r[syntax.closing-angle]
@@ -593,12 +641,17 @@ last one allowed, and may end with a return statement, `^` and an
 expression with an optional dot after it. Nothing follows a return:
 ``expected the end of the body after a return (§7.2)``. A dot that ends
 no statement is refused, ``a `.` ends a statement, and none is here``:
-`( . self foo )`, `( self foo.. self bar )`.
+`( . self foo )`, `( self foo.. self bar )`. Where a statement is not
+followed by a `.` or the body's end, or a return by the body's end, the
+label met is the closer's of the body the statements stand in: the
+method's ([`syntax.method`](#r-syntax.method)), the block's
+([`syntax.block`](#r-syntax.block)), or for a code body standing alone
+the start symbol's, `syntax.code-body`.
 
 ```text
-statements → "^" expression ["."]
+statements → "^" expression^syntax.statements ["."]
            | expression ["." statements]
-           | empty
+           | !"."^syntax.statements
 ```
 
 ## Expressions
@@ -613,8 +666,9 @@ refused, and a setter keyword never begins a message pattern. Bracha
 enable chaining of setter sends, e.g., `w::x::y`"; the chain is accepted.
 
 ```text
-expression → setterKeyword* sendExpression
-sendExpression → keywordMessage | primary [messages]
+expression → setterKeyword* sendExpression !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send
+sendExpression → keywordMessage !";"^syntax.implicit-keyword-send
+               | primary (messages | !";"^syntax.cascade)
 ```
 
 r[syntax.implicit-keyword-send]
@@ -638,7 +692,7 @@ messages → unaryMessage+ binaryMessage* [keywordMessage] [cascade]
          | keywordMessage [cascade]
 unaryMessage → ["<-:"] unarySelector [typeArguments] !":"
 binaryMessage → ["<-:"] binaryOperator primary unaryMessage*
-keywordMessage → genericKeywordMessage | ["<-:"] (keyword primary unaryMessage* binaryMessage*)+
+keywordMessage → genericKeywordMessage | ["<-:"] (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
 ```
 
 r[syntax.binary-operator]
@@ -703,7 +757,7 @@ alone is refused, ``a cascade follows a message sent to its receiver
 is refused, ``expected a message after `;` ``.
 
 ```text
-cascade → (";" (keywordMessage | binaryMessage | unaryMessage))+
+cascade → (";" (keywordMessage | binaryMessage | unaryMessage)^syntax.cascade)+
 ```
 
 r[syntax.eventual-send]
@@ -741,8 +795,8 @@ primary → (name but not reservedWord) [typeArguments]
         | "self" [typeArguments]
         | literal
         | block
-        | "(" expression ")"
-        | "super" [typeArguments] message
+        | "(" expression^syntax.primary ")"^syntax.primary
+        | "super" [typeArguments] message^syntax.super
         | outerSend
 literal → number | string | symbol | tuple | pattern | ("true" | "false" | "nil") [typeArguments]
 ```
@@ -771,7 +825,7 @@ would send its message to: `outer Bank` alone answers the enclosing
 appendix.
 
 ```text
-outerSend → "outer" [typeArguments] name [typeArguments] [message]
+outerSend → "outer" [typeArguments] name^syntax.outer.send [typeArguments] [message]
 ```
 
 ## Literals
@@ -800,7 +854,7 @@ a dot between them are refused, ``expected `.` between a tuple's
 elements``.
 
 ```text
-tuple → "{" [expression ("." expression)* ["."]] "}"
+tuple → "{" [expression ("." expression)* ["."]] "}"^syntax.tuple
 ```
 
 r[syntax.block]
@@ -812,7 +866,7 @@ The parameters' `|` may be the first bar of a `||`
 `[:x || sum | sum:: x. sum]`.
 
 ```text
-block → "[" [(":" parameter)+ "|"] codeBody "]"
+block → "[" [(":" parameter^syntax.message-pattern)+ "|"^syntax.block] codeBody "]"^syntax.block
 ```
 
 r[syntax.pattern]
@@ -830,7 +884,7 @@ pattern literal evaluates to is the semantics' to say
 ([Semantics](semantics.md)).
 
 ```text
-pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+) ">"
+pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+)^syntax.pattern ">"^syntax.pattern
 patternLiteral → number | symbol | string | tuple
 patternValue → "_" | patternLiteral | "?" name | pattern
 ```

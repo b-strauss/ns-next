@@ -246,6 +246,45 @@ module its frame stands in. Two decisions with the user on 2026-12-11:
   reference module write `Newspeak3`, and of the goldens one writes
   `Newspeak3` and one `NewspeakNext`.
 
+**A refusal names its label** (decision 36, the user's decision of
+2026-12-11). The book's grammar carries labeled failures as Maidl,
+Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
+Parsing Expression Grammars", Science of Computer Programming, 2016;
+LPegLabel implements them): a throw `e^r`, which ends the parse with the
+rule `r` where `e` fails, and the labeled choice `p1 /{L} p2`, which
+tries `p2` where `p1` throws a label of `L` and, where `p2` fails or
+throws too, refuses with `p1`'s label (`r[syntax.peg]`). A refusal's
+rule is then part of the grammar: deterministic, chosen where it helps,
+and provable. It replaces the farthest-failure convention decided
+briefly the same day, which, applied to the book, named `syntax.type`
+and `syntax.generic-keyword` for ordinary mistakes. Two rules govern
+the labels:
+
+- **A labeled choice wherever a first alternative can throw while a
+  later one can still derive** -- the controller's ruling following the
+  user's decision, made general so that no site comes back on its own.
+  `L` is every label that can be thrown beneath the first alternative.
+  These are the choices `ns-syntax` reads speculatively under a
+  checkpoint whose first reading reads the same tokens otherwise: the
+  class declaration's two alternatives, the simultaneous slot section
+  against the sequential one, and the lazy slot against the method; the
+  generic keyword's choices need none, since wherever its type
+  arguments throw, the unary forms fail on the same tokens.
+- **Every other throw stands only where nothing around it could derive
+  the input instead**, so that the labels accept and refuse exactly what
+  the grammar without them does. Where a label would not be safe, the
+  book leaves it out and `ns-syntax` names what the labels give: the
+  next label met, or the start symbol's rule, `syntax.compilation-unit`,
+  or `syntax.code-body` for a code body standing alone. A side
+  condition on the derived tree -- a reserved word, a module's class's
+  access modifier, an unknown language id, a radix number's digits, the
+  nesting limit -- names its own rule and decides no choice.
+
+The second batch's PEG gains the throw and the labeled choice beside its
+other operators (Task 9), and the labels are proved safe -- the grammar
+with them derives exactly what it derives without them -- with the
+model's soundness and completeness (Task 10).
+
 **Two trees.** The relation speaks of derivation trees, and unambiguity
 is proved on them. A function proved in Lean maps a derivation tree to
 an abstract syntax -- declarations, sends, cascades, literals, blocks,
@@ -383,9 +422,9 @@ What the first batch decided, beside the design above:
   the second batch holds that refusal to the model.
 - **Every diagnostic names its rule.** `Diagnostic::rule` holds the
   rule's identifier for every diagnostic of `ns-syntax`'s lexer, for
-  `source_too_long` and for every diagnostic of its parser -- the rule
-  of the production that fails to derive where it stands, or of the
-  side condition the derived tree breaks, a recovery's included
+  `source_too_long` and for every diagnostic of its parser -- the label
+  the book's grammar meets where it refuses (decision 36), or the rule
+  of the side condition the derived tree breaks, a recovery's included
   (`crates/ns-syntax/tests/parser_refusals.rs`) -- and `dump-tokens`
   writes the lexer's with their bytes.
 - **The lexers are compared up to the first refusal.** The model's

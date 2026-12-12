@@ -16,10 +16,11 @@ pub struct Diagnostic {
     /// The identifier of the specification's rule that refuses the text,
     /// `lex.source` and the like, so that a tool comparing a refusal with
     /// the formal model's names the same rule the book does. Every
-    /// diagnostic the lexer and the parser emit names one: the rule of the
-    /// production that fails to derive where it stands, or of the side
-    /// condition the derived tree breaks (`r[syntax.reserved-word]`,
-    /// `r[syntax.module-class-access]`, `r[syntax.language-id.unknown]`).
+    /// diagnostic the lexer and the parser emit names one: the label the
+    /// book's grammar throws where it refuses (`r[syntax.peg]`), or the
+    /// rule of the side condition the derived tree breaks
+    /// (`r[syntax.reserved-word]`, `r[syntax.module-class-access]`,
+    /// `r[syntax.language-id.unknown]`).
     pub rule: Option<&'static str>,
 }
 
