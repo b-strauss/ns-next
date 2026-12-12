@@ -1,0 +1,1011 @@
+import Lean
+import FormalModel.Grammar.Conditions
+
+/-!
+# The grammar's examples
+
+The texts the book's grammar decides by its PEG points and its splits
+(`docs/design/formal-model.md`, "The grammar as a declarative relation"),
+each a named theorem: a valid text with its tree, or a refused one with
+the derivations it lacks. Each text's terminals are written out as
+`tokensOf` reads them from `lex`'s pieces; the splits a text needs are
+proved by evaluation (`decide +kernel`), since deciding one runs the
+lexer.
+
+A derivation is found by `derive_tree`, a depth-first search over the
+constructors of `Derives`, `DerivesItems` and `Matches`; a refusal by
+`refute_derivation`, which inverts every derivation a hypothesis could
+be. Both are tactics only: what they prove the kernel checks, and no
+theorem here depends on how they search.
+-/
+
+namespace FormalModel.Grammar.Examples
+
+open FormalModel.Grammar FormalModel.Lexical
+
+/-! ## Writing trees -/
+
+/-- A node with its children as a list. -/
+def node (nonterminal : Nonterminal) (alternative : Nat) (children : List DerivationTree) :
+    DerivationTree :=
+  .node nonterminal alternative (.ofList children)
+
+/-- A leaf. -/
+def leaf (token : GrammarToken) : DerivationTree := .leaf token
+
+/-- A derivation of the tree a search found is one of any tree equal to
+it: the search builds its tree from the constructors, and an expected
+tree is compared afterwards. -/
+theorem Derives.of_found {lower : Lower} {dialect : Dialect} {nonterminal : Nonterminal}
+    {input rest : List GrammarToken} {found tree : DerivationTree}
+    (derivation : Derives lower dialect nonterminal input rest found) (same : found = tree) :
+    Derives lower dialect nonterminal input rest tree :=
+  same ▸ derivation
+
+/-! ## The search and the inversion -/
+
+section Tactics
+
+open Lean Meta Elab Tactic
+
+/-- The constructors to try for a goal, in order. -/
+def derivationSteps (goalType : Expr) : MetaM (List (TacticM Unit)) := do
+  let applyNamed (name : Name) : TacticM Unit := do
+    let goal ← getMainGoal
+    let newGoals ← goal.apply (← mkConstWithFreshMVarLevels name)
+    replaceMainGoal newGoals
+  match goalType.getAppFn.constName? with
+  | some ``Derives =>
+    -- the alternatives of the goal's nonterminal
+    let nonterminal := (← whnfR (goalType.getArg! 2)).constName?
+    let info ← getConstInfoInduct ``Derives
+    let mut alternatives : List Name := []
+    for constructor in info.ctors do
+      let concluded ← forallTelescopeReducing (← getConstInfo constructor).type
+        fun _ conclusion => return (conclusion.getArg! 2).constName?
+      if concluded == nonterminal then alternatives := alternatives ++ [constructor]
+    return alternatives.map applyNamed
+  | some ``DerivesItems =>
+    let items := goalType.getArg! 2
+    let items ← whnf items
+    match items.getAppFn.constName?, items.getAppNumArgs with
+    | some ``List.nil, _ => return [applyNamed ``DerivesItems.done]
+    | some ``List.cons, _ =>
+      let first ← whnf (items.getArg! 1)
+      match first.getAppFn.constName? with
+      | some ``Item.terminal => return [applyNamed ``DerivesItems.terminal]
+      | some ``Item.symbol => return [applyNamed ``DerivesItems.symbol]
+      | some ``Item.optional =>
+        return [applyNamed ``DerivesItems.optionalPresent, applyNamed ``DerivesItems.optionalAbsent]
+      | some ``Item.many =>
+        return [applyNamed ``DerivesItems.manyMore, applyNamed ``DerivesItems.manyDone]
+      | some ``Item.choice =>
+        return [applyNamed ``DerivesItems.choiceFirst, applyNamed ``DerivesItems.choiceLater]
+      | some ``Item.touching => return [applyNamed ``DerivesItems.touching]
+      | _ => return []
+    | _, _ => return []
+  | some ``Matches =>
+    return [applyNamed ``Matches.whole, applyNamed ``Matches.closingAngleSplit,
+      applyNamed ``Matches.expectedBarSplit]
+  | some ``Eq =>
+    let left := goalType.getArg! 1
+    match left.getAppFn.constName? with
+    | some ``splitClosingAngle | some ``splitDoubleBar =>
+      -- a split: the known split of the same token, compared syntactically,
+      -- since unfolding a split runs the lexer
+      let mut steps : List (TacticM Unit) := []
+      for declaration in (← getLCtx) do
+        let known ← instantiateMVars declaration.type
+        if known.isAppOf ``Eq && known.getArg! 1 == left then
+          steps := steps ++ [do replaceMainGoal (← (← getMainGoal).apply declaration.toExpr)]
+      return steps
+    | _ => return [do evalTactic (← `(tactic| rfl))]
+  | _ => return [do evalTactic (← `(tactic| first | assumption | solve_by_elim only [*]))]
+
+/-- Depth-first search for a derivation, at most `fuel` steps deep. -/
+def searchDerivation : Nat → TacticM Bool
+  | 0 => return false
+  | fuel + 1 => do
+    match ← getUnsolvedGoals with
+    | [] => return true
+    | goal :: _ =>
+      let goalType ← goal.withContext do whnfR (← instantiateMVars (← goal.getType))
+      let steps ← goal.withContext (derivationSteps goalType)
+      for step in steps do
+        let saved ← saveState
+        try
+          step
+          if ← searchDerivation fuel then return true
+        catch error =>
+          if error.isRuntime then throw error
+        saved.restore
+      return false
+
+/-- Proves a goal `Derives lower dialect nonterminal input rest tree` by
+searching for its derivation: the tree the search finds must be `tree`. -/
+elab "derive_tree" : tactic => do
+  evalTactic (← `(tactic| apply Derives.of_found))
+  unless ← searchDerivation 100000 do throwError "no derivation found"
+
+/-- The priority of a hypothesis for inversion: equations first, then
+terminals, then items, then derivations; none for the others. -/
+def inversionPriority (hypothesisType : Expr) : Option Nat :=
+  let concrete (index : Nat) : Bool :=
+    let input := hypothesisType.getArg! index
+    !input.hasFVar && !input.hasMVar
+  match hypothesisType.getAppFn.constName? with
+  | some ``Eq => some 0
+  | some ``Matches => if concrete 1 then some 1 else none
+  | some ``DerivesItems => if concrete 3 then some 2 else none
+  | some ``Derives => if concrete 3 then some 3 else none
+  | _ => none
+
+/-- Whether an equation states a split, which the case analysis cannot
+decide but a known split rewrites. -/
+def isSplitEquation (hypothesisType : Expr) : Bool :=
+  match hypothesisType.getAppFn.constName? with
+  | some ``Eq =>
+    match (hypothesisType.getArg! 1).getAppFn.constName? with
+    | some ``splitClosingAngle => true
+    | some ``splitDoubleBar => true
+    | _ => false
+  | _ => false
+
+/-- Inverts one hypothesis of the main goal: an equation by case
+analysis, or by rewriting with a known split first; a terminal, an item
+list or a derivation by case analysis. Answers whether it changed
+anything. -/
+def invertOnce : TacticM Bool := do
+  let goal ← getMainGoal
+  goal.withContext do
+    let mut candidates : Array (Nat × FVarId × Bool) := #[]
+    for declaration in (← getLCtx) do
+      if declaration.isImplementationDetail then continue
+      let hypothesisType ← whnfR (← instantiateMVars declaration.type)
+      if let some priority := inversionPriority hypothesisType then
+        candidates := candidates.push
+          (priority, declaration.fvarId, isSplitEquation hypothesisType)
+    let sorted := candidates.qsort (fun first second => first.1 < second.1)
+    for (_, hypothesis, split) in sorted do
+      let saved ← saveState
+      try
+        let subgoals ← goal.cases hypothesis
+        replaceMainGoal (subgoals.map (·.mvarId)).toList
+        return true
+      catch _ =>
+        saved.restore
+      unless split do continue
+      -- a split the case analysis cannot decide, since deciding it runs the
+      -- lexer: the known split of the same token, compared syntactically,
+      -- rewrites it into an equation between two answers
+      let saved ← saveState
+      try
+        let hypothesisType ← instantiateMVars (← hypothesis.getType)
+        let left := hypothesisType.getArg! 1
+        for declaration in (← getLCtx) do
+          let known ← instantiateMVars declaration.type
+          unless known.isAppOf ``Eq && known.getArg! 1 == left &&
+              declaration.fvarId != hypothesis do continue
+          let proof ← mkEqTrans (← mkEqSymm declaration.toExpr) (mkFVar hypothesis)
+          let asserted ← goal.assert `knownSplit (← inferType proof) proof
+          let (rewritten, introduced) ← asserted.intro1P
+          let cleared ← introduced.tryClear hypothesis
+          let subgoals ← cleared.cases rewritten
+          replaceMainGoal (subgoals.map (·.mvarId)).toList
+          return true
+      catch _ =>
+        saved.restore
+    return false
+
+/-- Inverts hypotheses until every goal is closed or no inversion applies. -/
+def invertAll : Nat → TacticM Unit
+  | 0 => throwError "out of fuel"
+  | fuel + 1 => do
+    let goals ← getUnsolvedGoals
+    match goals with
+    | [] => return
+    | goal :: others =>
+      setGoals [goal]
+      if ← invertOnce then
+        let produced ← getUnsolvedGoals
+        setGoals (produced ++ others)
+        invertAll fuel
+      else
+        -- what is left is a goal about the derivations that remain, which
+        -- holds by evaluation
+        try
+          evalTactic (← `(tactic| first | rfl | exact Or.inl rfl | exact Or.inr rfl))
+        catch _ =>
+          throwError "no inversion applies to{indentExpr (← goal.getType)}"
+        setGoals others
+        invertAll fuel
+
+/-- Refutes the hypotheses `Derives …` of the goal by inverting every
+derivation they could be, closing what is left by evaluation. -/
+elab "refute_derivation" : tactic => invertAll 100000
+
+end Tactics
+
+/-! ## The texts -/
+
+/-- The terminals of `lazy public = 1.`. -/
+def lazyPublicTokens : List GrammarToken :=
+  [⟨.identifier, "lazy", 0, 4, false⟩,
+    ⟨.publicWord, "public", 5, 11, false⟩,
+    ⟨.equals, "=", 12, 13, false⟩,
+    ⟨.decimalNumber, "1", 14, 15, false⟩,
+    ⟨.dot, ".", 15, 16, true⟩,
+    ⟨.endOfInput, "", 16, 16, true⟩]
+
+/-- The terminals of `| public |`. -/
+def barPublicBarTokens : List GrammarToken :=
+  [⟨.bar, "|", 0, 1, false⟩,
+    ⟨.publicWord, "public", 2, 8, false⟩,
+    ⟨.bar, "|", 9, 10, false⟩,
+    ⟨.endOfInput, "", 10, 10, true⟩]
+
+/-- The terminals of `public = ( ^1 )`. -/
+def publicMethodTokens : List GrammarToken :=
+  [⟨.publicWord, "public", 0, 6, false⟩,
+    ⟨.equals, "=", 7, 8, false⟩,
+    ⟨.leftParenthesis, "(", 9, 10, false⟩,
+    ⟨.caret, "^", 11, 12, false⟩,
+    ⟨.decimalNumber, "1", 12, 13, true⟩,
+    ⟨.rightParenthesis, ")", 14, 15, false⟩,
+    ⟨.endOfInput, "", 15, 15, true⟩]
+
+/-- The terminals of `[:x | || x + 1]`. -/
+def blockDoubleBarTokens : List GrammarToken :=
+  [⟨.leftBracket, "[", 0, 1, false⟩,
+    ⟨.colon, ":", 1, 2, true⟩,
+    ⟨.identifier, "x", 2, 3, true⟩,
+    ⟨.bar, "|", 4, 5, false⟩,
+    ⟨.doubleBar, "||", 6, 8, false⟩,
+    ⟨.identifier, "x", 9, 10, false⟩,
+    ⟨.binarySelector, "+", 11, 12, false⟩,
+    ⟨.decimalNumber, "1", 13, 14, false⟩,
+    ⟨.rightBracket, "]", 14, 15, true⟩,
+    ⟨.endOfInput, "", 15, 15, true⟩]
+
+/-- The terminals of `class Pair = other = Object new () ()`. -/
+def classPairTokens : List GrammarToken :=
+  [⟨.classWord, "class", 0, 5, false⟩,
+    ⟨.identifier, "Pair", 6, 10, false⟩,
+    ⟨.equals, "=", 11, 12, false⟩,
+    ⟨.identifier, "other", 13, 18, false⟩,
+    ⟨.equals, "=", 19, 20, false⟩,
+    ⟨.identifier, "Object", 21, 27, false⟩,
+    ⟨.identifier, "new", 28, 31, false⟩,
+    ⟨.leftParenthesis, "(", 32, 33, false⟩,
+    ⟨.rightParenthesis, ")", 33, 34, true⟩,
+    ⟨.leftParenthesis, "(", 35, 36, false⟩,
+    ⟨.rightParenthesis, ")", 36, 37, true⟩,
+    ⟨.endOfInput, "", 37, 37, true⟩]
+
+/-- The terminals of `class A = p = S foo bar () ()`. -/
+def classSuperclassSendTokens : List GrammarToken :=
+  [⟨.classWord, "class", 0, 5, false⟩,
+    ⟨.identifier, "A", 6, 7, false⟩,
+    ⟨.equals, "=", 8, 9, false⟩,
+    ⟨.identifier, "p", 10, 11, false⟩,
+    ⟨.equals, "=", 12, 13, false⟩,
+    ⟨.identifier, "S", 14, 15, false⟩,
+    ⟨.identifier, "foo", 16, 19, false⟩,
+    ⟨.identifier, "bar", 20, 23, false⟩,
+    ⟨.leftParenthesis, "(", 24, 25, false⟩,
+    ⟨.rightParenthesis, ")", 25, 26, true⟩,
+    ⟨.leftParenthesis, "(", 27, 28, false⟩,
+    ⟨.rightParenthesis, ")", 28, 29, true⟩,
+    ⟨.endOfInput, "", 29, 29, true⟩]
+
+/-- The terminals of `Object new foo () ()`. -/
+def superclassTwoMessagesTokens : List GrammarToken :=
+  [⟨.identifier, "Object", 0, 6, false⟩,
+    ⟨.identifier, "new", 7, 10, false⟩,
+    ⟨.identifier, "foo", 11, 14, false⟩,
+    ⟨.leftParenthesis, "(", 15, 16, false⟩,
+    ⟨.rightParenthesis, ")", 16, 17, true⟩,
+    ⟨.leftParenthesis, "(", 18, 19, false⟩,
+    ⟨.rightParenthesis, ")", 19, 20, true⟩,
+    ⟨.endOfInput, "", 20, 20, true⟩]
+
+/-- The terminals of `| count <Integer>| count`. -/
+def temporaryTypedTokens : List GrammarToken :=
+  [⟨.bar, "|", 0, 1, false⟩,
+    ⟨.identifier, "count", 2, 7, false⟩,
+    ⟨.lessThan, "<", 8, 9, false⟩,
+    ⟨.identifier, "Integer", 9, 16, true⟩,
+    ⟨.binarySelector, ">|", 16, 18, true⟩,
+    ⟨.identifier, "count", 19, 24, false⟩,
+    ⟨.endOfInput, "", 24, 24, true⟩]
+
+/-- The terminals of `[:count <Integer>| count]`. -/
+def blockParameterTypedTokens : List GrammarToken :=
+  [⟨.leftBracket, "[", 0, 1, false⟩,
+    ⟨.colon, ":", 1, 2, true⟩,
+    ⟨.identifier, "count", 2, 7, true⟩,
+    ⟨.lessThan, "<", 8, 9, false⟩,
+    ⟨.identifier, "Integer", 9, 16, true⟩,
+    ⟨.binarySelector, ">|", 16, 18, true⟩,
+    ⟨.identifier, "count", 19, 24, false⟩,
+    ⟨.rightBracket, "]", 24, 25, true⟩,
+    ⟨.endOfInput, "", 25, 25, true⟩]
+
+/-- The terminals of `| count <Integer>= 1. |`. -/
+def temporaryTypedInitializedTokens : List GrammarToken :=
+  [⟨.bar, "|", 0, 1, false⟩,
+    ⟨.identifier, "count", 2, 7, false⟩,
+    ⟨.lessThan, "<", 8, 9, false⟩,
+    ⟨.identifier, "Integer", 9, 16, true⟩,
+    ⟨.binarySelector, ">=", 16, 18, true⟩,
+    ⟨.decimalNumber, "1", 19, 20, false⟩,
+    ⟨.dot, ".", 20, 21, true⟩,
+    ⟨.bar, "|", 22, 23, false⟩,
+    ⟨.endOfInput, "", 23, 23, true⟩]
+
+/-- The terminals of `|| a <A>||`. -/
+def simultaneousTypedTokens : List GrammarToken :=
+  [⟨.doubleBar, "||", 0, 2, false⟩,
+    ⟨.identifier, "a", 3, 4, false⟩,
+    ⟨.lessThan, "<", 5, 6, false⟩,
+    ⟨.identifier, "A", 6, 7, true⟩,
+    ⟨.binarySelector, ">||", 7, 10, true⟩,
+    ⟨.endOfInput, "", 10, 10, true⟩]
+
+/-- The terminals of `run ^<Integer>= ( ^1 )`. -/
+def returnTypeMethodTokens : List GrammarToken :=
+  [⟨.identifier, "run", 0, 3, false⟩,
+    ⟨.caret, "^", 4, 5, false⟩,
+    ⟨.lessThan, "<", 5, 6, true⟩,
+    ⟨.identifier, "Integer", 6, 13, true⟩,
+    ⟨.binarySelector, ">=", 13, 15, true⟩,
+    ⟨.leftParenthesis, "(", 16, 17, false⟩,
+    ⟨.caret, "^", 18, 19, false⟩,
+    ⟨.decimalNumber, "1", 19, 20, true⟩,
+    ⟨.rightParenthesis, ")", 21, 22, false⟩,
+    ⟨.endOfInput, "", 22, 22, true⟩]
+
+/-- The terminals of `<x: <y: 1>>`. -/
+def patternTwoDeepTokens : List GrammarToken :=
+  [⟨.lessThan, "<", 0, 1, false⟩,
+    ⟨.keyword, "x:", 1, 3, true⟩,
+    ⟨.lessThan, "<", 4, 5, false⟩,
+    ⟨.keyword, "y:", 5, 7, true⟩,
+    ⟨.decimalNumber, "1", 8, 9, false⟩,
+    ⟨.binarySelector, ">>", 9, 11, true⟩,
+    ⟨.endOfInput, "", 11, 11, true⟩]
+
+/-- The terminals of `<x: <y: <z: 1>>>`. -/
+def patternThreeDeepTokens : List GrammarToken :=
+  [⟨.lessThan, "<", 0, 1, false⟩,
+    ⟨.keyword, "x:", 1, 3, true⟩,
+    ⟨.lessThan, "<", 4, 5, false⟩,
+    ⟨.keyword, "y:", 5, 7, true⟩,
+    ⟨.lessThan, "<", 8, 9, false⟩,
+    ⟨.keyword, "z:", 9, 11, true⟩,
+    ⟨.decimalNumber, "1", 12, 13, false⟩,
+    ⟨.binarySelector, ">>>", 13, 16, true⟩,
+    ⟨.endOfInput, "", 16, 16, true⟩]
+
+/-- The terminals of `a >| b`. -/
+def sendGreaterBarTokens : List GrammarToken :=
+  [⟨.identifier, "a", 0, 1, false⟩,
+    ⟨.binarySelector, ">|", 2, 4, false⟩,
+    ⟨.identifier, "b", 5, 6, false⟩,
+    ⟨.endOfInput, "", 6, 6, true⟩]
+
+/-- The terminals of `a >= b`. -/
+def sendGreaterEqualsTokens : List GrammarToken :=
+  [⟨.identifier, "a", 0, 1, false⟩,
+    ⟨.binarySelector, ">=", 2, 4, false⟩,
+    ⟨.identifier, "b", 5, 6, false⟩,
+    ⟨.endOfInput, "", 6, 6, true⟩]
+
+/-! ## The splits the texts need -/
+
+/-- A split the texts need, decided by evaluation. -/
+theorem angleBarAtSixteen :
+    splitClosingAngle ⟨.binarySelector, ">|", 16, 18, true⟩ =
+      some (⟨.greaterThan, ">", 16, 17, true⟩, [⟨.bar, "|", 17, 18, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem angleEqualsAtSixteen :
+    splitClosingAngle ⟨.binarySelector, ">=", 16, 18, true⟩ =
+      some (⟨.greaterThan, ">", 16, 17, true⟩, [⟨.equals, "=", 17, 18, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem doubleBarAtSix :
+    splitDoubleBar ⟨.doubleBar, "||", 6, 8, false⟩ =
+      some (⟨.bar, "|", 6, 7, false⟩, [⟨.bar, "|", 7, 8, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem doubleBarAtZero :
+    splitDoubleBar ⟨.doubleBar, "||", 0, 2, false⟩ =
+      some (⟨.bar, "|", 0, 1, false⟩, [⟨.bar, "|", 1, 2, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem angleDoubleBarAtSeven :
+    splitClosingAngle ⟨.binarySelector, ">||", 7, 10, true⟩ =
+      some (⟨.greaterThan, ">", 7, 8, true⟩, [⟨.doubleBar, "||", 8, 10, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem doubleBarAtEight :
+    splitDoubleBar ⟨.doubleBar, "||", 8, 10, true⟩ =
+      some (⟨.bar, "|", 8, 9, true⟩, [⟨.bar, "|", 9, 10, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem angleEqualsAtThirteen :
+    splitClosingAngle ⟨.binarySelector, ">=", 13, 15, true⟩ =
+      some (⟨.greaterThan, ">", 13, 14, true⟩, [⟨.equals, "=", 14, 15, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem angleAngleAtNine :
+    splitClosingAngle ⟨.binarySelector, ">>", 9, 11, true⟩ =
+      some (⟨.greaterThan, ">", 9, 10, true⟩, [⟨.greaterThan, ">", 10, 11, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem angleAngleAngleAtThirteen :
+    splitClosingAngle ⟨.binarySelector, ">>>", 13, 16, true⟩ =
+      some (⟨.greaterThan, ">", 13, 14, true⟩, [⟨.binarySelector, ">>", 14, 16, true⟩]) := by
+  decide +kernel
+
+/-- A split the texts need, decided by evaluation. -/
+theorem angleAngleAtFourteen :
+    splitClosingAngle ⟨.binarySelector, ">>", 14, 16, true⟩ =
+      some (⟨.greaterThan, ">", 14, 15, true⟩, [⟨.greaterThan, ">", 15, 16, true⟩]) := by
+  decide +kernel
+
+/-- Brings every split the texts need into the context, where the search
+and the inversion find them. -/
+macro "use_splits" : tactic => `(tactic| (
+    have := angleBarAtSixteen
+    have := angleEqualsAtSixteen
+    have := doubleBarAtSix
+    have := doubleBarAtZero
+    have := angleDoubleBarAtSeven
+    have := doubleBarAtEight
+    have := angleEqualsAtThirteen
+    have := angleAngleAtNine
+    have := angleAngleAngleAtThirteen
+    have := angleAngleAtFourteen))
+
+/-! ## The trees -/
+
+/-- The tree of `[:x | || x + 1]`. -/
+def blockDoubleBarTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 3 [
+            node .block 0 [
+              leaf ⟨.leftBracket, "[", 0, 1, false⟩,
+              leaf ⟨.colon, ":", 1, 2, true⟩,
+              node .parameter 0 [
+                leaf ⟨.identifier, "x", 2, 3, true⟩],
+              leaf ⟨.bar, "|", 4, 5, false⟩,
+              node .codeBody 0 [
+                node .slotSection 1 [
+                  leaf ⟨.bar, "|", 6, 7, false⟩,
+                  leaf ⟨.bar, "|", 7, 8, true⟩],
+                node .statements 1 [
+                  node .expression 0 [
+                    node .sendExpression 1 [
+                      node .primary 0 [
+                        leaf ⟨.identifier, "x", 9, 10, false⟩],
+                      node .messages 1 [
+                        node .binaryMessage 0 [
+                          node .binaryOperator 0 [
+                            leaf ⟨.binarySelector, "+", 11, 12, false⟩],
+                          node .primary 2 [
+                            node .literal 0 [
+                              node .number 0 [
+                                leaf ⟨.decimalNumber, "1", 13, 14, false⟩]]]]]]]]],
+              leaf ⟨.rightBracket, "]", 14, 15, true⟩]]]]]]
+
+/-- The tree of `class Pair = other = Object new () ()`. -/
+def classPairTree : DerivationTree :=
+  node .compilationUnit 0 [
+    node .classDeclaration 0 [
+      leaf ⟨.classWord, "class", 0, 5, false⟩,
+      leaf ⟨.identifier, "Pair", 6, 10, false⟩,
+      node .messagePattern 0 [
+        node .binaryPattern 0 [
+          node .binaryOperator 1 [
+            leaf ⟨.equals, "=", 11, 12, false⟩],
+          node .parameter 0 [
+            leaf ⟨.identifier, "other", 13, 18, false⟩]]],
+      leaf ⟨.equals, "=", 19, 20, false⟩,
+      node .inheritanceListAndOrBody 1 [
+        node .inheritanceClause 1 [
+          leaf ⟨.identifier, "Object", 21, 27, false⟩,
+          node .message 0 [
+            node .unaryMessage 0 [
+              leaf ⟨.identifier, "new", 28, 31, false⟩]]],
+        node .classBody 0 [
+          leaf ⟨.leftParenthesis, "(", 32, 33, false⟩,
+          node .classHeader 0 [],
+          leaf ⟨.rightParenthesis, ")", 33, 34, true⟩,
+          leaf ⟨.leftParenthesis, "(", 35, 36, false⟩,
+          node .instanceSide 0 [],
+          leaf ⟨.rightParenthesis, ")", 36, 37, true⟩]]]]
+
+/-- The tree of `class A = p = S foo bar () ()`. -/
+def classSuperclassSendTree : DerivationTree :=
+  node .compilationUnit 0 [
+    node .classDeclaration 1 [
+      leaf ⟨.classWord, "class", 0, 5, false⟩,
+      leaf ⟨.identifier, "A", 6, 7, false⟩,
+      leaf ⟨.equals, "=", 8, 9, false⟩,
+      node .inheritanceListAndOrBody 1 [
+        node .inheritanceClause 1 [
+          leaf ⟨.identifier, "p", 10, 11, false⟩,
+          node .message 1 [
+            node .binaryMessage 0 [
+              node .binaryOperator 1 [
+                leaf ⟨.equals, "=", 12, 13, false⟩],
+              node .primary 0 [
+                leaf ⟨.identifier, "S", 14, 15, false⟩],
+              node .unaryMessage 0 [
+                leaf ⟨.identifier, "foo", 16, 19, false⟩],
+              node .unaryMessage 0 [
+                leaf ⟨.identifier, "bar", 20, 23, false⟩]]]],
+        node .classBody 0 [
+          leaf ⟨.leftParenthesis, "(", 24, 25, false⟩,
+          node .classHeader 0 [],
+          leaf ⟨.rightParenthesis, ")", 25, 26, true⟩,
+          leaf ⟨.leftParenthesis, "(", 27, 28, false⟩,
+          node .instanceSide 0 [],
+          leaf ⟨.rightParenthesis, ")", 28, 29, true⟩]]]]
+
+/-- The tree of `| count <Integer>| count`. -/
+def temporaryTypedTree : DerivationTree :=
+  node .codeBody 0 [
+    node .slotSection 1 [
+      leaf ⟨.bar, "|", 0, 1, false⟩,
+      node .slotDefinition 0 [
+        node .slotName 0 [
+          leaf ⟨.identifier, "count", 2, 7, false⟩,
+          node .type 0 [
+            leaf ⟨.lessThan, "<", 8, 9, false⟩,
+            node .typeExpr 0 [
+              node .typeTerm 0 [
+                node .typeFactor 0 [
+                  node .typePrimary 0 [
+                    leaf ⟨.identifier, "Integer", 9, 16, true⟩]]]],
+            leaf ⟨.greaterThan, ">", 16, 17, true⟩]]],
+      leaf ⟨.bar, "|", 17, 18, true⟩],
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 0 [
+            leaf ⟨.identifier, "count", 19, 24, false⟩]]]]]
+
+/-- The tree of `[:count <Integer>| count]`. -/
+def blockParameterTypedTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 3 [
+            node .block 0 [
+              leaf ⟨.leftBracket, "[", 0, 1, false⟩,
+              leaf ⟨.colon, ":", 1, 2, true⟩,
+              node .parameter 0 [
+                leaf ⟨.identifier, "count", 2, 7, true⟩,
+                node .type 0 [
+                  leaf ⟨.lessThan, "<", 8, 9, false⟩,
+                  node .typeExpr 0 [
+                    node .typeTerm 0 [
+                      node .typeFactor 0 [
+                        node .typePrimary 0 [
+                          leaf ⟨.identifier, "Integer", 9, 16, true⟩]]]],
+                  leaf ⟨.greaterThan, ">", 16, 17, true⟩]],
+              leaf ⟨.bar, "|", 17, 18, true⟩,
+              node .codeBody 0 [
+                node .statements 1 [
+                  node .expression 0 [
+                    node .sendExpression 1 [
+                      node .primary 0 [
+                        leaf ⟨.identifier, "count", 19, 24, false⟩]]]]],
+              leaf ⟨.rightBracket, "]", 24, 25, true⟩]]]]]]
+
+/-- The tree of `| count <Integer>= 1. |`. -/
+def temporaryTypedInitializedTree : DerivationTree :=
+  node .codeBody 0 [
+    node .slotSection 1 [
+      leaf ⟨.bar, "|", 0, 1, false⟩,
+      node .slotDefinition 0 [
+        node .slotName 0 [
+          leaf ⟨.identifier, "count", 2, 7, false⟩,
+          node .type 0 [
+            leaf ⟨.lessThan, "<", 8, 9, false⟩,
+            node .typeExpr 0 [
+              node .typeTerm 0 [
+                node .typeFactor 0 [
+                  node .typePrimary 0 [
+                    leaf ⟨.identifier, "Integer", 9, 16, true⟩]]]],
+            leaf ⟨.greaterThan, ">", 16, 17, true⟩]],
+        leaf ⟨.equals, "=", 17, 18, true⟩,
+        node .expression 0 [
+          node .sendExpression 1 [
+            node .primary 2 [
+              node .literal 0 [
+                node .number 0 [
+                  leaf ⟨.decimalNumber, "1", 19, 20, false⟩]]]]],
+        leaf ⟨.dot, ".", 20, 21, true⟩],
+      leaf ⟨.bar, "|", 22, 23, false⟩],
+    node .statements 2 []]
+
+/-- The tree of `|| a <A>||`. -/
+def simultaneousTypedTree : DerivationTree :=
+  node .codeBody 0 [
+    node .slotSection 0 [
+      leaf ⟨.bar, "|", 0, 1, false⟩,
+      leaf ⟨.bar, "|", 1, 2, true⟩,
+      node .slotDefinition 0 [
+        node .slotName 0 [
+          leaf ⟨.identifier, "a", 3, 4, false⟩,
+          node .type 0 [
+            leaf ⟨.lessThan, "<", 5, 6, false⟩,
+            node .typeExpr 0 [
+              node .typeTerm 0 [
+                node .typeFactor 0 [
+                  node .typePrimary 0 [
+                    leaf ⟨.identifier, "A", 6, 7, true⟩]]]],
+            leaf ⟨.greaterThan, ">", 7, 8, true⟩]]],
+      leaf ⟨.bar, "|", 8, 9, true⟩,
+      leaf ⟨.bar, "|", 9, 10, true⟩],
+    node .statements 2 []]
+
+/-- The tree of `run ^<Integer>= ( ^1 )`. -/
+def returnTypeMethodTree : DerivationTree :=
+  node .method 0 [
+    node .messagePattern 0 [
+      node .unaryPattern 0 [
+        leaf ⟨.identifier, "run", 0, 3, false⟩],
+      node .returnType 0 [
+        leaf ⟨.caret, "^", 4, 5, false⟩,
+        node .type 0 [
+          leaf ⟨.lessThan, "<", 5, 6, true⟩,
+          node .typeExpr 0 [
+            node .typeTerm 0 [
+              node .typeFactor 0 [
+                node .typePrimary 0 [
+                  leaf ⟨.identifier, "Integer", 6, 13, true⟩]]]],
+          leaf ⟨.greaterThan, ">", 13, 14, true⟩]]],
+    leaf ⟨.equals, "=", 14, 15, true⟩,
+    leaf ⟨.leftParenthesis, "(", 16, 17, false⟩,
+    node .codeBody 0 [
+      node .statements 0 [
+        leaf ⟨.caret, "^", 18, 19, false⟩,
+        node .expression 0 [
+          node .sendExpression 1 [
+            node .primary 2 [
+              node .literal 0 [
+                node .number 0 [
+                  leaf ⟨.decimalNumber, "1", 19, 20, true⟩]]]]]]],
+    leaf ⟨.rightParenthesis, ")", 21, 22, false⟩]
+
+/-- The tree of `<x: <y: 1>>`. -/
+def patternTwoDeepTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 2 [
+            node .literal 4 [
+              node .pattern 0 [
+                leaf ⟨.lessThan, "<", 0, 1, false⟩,
+                leaf ⟨.keyword, "x:", 1, 3, true⟩,
+                node .patternValue 3 [
+                  node .pattern 0 [
+                    leaf ⟨.lessThan, "<", 4, 5, false⟩,
+                    leaf ⟨.keyword, "y:", 5, 7, true⟩,
+                    node .patternValue 1 [
+                      node .patternLiteral 0 [
+                        node .number 0 [
+                          leaf ⟨.decimalNumber, "1", 8, 9, false⟩]]],
+                    leaf ⟨.greaterThan, ">", 9, 10, true⟩]],
+                leaf ⟨.greaterThan, ">", 10, 11, true⟩]]]]]]]
+
+/-- The tree of `<x: <y: <z: 1>>>`. -/
+def patternThreeDeepTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 2 [
+            node .literal 4 [
+              node .pattern 0 [
+                leaf ⟨.lessThan, "<", 0, 1, false⟩,
+                leaf ⟨.keyword, "x:", 1, 3, true⟩,
+                node .patternValue 3 [
+                  node .pattern 0 [
+                    leaf ⟨.lessThan, "<", 4, 5, false⟩,
+                    leaf ⟨.keyword, "y:", 5, 7, true⟩,
+                    node .patternValue 3 [
+                      node .pattern 0 [
+                        leaf ⟨.lessThan, "<", 8, 9, false⟩,
+                        leaf ⟨.keyword, "z:", 9, 11, true⟩,
+                        node .patternValue 1 [
+                          node .patternLiteral 0 [
+                            node .number 0 [
+                              leaf ⟨.decimalNumber, "1", 12, 13, false⟩]]],
+                        leaf ⟨.greaterThan, ">", 13, 14, true⟩]],
+                    leaf ⟨.greaterThan, ">", 14, 15, true⟩]],
+                leaf ⟨.greaterThan, ">", 15, 16, true⟩]]]]]]]
+
+/-- The tree of `a >| b`. -/
+def sendGreaterBarTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 0 [
+            leaf ⟨.identifier, "a", 0, 1, false⟩],
+          node .messages 1 [
+            node .binaryMessage 0 [
+              node .binaryOperator 0 [
+                leaf ⟨.binarySelector, ">|", 2, 4, false⟩],
+              node .primary 0 [
+                leaf ⟨.identifier, "b", 5, 6, false⟩]]]]]]]
+
+/-- The tree of `a >= b`. -/
+def sendGreaterEqualsTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 0 [
+            leaf ⟨.identifier, "a", 0, 1, false⟩],
+          node .messages 1 [
+            node .binaryMessage 0 [
+              node .binaryOperator 0 [
+                leaf ⟨.binarySelector, ">=", 2, 4, false⟩],
+              node .primary 0 [
+                leaf ⟨.identifier, "b", 5, 6, false⟩]]]]]]]
+
+/-! ## Review focus: the PEG points -/
+
+/-- `lazy public = 1.` is refused (`r[syntax.lazy-slot]`): `"lazy"
+[accessModifier]` takes `public` as the lazy slot's access modifier, so
+`=` stands where its name does, and neither a method -- `lazy` its unary
+pattern, then `public` where `=` must be -- nor a nested class begins
+so. The instance side derives none of it: a class body around it stops
+at `lazy`, where its `)` is expected. -/
+theorem lazy_public_is_no_member (lower : Lower) (dialect : Dialect) (rest : List GrammarToken)
+    (tree : DerivationTree) (derivation : Derives lower dialect .instanceSide lazyPublicTokens rest tree) :
+    rest = lazyPublicTokens := by
+  unfold lazyPublicTokens at derivation ⊢
+  refute_derivation
+
+/-- `| public |` is refused (`r[syntax.unreserved-word]`): `public`
+standing first in a slot is its access modifier, which leaves the closing
+`|` where the slot's name stands, so no slot section derives; without
+one, no statement begins at `|`, and no code body reaches the end. -/
+theorem bar_public_bar_refused (dialect : Dialect) (tree : DerivationTree) :
+    ¬ Valid dialect .codeBody barPublicBarTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold Derived barPublicBarTokens at derivation
+  refute_derivation
+
+/-- `public = ( ^1 )` is refused (`r[syntax.unreserved-word]`): `public`
+standing first in a method is its access modifier, which leaves `= (` as
+the message pattern -- the binary selector `=` with no parameter -- and
+no lazy slot or nested class begins so. The instance side derives none
+of it. -/
+theorem public_method_is_no_member (lower : Lower) (dialect : Dialect) (rest : List GrammarToken)
+    (tree : DerivationTree) (derivation : Derives lower dialect .instanceSide publicMethodTokens rest tree) :
+    rest = publicMethodTokens := by
+  unfold publicMethodTokens at derivation ⊢
+  refute_derivation
+
+/-- From `|| x + 1]` no simultaneous slot section derives: after its two
+bars, `x` is a slot and `+` neither a slot nor the closing bar. -/
+theorem block_double_bar_has_no_simultaneous_section (lower : Lower) (dialect : Dialect) :
+    ¬ ∃ after children, Derives lower dialect .slotSection
+      [⟨.doubleBar, "||", 6, 8, false⟩,
+      ⟨.identifier, "x", 9, 10, false⟩,
+      ⟨.binarySelector, "+", 11, 12, false⟩,
+      ⟨.decimalNumber, "1", 13, 14, false⟩,
+      ⟨.rightBracket, "]", 14, 15, true⟩,
+      ⟨.endOfInput, "", 15, 15, true⟩]
+      after (.node .slotSection 0 children) := by
+  rintro ⟨after, children, derivation⟩
+  use_splits
+  refute_derivation
+
+/-- `[:x | || x + 1]` is a block with an empty temporary section
+(`r[syntax.slot-section]`): the simultaneous form derives nothing from
+`||`, so the sequential one reads the `||` as its two bars, the first by
+the split of decision 28. -/
+theorem block_double_bar_is_empty_temporaries : Valid .newspeak3 .codeBody blockDoubleBarTokens blockDoubleBarTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 15, 15, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived blockDoubleBarTokens
+  use_splits
+  have := block_double_bar_has_no_simultaneous_section
+  derive_tree
+
+/-- `class Pair = other = Object new () ()` has the binary factory `=` with
+the parameter `other` and the superclass clause `Object new`
+(`r[syntax.class-declaration]`): the reading with a message pattern
+derives the declaration. -/
+theorem class_pair_has_binary_factory : Valid .newspeak3 .compilationUnit classPairTokens classPairTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 37, 37, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived classPairTokens
+  use_splits
+  derive_tree
+
+/-- `class A = p = S foo bar () ()` has no reading with a message pattern
+(decision 25): with the factory `= p`, the superclass clause `S foo`
+leaves `bar` where the class body begins. -/
+theorem class_superclass_send_has_no_factory_reading (lower : Lower) (dialect : Dialect) :
+    ¬ ∃ after children, Derives lower dialect .classDeclaration classSuperclassSendTokens
+      after (.node .classDeclaration 0 children) := by
+  rintro ⟨after, children, derivation⟩
+  unfold classSuperclassSendTokens at derivation
+  refute_derivation
+
+/-- `class A = p = S foo bar () ()` has the factory `new` and the superclass
+clause `p = S foo bar`, the superclass `p` sent `=` with the argument
+`S foo bar` (`r[syntax.class-declaration]`): the reading with a message
+pattern derives no declaration from any prefix of the tokens, so the one
+without derives it. -/
+theorem class_superclass_sends_equals : Valid .newspeak3 .compilationUnit classSuperclassSendTokens classSuperclassSendTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 29, 29, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived classSuperclassSendTokens
+  use_splits
+  have := class_superclass_send_has_no_factory_reading
+  derive_tree
+
+/-- A superclass clause sends at most one message to the class it names
+(`r[syntax.inheritance-clause]`): from `Object new foo () ()` it derives
+`Object` or `Object new`, never `Object new foo`, so in `class A = Object
+new foo () ()` the `foo` stands where the class body begins. -/
+theorem superclass_clause_sends_one_message (lower : Lower) (dialect : Dialect)
+    (rest : List GrammarToken) (tree : DerivationTree)
+    (derivation : Derives lower dialect .inheritanceClause superclassTwoMessagesTokens rest tree) :
+    rest = superclassTwoMessagesTokens.drop 1 ∨ rest = superclassTwoMessagesTokens.drop 2 := by
+  unfold superclassTwoMessagesTokens at derivation ⊢
+  refute_derivation
+
+/-! ## Review focus: the splits -/
+
+/-- From `| count <Integer>| count` no simultaneous slot section derives:
+`count` stands where its second bar does. -/
+theorem temporary_typed_has_no_simultaneous_section (lower : Lower) (dialect : Dialect) :
+    ¬ ∃ after children, Derives lower dialect .slotSection
+      [⟨.bar, "|", 0, 1, false⟩,
+      ⟨.identifier, "count", 2, 7, false⟩,
+      ⟨.lessThan, "<", 8, 9, false⟩,
+      ⟨.identifier, "Integer", 9, 16, true⟩,
+      ⟨.binarySelector, ">|", 16, 18, true⟩,
+      ⟨.identifier, "count", 19, 24, false⟩,
+      ⟨.endOfInput, "", 24, 24, true⟩]
+      after (.node .slotSection 0 children) := by
+  rintro ⟨after, children, derivation⟩
+  use_splits
+  refute_derivation
+
+/-- `| count <Integer>| count`: the type's closing `>` is the first
+character of `>|` (`r[syntax.closing-angle]`), and the `|` it leaves
+closes the temporary section. -/
+theorem temporary_section_closed_by_split_angle : Valid .newspeak3 .codeBody temporaryTypedTokens temporaryTypedTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 24, 24, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived temporaryTypedTokens
+  use_splits
+  have := temporary_typed_has_no_simultaneous_section
+  derive_tree
+
+/-- `[:count <Integer>| count]`: the `|` the type's split `>|` leaves ends
+the block's parameters (`r[syntax.closing-angle]`). -/
+theorem block_parameters_closed_by_split_angle : Valid .newspeak3 .codeBody blockParameterTypedTokens blockParameterTypedTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 25, 25, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived blockParameterTypedTokens
+  use_splits
+  derive_tree
+
+/-- From `| count <Integer>= 1. |` no simultaneous slot section derives:
+`count` stands where its second bar does. -/
+theorem temporary_initialized_has_no_simultaneous_section (lower : Lower) (dialect : Dialect) :
+    ¬ ∃ after children, Derives lower dialect .slotSection
+      [⟨.bar, "|", 0, 1, false⟩,
+      ⟨.identifier, "count", 2, 7, false⟩,
+      ⟨.lessThan, "<", 8, 9, false⟩,
+      ⟨.identifier, "Integer", 9, 16, true⟩,
+      ⟨.binarySelector, ">=", 16, 18, true⟩,
+      ⟨.decimalNumber, "1", 19, 20, false⟩,
+      ⟨.dot, ".", 20, 21, true⟩,
+      ⟨.bar, "|", 22, 23, false⟩,
+      ⟨.endOfInput, "", 23, 23, true⟩]
+      after (.node .slotSection 0 children) := by
+  rintro ⟨after, children, derivation⟩
+  use_splits
+  refute_derivation
+
+/-- `| count <Integer>= 1. |`: the `=` the type's split `>=` leaves
+initializes the temporary (`r[syntax.closing-angle]`). -/
+theorem temporary_initialized_after_split_angle : Valid .newspeak3 .codeBody temporaryTypedInitializedTokens temporaryTypedInitializedTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 23, 23, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived temporaryTypedInitializedTokens
+  use_splits
+  have := temporary_initialized_has_no_simultaneous_section
+  derive_tree
+
+/-- `|| a <A>||`: the `||` that opens the simultaneous section is its two
+bars (`r[syntax.vertical-bar]`), and the type's closing `>` is the first
+character of `>||`, whose `||` is the two bars that close it
+(`r[syntax.closing-angle]`). -/
+theorem simultaneous_section_closed_by_splits : Valid .newspeak3 .codeBody simultaneousTypedTokens simultaneousTypedTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 10, 10, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived simultaneousTypedTokens
+  use_splits
+  derive_tree
+
+/-- `run ^<Integer>= ( ^1 )`: a method whose return type's closing `>` is
+the first character of `>=`, the `=` it leaves the method's
+(`r[syntax.closing-angle]`). A method is no start symbol, so the theorem
+derives the member and checks its tree. -/
+theorem return_type_closed_by_split_angle :
+    Derived .newspeak3 .method returnTypeMethodTokens [⟨.endOfInput, "", 22, 22, true⟩] returnTypeMethodTree ∧
+      WellFormed returnTypeMethodTree := by
+  refine ⟨?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived returnTypeMethodTokens
+  use_splits
+  derive_tree
+
+/-- `<x: <y: 1>>`: the inner pattern's closing `>` is the first character
+of `>>`, and the `>` it leaves closes the outer one
+(`r[syntax.closing-angle]`). -/
+theorem pattern_two_deep_closed_by_split : Valid .newspeak3 .codeBody patternTwoDeepTokens patternTwoDeepTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 11, 11, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived patternTwoDeepTokens
+  use_splits
+  derive_tree
+
+/-- `<x: <y: <z: 1>>>`: `>>>` is split twice, each `>` closing one
+pattern (`r[syntax.closing-angle]`). -/
+theorem pattern_three_deep_closed_by_splits : Valid .newspeak3 .codeBody patternThreeDeepTokens patternThreeDeepTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 16, 16, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived patternThreeDeepTokens
+  use_splits
+  derive_tree
+
+/-- `a >| b` sends the one binary selector `>|`: a token is split
+only where a `>` closes something or a `|` is expected, and a binary
+operator is neither, so the text has this tree and no other. -/
+theorem greater_bar_is_one_selector :
+    Valid .newspeak3 .codeBody sendGreaterBarTokens sendGreaterBarTree ∧
+      ∀ dialect tree, Valid dialect .codeBody sendGreaterBarTokens tree → tree = sendGreaterBarTree := by
+  refine ⟨⟨rfl, ⟨.endOfInput, "", 6, 6, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩, ?_⟩
+  · unfold Derived sendGreaterBarTokens
+    derive_tree
+  · rintro dialect tree ⟨_, last, _, derivation, _⟩
+    unfold Derived sendGreaterBarTokens at derivation
+    unfold sendGreaterBarTree
+    refute_derivation
+
+/-- `a >= b` sends the one binary selector `>=`: a token is split
+only where a `>` closes something or a `|` is expected, and a binary
+operator is neither, so the text has this tree and no other. -/
+theorem greater_equals_is_one_selector :
+    Valid .newspeak3 .codeBody sendGreaterEqualsTokens sendGreaterEqualsTree ∧
+      ∀ dialect tree, Valid dialect .codeBody sendGreaterEqualsTokens tree → tree = sendGreaterEqualsTree := by
+  refine ⟨⟨rfl, ⟨.endOfInput, "", 6, 6, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩, ?_⟩
+  · unfold Derived sendGreaterEqualsTokens
+    derive_tree
+  · rintro dialect tree ⟨_, last, _, derivation, _⟩
+    unfold Derived sendGreaterEqualsTokens at derivation
+    unfold sendGreaterEqualsTree
+    refute_derivation
+
+end FormalModel.Grammar.Examples

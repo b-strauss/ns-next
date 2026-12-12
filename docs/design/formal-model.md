@@ -30,8 +30,9 @@ begins with `||` and goes on, the dialect the language id selects,
 which the parser carries, and every parser diagnostic naming the rule
 of the book that refuses its text; and the model has the grammar's
 alphabet and the abstract syntax ("The grammar's alphabet and the
-abstract syntax"). Not built yet are the grammar over
-tokens and its side conditions, the PEG as data and the reference parser, the theorem that
+abstract syntax") and the grammar over tokens with its side conditions
+("The grammar as a declarative relation"). Not built yet are the PEG as
+data and the reference parser, the theorem that
 composes the lexer with the grammar, the two trees, `dump-syntax` and
 the grammar's differential tests, the grammar's derivations carrying
 the dialect, the dumps and the differential tests (decision 33), and the book's
@@ -71,7 +72,10 @@ unambiguity follows from it. Where the proof fails, at an ordered-choice
 artefact, the case is decided explicitly: a side condition of the
 grammar, or a change to the book (decision 1). A PEG is deterministic by
 construction, so a proof of the PEG's determinism alone says nothing
-about whether it reads what is meant.
+about whether it reads what is meant. The declarative grammar states
+each point where the PEG's order, a predicate or a greedy part changes
+the language as a premise of the alternative it decides ("The grammar as
+a declarative relation").
 
 **The alphabet: tokens with an adjacency bit.** The grammar's terminals
 are tokens that carry whether they touch the token before, as Rust's
@@ -145,7 +149,9 @@ chooses between two readings, the choice is decided by derivation
 alone. `primary`'s `name but not
 reservedWord` stays a predicate on the terminal: it refuses nothing,
 only routing `self`, `nil` and the others to the alternatives that
-spell them.
+spell them. The model states the tree's conditions as `Refuses` and
+`WellFormed` ("The grammar as a declarative relation"), each naming its
+rule.
 
 **Type annotations follow the canonical type grammar.** The
 specification has no productions for types; the canonical
@@ -319,7 +325,10 @@ condition and changes no production (decisions 14 and 22). A source
 past the 4,294,967,295 bytes `u32` offsets hold is refused whole,
 before any token is read: `ns-syntax` refuses it, so the limit is a
 rule of the book (`r[lex.source]`) and of the model
-(`Segments.tooLong`, `maximumSourceBytes`).
+(`Segments.tooLong`, `maximumSourceBytes`). The model counts the four
+kinds on one depth, as `ns-syntax` does, and states the object literal's
+production alone of the gaps ("The grammar as a declarative relation");
+both are open questions there.
 
 **What the model covers.** Metadata comments are comments to the grammar
 -- the lexer model holds them -- and their payload, their attachment to
@@ -595,6 +604,152 @@ of an object's keys never counts.
 Type arguments, wherever they stand, are an array of type expressions
 or `null`. A number is `Integer` or `Float` as `ns-syntax` tells them
 apart: `Float` where its spelling holds a fraction or an exponent.
+
+## The grammar as a declarative relation
+
+`formal-model/FormalModel/Grammar/Derivation.lean` holds the book's
+grammar as an inductive relation, `Derives lower dialect nonterminal
+input rest tree`: `nonterminal` derives the terminals of `input` before
+`rest`, as the derivation tree `tree`, in `dialect`. `Nonterminal` has a
+constructor for every production of the book, the canonical type
+grammar's among them, and two the model adds: `number`, a number token
+or a `-` joined to a decimal number (decision 2), and `objectLiteral`,
+the gap's production. `Derives` has one constructor for every
+alternative of every production, in the book's order, every one holding
+in both dialects, since NewspeakNext has no production of its own yet
+(decision 33). An alternative's right-hand side is data, a list of
+`Item`s -- terminals, nonterminals, optional parts, repetitions, inner
+choices and joined parts -- which `DerivesItems` reads as a context-free
+grammar does: an optional part present or absent, a repetition any
+number of times, any alternative of a choice. A terminal is read by
+`Matches`, whole or, at the two places decision 28 names, split: a
+`Terminal.closingAngle` reads a binary selector beginning with `>` as
+the `>` `splitClosingAngle` answers and leaves the rest of its terminals
+in front of the input, and a `Terminal.expectedBar` reads a `||` as its
+first `|` and leaves the second. The joins are joined parts
+(`Item.touching`): a negative number, `"-" ~ decimalNumber`, and a `||`
+selector, `"||" (~ specialToken)*`. A derivation tree is a leaf, a
+terminal as the derivation read it -- a split's `>` or `|` its own leaf,
+the terminals after it leaves where they are read -- or a node with its
+nonterminal, the index of the book's alternative it took and its
+children. The children are a `DerivationForest` of their own rather
+than a `List DerivationTree`, so that the type is not nested and its
+`DecidableEq` is derived structurally, which `decide` evaluates.
+
+The relation leaves the rest of the input, rather than deriving a whole
+sequence, because the splits push terminals across nodes -- in `| count
+<Integer>| count` the type's split `>|` leaves the `|` that closes the
+slot section -- and because where the PEG's order or its greedy
+commitment is a rule of the language, the relation states it as a
+premise over the terminals from the position on. A premise that no
+derivation of another alternative exists names `lower`, the relation one
+level down, which an inductive definition can name negatively;
+`derivesBelow` builds the levels, and `Derived` takes as many as the
+input has terminals, since every derivation such a premise consults
+decides its own premises strictly further on.
+
+**Every PEG point stated declaratively** (decision 1). Ordered choice,
+predicates and greedy commitment change the language at these points,
+each a premise of the constructor that implements it:
+
+- the language id: a leading `class` or access modifier is the
+  language id exactly when a class category or a class declaration
+  follows it (`languageIdWord`, `languageIdName`,
+  `compilationUnitWithoutLanguageId`, `languageIdBegins`), and the id's
+  text selects the dialect the module's class is derived in
+  (`selectedDialect`);
+- the class declaration (decision 25): the reading without a message
+  pattern only where no reading with one derives from any prefix of the
+  tokens from the declaration's start (`classDeclarationWithoutFactory`);
+- an inheritance clause without a prefix only where none begins
+  (`!inheritancePrefix`);
+- the slot section: the sequential form only where no simultaneous one
+  derives from its start (`slotSectionSequential`);
+- an access modifier's commitment: a slot (`!accessModifier slotName`),
+  a lazy slot's name after `lazy` (`"lazy" [accessModifier]`) and a
+  method (`[accessModifier] messagePattern`) begin with no access
+  modifier unless they take it as theirs;
+- a `||` selector takes every special token joined after it;
+- a `super`'s message and an outer send's optional message are the
+  longest that derive from where they stand (`Item.longest`), since a
+  send's messages may follow them, as `super + 1 foo` is `super` sent
+  `+ 1 foo`.
+
+Every other ordered choice of the book chooses between alternatives that
+begin differently -- the primaries, the literals, the type factors, the
+messages, the patterns -- or that no text derives both of whole: the
+lazy slot against the method, which `lazy lazy = 1.` and `lazy = ( ^1 )`
+tell apart before either could go on, and a where clause's three entry
+forms, a setter bound ending in a setter keyword where the colon form
+reads two colons. Every other greedy part is followed by terminals that
+cannot begin it, so its shorter derivations reach no module. And the
+predicates `!":"` after a unary message, `!"<"` after a unary pattern,
+`!setterKeyword` and `!"<-:"` after an expression, `!";"` after a send
+without a cascade and `!"."` where no statement stands only choose the
+label a refusal names: what they refuse, no derivation completes either.
+That the PEG's language is exactly the relation's well-formed trees is
+the next task's theorem (Task 10).
+
+`formal-model/FormalModel/Grammar/Conditions.lean` holds the side
+conditions on a derived tree (decision 4) and a valid text. A node's own
+refusals are `localRefusals`: a reserved word where a name stands -- a
+parameter, a slot or temporary, a class, a superclass clause's receiver
+and `outer`'s name in it, a type parameter, a unary pattern's selector,
+a setter keyword's target and a unary message's selector, the positions
+where `ns-syntax` refuses one (`r[syntax.reserved-word]`) --, an access
+modifier on the module's class (`r[syntax.module-class-access]`), an
+unknown language id, a radix number whose radix is outside 2 to 36 or
+whose digit is not below it (`r[syntax.literal.number]`), and a gap's
+node. `nestingDepth` counts the nesting `r[syntax.nesting-limit]`
+names on the tree: a primary, a nested class, a pattern, a block, tuple
+or parenthesized type, type arguments and an inference expression each
+open a level, an expression one for each setter keyword of its chain,
+and a `super`'s message, an outer send's class name and what follows it
+stand beside the primary, as `ns-syntax` reads them. The model counts the
+kinds on one depth, as `ns-syntax`'s one counter does; whether the limit
+holds for each kind apart, as decision 14's wording below has it, or for
+all together is open. `Refuses tree refusal` holds where a node breaks
+a condition, below one, or the tree nests deeper than 128;
+`WellFormed tree` where it breaks none, and `WellFormed.of_check`
+decides it for a concrete tree. `Valid dialect start tokens tree` is a
+derivation of a start symbol -- `compilationUnit`, whose language id
+decides the dialect, or `codeBody`, given its dialect -- up to the
+end-of-input token, whose tree is well formed.
+
+**The gaps derive and are refused** (decision 14). The object literal is
+Bracha §5.1.10's production, which, as the book says, no other
+production reaches; its node is refused, so that a function over
+well-formed trees eliminates it by contradiction
+(`WellFormed.no_object_literal`; `WellFormed.child` hands the proof to
+each child). A chain has no grammar and no token, and the book does not
+say where a class expression would stand, so neither has a production
+yet; building either needs that answer first.
+
+**Two trees, the chains flattened** (decision 6). A derivation tree
+nests a send's messages as the book's productions do, the abstract
+syntax holds a chain as one `send` with its messages in a list. The
+function from one to the other (Task 11) flattens a chain as
+`Send::receiver_chain` walks it: a primary's messages, a cascade's
+receiver and each `messages` node's unary, binary and keyword parts
+become one list, a parenthesized receiver stays an expression of its
+own, and an implicit keyword send has no receiver; a `super` primary's
+message becomes the first message of the send it begins, and an outer
+send, `outer [typeArguments] name [typeArguments]`, the expression
+`outer` with its message, if any, the send's first.
+
+`formal-model/FormalModel/Grammar/Examples.lean` proves the texts the
+book decides by these points and the splits, each a named theorem with
+its tree or its refusal: `class Pair = other = Object new () ()` has the
+binary factory, `class A = p = S foo bar () ()` the superclass clause `p
+= S foo bar`, `[:x | || x + 1]` an empty temporary section, `lazy public
+= 1.`, `| public |` and `public = ( ^1 )` derive nothing, a superclass
+clause sends at most one message, the splits read `| count <Integer>|
+count`, `[:count <Integer>| count]`, `| count <Integer>= 1. |`, `|| a
+<A>||`, `run ^<Integer>= ( ^1 )`, `<x: <y: 1>>` and `<x: <y: <z: 1>>>`,
+and `a >| b` and `a >= b` have one tree each, a binary selector
+whole. A derivation is found by a search tactic and a refusal by
+inverting every derivation a hypothesis could be; the kernel checks
+what they prove.
 
 ## The reference parser
 

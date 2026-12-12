@@ -11,6 +11,9 @@ import FormalModel.Lexical.GenerateSteps
 import FormalModel.Lexical.GenerateProofs
 import FormalModel.Grammar.Alphabet
 import FormalModel.Grammar.Syntax
+import FormalModel.Grammar.Derivation
+import FormalModel.Grammar.Conditions
+import FormalModel.Grammar.Examples
 
 /-!
 # The formal model of ns-next
