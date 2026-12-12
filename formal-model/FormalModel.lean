@@ -25,6 +25,7 @@ import FormalModel.Grammar.Semantics
 import FormalModel.Grammar.FrameLoop
 import FormalModel.Grammar.Composition
 import FormalModel.Grammar.Soundness
+import FormalModel.Grammar.Completeness
 
 /-!
 # The formal model of ns-next

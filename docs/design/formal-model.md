@@ -1188,12 +1188,54 @@ the tokens that may follow the part it stands in, through every
 production that part is called from, the follow reasoning
 `FirstAlternativeExcluded`'s discharge needs for the greedy parts too.
 
-Not proved either: strong completeness (`parse_complete`), the
-soundness of refusals (`parse_refusal_sound`, decision 37), label
-safety (obligation (c)), the nesting throw's completeness half
-(obligation (d)), `valid_unique`, which follows from `parse_complete`,
-and `parseText_spec`, which composes `lex_sound` and `lex_complete`
-with `parse_sound` and `parse_complete`.
+**What `parse_complete` still needs.** `Grammar/Completeness.lean`
+reduces strong completeness to obligations at the PEG's choice points
+and proves the rest. `parse_complete_of`: where the tokens have a
+`Valid` tree, `parse` accepts them with it, given
+`CompletenessObligations` of a follow (`Follow`, the inputs each
+nonterminal may leave) that allows the end-of-input token after the
+start symbol. `calls_complete` is the induction, on the tree's weight:
+a nonterminal the relation derives, leaving an input its follow allows
+and nesting within the limit from the depth it is entered at, is read
+by the PEG with the same tree, leaving the same input. The depth needs
+no obligation: the shapes the kernel checked
+(`grammarTable_nestingShapes`) carry the bound into every part --
+a flat alternative at the node's depth, a wrapped one one level down,
+an expression's send below its setter keywords
+(`expression_complete`), an outer send's class name beside its level
+(`outerSend_complete`) -- so that the PEG enters every level below
+the limit, which is the completeness half of obligation (d) for a
+reading within the limit. The obligations, stated in `Sites` with the
+items that follow each place in its alternative (`Continued`), are:
+
+- at a choice, every earlier alternative fails where a later one
+  derives and what follows it derives, or in a labeled choice answers
+  no success (`Excludes`), which is where the choices that are not
+  LL(1) -- `message`, `messagePattern`, `blockArgTypes`,
+  `setterBound`, `whereClauseEntry`, `inferenceExpr` and the
+  optional parts before a common token -- are to be proved;
+- at a repetition's end and an optional part left out, the part fails
+  where what follows derives (`FailsBefore`), the greedy parts' stop;
+- a predicate `!x` fails, and `&x` succeeds, where what follows
+  derives;
+- a nonterminal called inside an alternative leaves only inputs its
+  follow allows;
+- at each PEG point, completeness of the alternative given
+  completeness below it (`PointComplete`): the reverse of the bridges.
+
+None of them is discharged yet: that is a FIRST and FOLLOW analysis
+over the grammar's tokens, each obligation proved from it once for
+every token sequence, and the reverse bridges. `FirstAlternativeExcluded`
+is discharged from completeness once that holds for a prefix with any
+continuation the second alternative's success allows, and obligation
+(c) follows from `parse_complete` with the relation's determinism: a
+throw that took a module's derivation would leave a `Valid` tree the
+parse refuses.
+
+Not proved either: the soundness of refusals (`parse_refusal_sound`,
+decision 37), `valid_unique`, which follows from `parse_complete`, and
+`parseText_spec`, which composes `lex_sound` and `lex_complete` with
+`parse_sound` and `parse_complete`.
 
 ## Trust
 
