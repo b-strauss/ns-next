@@ -1093,10 +1093,12 @@ reading nests from the depth the run reached:
 - `FirstAlternativeExcluded`: no reading through the first alternative
   nests within the limit. Discharging it is completeness at a lower
   weight: where the relation derives a prefix through the first
-  alternative and the reading nests within the limit, the PEG's first
-  alternative succeeds, meeting no throw of the nesting limit on the
-  way -- which is the nesting throw's completeness half, obligation
-  (d). The relation lacks the PEG's predicates on what follows
+  alternative, the reading nests within the limit and the second
+  alternative succeeds, the PEG's first alternative succeeds, meeting
+  no throw of the nesting limit on the way -- which is the nesting
+  throw's completeness half, obligation (d). Without the second
+  alternative's success the first may throw at a greedy tail, as in
+  the example above. The relation lacks the PEG's predicates on what follows
   (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends where
   the PEG's does only by the tokens that may follow it, and the
   choices that are not LL(1) -- `message`, `messagePattern`,
@@ -1118,8 +1120,11 @@ reading nests from the depth the run reached:
   128 deep. It covers both ways the depth ends the first alternative:
   its own throw of the nesting limit, and a labeled choice inside it
   that catches the throw, so that the first alternative fails, or
-  throws another label (the refusal below is one), although its
-  reading nests too deep. Its proof compares two readings of the same
+  throws another label, although its reading nests too deep: in
+  `| | a = [ | | x <[:A[…]|B]> | | ]. | |`, with the inner section's
+  slot type at the limit, the inner section's labeled choice catches
+  the throw and the outer first alternative throws under
+  `syntax.block`. Its proof compares two readings of the same
   tokens -- a slot definition's type read again as a binary message's
   argument, a class header read again as a parenthesized argument, a
   block type as a block -- and shows the second no shallower wherever

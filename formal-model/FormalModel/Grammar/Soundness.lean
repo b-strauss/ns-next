@@ -1244,7 +1244,10 @@ an accepted run reaches: the run that goes on after the second
 alternative reads the same tokens no shallower, and so throws. It
 covers both ways the depth ends the first alternative -- its own throw
 of the nesting limit, and a labeled choice inside it that catches the
-throw, so that the first alternative fails or throws another label. -/
+throw, so that the first alternative fails or throws another label: in
+`| | a = [ | | x <[:A[…]|B]> | | ]. | |`, with the inner section's slot
+type at the limit, the outer first alternative throws under
+`syntax.block`. -/
 def DeepFirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken)
     (lower : Lower) (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
   SecondTaken dialect tokens nonterminal input depth →
