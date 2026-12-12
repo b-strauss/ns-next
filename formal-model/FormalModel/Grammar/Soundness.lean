@@ -1224,8 +1224,8 @@ def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken) (
 evaluation of `nonterminal`: its first alternative did not throw the
 nesting limit's label there while its second succeeded. A labeled
 choice tries its next alternative after any throw; where the first
-alternative nests too deep, the second reads the same tokens no
-shallower, and so does what follows it. -/
+alternative nests too deep, the second and what follows it read the
+same tokens no shallower. -/
 def NestingNotMasked (dialect : Dialect) (tokens : Array GrammarToken)
     (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
   ∀ first second secondChildren secondRest secondDepth,

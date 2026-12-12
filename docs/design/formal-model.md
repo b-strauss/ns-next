@@ -996,10 +996,11 @@ an expression answers at a position, `depth` levels deep, as an
 inductive big-step relation over the table: no weight, no rank bound,
 no frames, a nonterminal its production's alternatives in order, each
 failure handed on as the book's choice hands it
-(`EvaluatesAlternatives`, `afterFailure`). It is deterministic (`Evaluates.deterministic`), a
-success never leaves a heavier input (`Evaluates.lighter`), and a
-success that reads nothing comes from an expression the nullable
-analysis calls nullable (`Evaluates.nullable`, the fixpoint closed).
+(`EvaluatesAlternatives`, `afterFailure`). It is deterministic
+(`Evaluates.deterministic`), a success never leaves a heavier input
+(`Evaluates.lighter`), and a success that reads nothing comes from an
+expression the nullable analysis calls nullable (`Evaluates.nullable`,
+the fixpoint closed).
 
 **The interpreter computes it** (`Grammar/FrameLoop.lean`). Under
 `Admits` -- the nullable nonterminals closed, every call at a
@@ -1100,8 +1101,9 @@ halves (`NegativePremises`):
   `inferenceExpr` -- each need a lemma of their own. A labeled choice
   inside the first alternative catches a nesting limit's throw, so
   the first alternative can fail without that label because a reading
-  through it nests too deep; the discharge must show that the second
-  alternative's run then fails too;
+  through it nests too deep; the discharge must show that the run that
+  goes on after the second alternative then throws, so that no
+  accepted run reaches such an evaluation;
 - `NestingNotMasked`, part of obligation (d): where the first
   alternative threw the nesting limit's label, the second did not
   succeed. The relation has no depth, so a reading through the first
@@ -1123,7 +1125,7 @@ one deep, and 74,000 slot sections and 111,000 class declarations
 nested 125 to 128 deep, a bounded recognizer of the relation deciding
 whether a reading through the first alternative derives -- the
 hypotheses held for about 9,700 of the slot sections and 92 of the
-class declarations of three fragments at depth 0.
+class declarations built of up to three fragments at depth 0.
 
 Not proved either: strong completeness (`parse_complete`), the
 soundness of refusals (`parse_refusal_sound`, decision 37), label
