@@ -517,11 +517,13 @@ impl<'a> Parser<'a> {
     /// follows a primary and at least one message sent to it, never an
     /// implicit-receiver keyword send and never a primary alone.
     fn parse_send_expression(&mut self) -> Expression {
-        if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
+        if self.at_keyword_message() {
             // `implicitKeywordSend`: a keyword message with no explicit
-            // receiver (`foo: x bar: y`) is an implicit send to `self`, whose
-            // receiver is modelled as the identifier `self` with a zero-width
-            // span at the selector's start.
+            // receiver (`foo: x bar: y`), asynchronous too (`<-: at: 1`, as
+            // Bracha's `keywordHereSend = keywordMsg` derives it), is an
+            // implicit send to `self`, whose receiver is modelled as the
+            // identifier `self` with a zero-width span at the message's
+            // start.
             let selector_start = self.current().span.start;
             let mut receiver = bare(ExpressionKind::Identifier(Identifier {
                 name: "self".to_string(),

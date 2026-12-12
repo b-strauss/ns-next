@@ -619,7 +619,9 @@ sendExpression → keywordMessage | primary [messages]
 
 r[syntax.implicit-keyword-send]
 A keyword message with no receiver before it is sent to the implicit
-receiver: `at: 1 put: 2` alone is a send expression. It cannot be
+receiver: `at: 1 put: 2` alone is a send expression, and so is the
+asynchronous `<-: at: 1 put: 2`, as Bracha's canonical grammar derives
+it (`NewspeakGrammar.ns`, `keywordHereSend`). It cannot be
 cascaded: ``a keyword send to the implicit receiver cannot be cascaded
 (§5.4.4)``.
 
