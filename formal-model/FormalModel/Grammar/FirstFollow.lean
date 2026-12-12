@@ -1,0 +1,751 @@
+import FormalModel.Grammar.Shapes
+import FormalModel.Grammar.Completeness
+
+/-!
+# What the relation's derivations begin with, and what follows them
+
+The relation's side of the choice points' obligations
+(`docs/design/formal-model.md`, "What `parse_complete` still needs"): the
+shapes a derivation of an item list may begin with, and the inputs a
+nonterminal may leave.
+
+**First shapes.** `itemsLookahead` computes, over a table of what each
+nonterminal may begin with (`relationLookahead`), the first shapes of an
+item list and whether it can derive nothing; `DerivesItems.accounted`
+proves that a derivation begins with one of those shapes or reads
+nothing at all, and `derives_accounted` that the table is closed under
+every constructor of `Derives`, which the kernel checks constructor by
+constructor.
+
+**The follow.** `Follows` is the follow strong completeness is asked
+under: the start symbol's end, and wherever a nonterminal stands in an
+alternative, what the items after it derive followed by what its own
+nonterminal may leave -- at an alternative that is no PEG point where
+`Sites` walks it (`OccursIn`), at a PEG point among the items of the
+constructor (`OccursInItems`, `pointItems`). It is the follow
+`CompletenessObligations` needs at a nonterminal by its definition, and
+precise enough for the PEG points that look further than a token.
+`follows_accounted` bounds it by shapes: whatever a nonterminal leaves
+begins with a shape of `relationFollow`, a table the kernel checks
+closed under every place a nonterminal stands.
+-/
+
+namespace FormalModel.Grammar
+
+open FormalModel.Lexical
+
+/-! ## First shapes -/
+
+/-- What an item list may begin with: its first shapes, and whether it
+can derive nothing. -/
+structure Lookahead where
+  first : ShapeSet
+  nullable : Bool
+  deriving DecidableEq, Repr
+
+/-- One part's lookahead followed by another's. -/
+def Lookahead.andThen (head later : Lookahead) : Lookahead :=
+  ⟨if head.nullable then head.first ||| later.first else head.first,
+    head.nullable && later.nullable⟩
+
+/-- Either of two parts' lookaheads. -/
+def Lookahead.or (one other : Lookahead) : Lookahead :=
+  ⟨one.first ||| other.first, one.nullable || other.nullable⟩
+
+/-- Whether a lookahead covers a derivation from `input` to `rest`: it
+begins with a first shape, or reads nothing where the lookahead allows
+that. -/
+def Lookahead.Accounts (lookahead : Lookahead) (input rest : List GrammarToken) : Prop :=
+  lookahead.first.has (headShape input) = true ∨ (lookahead.nullable = true ∧ input = rest)
+
+section Items
+
+variable (nodes : Nonterminal → Lookahead)
+
+mutual
+
+/-- An item's lookahead, given each nonterminal's. -/
+def Item.lookahead : Item → Lookahead
+  | .terminal terminal => ⟨terminalStarts terminal, false⟩
+  | .symbol nonterminal => nodes nonterminal
+  | .optional items => ⟨(itemsLookahead items).first, true⟩
+  | .many items => ⟨(itemsLookahead items).first, true⟩
+  | .choice alternatives => alternativesLookahead alternatives
+  | .touching items => itemsLookahead items
+  | .followedBy _ => ⟨0, true⟩
+
+/-- An item list's lookahead. -/
+def itemsLookahead : List Item → Lookahead
+  | [] => ⟨0, true⟩
+  | item :: later => (Item.lookahead item).andThen (itemsLookahead later)
+
+/-- A choice's lookahead: any alternative's. -/
+def alternativesLookahead : List (List Item) → Lookahead
+  | [] => ⟨0, false⟩
+  | alternative :: later => (itemsLookahead alternative).or (alternativesLookahead later)
+
+end
+
+end Items
+
+/-- Whether every first shape of one lookahead is another's, and the
+first can derive nothing only where the second can. -/
+def Lookahead.within (one other : Lookahead) : Bool :=
+  one.first.within other.first && (!one.nullable || other.nullable)
+
+theorem Lookahead.accounts_of_within {one other : Lookahead} (within : one.within other = true)
+    {input rest : List GrammarToken} (accounted : one.Accounts input rest) :
+    other.Accounts input rest := by
+  simp only [Lookahead.within, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at within
+  rcases accounted with first | ⟨nullable, same⟩
+  · exact .inl (ShapeSet.has_of_within within.1 first)
+  · refine .inr ⟨?_, same⟩
+    rcases within.2 with notNullable | otherNullable
+    · rw [nullable] at notNullable
+      cases notNullable
+    · exact otherNullable
+
+theorem Lookahead.andThen_head {head later : Lookahead} {input rest : List GrammarToken}
+    (first : head.first.has (headShape input) = true) :
+    (head.andThen later).Accounts input rest := by
+  left
+  simp only [Lookahead.andThen]
+  split <;> simp [ShapeSet.has_or, first]
+
+theorem Lookahead.andThen_later {head later : Lookahead} {input rest : List GrammarToken}
+    (nullable : head.nullable = true) (accounted : later.Accounts input rest) :
+    (head.andThen later).Accounts input rest := by
+  rcases accounted with first | ⟨laterNullable, same⟩
+  · left
+    simp [Lookahead.andThen, nullable, ShapeSet.has_or, first]
+  · exact .inr ⟨by simp [Lookahead.andThen, nullable, laterNullable], same⟩
+
+theorem Lookahead.or_left {one other : Lookahead} {input rest : List GrammarToken}
+    (accounted : one.Accounts input rest) : (one.or other).Accounts input rest := by
+  rcases accounted with first | ⟨nullable, same⟩
+  · exact .inl (by simp [Lookahead.or, ShapeSet.has_or, first])
+  · exact .inr ⟨by simp [Lookahead.or, nullable], same⟩
+
+theorem Lookahead.or_right {one other : Lookahead} {input rest : List GrammarToken}
+    (accounted : other.Accounts input rest) : (one.or other).Accounts input rest := by
+  rcases accounted with first | ⟨nullable, same⟩
+  · exact .inl (by simp [Lookahead.or, ShapeSet.has_or, first])
+  · exact .inr ⟨by simp [Lookahead.or, nullable], same⟩
+
+/-- An item list's lookahead followed by another's is the two lists'
+one after the other. -/
+theorem itemsLookahead_append (nodes : Nonterminal → Lookahead) :
+    (first second : List Item) →
+      itemsLookahead nodes (first ++ second) =
+        (itemsLookahead nodes first).andThen (itemsLookahead nodes second)
+  | [], second => by
+    simp only [List.nil_append, itemsLookahead]
+    generalize itemsLookahead nodes second = whole
+    obtain ⟨first, nullable⟩ := whole
+    simp [Lookahead.andThen]
+  | item :: later, second => by
+    simp only [List.cons_append, itemsLookahead, itemsLookahead_append nodes later second]
+    generalize Item.lookahead nodes item = head
+    generalize itemsLookahead nodes later = middle
+    generalize itemsLookahead nodes second = final
+    obtain ⟨headFirst, headNullable⟩ := head
+    obtain ⟨middleFirst, middleNullable⟩ := middle
+    obtain ⟨finalFirst, finalNullable⟩ := final
+    cases headNullable <;> cases middleNullable <;> simp [Lookahead.andThen, Nat.or_assoc]
+
+/-- What a derivation of each nonterminal begins with, for trees lighter
+than `size`. -/
+def NodesAccounted (nodes : Nonterminal → Lookahead) (lower : Lower) (dialect : Dialect)
+    (size : Nat) : Prop :=
+  ∀ nonterminal input rest tree, tree.walkWeight < size →
+    Derives lower dialect nonterminal input rest tree → (nodes nonterminal).Accounts input rest
+
+/-- A derivation of an item list begins with one of its first shapes or
+reads nothing, where every node it derives does. -/
+theorem DerivesItems.accounted {nodes : Nonterminal → Lookahead} {lower : Lower}
+    {dialect : Dialect} {size : Nat} (accountedNodes : NodesAccounted nodes lower dialect size) :
+    {items : List Item} → {input rest : List GrammarToken} → {children : DerivationForest} →
+      DerivesItems lower dialect items input rest children →
+        (∀ child ∈ children.toList, child.walkWeight < size) →
+          (itemsLookahead nodes items).Accounts input rest
+  | _, _, _, _, .done, _ => .inr ⟨rfl, rfl⟩
+  | _, _, _, _, .terminal matched _, _ =>
+    Lookahead.andThen_head (by simpa [Item.lookahead] using terminalStarts_of_matches matched)
+  | _, _, _, _, .symbol derives later, small => by
+    have head := accountedNodes _ _ _ _ (small _ (List.mem_cons_self ..)) derives
+    have laterAccounted := DerivesItems.accounted accountedNodes later
+      (fun child member => small child (List.mem_cons_of_mem _ member))
+    rcases head with first | ⟨nullable, same⟩
+    · exact Lookahead.andThen_head (by simpa [Item.lookahead] using first)
+    · rw [← same] at laterAccounted
+      exact Lookahead.andThen_later (by simpa [Item.lookahead] using nullable) laterAccounted
+  | _, _, _, _, .optionalPresent present later, small => by
+    rw [DerivationForest.toList_append] at small
+    have inner := DerivesItems.accounted accountedNodes present
+      (fun child member => small child (List.mem_append_left _ member))
+    have laterAccounted := DerivesItems.accounted accountedNodes later
+      (fun child member => small child (List.mem_append_right _ member))
+    rcases inner with first | ⟨_, same⟩
+    · exact Lookahead.andThen_head (by simpa [Item.lookahead] using first)
+    · rw [← same] at laterAccounted
+      exact Lookahead.andThen_later (by simp [Item.lookahead]) laterAccounted
+  | _, _, _, _, .optionalAbsent later, small =>
+    Lookahead.andThen_later (by simp [Item.lookahead])
+      (DerivesItems.accounted accountedNodes later small)
+  | _, _, _, _, .manyMore (inner := inner) (items := items) again, small => by
+    have whole := DerivesItems.accounted accountedNodes again small
+    rw [itemsLookahead_append, itemsLookahead] at whole
+    simp only [itemsLookahead]
+    rcases whole with first | ⟨nullable, same⟩
+    · left
+      simp only [Lookahead.andThen, Item.lookahead, ite_true] at first ⊢
+      split at first <;> simp_all [ShapeSet.has_or]
+    · right
+      simp only [Lookahead.andThen, Item.lookahead, Bool.true_and, Bool.and_eq_true] at nullable ⊢
+      exact ⟨nullable.2, same⟩
+  | _, _, _, _, .manyDone later, small =>
+    Lookahead.andThen_later (by simp [Item.lookahead])
+      (DerivesItems.accounted accountedNodes later small)
+  | _, _, _, _, .choiceFirst (first := chosen) (others := others) (items := items) picked,
+      small => by
+    have whole := DerivesItems.accounted accountedNodes picked small
+    rw [itemsLookahead_append] at whole
+    simp only [itemsLookahead, Item.lookahead, alternativesLookahead]
+    rcases whole with first | ⟨nullable, same⟩
+    · left
+      simp only [Lookahead.andThen, Lookahead.or] at first ⊢
+      rcases Bool.eq_false_or_eq_true (itemsLookahead nodes chosen).nullable with one | one <;>
+        rcases Bool.eq_false_or_eq_true (alternativesLookahead nodes others).nullable
+          with other | other <;>
+        simp_all [ShapeSet.has_or] <;> (try rcases first with first | first) <;> simp_all
+    · right
+      simp only [Lookahead.andThen, Lookahead.or, Bool.and_eq_true, Bool.or_eq_true] at nullable ⊢
+      exact ⟨⟨.inl nullable.1, nullable.2⟩, same⟩
+  | _, _, _, _, .choiceLater (first := chosen) (others := others) (items := items) picked,
+      small => by
+    have whole := DerivesItems.accounted accountedNodes picked small
+    simp only [itemsLookahead, Item.lookahead, alternativesLookahead] at whole ⊢
+    rcases whole with first | ⟨nullable, same⟩
+    · left
+      simp only [Lookahead.andThen, Lookahead.or] at first ⊢
+      rcases Bool.eq_false_or_eq_true (itemsLookahead nodes chosen).nullable with one | one <;>
+        rcases Bool.eq_false_or_eq_true (alternativesLookahead nodes others).nullable
+          with other | other <;>
+        simp_all [ShapeSet.has_or] <;> (try rcases first with first | first) <;> simp_all
+    · right
+      simp only [Lookahead.andThen, Lookahead.or, Bool.and_eq_true, Bool.or_eq_true] at nullable ⊢
+      exact ⟨⟨.inr nullable.1, nullable.2⟩, same⟩
+  | _, _, _, _, .touching (inner := inner) (items := items) _ later, small => by
+    have whole := DerivesItems.accounted accountedNodes later small
+    rw [itemsLookahead_append] at whole
+    simpa [itemsLookahead, Item.lookahead] using whole
+  | _, _, _, _, .followedBy _ later, small =>
+    Lookahead.andThen_later (by simp [Item.lookahead])
+      (DerivesItems.accounted accountedNodes later small)
+termination_by structural _ _ _ _ derivation => derivation
+
+/-- What a derivation of each nonterminal may begin with: the least
+solution of the grammar's alternatives, computed once and checked closed
+under every constructor of `Derives` (`derives_accounted`). -/
+def relationLookahead : Nonterminal → Lookahead
+  | .compilationUnit => ⟨3377700727291902, false⟩
+  | .languageId => ⟨1006764030, false⟩
+  | .classCategory => ⟨3377699720527872, false⟩
+  | .classDeclaration => ⟨1006632960, false⟩
+  | .inheritanceListAndOrBody => ⟨2080505854, false⟩
+  | .inheritanceClause => ⟨1006764030, false⟩
+  | .inheritancePrefix => ⟨28, false⟩
+  | .message => ⟨174823389003774, false⟩
+  | .mixinApplications => ⟨70368744177664, false⟩
+  | .classBody => ⟨1073741824, false⟩
+  | .classHeader => ⟨8878580000096254, true⟩
+  | .instanceSide => ⟨34085900648446, true⟩
+  | .nestedClass => ⟨1006632960, false⟩
+  | .classSide => ⟨34085900648446, true⟩
+  | .slotSection => ⟨3298534883328, false⟩
+  | .slotDefinition => ⟨1006764030, false⟩
+  | .slotName => ⟨1006764030, false⟩
+  | .lazySlot => ⟨939524128, false⟩
+  | .method => ⟨34085900648446, false⟩
+  | .messagePattern => ⟨34085900648446, false⟩
+  | .keywordPattern => ⟨1023541246, false⟩
+  | .binaryPattern => ⟨34084877107200, false⟩
+  | .unaryPattern => ⟨1006764030, false⟩
+  | .parameter => ⟨1006764030, false⟩
+  | .returnType => ⟨68719476736, false⟩
+  | .type => ⟨8796093022208, false⟩
+  | .typeExpr => ⟨23555342334, false⟩
+  | .typeTerm => ⟨23555342334, false⟩
+  | .typeFactor => ⟨23555342334, false⟩
+  | .typePrimary => ⟨1006764030, false⟩
+  | .typeArguments => ⟨4294967296, false⟩
+  | .tupleType => ⟨17179869184, false⟩
+  | .blockType => ⟨4294967296, false⟩
+  | .nonEmptyBlockArgList => ⟨549755813888, false⟩
+  | .blockArgTypes => ⟨23572119550, false⟩
+  | .keywordTerm => ⟨23572119550, false⟩
+  | .blockReturnType => ⟨23555342334, false⟩
+  | .classTypeParameters => ⟨8800387989504, false⟩
+  | .typeParameterDecl => ⟨4294967296, false⟩
+  | .typeParameter => ⟨1006764030, false⟩
+  | .selectorTypeParameters => ⟨4294967296, false⟩
+  | .whereClause => ⟨64, false⟩
+  | .whereClauseEntry => ⟨1040318462, false⟩
+  | .setterBound => ⟨23588896766, false⟩
+  | .setterTerm => ⟨23588896766, false⟩
+  | .inferenceExpr => ⟨34085900648446, false⟩
+  | .argInferenceExpr => ⟨128, false⟩
+  | .receiverTypeInferenceExpr => ⟨512, false⟩
+  | .returnTypeInferenceExpr => ⟨1024, false⟩
+  | .messageInferenceExpr => ⟨34085900648446, false⟩
+  | .messageSelector => ⟨34085900648446, false⟩
+  | .genericKeyword => ⟨1006764030, false⟩
+  | .genericKeywordMessage => ⟨140738495119358, false⟩
+  | .genericKeywordPattern => ⟨1006764030, false⟩
+  | .keywordArgument => ⟨8734543926525950, false⟩
+  | .codeBody => ⟨8878648719572990, true⟩
+  | .statements => ⟨8875350184689662, true⟩
+  | .expression => ⟨8875281465212926, false⟩
+  | .sendExpression => ⟨8875281431658494, false⟩
+  | .messages => ⟨174823389003774, false⟩
+  | .unaryMessage => ⟨140738495119358, false⟩
+  | .binaryMessage => ⟨174822365462528, false⟩
+  | .keywordMessage => ⟨140738511896574, false⟩
+  | .binaryOperator => ⟨34084877107200, false⟩
+  | .doubleBarSelector => ⟨2199023255552, false⟩
+  | .specialToken => ⟨34084877107200, false⟩
+  | .cascade => ⟨274877906944, false⟩
+  | .primary => ⟨8734543926525950, false⟩
+  | .literal => ⟨8734537551081472, false⟩
+  | .number => ⟨844424930263040, false⟩
+  | .outerSend => ⟨4, false⟩
+  | .tuple => ⟨17179869184, false⟩
+  | .block => ⟨4294967296, false⟩
+  | .pattern => ⟨8796093022208, false⟩
+  | .patternLiteral => ⟨8725741458030592, false⟩
+  | .patternValue => ⟨8734537551347712, false⟩
+  | .objectLiteral => ⟨2080505854, false⟩
+
+/-- A node whose items' lookahead is within its nonterminal's begins as
+its nonterminal may. -/
+theorem node_accounted {nodes : Nonterminal → Lookahead} {lower : Lower} {dialect : Dialect}
+    {size : Nat} (accountedNodes : NodesAccounted nodes lower dialect size)
+    {nonterminal : Nonterminal} {alternative : Nat} {items : List Item}
+    {input rest : List GrammarToken} {children : DerivationForest}
+    (light : (DerivationTree.node nonterminal alternative children).walkWeight ≤ size)
+    (derived : DerivesItems lower dialect items input rest children)
+    (within : (itemsLookahead nodes items).within (nodes nonterminal) = true) :
+    (nodes nonterminal).Accounts input rest :=
+  Lookahead.accounts_of_within within (DerivesItems.accounted accountedNodes derived
+    (small_of_node light))
+
+set_option maxHeartbeats 4000000 in
+/-- Every derivation of a nonterminal begins as `relationLookahead`
+says: the kernel checks the table closed under each constructor. -/
+theorem derives_accounted (lower : Lower) (dialect : Dialect) :
+    ∀ size, NodesAccounted relationLookahead lower dialect size := by
+  intro size
+  induction size with
+  | zero => intro _ _ _ _ small; omega
+  | succ size inductionHypothesis =>
+    intro nonterminal input rest tree small derived
+    cases derived <;>
+      first
+        | exact .inr ⟨by decide, rfl⟩
+        | exact node_accounted inductionHypothesis (Nat.le_of_lt_succ small)
+            ‹DerivesItems _ _ _ _ _ _› (by decide)
+
+/-- A derivation of an item list begins with one of its first shapes, or
+reads nothing. -/
+theorem DerivesItems.lookahead {lower : Lower} {dialect : Dialect} {items : List Item}
+    {input rest : List GrammarToken} {children : DerivationForest}
+    (derived : DerivesItems lower dialect items input rest children) :
+    (itemsLookahead relationLookahead items).Accounts input rest :=
+  DerivesItems.accounted (derives_accounted lower dialect (children.walkWeight + 1)) derived
+    (fun child member => by
+      have below := DerivationForest.walkWeight_lt_of_mem children member
+      omega)
+
+/-! ## Where a nonterminal stands -/
+
+/-- Where `called` stands in `expression`, with the items after it in
+its alternative, `after`, as `Sites` walks the expression with the items
+`later` after it: the nonterminals it calls through every operator but
+the predicates, which read nothing the relation keeps. -/
+inductive OccursIn : PegExpression → List Item → Nonterminal → List Item → Prop where
+  | nonterminal {called : Nonterminal} {later : List Item} :
+      OccursIn (.nonterminal called) later called later
+  | sequenceHead {part : PegExpression} {parts : List PegExpression}
+      {later after : List Item} {called : Nonterminal}
+      (inner : OccursIn part (PegExpression.itemsOfSequence parts ++ later) called after) :
+      OccursIn (.sequence (part :: parts)) later called after
+  | sequenceTail {part : PegExpression} {parts : List PegExpression}
+      {later after : List Item} {called : Nonterminal}
+      (inner : OccursIn (.sequence parts) later called after) :
+      OccursIn (.sequence (part :: parts)) later called after
+  | choice {alternative : PegExpression} {alternatives : List PegExpression}
+      {later after : List Item} {called : Nonterminal} (member : alternative ∈ alternatives)
+      (inner : OccursIn alternative later called after) :
+      OccursIn (.choice alternatives) later called after
+  | labeledChoice {alternative : PegExpression} {alternatives : List PegExpression}
+      {later after : List Item} {called : Nonterminal} (member : alternative ∈ alternatives)
+      (inner : OccursIn alternative later called after) :
+      OccursIn (.labeledChoice alternatives) later called after
+  | star {inner : PegExpression} {later after : List Item} {called : Nonterminal}
+      (within : OccursIn inner (.many inner.items :: later) called after) :
+      OccursIn (.star inner) later called after
+  | plus {inner : PegExpression} {later after : List Item} {called : Nonterminal}
+      (within : OccursIn inner (.many inner.items :: later) called after) :
+      OccursIn (.plus inner) later called after
+  | optional {inner : PegExpression} {later after : List Item} {called : Nonterminal}
+      (within : OccursIn inner later called after) :
+      OccursIn (.optional inner) later called after
+  | throwing {inner : PegExpression} {rule : RefusalRule} {later after : List Item}
+      {called : Nonterminal} (within : OccursIn inner later called after) :
+      OccursIn (.throwing inner rule) later called after
+  | touching {inner : PegExpression} {later after : List Item} {called : Nonterminal}
+      (within : OccursIn inner later called after) :
+      OccursIn (.touching inner) later called after
+  | level {inner : PegExpression} {later after : List Item} {called : Nonterminal}
+      (within : OccursIn inner later called after) :
+      OccursIn (.level inner) later called after
+  | opensLevel {inner : PegExpression} {later after : List Item} {called : Nonterminal}
+      (within : OccursIn inner later called after) :
+      OccursIn (.opensLevel inner) later called after
+
+mutual
+
+/-- Every place a nonterminal stands in an expression, with the items
+after it, as `OccursIn` finds them. -/
+def occurrencesIn : PegExpression → List Item → List (Nonterminal × List Item)
+  | .nonterminal called, later => [(called, later)]
+  | .sequence parts, later => occurrencesInSequence parts later
+  | .choice alternatives, later => occurrencesInAlternatives alternatives later
+  | .labeledChoice alternatives, later => occurrencesInAlternatives alternatives later
+  | .star inner, later => occurrencesIn inner (.many inner.items :: later)
+  | .plus inner, later => occurrencesIn inner (.many inner.items :: later)
+  | .optional inner, later => occurrencesIn inner later
+  | .throwing inner _, later => occurrencesIn inner later
+  | .touching inner, later => occurrencesIn inner later
+  | .level inner, later => occurrencesIn inner later
+  | .opensLevel inner, later => occurrencesIn inner later
+  | _, _ => []
+
+/-- The places in a sequence's parts. -/
+def occurrencesInSequence : List PegExpression → List Item → List (Nonterminal × List Item)
+  | [], _ => []
+  | part :: parts, later =>
+    occurrencesIn part (PegExpression.itemsOfSequence parts ++ later) ++
+      occurrencesInSequence parts later
+
+/-- The places in a choice's alternatives. -/
+def occurrencesInAlternatives : List PegExpression → List Item →
+    List (Nonterminal × List Item)
+  | [], _ => []
+  | alternative :: alternatives, later =>
+    occurrencesIn alternative later ++ occurrencesInAlternatives alternatives later
+
+end
+
+theorem occurrencesInAlternatives_mem {alternative : PegExpression} {later : List Item}
+    {place : Nonterminal × List Item} :
+    {alternatives : List PegExpression} → alternative ∈ alternatives →
+      place ∈ occurrencesIn alternative later → place ∈ occurrencesInAlternatives alternatives later
+  | _ :: _, .head _, found => List.mem_append_left _ found
+  | _ :: _, .tail _ member, found =>
+    List.mem_append_right _ (occurrencesInAlternatives_mem member found)
+
+/-- `occurrencesIn` lists every place `OccursIn` finds. -/
+theorem OccursIn.listed {expression : PegExpression} {later after : List Item}
+    {called : Nonterminal} (occurs : OccursIn expression later called after) :
+    (called, after) ∈ occurrencesIn expression later := by
+  induction occurs with
+  | nonterminal => simp [occurrencesIn]
+  | sequenceHead _ inductionHypothesis =>
+    simp only [occurrencesIn, occurrencesInSequence]
+    exact List.mem_append_left _ inductionHypothesis
+  | sequenceTail _ inductionHypothesis =>
+    simp only [occurrencesIn, occurrencesInSequence] at inductionHypothesis ⊢
+    exact List.mem_append_right _ inductionHypothesis
+  | choice member _ inductionHypothesis =>
+    exact occurrencesInAlternatives_mem member inductionHypothesis
+  | labeledChoice member _ inductionHypothesis =>
+    exact occurrencesInAlternatives_mem member inductionHypothesis
+  | star _ inductionHypothesis | plus _ inductionHypothesis | optional _ inductionHypothesis
+    | throwing _ inductionHypothesis | touching _ inductionHypothesis
+    | level _ inductionHypothesis | opensLevel _ inductionHypothesis =>
+    simpa [occurrencesIn] using inductionHypothesis
+
+mutual
+
+/-- The places a nonterminal stands in an item, with the items after it,
+`later` after the item. -/
+def occurrencesInItem : Item → List Item → List (Nonterminal × List Item)
+  | .symbol called, later => [(called, later)]
+  | .optional inner, later => occurrencesInItems inner later
+  | .many inner, later => occurrencesInItems inner (.many inner :: later)
+  | .choice alternatives, later => occurrencesInItemAlternatives alternatives later
+  | .touching inner, later => occurrencesInItems inner later
+  | _, _ => []
+
+/-- The places in an item list, `later` after it. -/
+def occurrencesInItems : List Item → List Item → List (Nonterminal × List Item)
+  | [], _ => []
+  | item :: items, later => occurrencesInItem item (items ++ later) ++ occurrencesInItems items later
+
+/-- The places in a choice's alternatives, `later` after it. -/
+def occurrencesInItemAlternatives : List (List Item) → List Item →
+    List (Nonterminal × List Item)
+  | [], _ => []
+  | alternative :: alternatives, later =>
+    occurrencesInItems alternative later ++ occurrencesInItemAlternatives alternatives later
+
+end
+
+/-- The items of the constructors of `Derives` at the PEG points, where
+the relation states the PEG's decision as a premise of its own: the
+places their nonterminals stand are what `Follows` follows there. -/
+def pointItems : Nonterminal → List (List Item)
+  | .compilationUnit =>
+    [[.rule .languageId, .optional [.rule .classCategory], .rule .classDeclaration],
+      [.optional [.rule .classCategory], .rule .classDeclaration]]
+  | .classDeclaration =>
+    [[.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
+      .optional [.rule .classTypeParameters], .token .equals, .rule .inheritanceListAndOrBody]]
+  | .inheritanceClause =>
+    [[.terminal .name, .optional [.rule .typeArguments], .optional [.rule .message]]]
+  | .slotSection =>
+    [[.terminal .expectedBar, .many [.rule .slotDefinition], .terminal .expectedBar]]
+  | .slotDefinition =>
+    [[.terminal .accessModifier, .rule .slotName, .slotInitializer],
+      [.rule .slotName, .slotInitializer]]
+  | .lazySlot =>
+    [[.word "lazy", .rule .slotName, .choice [[.token .equals], [.token .colonColonEquals]],
+        .rule .expression, .token .dot],
+      [.word "lazy", .terminal .accessModifier, .rule .slotName,
+        .choice [[.token .equals], [.token .colonColonEquals]], .rule .expression, .token .dot],
+      [.terminal .accessModifier, .word "lazy", .rule .slotName,
+        .choice [[.token .equals], [.token .colonColonEquals]], .rule .expression, .token .dot]]
+  | .method =>
+    [[.terminal .accessModifier, .rule .messagePattern, .token .equals,
+        .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis],
+      [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
+        .token .rightParenthesis]]
+  | .primary => [[.word "super", .optional [.rule .typeArguments], .followedBy .message]]
+  | .doubleBarSelector => [[.token .doubleBar, .many [.touching [.rule .specialToken]]]]
+  | _ => []
+
+/-! ## The follow -/
+
+/-- `Follows lower dialect start nonterminal rest`: a derivation of
+`nonterminal` may leave `rest` -- the start symbol the end of input, and
+a nonterminal standing in an alternative what the items after it derive
+from there, followed by what the alternative's own nonterminal may
+leave. The follow strong completeness is asked under
+(`CompletenessObligations`). -/
+inductive Follows (lower : Lower) (dialect : Dialect) (start : Nonterminal) :
+    Nonterminal → List GrammarToken → Prop where
+  | atEnd {last : GrammarToken} (isEnd : last.kind = .endOfInput) : Follows lower dialect start start [last]
+  | plain {owner called : Nonterminal} {alternative : Nat} {expression : PegExpression}
+      {later : List Item} {middle rest : List GrammarToken} {children : DerivationForest}
+      (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some expression)
+      (notPoint : pegPoint owner alternative = false)
+      (occurs : OccursIn expression [] called later)
+      (derived : DerivesItems lower dialect later middle rest children)
+      (follows : Follows lower dialect start owner rest) :
+      Follows lower dialect start called middle
+  | point {owner called : Nonterminal} {items later : List Item}
+      {middle rest : List GrammarToken} {children : DerivationForest}
+      (listed : items ∈ pointItems owner)
+      (occurs : (called, later) ∈ occurrencesInItems items [])
+      (derived : DerivesItems lower dialect later middle rest children)
+      (follows : Follows lower dialect start owner rest) :
+      Follows lower dialect start called middle
+
+/-- What a derivation of each nonterminal may leave begins with one of
+these shapes: the least solution over every place a nonterminal stands,
+both start symbols' end included, computed once and checked closed
+(`follows_accounted`). -/
+def relationFollow : Nonterminal → ShapeSet
+  | .compilationUnit => 9007199254740992
+  | .languageId => 3377700727160832
+  | .classCategory => 1006632960
+  | .classDeclaration => 9041287302873086
+  | .inheritanceListAndOrBody => 9041287302873086
+  | .inheritanceClause => 70507256872960
+  | .inheritancePrefix => 1006764030
+  | .message => 70507256872960
+  | .mixinApplications => 9041287302873086
+  | .classBody => 9041287302873086
+  | .classHeader => 2147483648
+  | .instanceSide => 2147483648
+  | .nestedClass => 34088048132094
+  | .classSide => 2147483648
+  | .slotSection => 17882560176848894
+  | .slotDefinition => 3299541647358
+  | .slotName => 43019399200766
+  | .lazySlot => 34088048132094
+  | .method => 34088048132094
+  | .messagePattern => 4398046511104
+  | .keywordPattern => 4466765987904
+  | .binaryPattern => 4466765987904
+  | .unaryPattern => 4466765987904
+  | .parameter => 8315073462336
+  | .returnType => 4398046511168
+  | .type => 43637891268606
+  | .typeExpr => 18324482686976
+  | .typeTerm => 19698873270272
+  | .typeFactor => 19699930365950
+  | .typePrimary => 19699930365950
+  | .typeArguments => 9253399665049598
+  | .tupleType => 19699930365950
+  | .blockType => 19699930365950
+  | .nonEmptyBlockArgList => 8589934592
+  | .blockArgTypes => 1108101562368
+  | .keywordTerm => 23572119550
+  | .blockReturnType => 8589934592
+  | .classTypeParameters => 34085900648446
+  | .typeParameterDecl => 34085900648446
+  | .typeParameter => 8590458880
+  | .selectorTypeParameters => 4466765987904
+  | .whereClause => 4398046511104
+  | .whereClauseEntry => 34360262656
+  | .setterBound => 34085900648446
+  | .setterTerm => 34085900648446
+  | .inferenceExpr => 36507746304
+  | .argInferenceExpr => 36507746304
+  | .receiverTypeInferenceExpr => 36507746304
+  | .returnTypeInferenceExpr => 36507746304
+  | .messageInferenceExpr => 36507746304
+  | .messageSelector => 2048
+  | .genericKeyword => 8734543926525950
+  | .genericKeywordMessage => 9078026486677504
+  | .genericKeywordPattern => 4466765987904
+  | .keywordArgument => 9078026503454720
+  | .codeBody => 9007209992159232
+  | .statements => 9007209992159232
+  | .expression => 9007381790851072
+  | .sendExpression => 9007381790851072
+  | .messages => 9007381790851072
+  | .unaryMessage => 9252849875681278
+  | .binaryMessage => 9252849875681278
+  | .keywordMessage => 9078026486677504
+  | .binaryOperator => 8734543926525950
+  | .doubleBarSelector => 8734543926525950
+  | .specialToken => 8759832710479870
+  | .cascade => 9007381790851072
+  | .primary => 9252849875681278
+  | .literal => 9252849875681278
+  | .number => 9252849875681278
+  | .outerSend => 9252849875681278
+  | .tuple => 9252849875681278
+  | .block => 9252849875681278
+  | .pattern => 9252849875681278
+  | .patternLiteral => 17592207015936
+  | .patternValue => 17592207015936
+  | .objectLiteral => 0
+
+/-- The shapes an input may begin with where `later` derives from it,
+in an alternative of `owner`, and `owner`'s follow holds after. -/
+def lookaheadSet (owner : Nonterminal) (later : List Item) : ShapeSet :=
+  if (itemsLookahead relationLookahead later).nullable then
+    (itemsLookahead relationLookahead later).first ||| relationFollow owner
+  else (itemsLookahead relationLookahead later).first
+
+/-- Whether the follow table is closed at a place `called` stands in an
+alternative of `owner`, `after` the items after it. -/
+def placeClosed (owner : Nonterminal) (place : Nonterminal × List Item) : Bool :=
+  (lookaheadSet owner place.2).within (relationFollow place.1)
+
+/-- Whether the follow table is closed at every place in an alternative
+that is no PEG point and in a PEG point's constructor. -/
+def followClosed (dialect : Dialect) : Bool :=
+  allNonterminals.all fun owner =>
+    let alternatives := (grammarTable dialect owner).alternativesOf.1
+    ((List.range alternatives.length).all fun index =>
+      pegPoint owner index ||
+        match alternatives[index]? with
+        | some expression => (occurrencesIn expression []).all (placeClosed owner)
+        | none => true) &&
+      (pointItems owner).all fun items => (occurrencesInItems items []).all (placeClosed owner)
+
+theorem followClosed_holds : followClosed .newspeak3 = true ∧ followClosed .newspeakNext = true :=
+  by decide
+
+theorem followClosed_plain {dialect : Dialect} {owner : Nonterminal} {alternative : Nat}
+    {expression : PegExpression}
+    (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some expression)
+    (notPoint : pegPoint owner alternative = false) {place : Nonterminal × List Item}
+    (member : place ∈ occurrencesIn expression []) : placeClosed owner place = true := by
+  have closed : followClosed dialect = true := by
+    cases dialect
+    · exact followClosed_holds.1
+    · exact followClosed_holds.2
+  unfold followClosed at closed
+  have atOwner := List.all_eq_true.mp closed owner
+    (List.mem_of_getElem? (allNonterminals_index owner))
+  simp only [Bool.and_eq_true] at atOwner
+  have inside := (List.getElem?_eq_some_iff.mp found).1
+  have atIndex := List.all_eq_true.mp atOwner.1 alternative (List.mem_range.mpr inside)
+  rw [notPoint, Bool.false_or, found] at atIndex
+  exact List.all_eq_true.mp atIndex place member
+
+theorem followClosed_point {dialect : Dialect} {owner : Nonterminal} {items : List Item}
+    (listed : items ∈ pointItems owner) {place : Nonterminal × List Item}
+    (member : place ∈ occurrencesInItems items []) : placeClosed owner place = true := by
+  have closed : followClosed dialect = true := by
+    cases dialect
+    · exact followClosed_holds.1
+    · exact followClosed_holds.2
+  unfold followClosed at closed
+  have atOwner := List.all_eq_true.mp closed owner
+    (List.mem_of_getElem? (allNonterminals_index owner))
+  simp only [Bool.and_eq_true] at atOwner
+  exact List.all_eq_true.mp (List.all_eq_true.mp atOwner.2 items listed) place member
+
+/-- Where the items after a place derive from `middle` and the owner's
+follow holds after them, `middle` begins with a shape of the place's
+lookahead set. -/
+theorem lookaheadSet_has {lower : Lower} {dialect : Dialect} {owner : Nonterminal}
+    {later : List Item} {middle rest : List GrammarToken} {children : DerivationForest}
+    (derived : DerivesItems lower dialect later middle rest children)
+    (follows : (relationFollow owner).has (headShape rest) = true) :
+    (lookaheadSet owner later).has (headShape middle) = true := by
+  unfold lookaheadSet
+  rcases DerivesItems.lookahead derived with first | ⟨nullable, same⟩
+  · split <;> simp [ShapeSet.has_or, first]
+  · subst same
+    simp [nullable, ShapeSet.has_or, follows]
+
+/-- Whatever a nonterminal may leave begins with a shape of
+`relationFollow`, where the start symbol's end is among its shapes. -/
+theorem follows_accounted {lower : Lower} {dialect : Dialect} {start : Nonterminal}
+    (startEnds : (relationFollow start).has 53 = true) {nonterminal : Nonterminal}
+    {rest : List GrammarToken} (follows : Follows lower dialect start nonterminal rest) :
+    (relationFollow nonterminal).has (headShape rest) = true := by
+  induction follows with
+  | atEnd isEnd => simpa [headShape, shapeOf, isEnd, otherShape] using startEnds
+  | plain found notPoint occurs derived _ inductionHypothesis =>
+    have closed := followClosed_plain found notPoint occurs.listed
+    exact ShapeSet.has_of_within closed (lookaheadSet_has derived inductionHypothesis)
+  | point listed occurs derived _ inductionHypothesis =>
+    have closed := followClosed_point (dialect := dialect) listed occurs
+    exact ShapeSet.has_of_within closed (lookaheadSet_has derived inductionHypothesis)
+
+/-- Both start symbols' follow holds the end of input. -/
+theorem relationFollow_start_ends {start : Nonterminal}
+    (isStart : start = .compilationUnit ∨ start = .codeBody) :
+    (relationFollow start).has 53 = true := by
+  rcases isStart with rfl | rfl <;> decide
+
+/-- Where what follows a place goes on, under `Follows`, its input
+begins with a shape of the place's lookahead set. -/
+theorem Continued.lookaheadSet {lower : Lower} {dialect : Dialect} {start owner : Nonterminal}
+    (startEnds : (relationFollow start).has 53 = true) {later : List Item}
+    {middle : List GrammarToken}
+    (continued : Continued lower dialect (Follows lower dialect start) owner later middle) :
+    (lookaheadSet owner later).has (headShape middle) = true := by
+  obtain ⟨rest, children, derived, follows⟩ := continued
+  exact lookaheadSet_has derived (follows_accounted startEnds follows)
+
+end FormalModel.Grammar

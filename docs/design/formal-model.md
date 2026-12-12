@@ -1228,9 +1228,36 @@ its alternative (`Continued`), are:
 - at each PEG point, completeness of the alternative given
   completeness below it (`PointComplete`): the reverse of the bridges.
 
-None of them is discharged yet: that is a FIRST and FOLLOW analysis
-over the grammar's tokens, each obligation proved from it once for
-every token sequence, and the reverse bridges.
+The first token settles most of them. `Grammar/FirstFollow.lean` takes
+the follow to be `Follows`, what a derivation of a nonterminal may leave
+-- the end of input after the start symbol, and at each place a
+nonterminal stands in an alternative what the items after it derive,
+followed by what the alternative's own nonterminal may leave -- and
+bounds the relation by the shapes of first tokens: `relationLookahead`,
+what each nonterminal's derivations begin with, and `relationFollow`,
+what each may leave, both computed once and checked closed by the kernel
+(`derives_accounted`, `follows_accounted`); a shape is a token's kind,
+an identifier or a binary selector the grammar names by its text counted
+apart (`Grammar/Shapes.lean`). `Grammar/Starts.lean` bounds the PEG the
+same way: by the first token, where an expression fails, reads nothing
+or throws (`Evaluates.obeys`), over a table of each nonterminal's,
+`grammarStarts`, checked closed for both dialects.
+`Grammar/SiteCheck.lean` discharges every obligation of an alternative
+that is no PEG point the two settle -- a part that can only fail where
+what follows begins, a `&x` that surely succeeds there, an earlier
+alternative that can only fail where the later one and what follows
+begin (`failsBefore_of_checked`, `succeedsBefore_of_checked`,
+`excludes_of_checked`) -- and lists what remains, `nodeResidue`, which
+the kernel finds empty but at the eighteen nonterminals of
+`residueOwners` (`nodeResidue_outside`): the choices that are not LL(1)
+named above, and those of `messages`, `keywordMessage`,
+`sendExpression`, `cascade`, `primary`, `instanceSide` and
+`nestedClass`, and the stops of the greedy parts of `classDeclaration`,
+`classHeader`, `keywordArgument`, `binaryMessage` and `tuple`, which a
+second token decides. `parse_complete_of_residue` states strong
+completeness from a start symbol of the book's under the residue's
+obligations and `PointComplete` at every PEG point, which, with the
+reverse bridges, is what remains open.
 `FirstAlternativeExcluded` is discharged from completeness once that
 holds for a prefix with any continuation the second alternative's
 success allows, and obligation (c) follows from `parse_complete` with
