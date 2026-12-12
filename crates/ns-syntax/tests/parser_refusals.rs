@@ -317,6 +317,34 @@ fn every_kind_the_limit_counts_nests_128_deep_and_no_deeper() {
     );
 }
 
+/// A unary pattern's type parameters open no level, so a class nested 128
+/// deep may declare `m[T] = ( )`: the generic keyword pattern, tried
+/// first, throws at its type arguments' 129th level, and the patterns'
+/// labeled choice takes the unary one. Where no form derives, the refusal
+/// is that first label, the nesting limit; where the generic keyword's
+/// type arguments stay within the limit, its missing parameter
+/// (`r[syntax.message-pattern]`, `r[syntax.peg]`).
+// spec: syntax.nesting-limit
+// spec: syntax.message-pattern
+// spec: syntax.peg
+#[test]
+fn a_unary_pattern_s_type_parameters_open_no_level() {
+    assert_accepted(&nested_classes(128, "m[T] = ( )"));
+    assert_accepted(&nested_classes(127, "m[T]: x = ( )"));
+    for member in ["m[T]: x = ( )", "m[T]: = ( )"] {
+        assert_refused(
+            &nested_classes(128, member),
+            "type nested too deeply",
+            "syntax.nesting-limit",
+        );
+    }
+    assert_refused(
+        &nested_classes(127, "m[T]: = ( )"),
+        "expected a name to name a parameter",
+        "syntax.message-pattern",
+    );
+}
+
 /// A reserved word naming the enclosing class after `outer` is refused,
 /// with or without type arguments between them, and the places of a type
 /// and a generic keyword's name take one.

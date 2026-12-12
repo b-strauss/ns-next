@@ -34,27 +34,20 @@ none of which could go on to a module, the relation leaves them out:
 A premise that no derivation of another alternative exists from the
 position is about the same relation, which an inductive definition
 cannot name negatively. It names `lower`, the relation one level down:
-`derivesBelow` builds the levels, and `Derived` takes as many as the
-input has tokens. The measure is the text's own tokens, not the
-terminals left: a derivation a negative premise consults decides its
-own negative premises at least one token of the text further on (the
-nested class declarations after a declaration's `class`, the slot
-sections in a section's initializers after its first bar), while a
-split can leave more terminals than it read (`>|||`). So a chain of
-negative premises, each link beginning at least one of the text's
-tokens after the one before, is no longer than the input.
+`derivesBelow` builds the levels, and `Derived` takes one more than the
+input weighs (`inputWeight`, each terminal the square of its width and
+one). A split can leave more terminals than it read (`>|||`), but every
+terminal read leaves a lighter input, so a derivation a negative premise
+consults (the nested class declarations after a declaration's `class`,
+the slot sections in a section's initializers after its first bar)
+stands on a lighter input than the premise's, and a chain of negative
+premises is no longer than the input's weight.
 
-Two proof obligations follow from that argument and are not proved
-here; the reference parser's theorem needs both:
-
-- **level stabilization**: at every level at or above the one a
-  position needs -- as many as the text's tokens from it -- `Derives`
-  is the same relation;
-- **prefix-level completeness**: for any `input` and `rest` a
-  derivation reads, at any position of the text, the derivation at the
-  whole text's level is the one at the position's own level, which the
-  negative premises force on the parser's completeness, since its
-  sub-derivations consult the levels below the whole text's.
+`Levels.lean` proves the two consequences the reference parser's
+theorem needs: **level stabilization** (`derivesBelow_stable`), every
+two levels above an input's weight giving the same relation on it, and
+**prefix-level completeness** (`derived_at_any_level`), the derivation
+at the whole text's level being the one at the input's own level.
 -/
 
 namespace FormalModel.Grammar
@@ -1569,24 +1562,37 @@ end
 
 /-! ## The levels -/
 
+/-- A terminal's weight: the square of its byte width, and one, so that
+reading any terminal lowers the input's weight, and a split, whose
+pieces after the first cover the token's other bytes, each at least one,
+lowers it too. -/
+def tokenWeight (token : GrammarToken) : Nat :=
+  (token.stop - token.start) * (token.stop - token.start) + 1
+
+/-- The weight of a list of terminals: the measure of the levels below
+(`Derived`) and of the reference parser's termination (`Peg.lean`). -/
+def inputWeight : List GrammarToken → Nat
+  | [] => 0
+  | token :: rest => tokenWeight token + inputWeight rest
+
 /-- The relation `level` levels deep: at the bottom, nothing derives;
 each level above is `Derives` with the level below as what its negative
-premises consult. That every level at or above the text's tokens from a
-position gives the same relation there is a proof obligation, not
-proved here (the module's comment, "level stabilization"). -/
+premises consult. Every two levels above an input's weight give the
+same relation on it (`Levels.lean`, `derivesBelow_stable`). -/
 def derivesBelow : Nat → Lower
   | 0 => fun _ _ _ _ _ => False
   | level + 1 => Derives (derivesBelow level)
 
 /-- `nonterminal` derives the tokens of `input` before `rest` as `tree`,
-in `dialect`: `Derives` with as many levels below it as `input` has
-tokens, which bounds the chains of negative premises from `input`'s
-start when `input` is a text's terminals unsplit. That it is complete
-for any `input` and `rest` a derivation reads is a proof obligation, not
-proved here (the module's comment, "prefix-level completeness"). -/
+in `dialect`: `Derives` with one level more below it than `input` weighs
+(`inputWeight`), which bounds the chains of negative premises from
+`input`'s start, each link standing on a lighter input than the one
+before it. Every level above the weight gives the same relation, and so
+does the level of any text `input` stands in (`Levels.lean`,
+`derivesBelow_stable`, `derived_at_any_level`). -/
 -- spec: syntax.peg
 def Derived (dialect : Dialect) (nonterminal : Nonterminal) (input rest : List GrammarToken)
     (tree : DerivationTree) : Prop :=
-  Derives (derivesBelow input.length) dialect nonterminal input rest tree
+  Derives (derivesBelow (inputWeight input + 1)) dialect nonterminal input rest tree
 
 end FormalModel.Grammar

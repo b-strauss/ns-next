@@ -25,7 +25,9 @@ so that whether an expression read anything is one comparison. Every
 terminal read whole lowers it by the terminal's weight, and a split
 lowers it too, since what it leaves covers exactly the split token's
 bytes after its first (`touchesThrough`); a split whose rest weighs as
-much as the token is refused, which no split of a lexed token is. The
+much as the token is refused, which no split of a lexed token is. That
+`remaining` is the input's weight at every call is proved in
+`Weight.lean` (`step_weighed`). The
 recursion is well founded on `(remaining, bound, tier, size, subtier)`:
 `bound` is the admissibility rank (`Admissible.lean`) of the nonterminal
 entered at the current position, a nonterminal entered again there must
@@ -188,18 +190,6 @@ def DerivationForest.ofReversed : List DerivationTree → DerivationForest → D
   | child :: earlier, built => DerivationForest.ofReversed earlier (.cons child built)
 
 /-! ## Weights -/
-
-/-- A terminal's weight: the square of its byte width, and one, so that
-reading any terminal lowers the input's weight, and a split, whose
-pieces after the first cover the token's other bytes, each at least one,
-lowers it too. -/
-def tokenWeight (token : GrammarToken) : Nat :=
-  (token.stop - token.start) * (token.stop - token.start) + 1
-
-/-- The weight of a list of terminals. -/
-def inputWeight : List GrammarToken → Nat
-  | [] => 0
-  | token :: rest => tokenWeight token + inputWeight rest
 
 /-- The weight of a list of terminals added to `sum`, as a loop. -/
 def inputWeightOnto : Nat → List GrammarToken → Nat

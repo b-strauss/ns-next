@@ -140,6 +140,17 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard accepted (nestedClasses 128 "private m = ( )")
 #guard accepted (nestedClasses 128 "protected m = ( )")
 #guard module (nestedClasses 129 "m = ( )") == .thrown .nestingLimit
+-- A unary pattern's type parameters open no level, so the innermost
+-- class's `m[T] = ( )` derives; the generic keyword pattern, tried first,
+-- throws at its type arguments' level, which the patterns' labeled choice
+-- catches. Where no reading derives, the refusal is that first label;
+-- where the generic keyword has its parameter, not the unary pattern.
+#guard accepted (nestedClasses 128 "m[T] = ( )")
+#guard module (nestedClasses 128 "m[T]: x = ( )") == .thrown .nestingLimit
+#guard module (nestedClasses 128 "m[T]: = ( )") == .thrown .nestingLimit
+#guard module (nestedClasses 127 "m[T]: = ( )") == .thrown .messagePattern
+#guard accepted (nestedClasses 127 "m[T]: x = ( )")
+#guard module "class A = () ( m[T] : = ( ) )" == .thrown .messagePattern
 -- A primary enters its level wherever an expression is read: 127
 -- parentheses and their `1` nest 128 deep, 128 parentheses around `1`
 -- or around nothing throw, and 127 around nothing fail to derive.

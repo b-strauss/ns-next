@@ -145,7 +145,10 @@ an initializer's `=` or `::=` -- before its first token is looked at; a
 nested class's at `[accessModifier] class name`; a pattern's at its `<`;
 a block type's, a tuple type's, a parenthesized type's and type
 arguments' at their `[`, `{`, `(` or `[`; an inference expression's
-where it stands; and a setter keyword's where it is read. Entering a
+where it stands; and a setter keyword's where it is read. A generic
+keyword pattern's type arguments, read before the unary pattern's type
+parameters, which open no level, are the first alternative of a labeled
+choice ([`syntax.message-pattern`](#r-syntax.message-pattern)). Entering a
 129th level is refused, a throw of this rule
 ([`syntax.peg`](#r-syntax.peg)), naming the kind whose level exceeds
 the limit, `expression nested too deeply`, `class nesting too deep`,
@@ -407,13 +410,20 @@ optional type ([`syntax.type`](#r-syntax.type)). After the selector and
 its parameters come an optional return type and an optional where clause
 ([`syntax.where-clause`](#r-syntax.where-clause)). The keyword forms are
 tried first, so that `pick[T]: x or: y` is a keyword pattern and not the
-unary `pick[T]`.
+unary `pick[T]`. The three forms are a labeled choice
+([`syntax.peg`](#r-syntax.peg)): a generic keyword's type arguments open
+a level of the nesting limit
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)) where a unary
+selector's type parameters open none, so that in a class nested 128 deep
+the generic form throws at `m[T]` and `m[T] = ( )` is the unary pattern.
+A unary pattern is not taken where a `:` follows it, so that where no
+form derives, the refusal is the keyword form's.
 
 ```text
-messagePattern → (keywordPattern | binaryPattern | unaryPattern) [returnType] [whereClause]
+messagePattern → (keywordPattern /{L} binaryPattern /{L} unaryPattern) [returnType] [whereClause]
 keywordPattern → genericKeywordPattern | (keyword parameter^syntax.message-pattern)+
 binaryPattern → binaryOperator parameter
-unaryPattern → name [selectorTypeParameters] !"<"^syntax.message-pattern
+unaryPattern → name [selectorTypeParameters] !":" !"<"^syntax.message-pattern
 parameter → name [type]
 ```
 

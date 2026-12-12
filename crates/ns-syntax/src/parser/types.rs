@@ -257,7 +257,7 @@ impl<'a> Parser<'a> {
     /// Enters a nested type, as `Parser::enter` does a primary; refused
     /// past the nesting limit, the parser then stopping at the next
     /// structural token.
-    fn enter_type(&mut self) -> bool {
+    pub(super) fn enter_type(&mut self) -> bool {
         if self.enter() {
             return true;
         }

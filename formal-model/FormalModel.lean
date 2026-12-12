@@ -19,6 +19,8 @@ import FormalModel.Grammar.PegMemo
 import FormalModel.Grammar.PegTable
 import FormalModel.Grammar.Admissible
 import FormalModel.Grammar.PegExamples
+import FormalModel.Grammar.Weight
+import FormalModel.Grammar.Levels
 
 /-!
 # The formal model of ns-next

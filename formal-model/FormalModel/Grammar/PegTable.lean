@@ -198,7 +198,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .token .leftParenthesis, .rule .codeBody, .throwing (.token .rightParenthesis) .method]
   | .messagePattern =>
     .sequence [
-      .choice [.rule .keywordPattern, .rule .binaryPattern, .rule .unaryPattern],
+      .labeledChoice [.rule .keywordPattern, .rule .binaryPattern, .rule .unaryPattern],
       .optional (.rule .returnType), .optional (.rule .whereClause)]
   | .keywordPattern =>
     .choice [
@@ -207,7 +207,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .binaryPattern => .sequence [.rule .binaryOperator, .rule .parameter]
   | .unaryPattern =>
     .sequence [.terminal .name, .optional (.rule .selectorTypeParameters),
-      .throwing (.notFollowedBy (.token .lessThan)) .messagePattern]
+      .notFollowedBy (.token .colon), .throwing (.notFollowedBy (.token .lessThan)) .messagePattern]
   | .parameter => .sequence [.terminal .name, .optional (.rule .type)]
   | .returnType => .sequence [.token .caret, .rule .type]
   | .type =>

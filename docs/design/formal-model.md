@@ -33,7 +33,10 @@ alphabet and the abstract syntax ("The grammar's alphabet and the
 abstract syntax"), the grammar over tokens with its side conditions
 ("The grammar as a declarative relation"), and the book's PEG as data
 with its interpreter, the reference parser ("The reference parser").
-Not built yet are the reference parser's soundness and completeness,
+Built of the reference parser's theorem are the interpreter's weight
+invariant (`Weight.lean`) and the levels' stabilization and prefix-level
+completeness (`Levels.lean`); not built yet are its soundness and
+completeness,
 the theorem that
 composes the lexer with the grammar, the two trees, `dump-syntax` and
 the grammar's differential tests, the grammar's derivations carrying
@@ -279,9 +282,12 @@ ordinary mistakes. Three rules govern the labels:
   checkpoint whose first reading reads the same tokens otherwise: the
   class declaration's two alternatives, the simultaneous slot section
   against the sequential one, the lazy slot against the method, and a
-  where clause's three entry forms; the generic keyword's choices need
-  none, since wherever its type arguments throw, the unary forms fail on
-  the same tokens.
+  where clause's three entry forms, and a message pattern's three forms,
+  whose generic keyword pattern throws at its type arguments' 129th
+  level where a unary pattern's type parameters, which open no level,
+  can still derive (`class C128 = () ( m[T] = ( ) )` 128 classes deep);
+  the unary pattern refuses a `:` after it, so that where no form
+  derives, the refusal stays the generic keyword's.
 - **Every other throw stands only where nothing around it could derive
   the input instead**, so that the labels accept and refuse exactly what
   the grammar without them does. Where a label would not be safe, the
@@ -339,8 +345,9 @@ keyword once read (the coordinator's ruling on the review of
 measures it on what it derives; the parser realizes it as the throw;
 and the reference parser's theorem relates the two. That the throw
 changes no derivation of a text within the limit is an obligation of
-that theorem, beside level stabilization and prefix-level completeness,
-and not proved yet; the placement on commitment is what makes it hold:
+that theorem, and not proved yet (level stabilization and prefix-level
+completeness, its other two, are, "The grammar as a declarative
+relation"); the placement on commitment is what makes it hold:
 a level is entered only where every reading of the text from there
 enters it, so that a text within the limit never enters a 129th level
 on the way to a reading it then gives up, and one beyond it throws
@@ -699,21 +706,26 @@ commitment is a rule of the language, the relation states it as a
 premise over the terminals from the position on. A premise that no
 derivation of another alternative exists names `lower`, the relation one
 level down, which an inductive definition can name negatively;
-`derivesBelow` builds the levels, and `Derived` takes as many as the
-input has terminals. The measure is the text's own tokens: a derivation
-such a premise consults decides its own premises at least one token of
-the text further on -- the nested declarations after a declaration's
+`derivesBelow` builds the levels, and `Derived` takes one more than the
+input's weight, `inputWeight`, the sum over its terminals of the square
+of each one's width plus one -- the measure the reference parser
+recurses on. A split leaves more terminals than it read (`>|||`), but
+pieces lighter than the token they split, each at least one character
+wide, so every terminal a derivation reads leaves an input strictly
+lighter than it found (`Matches.lighter`), and a derivation such a
+premise consults -- the nested declarations after a declaration's
 `class`, the slot sections in a section's initializers after its first
-bar -- while a split can leave more terminals than it read (`>|||`), so
-a chain of negative premises, each link at least one of the text's
-tokens past the one before, is no longer than the input. Two proof
-obligations follow from that argument, recorded here and in
-`Derivation.lean` and not proved yet, both of which the reference
-parser's theorem needs: *level stabilization*, that at every level at or
-above the text's tokens from a position `Derives` is the same relation
-there; and *prefix-level completeness*, that for any `input` and `rest`
-a derivation reads, anywhere in the text, the whole text's level gives
-the derivation the position's own level gives, which the negative
+bar -- reads strictly lighter input than the premise's own. Two
+theorems follow, both of which the reference parser's theorem needs,
+proved in `formal-model/FormalModel/Grammar/Levels.lean`: *level
+stabilization* (`derivesBelow_stable`), that at every two levels above
+an input's weight `Derives` is the same relation on it, by strong
+induction on the bound up to which the two levels agree on the negative
+premises' questions (`questions_agree`) and a transfer of a derivation
+between two levels that agree up to its weight (`Derives.transfer`);
+and *prefix-level completeness* (`derived_at_any_level`), that for any
+`input` a derivation reads, anywhere in a text, the whole text's level
+gives the derivation the input's own level gives, which the negative
 premises force on the parser's completeness, since its sub-derivations
 consult the levels below the whole text's.
 
@@ -757,11 +769,11 @@ tell apart before either could go on, and a where clause's three entry
 forms, a setter bound ending in a setter keyword where the colon form
 reads two colons. Every other greedy part is followed by terminals that
 cannot begin it, so its shorter derivations reach no module. And the
-predicates `!":"` after a unary message, `!"<"` after a unary pattern,
-`!setterKeyword` and `!"<-:"` after an expression, `!";"` after a send
-without a cascade and `!"."` where no statement stands only choose the
-label a refusal names: what they refuse, no derivation completes either.
-That the PEG's language is exactly the relation's well-formed trees is
+predicates `!":"` after a unary message, `!":"` and `!"<"` after a
+unary pattern, `!setterKeyword` and `!"<-:"` after an expression, `!";"`
+after a send without a cascade and `!"."` where no statement stands only
+choose the label a refusal names: what they refuse, no derivation
+completes either. That the PEG's language is exactly the relation's well-formed trees is
 the reference parser's theorem, not built yet.
 
 `formal-model/FormalModel/Grammar/Conditions.lean` holds the side
@@ -868,8 +880,8 @@ only at a plain failure. A nonterminal's node is the relation's
 
 **The table** (`Grammar/PegTable.lean`, `grammarTable dialect`) is the
 book's productions, their labels and the predicates the relation leaves
-out because they only label -- `!":"` after a unary message, `!"<"`
-after a unary pattern, `!setterKeyword`, `!"<-:"`, `!";"` and `!"."` --
+out because they only label -- `!":"` after a unary message, `!":"` and
+`!"<"` after a unary pattern, `!setterKeyword`, `!"<-:"`, `!";"` and `!"."` --
 with the levels placed where `nestingWeight` and `insideCount` place
 them on the tree and entered where `ns-syntax` enters them, behind the
 predicates that commit the reading (decision 37). The dialects differ in the compilation unit only:
@@ -897,7 +909,9 @@ bound -- a nonterminal entered at the position its caller was must rank
 below the caller, a call the ranks forbid failing, which admissibility
 proves never happens -- then the expression's size; the carried weight
 is the input's own weight at every call, the invariant the reference
-parser's theorem rests on. A repetition, a sequence and a choice are
+parser's theorem rests on, proved in `Grammar/Weight.lean`
+(`evaluate_weighed`, `step_weighed`, by mutual theorems that mirror the
+interpreter's definitions and their termination measure). A repetition, a sequence and a choice are
 loops over their parts, and a nonterminal's own call last in an
 alternative -- `statements`, `typeExpr`, `setterBound`,
 `blockArgTypes` -- runs in a loop over a stack of frames on the heap,

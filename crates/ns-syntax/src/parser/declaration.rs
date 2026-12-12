@@ -1,6 +1,6 @@
 //! Declaration-level parsing: classes, methods, slots and code bodies.
 
-use super::Parser;
+use super::{MAX_DEPTH, Parser};
 use crate::ast::*;
 use crate::token::{Token, TokenKind};
 
@@ -573,10 +573,27 @@ impl<'a> Parser<'a> {
                 "be a message selector",
                 "syntax.message-pattern",
             );
-            // `unaryPattern → name [selectorTypeParameters]`
-            // (`r[syntax.type-parameters]`): `echo[R] = (...)`.
+            // `unaryPattern → name [selectorTypeParameters] !":"`
+            // (`r[syntax.type-parameters]`): `echo[R] = (...)`. The patterns
+            // are a labeled choice (`r[syntax.message-pattern]`): where the
+            // generic keyword pattern, tried first, threw at its type
+            // arguments' 129th level, the unary pattern derives only where
+            // its type parameters do and no `:` follows them, and otherwise
+            // the refusal is that first label, the nesting limit.
+            let generic_too_deep = self.at_kind(TokenKind::LeftBracket) && self.depth >= MAX_DEPTH;
             let type_parameters = if self.at_kind(TokenKind::LeftBracket) {
-                Some(self.parse_selector_type_parameters())
+                let checkpoint = self.checkpoint();
+                let parameters = self.parse_selector_type_parameters();
+                if generic_too_deep
+                    && (self.first_derivation_failure_since(checkpoint).is_some()
+                        || self.at_kind(TokenKind::Colon))
+                {
+                    self.restore(checkpoint);
+                    let _ = self.enter_type();
+                    None
+                } else {
+                    Some(parameters)
+                }
             } else {
                 None
             };
