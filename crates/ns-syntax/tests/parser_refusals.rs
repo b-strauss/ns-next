@@ -400,11 +400,16 @@ fn a_message_pattern_throws_its_label_or_fails_without_one() {
         "expected a name to name a parameter",
         "syntax.message-pattern",
     );
-    assert_refused(
+    // The form whose bound ends in a setter keyword stands first, so its
+    // inference expression's failure is the where clause's, not the type's
+    // label the bound before two `:` throws at `B::`.
+    for source in [
         "class A = () ( foo where { E <: Object :: nil } = ( ^1 ) )",
-        "expected",
-        "syntax.where-clause",
-    );
+        "class A = () ( foo where { E <: A | B:: nil } = ( ^1 ) )",
+        "class A = () ( foo where { E <: A | B:: returnType } = ( ^1 ) )",
+    ] {
+        assert_refused(source, "expected", "syntax.where-clause");
+    }
     assert_refused(
         "class A = () ( echo[3] = ( ^1 ) )",
         "expected a name to name a type parameter",
@@ -769,4 +774,34 @@ fn a_labeled_choice_refuses_nothing_a_later_alternative_derives() {
         panic!("nothing follows a return");
     };
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+}
+
+/// `languageId → ("class" | accessModifier) &(classCategory |
+/// [accessModifier] "class" name) | !("class" | accessModifier) name`: an
+/// identifier is the id; `class` or an access modifier only before a
+/// category or the start of a class declaration.
+// spec: syntax.compilation-unit
+// spec: syntax.language-id
+// spec: syntax.language-id.unknown
+#[test]
+fn a_language_id_is_read_as_its_production_says() {
+    for source in [
+        "Newspeak3 class A = () ()",
+        "class class = () ()",
+        "Newspeak3 'cat' class A = () ()",
+    ] {
+        if let Err(diagnostics) = ns_syntax::parse(source) {
+            panic!("{source:?} is accepted, not {diagnostics:?}");
+        }
+    }
+    assert_refused(
+        "class class Root = () ()",
+        "unknown language id `class`",
+        "syntax.language-id.unknown",
+    );
+    assert_refused(
+        "public class A = () ()",
+        "unknown language id `public`",
+        "syntax.language-id.unknown",
+    );
 }

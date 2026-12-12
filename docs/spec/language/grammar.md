@@ -134,7 +134,7 @@ may follow it but whitespace and comments:
 ```text
 compilationUnit → [languageId] [classCategory] classDeclaration
 languageId → ("class" | accessModifier) &(classCategory | [accessModifier] "class" name)
-           | name !("class" | accessModifier)
+           | !("class" | accessModifier) name
 classCategory → string
 ```
 
@@ -520,9 +520,14 @@ primary is a name the `::` touches ends in that setter keyword,
 no split of a token ([`syntax.closing-angle`](#r-syntax.closing-angle)
 and [`syntax.vertical-bar`](#r-syntax.vertical-bar) name the two places
 a token is split): the productions take the setter keyword as it is. The
-entry's three forms are a labeled choice ([`syntax.peg`](#r-syntax.peg)):
-the first form's bound throws its type's label at the setter keyword of
-`where { E <: A | B:: arg 1 }`, which the third form derives. An
+entry's three forms are a labeled choice ([`syntax.peg`](#r-syntax.peg)).
+No text begins two of them -- a bound ending in a setter keyword, a
+bound before two `:` and a setter keyword alone are told apart by their
+tokens -- so their order changes no derivation, and the form whose bound
+ends in a setter keyword stands first: where its inference expression
+fails, `where { E <: A | B:: nil }`, the refusal is the where clause's,
+not the type's label the bound before two `:` throws at `B::`, and
+`where { E <: A | B:: arg 1 }` is derived. An
 inference expression is a message selector -- keywords, a binary
 operator or a unary selector, `receiverType`,
 `returnType`, `arg` and the reserved words among them, since the
@@ -540,9 +545,9 @@ where clause: `where { E <: Object :: nil }` is refused.
 
 ```text
 whereClause → "where" "{" whereClauseEntry^syntax.where-clause ("," whereClauseEntry^syntax.where-clause)* "}"^syntax.where-clause
-whereClauseEntry → name ["<:" typeExpr] ":" ~ ":" inferenceExpr
+whereClauseEntry → name "<:" setterBound inferenceExpr^syntax.where-clause
+                   /{L} name ["<:" typeExpr] ":" ~ ":" inferenceExpr
                    /{L} setterKeyword inferenceExpr
-                   /{L} name "<:" setterBound inferenceExpr
 setterBound → setterTerm | typeTerm ("|" | ";" | "/") setterBound
 setterTerm → setterKeyword | typeFactor typePrimary* setterKeyword
 inferenceExpr → messageInferenceExpr

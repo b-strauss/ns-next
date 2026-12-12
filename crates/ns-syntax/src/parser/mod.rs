@@ -194,8 +194,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The parser over a source written in `dialect`, for a code body
-    /// standing alone; a module's own language id decides its dialect.
     /// Makes a statement's recovery keep the diagnostic it drops
     /// (`Parser::keeps_dropped_failure`), as `parse` and `parse_code_body`
     /// need.
@@ -204,6 +202,8 @@ impl<'a> Parser<'a> {
         self
     }
 
+    /// The parser over a source written in `dialect`, for a code body
+    /// standing alone; a module's own language id decides its dialect.
     pub fn in_dialect(source: &'a str, tokens: Vec<Token>, dialect: Dialect) -> Parser<'a> {
         let mut parser = Parser::new(source, tokens);
         parser.dialect = dialect;
