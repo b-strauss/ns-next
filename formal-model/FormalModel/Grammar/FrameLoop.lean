@@ -10,7 +10,8 @@ weight the interpreter carries, the rank bound it measures termination
 by and the stack of frames it runs a nonterminal's own tail call on
 change nothing the relation sees (`evaluate_sound`, `step_sound`). Since
 the relation is deterministic (`Evaluates.deterministic`), the
-interpreter's answer is the relation's one answer.
+interpreter's answer is the relation's one answer
+(`evaluatesNode_eq_step`).
 
 The theorem holds of an admissible table (`Admits`): Ford's
 well-formedness, which `grammarTable_admissible` checks for the book's
@@ -1346,6 +1347,21 @@ theorem parseNonterminal_evaluates (dialect : Dialect) (nonterminal : Nontermina
   exact step_sound (grammarTable dialect) grammarRank grammarTop tokens.toArray admits nonterminal
     _ _ (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 rfl positive
     (parseStart_weighed tokens) (Nat.le_refl _) (fun _ held => held) trivial
+
+/-- The converse: whatever the relation says a nonterminal answers at
+the beginning of the tokens is what the reference parser's first step
+answers, since the relation is deterministic. -/
+-- spec: syntax.peg
+theorem evaluatesNode_eq_step {dialect : Dialect} {nonterminal : Nonterminal}
+    {tokens : List GrammarToken} {result : NodeResult}
+    (evaluated : EvaluatesNode (grammarTable dialect) tokens.toArray nonterminal ⟨[], 0⟩ 0
+      result) :
+    result =
+      (step (grammarTable dialect) grammarRank grammarTop tokens.toArray nonterminal
+        (grammarTable dialect nonterminal).alternativesOf.1
+        (grammarTable dialect nonterminal).alternativesOf.2 (inputWeight tokens) [] 0 none ⟨[], 0⟩
+        (inputWeight tokens) 0).result :=
+  EvaluatesAlternatives.deterministic evaluated (parseNonterminal_evaluates dialect nonterminal tokens)
 
 /-- What the reference parser accepts, the relation derives: the start
 symbol succeeds at the beginning of the tokens, leaving only the

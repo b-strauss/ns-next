@@ -69,6 +69,19 @@ fn assert_refused(source: &str, message: &str, rule: &str) {
     assert_every_rule_in_the_book(source, &diagnostics, book_rules());
 }
 
+/// `source` is refused, its first diagnostic says exactly `message` under
+/// `rule`, and every diagnostic names a rule of the book: for a message
+/// whose whole text is pinned, a continuation's stray spaces among it.
+fn assert_refused_exactly(source: &str, message: &str, rule: &str) {
+    let Err(diagnostics) = ns_syntax::parse(source) else {
+        panic!("{source:?} is refused");
+    };
+    let first = &diagnostics[0];
+    assert_eq!(first.message, message, "{source:?}: the first diagnostic");
+    assert_eq!(first.rule, Some(rule), "{source:?}: {:?}", first.message);
+    assert_every_rule_in_the_book(source, &diagnostics, book_rules());
+}
+
 /// `source` is refused, a diagnostic after its first says `message` under
 /// `rule`, and every diagnostic names a rule of the book: for a message the
 /// parser emits only after an error it reported first.
@@ -611,9 +624,9 @@ fn a_message_pattern_throws_its_label_or_fails_without_one() {
         "expected a name to name a parameter",
         "syntax.message-pattern",
     );
-    assert_refused(
+    assert_refused_exactly(
         "class A = () ( foo <T> = ( ^1 ) )",
-        "a unary pattern's selector takes no type",
+        "a unary pattern's selector takes no type: a return type is written `^<Type>`",
         "syntax.message-pattern",
     );
     assert_refused(

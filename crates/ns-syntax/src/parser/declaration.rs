@@ -599,7 +599,8 @@ impl<'a> Parser<'a> {
                 let _ = self.take_type();
                 self.push_refusal(
                     start.merge(self.previous_span()),
-                    "a unary pattern's selector takes no type: a return type is written                      `^<Type>`",
+                    "a unary pattern's selector takes no type: a return type is written \
+                     `^<Type>`",
                     "syntax.message-pattern",
                 );
             }

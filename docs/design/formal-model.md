@@ -49,8 +49,8 @@ theorem that composes the lexer with the grammar (`parseText_spec`),
 the two trees, `dump-syntax` and the grammar's differential tests, the
 grammar's derivations carrying the dialect, the dumps and the
 differential tests (decision 33), and the book's grammar blocks
-generated from the model. NewspeakNext's own
-productions are a later batch's (decision 33).
+generated from the model. NewspeakNext's own productions are a later
+batch's (decision 33).
 
 ## Why
 
@@ -734,9 +734,9 @@ between two levels that agree up to its weight (`Derives.transfer`);
 and *prefix-level completeness* (`derived_at_any_level`), that the
 level of any list weighing at least a derivation's `input` -- the whole
 text's, for an input anywhere in it -- gives the derivation the input's
-own level gives, which the negative
-premises force on the parser's completeness, since its sub-derivations
-consult the levels below the whole text's.
+own level gives, which the negative premises force on the parser's
+completeness, since its sub-derivations consult the levels below the
+whole text's.
 
 **Every PEG point stated declaratively** (decision 1). Ordered choice,
 predicates and greedy commitment change the language at these points,
@@ -989,8 +989,9 @@ kind of nesting at the limit and past it, the four that memoization
 reads once among them. These are tests, not theorems (decision 19).
 
 **The PEG's meaning** (`Grammar/Semantics.lean`). `Evaluates` says what
-an expression answers at a position, `depth` levels deep, as plain
-recursion over the expression: no weight, no rank bound, no frames, a
+an expression answers at a position, `depth` levels deep, as an
+inductive big-step relation over the table: no weight, no rank bound,
+no frames, a
 nonterminal its production's alternatives in order, each failure handed
 on as the book's choice hands it (`EvaluatesAlternatives`,
 `afterFailure`). It is deterministic (`Evaluates.deterministic`), a
@@ -1013,10 +1014,11 @@ an alternative proves it (`descend_sound`), a level's success or failure
 carries through the waiting frames to the outermost level's node
 (`propagate_success`, `propagate_unwind`), and a tail call that read
 nothing would be a call the ranks forbid, so the frame loop's refusal of
-it never happens. `parse_evaluates` follows: what `parse` accepts, the
-start symbol derives in the PEG's meaning from the beginning of the
-tokens, leaving only the end-of-input token, its tree breaking no
-condition. `Grammar/Composition.lean` defines `parseText` -- `lex`,
+it never happens. Since the meaning is deterministic, it answers no
+more than the interpreter does (`evaluatesNode_eq_step`).
+`parse_evaluates` follows: what `parse` accepts, the start symbol
+derives in the PEG's meaning from the beginning of the tokens, leaving
+only the end-of-input token, its tree breaking no condition. `Grammar/Composition.lean` defines `parseText` -- `lex`,
 `tokensOf`, `parseModule` -- and `parseCodeBodyText`, and proves of an
 accepted text that its pieces are its one segmentation (`lex_sound`) and
 `parse_evaluates` of its terminals (`parseText_evaluates`), and of a
@@ -1033,9 +1035,17 @@ reading with a message pattern derives from any prefix, and
 failure of the first alternative says that only once every derivation
 of the relation is known to make the PEG succeed where it began, which
 is completeness at a lower weight, a greedy part's derivation ending
-where the PEG's does by the tokens that may follow it. So the two
-directions are one induction on the input's weight, with the levels of
-`Levels.lean` as its measure; and `WellFormed` asks, besides that the
+where the PEG's does by the tokens that may follow it. A negative
+premise asks about the same input one level down, and is discharged
+because the first alternative begins with a terminal, so that its parts
+stand on lighter inputs. What it needs is weaker than strong
+completeness: that where the relation derives a prefix through the
+first alternative, the PEG's first alternative succeeds; and the
+obligation that every throw stands only where nothing around it
+derives is a premise of soundness itself, since a throw in the first
+alternative hands on to the second. So the two directions are one
+induction on the input's weight, with the levels of `Levels.lean` as
+its measure; and `WellFormed` asks, besides that the
 tree breaks no condition (`firstCondition`), that its nesting stays
 within the limit, which the PEG's level marks give as depth, to be
 proved equal to `nestingDepth` (decision 37).
