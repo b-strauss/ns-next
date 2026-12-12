@@ -3,7 +3,7 @@ import FormalModel.Grammar.FrameLoop
 /-!
 # What the PEG derives, the relation derives
 
-The first half of the reference parser's soundness: a success of the
+The reference parser's soundness, up to two premises: a success of the
 PEG's meaning (`Evaluates`, `Semantics.lean`) is a derivation of the
 declarative relation (`Derives`, `Derivation.lean`).
 
@@ -26,7 +26,18 @@ by a predicate, a greedy commitment or the order of its alternatives,
 which the relation states as a premise (`formal-model.md`, "Every PEG
 point stated declaratively"). A success of the PEG at such a point
 gives the premise: the predicate's failure is the Boolean lookahead's
-`false`, the greedy repetition's end is the lookahead's end.
+`false`, the greedy repetition's end is the lookahead's end. The two
+negative premises are taken from `FirstAlternativeExcluded`, which asks
+them where the PEG took the second alternative.
+
+**The induction.** `calls_derive` proves `CallsDerive` at every weight
+and size, by induction on the input's weight and then on the tree's: a
+child is a smaller tree on no heavier an input, and the message `super`
+looks ahead to stands on a lighter one. `evaluatesNode_derives`,
+`parse_derived` and `parse_valid_of` follow, conditional on the
+negative premises' question and on the nesting bound, which are what
+remains of `parse_sound` (`formal-model.md`, "What `parse_sound` still
+needs").
 -/
 
 namespace FormalModel.Grammar
@@ -904,18 +915,100 @@ termination_by structural evaluated
 
 end Ends
 
+/-! ## Inverting a failure -/
+
+section FailureInversion
+
+variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
+  {input : Position} {depth : Nat}
+
+theorem Evaluates.sequence_failure {parts : List PegExpression} {result : Result}
+    (evaluated : Evaluates table tokens (.sequence parts) input depth result)
+    (failed : result = .failure) :
+    EvaluatesSequence table tokens parts input depth [] .failure := by
+  cases evaluated with
+  | sequence evaluated => exact failed ▸ evaluated
+
+theorem EvaluatesSequence.cons_failure {part : PegExpression} {later : List PegExpression}
+    {accumulated : List DerivationTree} {result : Result}
+    (evaluated : EvaluatesSequence table tokens (part :: later) input depth accumulated result)
+    (failed : result = .failure) :
+    Evaluates table tokens part input depth .failure ∨
+      ∃ partChildren partRest partDepth,
+        Evaluates table tokens part input depth (.success partChildren partRest partDepth) ∧
+        EvaluatesSequence table tokens later partRest partDepth (partChildren ++ accumulated)
+          .failure := by
+  cases evaluated with
+  | cons first more => exact .inr ⟨_, _, _, first, failed ▸ more⟩
+  | stops first _ => exact .inl (failed ▸ first)
+
+theorem EvaluatesSequence.nil_failure {accumulated : List DerivationTree} {result : Result}
+    (evaluated : EvaluatesSequence table tokens [] input depth accumulated result)
+    (failed : result = .failure) : False := by
+  cases evaluated with
+  | nil => cases failed
+
+theorem Evaluates.optional_failure {inner : PegExpression} {result : Result}
+    (evaluated : Evaluates table tokens (.optional inner) input depth result)
+    (failed : result = .failure) : False := by
+  cases evaluated with
+  | optional innerEvaluated =>
+    rename_i innerResult
+    cases innerResult <;> simp [optionalResult] at failed
+
+theorem Evaluates.notFollowedBy_failure {inner : PegExpression} {result : Result}
+    (evaluated : Evaluates table tokens (.notFollowedBy inner) input depth result)
+    (failed : result = .failure) :
+    ∃ innerChildren innerRest innerDepth,
+      Evaluates table tokens inner input depth (.success innerChildren innerRest innerDepth) := by
+  cases evaluated with
+  | notFollowedBy innerEvaluated =>
+    rename_i innerResult
+    cases innerResult with
+    | success => exact ⟨_, _, _, innerEvaluated⟩
+    | failure => simp [notFollowedByResult] at failed
+    | thrown => simp [notFollowedByResult] at failed
+
+theorem Evaluates.followedBy_failure {inner : PegExpression} {result : Result}
+    (evaluated : Evaluates table tokens (.followedBy inner) input depth result)
+    (failed : result = .failure) :
+    Evaluates table tokens inner input depth .failure := by
+  cases evaluated with
+  | followedBy innerEvaluated =>
+    rename_i innerResult
+    cases innerResult with
+    | success => simp [followedByResult] at failed
+    | failure => exact innerEvaluated
+    | thrown => simp [followedByResult] at failed
+
+theorem Evaluates.choice_failure {alternatives : List PegExpression} {result : Result}
+    (evaluated : Evaluates table tokens (.choice alternatives) input depth result)
+    (failed : result = .failure) :
+    ∀ alternative ∈ alternatives, Evaluates table tokens alternative input depth .failure := by
+  cases evaluated with
+  | choice evaluated => exact EvaluatesChoice.failure_each evaluated failed
+
+end FailureInversion
+
 /-! ## The PEG points -/
 
 /-- The negative premises' question one level down, answered where the
-PEG's first alternative of `nonterminal` did not succeed: no reading
-through that alternative derives from a prefix there
-(`formal-model.md`, "What `parse_sound` still needs"). -/
+PEG took the second alternative of `nonterminal`: its first did not
+succeed there, its second did, and no reading through the first
+derives from a prefix there (`formal-model.md`, "What `parse_sound`
+still needs"). Asked only where the second alternative succeeds: where
+the first throws at a greedy tail -- `class A = x = (y) () : z` throws
+under the class side although a factory's prefix derives -- the second
+throws too, and the PEG takes neither. -/
 def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
     (nonterminal : Nonterminal) : Prop :=
-  ∀ expression input depth result,
-    (grammarTable dialect nonterminal).alternativesOf.1[0]? = some expression →
-    Evaluates (grammarTable dialect) tokens expression input depth result →
+  ∀ first second input depth result secondChildren secondRest secondDepth,
+    (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first →
+    Evaluates (grammarTable dialect) tokens first input depth result →
     result.failed ≠ none →
+    (grammarTable dialect nonterminal).alternativesOf.1[1]? = some second →
+    Evaluates (grammarTable dialect) tokens second input depth
+      (.success secondChildren secondRest secondDepth) →
     ¬ ∃ after children,
       lower dialect nonterminal (input.input tokens) after (.node nonterminal 0 children)
 
@@ -953,7 +1046,8 @@ theorem bridge_classDeclaration
   obtain ⟨first, firstResult, firstFound, firstEvaluated, firstFailed⟩ :=
     earlierFailed 0 (Nat.le_refl 0) Nat.one_pos
   refine .classDeclarationWithoutFactory ?_
-    (factory first input depth firstResult firstFound firstEvaluated firstFailed)
+    (factory first expression input depth firstResult children rest newDepth firstFound
+      firstEvaluated firstFailed found evaluated)
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
   subst found
@@ -976,7 +1070,8 @@ theorem bridge_slotSection
   obtain ⟨first, firstResult, firstFound, firstEvaluated, firstFailed⟩ :=
     earlierFailed 0 (Nat.le_refl 0) Nat.one_pos
   refine .slotSectionSequential ?_
-    (simultaneous first input depth firstResult firstFound firstEvaluated firstFailed)
+    (simultaneous first expression input depth firstResult children rest newDepth firstFound
+      firstEvaluated firstFailed found evaluated)
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
   subst found
@@ -1188,6 +1283,518 @@ theorem bridge_primarySuper
     (later := [.followedBy .message]) (.followedBy messageDerives .done)
   exact .primarySuper (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived)
 
+/-- A nonterminal that fails as an expression fails as a node. -/
+theorem Evaluates.nonterminal_failure {nonterminal : Nonterminal} {result : Result}
+    (evaluated : Evaluates (grammarTable dialect) tokens (.nonterminal nonterminal) input depth
+      result)
+    (failed : result = .failure) :
+    EvaluatesNode (grammarTable dialect) tokens nonterminal input depth .failure := by
+  cases evaluated with
+  | nonterminal node =>
+    rename_i nodeResult
+    cases nodeResult <;> cases failed
+    exact node
+
+/-- A special token's success reads one token. -/
+theorem specialToken_success_reads {tree : DerivationTree}
+    (evaluated : EvaluatesNode (grammarTable dialect) tokens .specialToken input depth
+      (.success tree rest)) :
+    weightAt tokens rest < weightAt tokens input := by
+  obtain ⟨alternative, expression, alternativeChildren, alternativeDepth, _, found,
+    alternativeEvaluated, _, _⟩ := EvaluatesAlternatives.success_alternative evaluated rfl
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  rcases alternative with _ | _ | _ | _ | _ | _ | alternative <;>
+    simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq,
+      List.getElem?_nil, reduceCtorEq] at found <;>
+    subst found <;>
+    obtain ⟨_, read, _⟩ := Evaluates.terminal_success alternativeEvaluated rfl <;>
+    exact readAt_lighter read
+
+/-- A special token's failure: the token there is none. -/
+theorem specialToken_failure_rejects {token : GrammarToken} {after : List GrammarToken}
+    (evaluated : EvaluatesNode (grammarTable dialect) tokens .specialToken input depth .failure)
+    (atInput : input.input tokens = token :: after) :
+    TokenCondition.isSpecialToken token = false := by
+  have each := EvaluatesAlternatives.failure_plain evaluated
+    (by simp [grammarTable, PegExpression.alternativesOf]) rfl
+  simp only [grammarTable, PegExpression.alternativesOf] at each
+  have reject := fun (index : Nat) (terminal : Terminal) found =>
+    readAt_none_rejects (Evaluates.terminal_failure
+      (each index (Nat.zero_le _) (.terminal terminal) found)) atInput
+  have first := reject 0 _ rfl
+  have second := reject 1 _ rfl
+  have third := reject 2 _ rfl
+  have fourth := reject 3 _ rfl
+  have fifth := reject 4 _ rfl
+  have sixth := reject 5 _ rfl
+  simp only [Terminal.accepts] at first second third fourth fifth sixth
+  simp_all [TokenCondition.isSpecialToken]
+
+/-- `~ specialToken` failing: no special token stands joined there. -/
+theorem joinedSpecialToken_failure {token : GrammarToken} {after : List GrammarToken}
+    (evaluated : Evaluates (grammarTable dialect) tokens (.touching (.rule .specialToken)) input
+      depth .failure)
+    (atInput : input.input tokens = token :: after) :
+    (token.joined && TokenCondition.isSpecialToken token) = false := by
+  cases evaluated with
+  | touchingFails apart =>
+    cases nextIs : input.next tokens with
+    | none =>
+      have empty := Position.next_none nextIs
+      rw [atInput] at empty
+      cases empty
+    | some pair =>
+      obtain ⟨found, foundRest⟩ := pair
+      have nextInput := Position.next_input nextIs
+      rw [atInput] at nextInput
+      simp only [List.cons.injEq] at nextInput
+      obtain ⟨rfl, _⟩ := nextInput
+      simp only [beginsTouching, nextIs] at apart
+      simp [apart]
+  | touching _ inner =>
+    have rejected := specialToken_failure_rejects (Evaluates.nonterminal_failure inner rfl) atInput
+    simp [rejected]
+
+/-- `~ specialToken` succeeding reads a token. -/
+theorem joinedSpecialToken_success_reads {innerChildren : List DerivationTree}
+    {innerRest : Position} {innerDepth : Nat}
+    (evaluated : Evaluates (grammarTable dialect) tokens (.touching (.rule .specialToken)) input
+      depth (.success innerChildren innerRest innerDepth)) :
+    weightAt tokens innerRest < weightAt tokens input := by
+  cases evaluated with
+  | touching _ inner =>
+    obtain ⟨_, node, _⟩ := Evaluates.nonterminal_success inner rfl
+    exact specialToken_success_reads node
+
+/-- A `||` selector: the repetition of joined special tokens stopped
+where none stands joined. -/
+theorem bridge_doubleBarSelector
+    (calls : CallsDerive (grammarTable dialect) tokens lower dialect weight size)
+    (found : (grammarTable dialect .doubleBarSelector).alternativesOf.1[0]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+      (.success children rest newDepth))
+    (light : weightAt tokens input ≤ weight)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives lower dialect .doubleBarSelector (input.input tokens) (rest.input tokens)
+      (.node .doubleBarSelector 0 (.ofReversed children .nil)) := by
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  simp only [List.getElem?_cons_zero, Option.some.injEq] at found
+  subst found
+  have derived := Evaluates.items_derive calls evaluated rfl light small (later := []) .done
+  refine .doubleBarSelector
+    (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived) ?_
+  obtain ⟨_, _, _, _, more⟩ :=
+    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+  obtain ⟨_, _, _, starEvaluated, ended⟩ := EvaluatesSequence.cons_success more rfl
+  obtain ⟨_, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
+  subst restIs
+  cases starEvaluated with
+  | star starred =>
+    rcases EvaluatesStar.ends starred rfl with stopped | ⟨_, _, _, unconsumed, notLighter⟩
+    · cases inputIs : Position.input tokens _ with
+      | nil => rfl
+      | cons token after =>
+        simpa [beginsWithJoinedSpecialToken] using joinedSpecialToken_failure stopped inputIs
+    · exact absurd (joinedSpecialToken_success_reads unconsumed) notLighter
+
+/-- A token the PEG read as a terminal never split: the input begins
+with it, and the terminal accepts it. -/
+theorem Evaluates.terminal_whole {terminal : Terminal} {innerChildren : List DerivationTree}
+    {innerRest : Position} {innerDepth : Nat}
+    (unsplit : terminal ≠ .closingAngle ∧ terminal ≠ .expectedBar)
+    (evaluated : Evaluates (grammarTable dialect) tokens (.terminal terminal) input depth
+      (.success innerChildren innerRest innerDepth)) :
+    ∃ token, input.input tokens = token :: innerRest.input tokens ∧
+      terminal.accepts token = true := by
+  obtain ⟨token, read, _⟩ := Evaluates.terminal_success evaluated rfl
+  exact ⟨token, readAt_some_whole unsplit read⟩
+
+/-- `&(classCategory | [accessModifier] "class" name)` succeeding:
+`languageIdFollows` holds. -/
+theorem languageIdFollows_of_success {innerChildren : List DerivationTree}
+    {innerRest : Position} {innerDepth : Nat}
+    (evaluated : Evaluates (grammarTable dialect) tokens
+      (.choice [.rule .classCategory,
+        .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name]])
+      input depth (.success innerChildren innerRest innerDepth)) :
+    languageIdFollows (input.input tokens) = true := by
+  rcases EvaluatesChoice.cons_success (Evaluates.choice_success evaluated rfl) rfl with
+    category | ⟨_, more⟩
+  · obtain ⟨_, node, _⟩ := Evaluates.nonterminal_success category rfl
+    obtain ⟨alternative, expression, _, _, _, found, alternativeEvaluated, _, _⟩ :=
+      EvaluatesAlternatives.success_alternative node rfl
+    simp only [grammarTable, PegExpression.alternativesOf] at found
+    rcases alternative with _ | alternative
+    · simp only [List.getElem?_cons_zero, Option.some.injEq] at found
+      subst found
+      obtain ⟨token, inputIs, accepted⟩ :=
+        Evaluates.terminal_whole (by decide) alternativeEvaluated
+      rw [inputIs]
+      simp only [Terminal.accepts] at accepted
+      simp [languageIdFollows, accepted]
+    · simp at found
+  · rcases EvaluatesChoice.cons_success more rfl with spelled | ⟨_, none⟩
+    · obtain ⟨_, modifierRest, _, modifierEvaluated, afterModifier⟩ :=
+        EvaluatesSequence.cons_success (Evaluates.sequence_success spelled) rfl
+      obtain ⟨_, classRest, _, classEvaluated, afterClass⟩ :=
+        EvaluatesSequence.cons_success afterModifier rfl
+      obtain ⟨_, _, _, nameEvaluated, _⟩ := EvaluatesSequence.cons_success afterClass rfl
+      obtain ⟨classToken, classIs, classAccepted⟩ :=
+        Evaluates.terminal_whole (by decide) classEvaluated
+      obtain ⟨nameToken, nameIs, nameAccepted⟩ :=
+        Evaluates.terminal_whole (by decide) nameEvaluated
+      simp only [Terminal.accepts] at classAccepted nameAccepted
+      rcases Evaluates.optional_success modifierEvaluated rfl with
+        present | ⟨_, _, modifierRestIs, _⟩
+      · obtain ⟨modifier, modifierIs, modifierAccepted⟩ :=
+          Evaluates.terminal_whole (by decide) present
+        simp only [Terminal.accepts] at modifierAccepted
+        rw [modifierIs, classIs, nameIs]
+        simp [languageIdFollows, modifierAccepted, classAccepted, nameAccepted]
+      · rw [← modifierRestIs, classIs, nameIs]
+        simp [languageIdFollows, classAccepted, nameAccepted]
+    · exact (EvaluatesChoice.nil_success none rfl).elim
+
+/-- A language id spelled `class` or an access modifier: what follows
+it is a class category or a class declaration. -/
+theorem bridge_languageIdWord
+    (calls : CallsDerive (grammarTable dialect) tokens lower dialect weight size)
+    (found : (grammarTable dialect .languageId).alternativesOf.1[0]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+      (.success children rest newDepth))
+    (light : weightAt tokens input ≤ weight)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives lower dialect .languageId (input.input tokens) (rest.input tokens)
+      (.node .languageId 0 (.ofReversed children .nil)) := by
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  simp only [List.getElem?_cons_zero, Option.some.injEq] at found
+  subst found
+  have derived := Evaluates.items_derive calls evaluated rfl light small (later := []) .done
+  refine .languageIdWord
+    (by simpa [PegExpression.items, PegExpression.itemsOfSequence,
+      PegExpression.itemsOfAlternatives] using derived) ?_
+  obtain ⟨_, _, _, _, more⟩ :=
+    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+  obtain ⟨_, _, _, aheadEvaluated, ended⟩ := EvaluatesSequence.cons_success more rfl
+  obtain ⟨_, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
+  obtain ⟨⟨_, _, _, aheadInner⟩, _, aheadAt⟩ := Evaluates.followedBy_success aheadEvaluated rfl
+  rw [restIs, aheadAt]
+  exact languageIdFollows_of_success aheadInner
+
+/-- A language id that is a name: neither `class` nor an access
+modifier begins it. -/
+theorem bridge_languageIdName
+    (calls : CallsDerive (grammarTable dialect) tokens lower dialect weight size)
+    (found : (grammarTable dialect .languageId).alternativesOf.1[1]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+      (.success children rest newDepth))
+    (light : weightAt tokens input ≤ weight)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives lower dialect .languageId (input.input tokens) (rest.input tokens)
+      (.node .languageId 1 (.ofReversed children .nil)) := by
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+  subst found
+  have derived := Evaluates.items_derive calls evaluated rfl light small (later := []) .done
+  refine .languageIdName
+    (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived) ?_
+  obtain ⟨_, _, _, first, _⟩ :=
+    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+  obtain ⟨innerFailed, _, _⟩ := Evaluates.notFollowedBy_success first rfl
+  cases inputIs : input.input tokens with
+  | nil => rfl
+  | cons token after =>
+    have rejects := choice_terminals_reject
+      (terminals := [.kind .classWord, .accessModifier]) innerFailed inputIs
+    simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
+      Terminal.accepts] at rejects
+    simp [beginsWithClassOrAccessModifier, rejects]
+
+/-- A terminal the PEG does not read where the input ends or on the
+token there: the token, if any, is not of the class. -/
+theorem terminal_failure_rejects {terminal : Terminal}
+    (evaluated : Evaluates (grammarTable dialect) tokens (.terminal terminal) input depth .failure) :
+    ∀ token after, input.input tokens = token :: after → terminal.accepts token = false :=
+  fun _ _ atInput => readAt_none_rejects (Evaluates.terminal_failure evaluated) atInput
+
+/-- `languageIdFollows` failing, by its three forms. -/
+theorem languageIdFollows_false {first : GrammarToken} {later : List GrammarToken}
+    (notString : TokenCondition.isString first = false)
+    (noModifierForm : TokenCondition.isAccessModifier first = true →
+      ∀ second third further, later = second :: third :: further →
+        (second.kind == .classWord && TokenCondition.isName third) = false)
+    (noClassForm : ∀ second further, later = second :: further →
+      (first.kind == .classWord && TokenCondition.isName second) = false) :
+    languageIdFollows (first :: later) = false := by
+  match later, noModifierForm, noClassForm with
+  | [], _, _ => simp [languageIdFollows, notString]
+  | [second], _, noClass =>
+    simp [languageIdFollows, notString, noClass second [] rfl]
+  | second :: third :: further, noModifier, noClass =>
+    cases modifierIs : TokenCondition.isAccessModifier first with
+    | false =>
+      simp [languageIdFollows, notString, modifierIs, noClass second (third :: further) rfl]
+    | true =>
+      simp [languageIdFollows, notString, modifierIs, noModifier modifierIs second third further rfl,
+        noClass second (third :: further) rfl]
+
+/-- `&(classCategory | [accessModifier] "class" name)` failing:
+`languageIdFollows` does not hold. -/
+theorem languageIdFollows_of_failure
+    (evaluated : Evaluates (grammarTable dialect) tokens
+      (.choice [.rule .classCategory,
+        .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name]])
+      input depth .failure) :
+    languageIdFollows (input.input tokens) = false := by
+  have each := Evaluates.choice_failure evaluated rfl
+  have categoryFailed := Evaluates.nonterminal_failure (each (.rule .classCategory) (by simp)) rfl
+  have stringFailed := EvaluatesAlternatives.failure_plain categoryFailed
+    (by simp [grammarTable, PegExpression.alternativesOf]) rfl 0 (Nat.le_refl 0) (.terminal .string)
+    (by simp [grammarTable, PegExpression.alternativesOf])
+  have notString := terminal_failure_rejects stringFailed
+  have spelledFailed := Evaluates.sequence_failure
+    (each (.sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name])
+      (by simp)) rfl
+  cases inputIs : input.input tokens with
+  | nil => rfl
+  | cons first later =>
+    have firstNotString := notString first later inputIs
+    simp only [Terminal.accepts] at firstNotString
+    apply languageIdFollows_false firstNotString
+    all_goals
+      rcases EvaluatesSequence.cons_failure spelledFailed rfl with
+        optionalFailed | ⟨_, modifierRest, _, modifierEvaluated, afterModifier⟩
+      · exact (Evaluates.optional_failure optionalFailed rfl).elim
+      rcases Evaluates.optional_success modifierEvaluated rfl with
+        present | ⟨absent, _, modifierRestIs, _⟩
+      · obtain ⟨modifier, modifierIs, modifierAccepted⟩ :=
+          Evaluates.terminal_whole (by decide) present
+        rw [inputIs] at modifierIs
+        simp only [List.cons.injEq] at modifierIs
+        obtain ⟨rfl, laterIs⟩ := modifierIs
+        simp only [Terminal.accepts, TokenCondition.isAccessModifier] at modifierAccepted
+        have notClass : (first.kind == .classWord) = false := by
+          revert modifierAccepted
+          cases first.kind <;> simp
+        rcases EvaluatesSequence.cons_failure afterModifier rfl with
+          classFailed | ⟨_, classRest, _, classEvaluated, afterClass⟩
+        · first
+            | (intro _ second third further laterCase
+               have secondNotClass := terminal_failure_rejects classFailed second (third :: further)
+                 (by rw [← laterIs, laterCase])
+               simp only [Terminal.accepts] at secondNotClass
+               simp [secondNotClass])
+            | (intro _ _ _; simp [notClass])
+        · obtain ⟨classToken, classIs, _⟩ := Evaluates.terminal_whole (by decide) classEvaluated
+          rcases EvaluatesSequence.cons_failure afterClass rfl with
+            nameFailed | ⟨_, _, _, _, ended⟩
+          · first
+              | (intro _ second third further laterCase
+                 rw [← laterIs, laterCase] at classIs
+                 obtain ⟨_, restIs⟩ := List.cons.inj classIs
+                 have thirdNotName := terminal_failure_rejects nameFailed third further restIs.symm
+                 simp only [Terminal.accepts] at thirdNotName
+                 simp [thirdNotName])
+              | (intro _ _ _; simp [notClass])
+          · exact (EvaluatesSequence.nil_failure ended rfl).elim
+      · subst modifierRestIs
+        have firstNotModifier := terminal_failure_rejects absent first later inputIs
+        simp only [Terminal.accepts] at firstNotModifier
+        rcases EvaluatesSequence.cons_failure afterModifier rfl with
+          classFailed | ⟨_, classRest, _, classEvaluated, afterClass⟩
+        · have firstNotClass := terminal_failure_rejects classFailed first later inputIs
+          simp only [Terminal.accepts] at firstNotClass
+          first
+            | (intro isModifier; simp [firstNotModifier] at isModifier)
+            | (intro _ _ _; simp [firstNotClass])
+        · obtain ⟨classToken, classIs, _⟩ := Evaluates.terminal_whole (by decide) classEvaluated
+          rw [inputIs] at classIs
+          simp only [List.cons.injEq] at classIs
+          obtain ⟨rfl, laterIs⟩ := classIs
+          rcases EvaluatesSequence.cons_failure afterClass rfl with
+            nameFailed | ⟨_, _, _, _, ended⟩
+          · first
+              | (intro isModifier; simp [firstNotModifier] at isModifier)
+              | (intro second further laterCase
+                 have secondNotName := terminal_failure_rejects nameFailed second further
+                   (by rw [← laterIs, laterCase])
+                 simp only [Terminal.accepts] at secondNotName
+                 simp [secondNotName])
+          · exact (EvaluatesSequence.nil_failure ended rfl).elim
+
+/-- A language id the PEG does not find: none begins the input. -/
+theorem languageId_failure_not_begins
+    (failed : EvaluatesNode (grammarTable dialect) tokens .languageId input depth .failure) :
+    languageIdBegins (input.input tokens) = false := by
+  have each := EvaluatesAlternatives.failure_plain failed
+    (by simp [grammarTable, PegExpression.alternativesOf]) rfl
+  have firstFailed := Evaluates.sequence_failure (each 0 (Nat.le_refl 0) _ rfl) rfl
+  cases inputIs : input.input tokens with
+  | nil => simp [languageIdBegins, beginsWithClassOrAccessModifier]
+  | cons token after =>
+    simp only [languageIdBegins, beginsWithClassOrAccessModifier, List.tail_cons]
+    rcases EvaluatesSequence.cons_failure firstFailed rfl with
+      wordFailed | ⟨_, wordRest, _, wordEvaluated, afterWord⟩
+    · have rejects := choice_terminals_reject
+        (terminals := [.kind .classWord, .accessModifier]) wordFailed inputIs
+      simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
+        Terminal.accepts] at rejects
+      simp [rejects]
+    · have wordRestIs : wordRest.input tokens = after := by
+        rcases EvaluatesChoice.cons_success (Evaluates.choice_success wordEvaluated rfl) rfl with
+          classRead | ⟨_, more⟩
+        · obtain ⟨_, classIs, _⟩ := Evaluates.terminal_whole (by decide) classRead
+          rw [inputIs] at classIs
+          exact (List.cons.inj classIs).2.symm
+        · rcases EvaluatesChoice.cons_success more rfl with modifierRead | ⟨_, none⟩
+          · obtain ⟨_, modifierIs, _⟩ := Evaluates.terminal_whole (by decide) modifierRead
+            rw [inputIs] at modifierIs
+            exact (List.cons.inj modifierIs).2.symm
+          · exact (EvaluatesChoice.nil_success none rfl).elim
+      rcases EvaluatesSequence.cons_failure afterWord rfl with
+        aheadFailed | ⟨_, _, _, _, ended⟩
+      · have notFollows := languageIdFollows_of_failure (Evaluates.followedBy_failure aheadFailed rfl)
+        rw [wordRestIs] at notFollows
+        simp [notFollows]
+      · exact (EvaluatesSequence.nil_failure ended rfl).elim
+
+/-- A language id's success reads a token. -/
+theorem languageId_success_reads {tree : DerivationTree}
+    (evaluated : EvaluatesNode (grammarTable dialect) tokens .languageId input depth
+      (.success tree rest)) :
+    weightAt tokens rest < weightAt tokens input := by
+  obtain ⟨alternative, expression, _, _, _, found, alternativeEvaluated, _, _⟩ :=
+    EvaluatesAlternatives.success_alternative evaluated rfl
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  rcases alternative with _ | _ | alternative
+  · simp only [List.getElem?_cons_zero, Option.some.injEq] at found
+    subst found
+    obtain ⟨_, wordRest, _, wordEvaluated, afterWord⟩ :=
+      EvaluatesSequence.cons_success (Evaluates.sequence_success alternativeEvaluated) rfl
+    have afterLighter := EvaluatesSequence.lighter afterWord
+    simp only [Result.LighterThan] at afterLighter
+    have wordStrict : weightAt tokens wordRest < weightAt tokens input := by
+      rcases EvaluatesChoice.cons_success (Evaluates.choice_success wordEvaluated rfl) rfl with
+        classRead | ⟨_, more⟩
+      · obtain ⟨_, read, _⟩ := Evaluates.terminal_success classRead rfl
+        exact readAt_lighter read
+      · rcases EvaluatesChoice.cons_success more rfl with modifierRead | ⟨_, none⟩
+        · obtain ⟨_, read, _⟩ := Evaluates.terminal_success modifierRead rfl
+          exact readAt_lighter read
+        · exact (EvaluatesChoice.nil_success none rfl).elim
+    omega
+  · simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+    subst found
+    obtain ⟨_, aheadRest, _, aheadEvaluated, afterAhead⟩ :=
+      EvaluatesSequence.cons_success (Evaluates.sequence_success alternativeEvaluated) rfl
+    obtain ⟨_, _, aheadAt⟩ := Evaluates.notFollowedBy_success aheadEvaluated rfl
+    subst aheadAt
+    obtain ⟨_, nameRest, _, nameEvaluated, ended⟩ := EvaluatesSequence.cons_success afterAhead rfl
+    obtain ⟨_, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
+    subst restIs
+    obtain ⟨_, read, _⟩ := Evaluates.terminal_success nameEvaluated rfl
+    exact readAt_lighter read
+  · simp at found
+
+/-- The module's compilation unit: the guard decides the dialect the
+language id selects, and a language id the PEG does not find begins
+no reading of the input. -/
+theorem bridge_compilationUnit
+    (calls : CallsDerive (grammarTable dialect) tokens lower dialect weight size)
+    (found : (grammarTable dialect .compilationUnit).alternativesOf.1[0]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+      (.success children rest newDepth))
+    (light : weightAt tokens input ≤ weight)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives lower dialect .compilationUnit (input.input tokens) (rest.input tokens)
+      (.node .compilationUnit 0 (.ofReversed children .nil)) := by
+  have guardAndRest : ∃ guard, expression =
+      .sequence [guard, .optional (.rule .languageId), .optional (.rule .classCategory),
+        .rule .classDeclaration] ∧
+      ((dialect = .newspeak3 ∧ guard = .notFollowedBy (.word "NewspeakNext")) ∨
+        (dialect = .newspeakNext ∧ guard = .followedBy (.word "NewspeakNext"))) := by
+    cases dialect <;>
+      simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+        Option.some.injEq] at found
+    · exact ⟨_, found.symm, .inl ⟨rfl, rfl⟩⟩
+    · exact ⟨_, found.symm, .inr ⟨rfl, rfl⟩⟩
+  obtain ⟨guard, rfl, which⟩ := guardAndRest
+  obtain ⟨guardChildren, guardRest, guardDepth, guardEvaluated, more⟩ :=
+    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+  have guardFacts : guardChildren = [] ∧ guardRest = input := by
+    rcases which with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · obtain ⟨_, childrenIs, restIs⟩ := Evaluates.notFollowedBy_success guardEvaluated rfl
+      exact ⟨childrenIs, restIs⟩
+    · obtain ⟨_, childrenIs, restIs⟩ := Evaluates.followedBy_success guardEvaluated rfl
+      exact ⟨childrenIs, restIs⟩
+  obtain ⟨rfl, rfl⟩ := guardFacts
+  simp only [List.append_nil] at more
+  obtain ⟨partChildren, partRest, _, laterForest, languageEvaluated, laterDerived, forestIs,
+    partSmall, _⟩ := EvaluatesSequence.split_first calls more light small
+  rw [forestIs]
+  simp only [PegExpression.itemsOfSequence, PegExpression.items, List.append_nil,
+    List.cons_append, List.nil_append] at laterDerived
+  rcases Evaluates.optional_success languageEvaluated rfl with
+    present | ⟨absent, rfl, partRestIs, _⟩
+  · obtain ⟨tree, node, rfl⟩ := Evaluates.nonterminal_success present rfl
+    have languageDerives := calls .languageId guardRest guardDepth tree partRest light
+      (partSmall tree (by simp)) node
+    have strict := languageId_success_reads node
+    cases inputIs : guardRest.input tokens with
+    | nil =>
+      simp only [weightAt, inputIs, inputWeight] at strict
+      omega
+    | cons identifier after =>
+      rw [inputIs] at languageDerives
+      refine .compilationUnitWithLanguageId (.symbol languageDerives laterDerived) ?_
+      rcases which with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+      · obtain ⟨wordFailed, _, _⟩ := Evaluates.notFollowedBy_success guardEvaluated rfl
+        have notWord := terminal_failure_rejects wordFailed identifier after inputIs
+        simp only [Terminal.accepts] at notWord
+        simp [selectedDialect, notWord]
+      · obtain ⟨⟨_, _, _, wordSucceeded⟩, _, _⟩ :=
+          Evaluates.followedBy_success guardEvaluated rfl
+        obtain ⟨word, wordIs, isWord⟩ := Evaluates.terminal_whole (by decide) wordSucceeded
+        rw [inputIs] at wordIs
+        obtain ⟨rfl, _⟩ := List.cons.inj wordIs
+        simp only [Terminal.accepts] at isWord
+        simp [selectedDialect, isWord]
+  · subst partRestIs
+    have languageFailed := Evaluates.nonterminal_failure absent rfl
+    rcases which with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact .compilationUnitWithoutLanguageId laterDerived
+        (languageId_failure_not_begins languageFailed)
+    · exfalso
+      obtain ⟨⟨_, _, _, wordSucceeded⟩, _, _⟩ := Evaluates.followedBy_success guardEvaluated rfl
+      obtain ⟨word, wordIs, isWord⟩ := Evaluates.terminal_whole (by decide) wordSucceeded
+      simp only [Terminal.accepts, TokenCondition.isWord, Bool.and_eq_true, beq_iff_eq] at isWord
+      have each := EvaluatesAlternatives.failure_plain languageFailed
+        (by simp [grammarTable, PegExpression.alternativesOf]) rfl
+      have nameFailed := Evaluates.sequence_failure (each 1 (Nat.zero_le 1) _ rfl) rfl
+      rcases EvaluatesSequence.cons_failure nameFailed rfl with
+        aheadFailed | ⟨_, aheadRest, _, aheadEvaluated, afterAhead⟩
+      · obtain ⟨_, _, _, wordRead⟩ := Evaluates.notFollowedBy_failure aheadFailed rfl
+        rcases EvaluatesChoice.cons_success (Evaluates.choice_success wordRead rfl) rfl with
+          classRead | ⟨_, more⟩
+        · obtain ⟨_, classIs, classAccepted⟩ := Evaluates.terminal_whole (by decide) classRead
+          rw [wordIs] at classIs
+          obtain ⟨rfl, _⟩ := List.cons.inj classIs
+          simp [Terminal.accepts, isWord.1] at classAccepted
+        · rcases EvaluatesChoice.cons_success more rfl with modifierRead | ⟨_, none⟩
+          · obtain ⟨_, modifierIs, modifierAccepted⟩ :=
+              Evaluates.terminal_whole (by decide) modifierRead
+            rw [wordIs] at modifierIs
+            obtain ⟨rfl, _⟩ := List.cons.inj modifierIs
+            simp [Terminal.accepts, TokenCondition.isAccessModifier, isWord.1] at modifierAccepted
+          · exact (EvaluatesChoice.nil_success none rfl).elim
+      · obtain ⟨_, _, aheadAt⟩ := Evaluates.notFollowedBy_success aheadEvaluated rfl
+        subst aheadAt
+        rcases EvaluatesSequence.cons_failure afterAhead rfl with
+          nameRejected | ⟨_, _, _, _, ended⟩
+        · have notName := terminal_failure_rejects nameRejected _ _ wordIs
+          simp [Terminal.accepts, TokenCondition.isName, isWord.1] at notName
+        · exact (EvaluatesSequence.nil_failure ended rfl).elim
+
 end Points
 
 /-! ## The productions without a PEG point -/
@@ -1242,5 +1849,208 @@ theorem derives_of_items {lower : Lower} {dialect : Dialect} {nonterminal : Nont
         cases chosen with
         | choiceFirst chosen => exact .optionalAbsent chosen
         | choiceLater chosen => cases chosen
+
+
+/-! ## A success derives -/
+
+section Success
+
+variable {tokens : Array GrammarToken} {lower : Lower} {dialect : Dialect} {weight size : Nat}
+  {input rest : Position} {depth newDepth : Nat} {children : List DerivationTree}
+  {expression : PegExpression}
+
+set_option maxHeartbeats 4000000 in
+/-- The alternative a nonterminal took derives the nonterminal: through
+its erased items, or through the bridge at its PEG point. -/
+theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
+    (factory : FirstAlternativeExcluded dialect tokens lower .classDeclaration)
+    (simultaneous : FirstAlternativeExcluded dialect tokens lower .slotSection)
+    (calls : CallsDerive (grammarTable dialect) tokens lower dialect weight size)
+    (lighter : LighterCallsDerive (grammarTable dialect) tokens lower dialect weight)
+    (found : (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+      (.success children rest newDepth))
+    (earlierFailed : EarlierFailed dialect tokens nonterminal input depth alternative)
+    (light : weightAt tokens input ≤ weight)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives lower dialect nonterminal (input.input tokens) (rest.input tokens)
+      (.node nonterminal alternative (.ofReversed children .nil)) := by
+  cases plainIs : pegPoint nonterminal alternative with
+  | false =>
+    have derived := Evaluates.items_derive calls evaluated rfl light small (later := []) .done
+    rw [List.append_nil] at derived
+    exact derives_of_items found plainIs derived
+  | true =>
+    cases nonterminal <;> (rcases alternative with _ | _ | _ | _ | _ | _ | alternative) <;>
+      simp only [pegPoint, Bool.false_eq_true] at plainIs <;>
+      try (simp [grammarTable, PegExpression.alternativesOf] at found; done)
+    case compilationUnit.zero => exact bridge_compilationUnit calls found evaluated light small
+    case languageId.zero => exact bridge_languageIdWord calls found evaluated light small
+    case languageId.succ.zero => exact bridge_languageIdName calls found evaluated light small
+    case classDeclaration.succ.zero =>
+      exact bridge_classDeclaration calls factory found evaluated earlierFailed light small
+    case inheritanceClause.succ.zero =>
+      exact bridge_inheritanceClause calls found evaluated light small
+    case slotSection.succ.zero =>
+      exact bridge_slotSection calls simultaneous found evaluated earlierFailed light small
+    case slotDefinition.zero => exact bridge_slotDefinition calls found evaluated light small
+    case lazySlot.zero => exact bridge_lazySlot calls found evaluated light small
+    case method.zero => exact bridge_method calls found evaluated light small
+    case primary.succ.succ.succ.succ.succ.zero =>
+      exact bridge_primarySuper calls lighter found evaluated light small
+    case doubleBarSelector.zero => exact bridge_doubleBarSelector calls found evaluated light small
+
+/-- Every success of a nonterminal derives its tree, wherever the PEG's
+first alternative of the class declaration and of the slot section
+that did not succeed leaves no reading through it below
+(`FirstAlternativeExcluded`): by induction on the weight of the input,
+then on the tree's. -/
+-- spec: syntax.peg
+theorem calls_derive
+    (factory : FirstAlternativeExcluded dialect tokens lower .classDeclaration)
+    (simultaneous : FirstAlternativeExcluded dialect tokens lower .slotSection) :
+    ∀ weight size, CallsDerive (grammarTable dialect) tokens lower dialect weight size := by
+  intro weight
+  induction weight using Nat.strongRecOn with
+  | _ weight lighterHypothesis =>
+    intro size
+    induction size with
+    | zero => intro _ _ _ _ _ _ small _; omega
+    | succ size sizeHypothesis =>
+      intro nonterminal input depth tree rest light small node
+      obtain ⟨alternative, expression, alternativeChildren, alternativeDepth, _, found,
+        alternativeEvaluated, rfl, earlierFailed⟩ :=
+        EvaluatesAlternatives.success_alternative node rfl
+      have childrenSmall : ∀ child ∈ alternativeChildren, child.walkWeight < size := by
+        intro child member
+        have below := DerivationForest.walkWeight_ofReversed_lt alternativeChildren .nil member
+        simp only [DerivationTree.walkWeight] at small
+        omega
+      have lighter : LighterCallsDerive (grammarTable dialect) tokens lower dialect weight := by
+        intro lighterNonterminal lighterInput lighterDepth lighterTree lighterRest isLighter
+          lighterNode
+        exact lighterHypothesis (weightAt tokens lighterInput) isLighter
+          (lighterTree.walkWeight + 1) lighterNonterminal lighterInput lighterDepth lighterTree
+          lighterRest (Nat.le_refl _) (Nat.lt_succ_self _) lighterNode
+      exact alternative_derives factory simultaneous sizeHypothesis lighter found
+        alternativeEvaluated earlierFailed light childrenSmall
+
+/-- A nonterminal's success derives its tree, the negative premises'
+question answered (`calls_derive`). -/
+-- spec: syntax.peg
+theorem evaluatesNode_derives {nonterminal : Nonterminal} {tree : DerivationTree}
+    (factory : FirstAlternativeExcluded dialect tokens lower .classDeclaration)
+    (simultaneous : FirstAlternativeExcluded dialect tokens lower .slotSection)
+    (evaluated : EvaluatesNode (grammarTable dialect) tokens nonterminal input depth
+      (.success tree rest)) :
+    Derives lower dialect nonterminal (input.input tokens) (rest.input tokens) tree :=
+  calls_derive factory simultaneous (weightAt tokens input) (tree.walkWeight + 1) nonterminal
+    input depth tree rest (Nat.le_refl _) (Nat.lt_succ_self _) evaluated
+
+end Success
+
+
+/-! ## The parser's acceptance derives -/
+
+/-- What `parse` accepts derives, its tree with no condition broken
+(`parse_evaluates`), wherever the negative premises' question is
+answered at the level `Derived` takes. -/
+-- spec: syntax.peg
+theorem parse_derived {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
+    {tree : DerivationTree} {rest : List GrammarToken}
+    (factory : FirstAlternativeExcluded dialect tokens.toArray
+      (derivesBelow (inputWeight tokens + 1)) .classDeclaration)
+    (simultaneous : FirstAlternativeExcluded dialect tokens.toArray
+      (derivesBelow (inputWeight tokens + 1)) .slotSection)
+    (accepted : parse dialect start tokens = .success tree rest) :
+    ∃ last, rest = [last] ∧ last.kind = .endOfInput ∧ firstCondition tree = none ∧
+      Derived dialect start tokens [last] tree := by
+  obtain ⟨last, restPosition, restIs, isEnd, restInput, noCondition, evaluated⟩ :=
+    parse_evaluates accepted
+  have derived := evaluatesNode_derives factory simultaneous evaluated
+  have startInput : (⟨[], 0⟩ : Position).input tokens.toArray = tokens := by
+    simp [Position.input]
+  rw [startInput, restInput] at derived
+  exact ⟨last, restIs, isEnd, noCondition, derived⟩
+
+/-! ## No condition found, none broken -/
+
+/-- A fold of earlier conditions that keeps none started from none and
+met no condition. -/
+theorem foldl_earlierCondition_none {offset : RefusalRule → Nat × RefusalRule} :
+    (rules : List RefusalRule) → (best : Option (Nat × RefusalRule)) →
+      rules.foldl (fun kept rule => earlierCondition kept (offset rule)) best = none →
+        best = none ∧ rules = []
+  | [], _, kept => ⟨kept, rfl⟩
+  | rule :: later, best, kept => by
+    have earlier := (foldl_earlierCondition_none later _ kept).1
+    cases best <;> simp [earlierCondition] at earlier <;> split at earlier <;> cases earlier
+
+/-- A walk that finds no condition began with none and visits forests
+no node of which breaks one. -/
+theorem firstConditionWalk_none (pending : List DerivationForest)
+    (best : Option (Nat × RefusalRule)) (found : firstConditionWalk pending best = none) :
+    best = none ∧ ∀ forest ∈ pending, forest.unrefusedNodes = true := by
+  fun_induction firstConditionWalk pending best with
+  | case1 best => exact ⟨found, fun _ member => by cases member⟩
+  | case2 later best inductionHypothesis =>
+    obtain ⟨isNone, unrefused⟩ := inductionHypothesis found
+    refine ⟨isNone, fun forest member => ?_⟩
+    cases member with
+    | head => rfl
+    | tail _ inLater => exact unrefused forest inLater
+  | case3 token tail later best inductionHypothesis =>
+    obtain ⟨isNone, unrefused⟩ := inductionHypothesis found
+    refine ⟨isNone, fun forest member => ?_⟩
+    cases member with
+    | head =>
+      simp only [DerivationForest.unrefusedNodes, DerivationTree.unrefusedNodes, Bool.true_and]
+      exact unrefused tail (by simp)
+    | tail _ inLater => exact unrefused forest (List.mem_cons_of_mem _ inLater)
+  | case4 nonterminal alternative children tail later best kept inductionHypothesis =>
+    obtain ⟨keptNone, unrefused⟩ := inductionHypothesis found
+    obtain ⟨isNone, noRules⟩ := foldl_earlierCondition_none _ best keptNone
+    refine ⟨isNone, fun forest member => ?_⟩
+    cases member with
+    | head =>
+      simp only [DerivationForest.unrefusedNodes, DerivationTree.unrefusedNodes, noRules,
+        List.isEmpty_nil, Bool.true_and, Bool.and_eq_true]
+      exact ⟨unrefused children (by simp), unrefused tail (by simp)⟩
+    | tail _ inLater =>
+      exact unrefused forest (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ inLater))
+
+/-- A tree in which the walk finds no condition breaks none by a node of
+its own. -/
+-- spec: syntax.peg
+theorem firstCondition_none_unrefused {tree : DerivationTree}
+    (noCondition : firstCondition tree = none) : tree.unrefusedNodes = true := by
+  unfold firstCondition at noCondition
+  have walked : firstConditionWalk [.cons tree .nil] none = none := by
+    cases walk : firstConditionWalk [.cons tree .nil] none with
+    | none => rfl
+    | some pair => rw [walk] at noCondition; cases noCondition
+  have unrefused := (firstConditionWalk_none _ _ walked).2 (.cons tree .nil) (by simp)
+  simp only [DerivationForest.unrefusedNodes, Bool.and_true] at unrefused
+  exact unrefused
+
+/-- What `parse` accepts is valid, wherever the negative premises'
+question is answered (`parse_derived`) and the tree nests no deeper
+than the limit. -/
+-- spec: syntax.peg
+-- spec: syntax.nesting-limit
+theorem parse_valid_of {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
+    {tree : DerivationTree} {rest : List GrammarToken}
+    (startSymbol : isStartSymbol start = true)
+    (factory : FirstAlternativeExcluded dialect tokens.toArray
+      (derivesBelow (inputWeight tokens + 1)) .classDeclaration)
+    (simultaneous : FirstAlternativeExcluded dialect tokens.toArray
+      (derivesBelow (inputWeight tokens + 1)) .slotSection)
+    (shallow : nestingDepth tree ≤ nestingLimit)
+    (accepted : parse dialect start tokens = .success tree rest) :
+    ∃ last, rest = [last] ∧ Valid dialect start tokens tree := by
+  obtain ⟨last, restIs, isEnd, noCondition, derived⟩ :=
+    parse_derived factory simultaneous accepted
+  exact ⟨last, restIs, startSymbol, last, isEnd, derived,
+    WellFormed.of_check (firstCondition_none_unrefused noCondition) shallow⟩
 
 end FormalModel.Grammar

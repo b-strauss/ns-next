@@ -37,20 +37,23 @@ Built of the reference parser's theorem are the interpreter's weight
 invariant (`Weight.lean`), the levels' stabilization and prefix-level
 completeness (`Levels.lean`), the PEG's big-step meaning, proved
 deterministic (`Semantics.lean`), the interpreter's frame loop proved to
-compute it (`FrameLoop.lean`), and `parseText`, the lexer composed with
-the parser, proved to accept only a text whose start symbol succeeds in
-that meaning (`Composition.lean`). Not built yet are its soundness
-(`parse_sound`), its strong completeness (`parse_complete`), the
-soundness of its refusals (`parse_refusal_sound`), the grammar's
-unambiguity (`valid_unique`), the obligation that every throw stands
-only where nothing around it derives, the obligation that the nesting
-limit's throw changes no derivation of a text within the limit, the
-theorem that composes the lexer with the grammar (`parseText_spec`),
-the two trees, `dump-syntax` and the grammar's differential tests, the
-grammar's derivations carrying the dialect, the dumps and the
-differential tests (decision 33), and the book's grammar blocks
-generated from the model. NewspeakNext's own productions are a later
-batch's (decision 33).
+compute it (`FrameLoop.lean`), `parseText`, the lexer composed with the
+parser, proved to accept only a text whose start symbol succeeds in that
+meaning (`Composition.lean`), and the meaning's successes proved to
+derive, what `parse` accepts `Valid` where the negative premises'
+question is answered and the tree nests within the limit
+(`Soundness.lean`). Not built yet are its soundness (`parse_sound`),
+those two premises discharged, its strong completeness
+(`parse_complete`), the soundness of its refusals
+(`parse_refusal_sound`), the grammar's unambiguity (`valid_unique`), the
+obligation that every throw stands only where nothing around it derives,
+the obligation that the nesting limit's throw changes no derivation of a
+text within the limit, the theorem that composes the lexer with the
+grammar (`parseText_spec`), the two trees, `dump-syntax` and the
+grammar's differential tests, the grammar's derivations carrying the
+dialect, the dumps and the differential tests (decision 33), and the
+book's grammar blocks generated from the model. NewspeakNext's own
+productions are a later batch's (decision 33).
 
 ## Why
 
@@ -1025,30 +1028,66 @@ accepted text that its pieces are its one segmentation (`lex_sound`) and
 refused one that the lexer's refusal is the segmentation's
 (`parseText_lexRefused`).
 
-**What `parse_sound` still needs.** `parse_sound` -- an accepted tree is
-`Valid`: a derivation of the declarative relation, `WellFormed` -- is
-the step from `Evaluates` to `Derives`, nonterminal by nonterminal, and
-it is not proved. It cannot be proved apart from completeness: the
-relation's negative premises -- `classDeclarationWithoutFactory`, no
-reading with a message pattern derives from any prefix, and
-`slotSectionSequential` -- ask that no derivation exists, and the PEG's
-failure of the first alternative says that only once every derivation
-of the relation is known to make the PEG succeed where it began, which
-is completeness at a lower weight, a greedy part's derivation ending
-where the PEG's does by the tokens that may follow it. A negative
-premise asks about the same input one level down, and is discharged
-because the first alternative begins with a terminal, so that its parts
-stand on lighter inputs. What it needs is weaker than strong
-completeness: that where the relation derives a prefix through the
-first alternative, the PEG's first alternative succeeds; and the
-obligation that every throw stands only where nothing around it
-derives is a premise of soundness itself, since a throw in the first
-alternative hands on to the second. So the two directions are one
-induction on the input's weight, with the levels of `Levels.lean` as
-its measure; and `WellFormed` asks, besides that the
-tree breaks no condition (`firstCondition`), that its nesting stays
-within the limit, which the PEG's level marks give as depth, to be
-proved equal to `nestingDepth` (decision 37).
+**A success derives** (`Grammar/Soundness.lean`). `PegExpression.items`
+erases an expression to the relation's items -- a predicate to nothing,
+a throw or a level to what it holds, `x+` to `x` followed by `x*` --
+and `Evaluates.items_derive` proves, by structural recursion over the
+meaning, that a success derives its erased items wherever every
+nonterminal it called derives its tree (`CallsDerive`). Where the
+relation's constructor is the alternative's items, `derives_of_items`
+makes the node at once; at the ten PEG points (`pegPoint`) a bridge
+reads the premise off the predicate the PEG checked: the compilation
+unit's guard and the language id it did or did not find
+(`bridge_compilationUnit`, `languageId_failure_not_begins`), the
+language id's two forms, the inheritance clause without a prefix, the
+access modifier a method, a lazy slot or a slot definition did not
+take, the lookahead after `super`, whose message stands on a lighter
+input, and the end of a `||` selector's joined special tokens.
+`calls_derive` closes the induction, on the input's weight and then on
+the tree's, and `evaluatesNode_derives` and `parse_derived` follow: a
+nonterminal's success, and what `parse` accepts, derive, and
+`parse_valid_of` makes the tree `Valid`, the walk that finds no
+condition proving that no node breaks one
+(`firstCondition_none_unrefused`).
+
+**What `parse_sound` still needs.** These theorems are conditional on
+two premises, which are what remains of `parse_sound`:
+
+- the negative premises' question, `FirstAlternativeExcluded`, for the
+  class declaration and the slot section: where the PEG took the
+  second alternative -- its first failed or threw, its second
+  succeeded -- no reading through the first derives from a prefix one
+  level down. It is asked only where the second alternative succeeds:
+  where the first throws at a greedy tail -- `class A = x = (y) () : z`
+  throws under the class side although a factory's prefix derives --
+  the second throws too, and the PEG takes neither. An `#eval` search
+  over about 1.17 million class declarations and 480,000 slot sections
+  at depths 0 and 120 to 128 found no text where the first alternative
+  throws and the second is accepted while a reading through the first
+  derives. Proving it is completeness at a lower weight: that where
+  the relation derives a prefix through the first alternative, the
+  PEG's first alternative succeeds -- the relation lacks the PEG's
+  predicates on what follows (`!":"`, `!";"`, `!"."`), so a greedy
+  part's derivation ends where the PEG's does only by the tokens that
+  may follow it, and the choices that are not LL(1) -- `message`,
+  `messagePattern`, `blockArgTypes`, `setterBound`, `whereClauseEntry`
+  and `inferenceExpr` -- each need a lemma of their own;
+- the nesting bound, `nestingDepth tree ≤ nestingLimit`, obligation
+  (d)'s soundness half: a success entered `depth` levels deep, its tree
+  breaking no condition, has `depth + nestingDepth tree` within the
+  limit. It is a case analysis of every alternative's levels against
+  `nestingWeight` and `insideCount`: the `outer` send's class name
+  stands outside its level, and a name spelled `outer` there, which the
+  reserved-word condition refuses, would count the type arguments
+  after it inside -- so the bound needs the tree's conditions, as
+  `parse_sound` has them.
+
+Not proved either: strong completeness (`parse_complete`), the
+soundness of refusals (`parse_refusal_sound`, decision 37), label
+safety (obligation (c)), the nesting throw's completeness half
+(obligation (d)), `valid_unique`, which follows from `parse_complete`,
+and `parseText_spec`, which composes `lex_sound` and `lex_complete`
+with `parse_sound` and `parse_complete`.
 
 ## Trust
 
