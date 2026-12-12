@@ -45,6 +45,11 @@ directory:
   determinism (`Determinism.lean`) and its examples (`Examples.lean`),
   and the lexer `lex` (`Lexer.lean`), proved to compute the one
   segmentation (`LexerProofs.lean`).
+- `FormalModel/Grammar/`, the grammar: its alphabet, the lexer's
+  tokens with their spellings, and the two token splits, each proved to
+  cover the token it splits (`Alphabet.lean`); the rules a refusal
+  names, the dialect a language id selects, and the abstract syntax
+  with its JSON (`Syntax.lean`).
 - `CheckAxioms.lean`, the trust check.
 - `FormalModel/Lexical/Projection.lean`, the projection of the model's
   pieces onto `ns-syntax`'s tokens, proved to hide no token, and

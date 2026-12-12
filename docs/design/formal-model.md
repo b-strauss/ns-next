@@ -28,7 +28,9 @@ readings, pattern literals kept structured, vertical bars read as
 Bracha's, a `||` split where a `|` is expected, a binary selector that
 begins with `||` and goes on, the dialect the language id selects,
 which the parser carries, and every parser diagnostic naming the rule
-of the book that refuses its text. Not built yet are the grammar over
+of the book that refuses its text; and the model has the grammar's
+alphabet and the abstract syntax ("The grammar's alphabet and the
+abstract syntax"). Not built yet are the grammar over
 tokens and its side conditions, the PEG as data and the reference parser, the theorem that
 composes the lexer with the grammar, the two trees, `dump-syntax` and
 the grammar's differential tests, the dialect carried by the model,
@@ -457,6 +459,133 @@ What the first batch decided, beside the design above:
   bit, so a return to Unicode's whitespace fails it (the fixtures
   `text-163` and `text-164`).
 
+## The grammar's alphabet and the abstract syntax
+
+`formal-model/FormalModel/Grammar/Alphabet.lean` holds what the grammar
+reads. `GrammarToken` is a token of the lexer with its spelling: its
+kind, its text, its byte offsets and its joined bit (decision 2).
+`tokensOf text pieces` keeps every token of a reading, in order, the
+end-of-input token last, and drops the whitespace and the comments
+(`r[syntax.whitespace-free]`). `tokensOf_covers` proves it keeps the
+lexer's tokens -- their kinds, offsets, joined bits and bytes -- each
+spelled by the characters between its offsets, and `tokensOf_ends`
+that an accepted text's terminals end with the empty end-of-input
+token. The compiled code reads the spellings from a cursor carried
+forward (`tokensOfLoop`, the `@[csimp]` theorem
+`tokensOf_eq_tokensOfLoop`), as the projection does, so that a long
+source takes linear time.
+
+The two splits of decision 28 are functions from a terminal to the
+terminals it is read as, or none: `splitClosingAngle`, a binary
+selector that begins with `>` read as `>` and the terminals `lex`
+reads from the rest of its characters (`r[syntax.closing-angle]`), and
+`splitDoubleBar`, a `||` read as two `|` (`r[syntax.vertical-bar]`).
+Each is proved to cover the terminal it splits
+(`splitClosingAngle_covers`, `splitDoubleBar_covers`, `SplitCovers`):
+the first terminal begins where the token began and is joined as it
+was, every later one is joined to the one before it, and together they
+are spelled as the token and cover exactly its bytes. A closing `>`'s
+rest is checked to cover it, rather than the lexer proved to read a
+selector's characters as touching tokens, so that the theorem holds for
+any terminal; `splitClosingAngle_twice`, `_equals`, `_double_bar` and
+`_again` compute the cases the book names, `>>`, `>=`, `>||` and `>>=`.
+The joins -- a `-` with its number, a `||` with the special characters
+it touches (`r[syntax.double-bar-selector]`) -- are productions over the
+joined bit, the grammar's.
+
+`formal-model/FormalModel/Grammar/Syntax.lean` holds what a refusal
+names and the abstract syntax. `RefusalRule` names every rule of the
+book a refusal can name -- every label the grammar throws, the two start
+symbols' rules and the side conditions' rules, the gaps' included
+(decision 14) -- by a total `identifier`, read back by `ofIdentifier`
+and so injective (`RefusalRule.identifier_injective`), as the lexical
+model's `RefusalRule` is; it is the grammar's own type rather than the
+lexical one extended, since a grammar refusal is never a lexical one --
+`lex` refuses before any grammar reads -- and the differential runs
+compare the two separately. `Refusal` holds the rule alone, positions
+not being compared (decision 7); the grammar's side conditions refuse
+through it. `Dialect` and `dialectOfLanguageId` give the dialect a
+language id selects, `syntax.language-id.unknown` refusing every other
+id (decisions 33 and 34).
+
+The abstract syntax is `ns-syntax`'s AST (`crates/ns-syntax/src/ast.rs`)
+without layout, field for field: spans, comments, delimiters,
+parentheses, `synthesized`, `selector_spans`, a lazy slot's
+`access_before_lazy`, a where entry's `setter_keyword` and a block
+type's `colons_in_keywords` are left out, since each says only how the
+source was written; spellings stay (decision 21), each literal its text
+as written. Four places take another shape than the AST's, each the
+book's:
+
+- **A chain of messages is one `send`** with its messages in a list,
+  `send (receiver) (messages)`, the receiver no send, where the AST
+  nests a `Send` per message; so neither the abstract syntax nor its
+  JSON is as deep as a chain is long, which no limit bounds
+  (`r[syntax.nesting-limit]`), and the projection walks
+  `Send::receiver_chain`. A cascade's receiver is such a send. The
+  implicit receiver is an absent receiver, where the AST synthesizes
+  `self`.
+- **`self`, `super` and `outer` are expressions of their own**, as
+  `primary` derives each in one place (`r[syntax.primary]`): `outer`
+  with its type arguments, the enclosing class's name and that name's
+  type arguments, where the AST sends the name as a unary message to an
+  identifier `outer`. `true`, `false` and `nil` are literals with their
+  type arguments; a tuple and a pattern are expressions, not literals.
+- **A pattern is its body**, and a class header's initializer
+  expressions are expressions, not statements (`r[syntax.class-header]`).
+- **A type annotation is its type expression**, type arguments a list
+  of type expressions.
+
+### The abstract syntax as JSON
+
+`ToJson` and `FromJson` fix the JSON that `ns-next-analyzer
+dump-syntax` writes and the model reads. A structure is an object of
+its fields, named as the AST names them, in snake case; a type with a
+field in some constructor is an object whose `"kind"` names the
+constructor, beside its fields; a type without fields in any is a
+string; an absent option is `null`, and every field is always written.
+`FromJson` refuses a value nested more deeply than `decodingDepth`
+levels, so that it terminates without a proof about the JSON.
+
+| Type | JSON |
+|---|---|
+| `Module` | `language_id` (string or `null`), `dialect`, `category` (the string as written, quotes included, or `null`), `root_class` |
+| `Dialect` | `"Newspeak3"`, `"NewspeakNext"` |
+| `ClassDeclaration` | `access`, `name`, `type_parameters`, `factory` (a message pattern, `null` in the reading without one), `factory_return_type`, `factory_where_clause`, `superclass`, `mixin_applications`, `instance_side`, `class_side` |
+| `AccessModifier` | `"Public"`, `"Protected"`, `"Private"` |
+| `ClassBody` | `header_slots`, `initializer_expressions` (expressions), `members` |
+| `Member` | `Class` `class`; `LazySlot` `slot`; `Method` `method` |
+| `InheritanceClause` | `prefix`, `receiver`, `receiver_type_arguments`, `messages` |
+| `InheritancePrefix` | `SelfPrefix`; `SuperPrefix`; `Outer` `name` |
+| `Slot` | `access`, `name`, `type_annotation`, `mutability`, `initializer`, `lazy`, `simultaneous` |
+| `SlotMutability` | `"Immutable"`, `"MutableInitialized"`, `"MutableBare"` |
+| `Method` | `access`, `pattern`, `return_type`, `where_clause`, `body` |
+| `MessagePattern` | `Unary` `selector`, `type_parameters`; `Binary` `selector`, `parameter`; `Keyword` `parts`, `type_arguments` |
+| `Parameter` | `name`, `type_annotation` |
+| `KeywordPart` | `keyword` (without its colon), `parameter` |
+| `CodeBody` | `temporaries`, `statements` |
+| `Statement` | `Expression` `expression`; `Return` `expression` |
+| `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value` |
+| `MessageSend` | `selector`, `arguments`, `eventual`, `type_arguments` |
+| `Selector` | `Unary`, `Binary` or `Keyword`, each `name`, a keyword selector with every colon |
+| `Literal` | `Integer` `text`; `Float` `text`; `String` `text`; `Symbol` `text`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
+| `Pattern` | `Wildcard`; `Literal` `literal`; `Keywords` `keywords` |
+| `PatternKeyword` | `keyword` (with its colon), `value` |
+| `PatternValue` | `Wildcard`; `Literal` `literal`; `Binding` `name`; `Nested` `pattern` |
+| `PatternLiteral` | `Integer` `text`; `Float` `text`; `String` `text`; `Symbol` `text`; `Tuple` `elements` |
+| `TypeExpression` | `Primary` `primary`; `Term` `factor`, `operators` (type primaries); `Combined` `operands`, `operators`; `Block` `parameters`, `result`; `Tuple` `elements`; `Parenthesized` `expression` |
+| `TypeOperator` | `"Bar"`, `"Semicolon"`, `"Slash"` |
+| `TypePrimary` | `name`, `arguments` (type expressions or `null`) |
+| `TypeParameters` | `form` (`"Bracketed"` or `"Angled"`), `parameters` |
+| `TypeParameter` | `name`, `bound` |
+| `WhereClause` | `entries` |
+| `WhereEntry` | `name`, `bound`, `inference` |
+| `InferenceExpression` | `Message` `selector`, `argument`; `Argument` `index` (the number as written), `argument`; `ReceiverType`; `ReturnType` `argument` |
+
+Type arguments, wherever they stand, are an array of type expressions
+or `null`. A number is `Integer` or `Float` as `ns-syntax` tells them
+apart: `Float` where its spelling holds a fraction or an exponent.
+
 ## The reference parser
 
 The PEG is data: a table of expressions, interpreted by one generic
@@ -646,7 +775,8 @@ about 20, of which the test itself took 11.
 The grammar's differential tests are the second batch's, not built
 yet. How they run: `ns-next-analyzer dump-syntax <files>`, a new command
 beside `dump-tokens`, writes for each file the projection of the AST
-onto the abstract syntax as JSON, or the refusal with its rule; a Lean
+onto the abstract syntax as JSON ("The abstract syntax as JSON"), or
+the refusal with its rule; a Lean
 program built by `lake` parses the same files, reads the dump through
 `Lean.Data.Json` and compares (decision 20).
 

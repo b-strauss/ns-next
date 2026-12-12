@@ -9,6 +9,8 @@ import FormalModel.Lexical.Projection
 import FormalModel.Lexical.Generate
 import FormalModel.Lexical.GenerateSteps
 import FormalModel.Lexical.GenerateProofs
+import FormalModel.Grammar.Alphabet
+import FormalModel.Grammar.Syntax
 
 /-!
 # The formal model of ns-next
