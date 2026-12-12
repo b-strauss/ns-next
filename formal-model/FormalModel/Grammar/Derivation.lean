@@ -719,7 +719,7 @@ inductive Derives (lower : Lower) :
   | instanceSide {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems lower dialect
-        [.many [.choice [[.rule .nestedClass], [.rule .lazySlot], [.rule .method]]]]
+        [.many [.choice [[.rule .nestedClass], [.choice [[.rule .lazySlot], [.rule .method]]]]]]
         input rest children) :
       Derives lower dialect .instanceSide input rest (.node .instanceSide 0 children)
   /-- `nestedClass → classDeclaration`. -/
