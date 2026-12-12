@@ -881,8 +881,6 @@ impl<'a> Parser<'a> {
         None
     }
 
-    /// Whether a message -- unary, binary or keyword, or `<-:` before one --
-    /// starts at the cursor.
     /// Whether a message begins here (`&message`, `r[syntax.primary]`): a
     /// unary, binary or keyword message, after a `<-:` or not. A `<-:` no
     /// message follows begins none, so that `super <-:` is refused as a
