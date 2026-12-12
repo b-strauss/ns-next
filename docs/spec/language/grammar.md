@@ -46,7 +46,11 @@ not-predicate turn it into a success; only a labeled choice catches it.
 stands; where `p1` fails without a label, `p2` is tried, as in `p1 | p2`;
 where `p1` throws a label of `L`, `p2` is tried, its derivation standing
 where it derives, and where it fails or throws, the refusal is `p1`'s
-label. Every choice whose first alternative can throw a label while a
+label -- a variant of the paper's choice, which answers `p2`'s outcome
+there. `p1 /{L} p2 /{L} p3` is `p1 /{L} (p2 /{L} p3)`. A predicate that
+only restates an optional part's greedy commitment, `!accessModifier
+slotName` beside `accessModifier slotName^r`, keeps the labels from
+deciding what the optional part would. Every choice whose first alternative can throw a label while a
 later alternative can still derive is written as a labeled choice, `L`
 the labels that can be thrown beneath its first alternative; every other
 throw stands only where no alternative, optional part or repetition
@@ -129,7 +133,8 @@ may follow it but whitespace and comments:
 
 ```text
 compilationUnit → [languageId] [classCategory] classDeclaration
-languageId → name
+languageId → ("class" | accessModifier) &(classCategory | [accessModifier] "class" name)
+           | name !("class" | accessModifier)
 classCategory → string
 ```
 
@@ -234,7 +239,7 @@ most one message to the class it names (§6.1)`: `Object new foo`.
 
 ```text
 inheritanceClause → inheritancePrefix name^syntax.inheritance-clause [typeArguments] [message]
-                  | name [typeArguments] [message]
+                  | !inheritancePrefix name [typeArguments] [message]
 inheritancePrefix → "outer" name^syntax.inheritance-clause | "self" | "super"
 message → unaryMessage | binaryMessage | keywordMessage
 ```
@@ -310,10 +315,11 @@ temporary section, and `( | | a = 1. | | ^a )` a simultaneous one
 (Bracha §6.3.2 writes the sequential form first, which over characters
 would make the simultaneous one unreachable; Bracha's canonical grammar
 tries the simultaneous form first, and so does this one). The two forms
-are a labeled choice ([`syntax.peg`](#r-syntax.peg)); since the
-sequential form derives an empty section from any two bars, no refusal
-comes from the choice itself: `[:x | || x + ]` is refused where the
-statement `x` ends.
+are a labeled choice ([`syntax.peg`](#r-syntax.peg)), whose refusal
+where both fail, the simultaneous form's label, is never met: the
+simultaneous form throws only after its two bars, and from those the
+sequential form derives an empty section. So `[:x | || x + ]` is
+refused where the statement `x` ends.
 
 ```text
 slotSection → "|" "|" slotDefinition* "|"^syntax.slot-section "|"^syntax.slot-section
@@ -328,7 +334,7 @@ slot. The dot after an initializer is required, ``expected `.` after a
 slot's initializer (§6.3.2)``; after an uninitialized slot it is optional.
 
 ```text
-slotDefinition → (accessModifier slotName^syntax.slot-definition | slotName) [("=" | "::=") expression^syntax.slot-definition "."^syntax.slot-definition | "."]
+slotDefinition → (accessModifier slotName^syntax.slot-definition | !accessModifier slotName) [("=" | "::=") expression^syntax.slot-definition "."^syntax.slot-definition | "."]
 slotName → name [type]
 ```
 
@@ -467,7 +473,7 @@ typeArguments → "[" typeExpr^syntax.type ("," typeExpr^syntax.type)* "]"^synta
 tupleType → "{" [typeExpr ("." typeExpr^syntax.type)*] "}"^syntax.type
 blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"^syntax.type
 nonEmptyBlockArgList → ":" blockArgTypes ["|" blockReturnType]
-blockArgTypes → typeTerm [":" blockArgTypes] | keywordTerm blockArgTypes
+blockArgTypes → keywordTerm blockArgTypes | typeTerm [":" blockArgTypes]
 keywordTerm → keyword | typeFactor typePrimary* keyword
 blockReturnType → typeExpr
 ```
@@ -513,7 +519,10 @@ primary is a name the `::` touches ends in that setter keyword,
 `where { E <: B:: arg 1 }`, `where { E <: A | JS B:: arg 1 }`. This is
 no split of a token ([`syntax.closing-angle`](#r-syntax.closing-angle)
 and [`syntax.vertical-bar`](#r-syntax.vertical-bar) name the two places
-a token is split): the productions take the setter keyword as it is. An
+a token is split): the productions take the setter keyword as it is. The
+entry's three forms are a labeled choice ([`syntax.peg`](#r-syntax.peg)):
+the first form's bound throws its type's label at the setter keyword of
+`where { E <: A | B:: arg 1 }`, which the third form derives. An
 inference expression is a message selector -- keywords, a binary
 operator or a unary selector, `receiverType`,
 `returnType`, `arg` and the reserved words among them, since the
@@ -530,10 +539,10 @@ their text, as `lazy` is
 where clause: `where { E <: Object :: nil }` is refused.
 
 ```text
-whereClause → "where" "{" whereClauseEntry ("," whereClauseEntry)* "}"
+whereClause → "where" "{" whereClauseEntry^syntax.where-clause ("," whereClauseEntry^syntax.where-clause)* "}"^syntax.where-clause
 whereClauseEntry → name ["<:" typeExpr] ":" ~ ":" inferenceExpr
-                 | setterKeyword inferenceExpr
-                 | name "<:" setterBound inferenceExpr
+                   /{L} setterKeyword inferenceExpr
+                   /{L} name "<:" setterBound inferenceExpr
 setterBound → setterTerm | typeTerm ("|" | ";" | "/") setterBound
 setterTerm → setterKeyword | typeFactor typePrimary* setterKeyword
 inferenceExpr → messageInferenceExpr
@@ -564,7 +573,7 @@ and parameters are those of the plain forms.
 ```text
 genericKeyword → name typeArguments ":"
 genericKeywordMessage → ["<-:"] genericKeyword keywordArgument (keyword keywordArgument)*
-genericKeywordPattern → genericKeyword parameter (keyword parameter)*
+genericKeywordPattern → genericKeyword parameter^syntax.message-pattern (keyword parameter^syntax.message-pattern)*
 keywordArgument → primary^syntax.primary unaryMessage* binaryMessage*
 ```
 

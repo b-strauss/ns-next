@@ -14,8 +14,6 @@ pub(crate) struct PatternTypes {
     pub(crate) where_clause: Option<WhereClause>,
 }
 
-/// What a class declaration holds before its factory or its `=`, parsed
-/// once and handed to each reading of the rest.
 /// How the reading of a class declaration with a factory fares before its
 /// class body (`Parser::factory_reading_head`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,6 +28,8 @@ enum FactoryHead {
     FailsWithoutLabel,
 }
 
+/// What a class declaration holds before its factory or its `=`, parsed
+/// once and handed to each reading of the rest.
 #[derive(Clone)]
 struct ClassHead {
     start: crate::span::Span,
@@ -156,7 +156,9 @@ impl<'a> Parser<'a> {
     /// then the end of input, so that a `)` or `]` it stops at is an error
     /// rather than the silent end of what is compiled.
     pub(crate) fn parse_whole_code_body(&mut self) -> CodeBody {
-        let body = self.parse_code_body();
+        // A code body standing alone is the second start symbol, whose
+        // statements end at the end of input (`r[syntax.code-body]`).
+        let body = self.with_closer_rule("syntax.code-body", |parser| parser.parse_code_body());
         if !self.at_kind(TokenKind::EndOfInput) {
             let token = self.current();
             self.push_refusal(
@@ -185,6 +187,7 @@ impl<'a> Parser<'a> {
         };
         let reached = self.position;
         let reached_offset = self.current().span.start;
+        let dropped = self.first_derivation_failure(checkpoint);
         let member_start = self.member_holding_error(checkpoint.position, first_error);
         // Found by its offset: a negative literal the speculative parses
         // split in two moves the index on.
@@ -201,7 +204,18 @@ impl<'a> Parser<'a> {
         let member_start = (checkpoint.position..self.tokens.len())
             .find(|index| self.tokens[*index].span.start == member_offset)
             .unwrap_or(member_start);
+        // `parse` keeps the failure the recovery drops in front of what it
+        // reports instead, so that its first diagnostic is the book's label
+        // (`Parser::keeps_dropped_failure`).
+        let keep_dropped = |parser: &mut Self| {
+            if parser.keeps_dropped_failure
+                && let Some(dropped) = dropped.clone()
+            {
+                parser.insert_diagnostic(checkpoint.diagnostics, dropped);
+            }
+        };
         if member_start == checkpoint.position {
+            keep_dropped(self);
             return None;
         }
         // The member start reads as the end of input while the expression is
@@ -224,6 +238,7 @@ impl<'a> Parser<'a> {
         if let Some(index) = index {
             self.tokens[index] = bound;
         }
+        keep_dropped(self);
         Some(expression)
     }
 
@@ -353,7 +368,7 @@ impl<'a> Parser<'a> {
             self.eat(TokenKind::Dot);
             return (self.diagnostics.len() == diagnostics).then(|| self.previous_span().end);
         }
-        if !self.looks_like_method() {
+        if !self.at_derived_method_head() {
             return None;
         }
         let _ = self.parse_access_modifier();
@@ -690,8 +705,14 @@ impl<'a> Parser<'a> {
             self.slot_section_readings.insert(key, false);
             return section;
         }
-        // Neither reading derives: the two are the book's labeled choice,
-        // whose refusal is the first reading's label (`r[syntax.peg]`).
+        // The two are the book's labeled choice, whose refusal where both
+        // fail is the first reading's label (`r[syntax.peg]`); but the
+        // sequential reading derives an empty section from the two bars
+        // the simultaneous one was tried at, so both never fail.
+        debug_assert!(
+            false,
+            "the sequential reading of a slot section derives wherever the simultaneous one is tried"
+        );
         self.restore(checkpoint);
         self.slot_section_readings.insert(key, true);
         self.parse_slot_section(true)
@@ -1819,7 +1840,7 @@ impl<'a> Parser<'a> {
     /// included. A recovery skip stops here, so the member after an error is
     /// read as one rather than swallowed.
     pub(super) fn at_member_start(&mut self) -> bool {
-        self.at_nested_class() || self.at_lazy_slot_prefix() || self.looks_like_method()
+        self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head()
     }
 
     /// Skips what is left of a construct after an error, each bracketed
@@ -1867,20 +1888,33 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// Speculative lookahead: does the cursor sit at `accessModifier?
-    /// messagePattern '=' '('` (a method), rather than an initializer expression?
+    /// Whether a member of a side is read as a method: `method →
+    /// [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method`
+    /// is the member where its pattern throws a label of its own, or
+    /// derives with `= (` after it; where the pattern or the `= (` fails
+    /// without a label, it is none, and the side's closer is met
+    /// (`r[syntax.method]`). A bare `= (` starts no method: without a
+    /// pattern there is none.
     fn looks_like_method(&mut self) -> bool {
+        self.method_head(true)
+    }
+
+    /// Whether a method's head derives at the cursor, its pattern and `=
+    /// (` clean: the member start a recovery stops at
+    /// (`Parser::at_member_start`), which a pattern that throws is not, so
+    /// that a broken statement is not cut where no member stands.
+    fn at_derived_method_head(&mut self) -> bool {
+        self.method_head(false)
+    }
+
+    /// [`Parser::looks_like_method`] where `throwing_counts`, otherwise
+    /// [`Parser::at_derived_method_head`].
+    fn method_head(&mut self, throwing_counts: bool) -> bool {
         let checkpoint = self.checkpoint();
         self.parse_access_modifier();
-        // `method → [accessModifier] messagePattern "=" "(" codeBody
-        // ")"^syntax.method`: the method is the member where its pattern
-        // throws a label of its own, or derives with `= (` after it; where
-        // the pattern or the `= (` fails without a label, it is none, and
-        // the side's closer is met (`r[syntax.method]`). A bare `= (`
-        // starts no method: without a pattern there is none.
         let (pattern, _) = self.parse_message_pattern();
         let is_method = match self.first_failure_throws(checkpoint) {
-            Some(throws) => throws,
+            Some(throws) => throwing_counts && throws,
             None => {
                 pattern.is_some()
                     && self.at_kind(TokenKind::Equals)

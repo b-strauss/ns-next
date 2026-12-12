@@ -810,7 +810,10 @@ impl<'a> Parser<'a> {
     /// message the source does not have is left out.
     fn parse_cascade_message(&mut self) -> Option<MessageSend> {
         let start = self.current().span;
-        let eventual = self.eat_eventual_send_operator("syntax.eventual-send", |parser| {
+        // `cascade → (";" (keywordMessage | binaryMessage |
+        // unaryMessage)^syntax.cascade)+`: a `<-:` no message follows is
+        // the cascade message's failure (`r[syntax.cascade]`).
+        let eventual = self.eat_eventual_send_operator("syntax.cascade", |parser| {
             parser.at_kind(TokenKind::Keyword) || parser.at_binary_operator() || parser.at_name()
         });
         if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {

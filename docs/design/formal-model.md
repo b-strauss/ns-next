@@ -253,23 +253,25 @@ Parsing Expression Grammars", Science of Computer Programming, 2016;
 LPegLabel implements them): a throw `e^r`, which ends the parse with the
 rule `r` where `e` fails, and the labeled choice `p1 /{L} p2`, which
 tries `p2` where `p1` throws a label of `L` and, where `p2` fails or
-throws too, refuses with `p1`'s label (`r[syntax.peg]`). A refusal's
-rule is then part of the grammar: deterministic, chosen where it helps,
-and provable. It replaces the farthest-failure convention decided
-briefly the same day, which, applied to the book, named `syntax.type`
-and `syntax.generic-keyword` for ordinary mistakes. Two rules govern
-the labels:
+throws too, refuses with `p1`'s label (`r[syntax.peg]`) -- a variant of
+the paper's choice, which answers `p2`'s outcome there, so that a
+refusal names what the first reading, the one the grammar prefers,
+expected. A refusal's rule is then part of the grammar: deterministic,
+chosen where it helps, and provable, where the farthest failure applied
+to the book names `syntax.type` and `syntax.generic-keyword` for
+ordinary mistakes. Three rules govern the labels:
 
 - **A labeled choice wherever a first alternative can throw while a
-  later one can still derive** -- the controller's ruling following the
-  user's decision, made general so that no site comes back on its own.
-  `L` is every label that can be thrown beneath the first alternative.
+  later one can still derive**, one rule for every such choice, so that
+  no site is decided on its own. `L` is every label that can be thrown
+  beneath the first alternative.
   These are the choices `ns-syntax` reads speculatively under a
   checkpoint whose first reading reads the same tokens otherwise: the
   class declaration's two alternatives, the simultaneous slot section
-  against the sequential one, and the lazy slot against the method; the
-  generic keyword's choices need none, since wherever its type
-  arguments throw, the unary forms fail on the same tokens.
+  against the sequential one, the lazy slot against the method, and a
+  where clause's three entry forms; the generic keyword's choices need
+  none, since wherever its type arguments throw, the unary forms fail on
+  the same tokens.
 - **Every other throw stands only where nothing around it could derive
   the input instead**, so that the labels accept and refuse exactly what
   the grammar without them does. Where a label would not be safe, the
@@ -279,6 +281,11 @@ the labels:
   condition on the derived tree -- a reserved word, a module's class's
   access modifier, an unknown language id, a radix number's digits, the
   nesting limit -- names its own rule and decides no choice.
+- **An optional part keeps its greedy commitment.** Where a label stands
+  after an optional part, `[accessModifier] slotName`, the production is
+  written `accessModifier slotName^r | !accessModifier slotName`, so that
+  the predicate, not the label, refuses what the optional part's
+  commitment refuses (`| public |`, `class A = self () ()`).
 
 The second batch's PEG gains the throw and the labeled choice beside its
 other operators (Task 9), and the labels are proved safe -- the grammar

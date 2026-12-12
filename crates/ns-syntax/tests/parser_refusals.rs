@@ -391,6 +391,21 @@ fn a_message_pattern_throws_its_label_or_fails_without_one() {
         "syntax.class-declaration",
     );
     assert_refused(
+        "class A = () ( pick[T]: = ( ^1 ) )",
+        "expected a name to name a parameter",
+        "syntax.message-pattern",
+    );
+    assert_refused(
+        "class A = () ( pick[T]: x or: = ( ^1 ) )",
+        "expected a name to name a parameter",
+        "syntax.message-pattern",
+    );
+    assert_refused(
+        "class A = () ( foo where { E <: Object :: nil } = ( ^1 ) )",
+        "expected",
+        "syntax.where-clause",
+    );
+    assert_refused(
         "class A = () ( echo[3] = ( ^1 ) )",
         "expected a name to name a type parameter",
         "syntax.type",
@@ -458,10 +473,28 @@ fn statements_are_refused_under_their_rule() {
         "expected an expression, found RightParenthesis",
         "syntax.statements",
     );
-    assert_refused(
+    // Each statement's error lies in what reads as the next member; the
+    // recovery reads that member as one, and `parse` keeps the failure it
+    // drops in front, the book's label.
+    for source in [
         "class A = () ( m = ( ^ public n = ( ^1 ) ) )",
-        "expected an expression, found Public",
-        "syntax.statements",
+        "class A = () ( m = ( ^1 n = ( ^2 ) ) )",
+        "class A = () ( m = ( x foo: y = ( ^1 ) ) )",
+        "class A = () ( m = ( x. y foo = ( ^1 ) ) )",
+    ] {
+        assert_refused(
+            source,
+            "expected an expression, found Caret",
+            "syntax.primary",
+        );
+    }
+    let Err(diagnostics) = ns_syntax::parse_code_body("+ 3", Dialect::Newspeak3) else {
+        panic!("a binary selector begins no statement");
+    };
+    assert_eq!(
+        diagnostics[0].rule,
+        Some("syntax.code-body"),
+        "{diagnostics:?}"
     );
     let Err(diagnostics) = ns_syntax::parse_code_body("count ) foo", Dialect::Newspeak3) else {
         panic!("a closing parenthesis ends no code body standing alone");
@@ -590,6 +623,11 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
         "syntax.cascade",
     );
     assert_refused(
+        &in_method("x foo; <-: 3"),
+        "expected a message after `<-:` (§5.6)",
+        "syntax.cascade",
+    );
+    assert_refused(
         &in_method("self <-:"),
         "expected a message after `<-:` (§5.6)",
         "syntax.eventual-send",
@@ -705,4 +743,30 @@ fn every_rule_the_parser_names_is_a_rule_of_the_book() {
         }
     }
     assert!(named > 50, "the parser names its rules, {named} found");
+}
+
+/// A where clause's entry is a labeled choice among its three forms, so a
+/// type's label thrown in the first does not refuse what the third
+/// derives; and a block type's argument reads a keyword as a type primary
+/// and `:` (decision 35). A broken statement's recovery stops only at a
+/// member whose head derives, so it does not cascade.
+// spec: syntax.where-clause
+// spec: syntax.type
+// spec: syntax.peg
+#[test]
+fn a_labeled_choice_refuses_nothing_a_later_alternative_derives() {
+    for source in [
+        "class A = () ( foo where { E <: A | B:: arg 1 } = ( ^1 ) )",
+        "class A = () ( foo: x <[:A B: C]> = ( ^1 ) )",
+        "class A = () ( foo: x <[:Class:Symbol]> = ( ^1 ) )",
+    ] {
+        if let Err(diagnostics) = ns_syntax::parse(source) {
+            panic!("{source:?} is accepted, not {diagnostics:?}");
+        }
+    }
+    let Err(diagnostics) = ns_syntax::parse("class A = () ( m = ( ^1. foo: 3 ) n = ( ^2 ) )")
+    else {
+        panic!("nothing follows a return");
+    };
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
 }

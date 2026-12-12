@@ -112,6 +112,12 @@ pub struct Parser<'a> {
     /// A choice that meets one goes on to its next alternative, where a
     /// thrown label would end the parse (`Parser::first_failure_throws`).
     plain_failures: Vec<usize>,
+    /// Whether a statement's recovery keeps the diagnostic it drops, put
+    /// before what it reports instead: set for `parse` and
+    /// `parse_code_body`, whose first diagnostic is the book's refusal,
+    /// the first derivation failure of the parse without recovery; left
+    /// unset for `parse_for_editor`, which shows the member it recovered.
+    keeps_dropped_failure: bool,
     /// The dialect the source is written in (`r[syntax.dialect]`): a
     /// module's, decided by its language id, or the one a code body
     /// standing alone is read in. A production NewspeakNext changes will
@@ -179,6 +185,7 @@ impl<'a> Parser<'a> {
             exclusions: crate::attach::Exclusions::default(),
             splits: Vec::new(),
             plain_failures: Vec::new(),
+            keeps_dropped_failure: false,
             dialect: Dialect::Newspeak3,
             expression_rule: "syntax.compilation-unit",
             closer_rule: "syntax.code-body",
@@ -189,6 +196,14 @@ impl<'a> Parser<'a> {
 
     /// The parser over a source written in `dialect`, for a code body
     /// standing alone; a module's own language id decides its dialect.
+    /// Makes a statement's recovery keep the diagnostic it drops
+    /// (`Parser::keeps_dropped_failure`), as `parse` and `parse_code_body`
+    /// need.
+    pub fn keeping_dropped_failures(mut self) -> Parser<'a> {
+        self.keeps_dropped_failure = true;
+        self
+    }
+
     pub fn in_dialect(source: &'a str, tokens: Vec<Token>, dialect: Dialect) -> Parser<'a> {
         let mut parser = Parser::new(source, tokens);
         parser.dialect = dialect;
@@ -358,25 +373,37 @@ impl<'a> Parser<'a> {
     /// whether any error was pushed, so that a side condition never steers
     /// it.
     pub(crate) fn first_derivation_failure_since(&self, checkpoint: Checkpoint) -> Option<u32> {
-        self.first_derivation_failure_rule_since(checkpoint)
-            .map(|(start, _)| start)
+        self.first_derivation_failure_index(checkpoint)
+            .map(|index| self.diagnostics[index].span.start)
     }
 
-    /// [`Parser::first_derivation_failure_since`], with the rule the
-    /// failure names, which says whether a label of the book's grammar
-    /// threw it or a production failed without one (`r[syntax.peg]`).
-    pub(crate) fn first_derivation_failure_rule_since(
-        &self,
-        checkpoint: Checkpoint,
-    ) -> Option<(u32, Option<&'static str>)> {
-        self.diagnostics[checkpoint.diagnostics..]
-            .iter()
-            .filter(|diagnostic| {
-                diagnostic.severity == crate::diagnostic::Severity::Error
-                    && diagnostic.rule != Some(RESERVED_WORD)
-            })
-            .map(|diagnostic| (diagnostic.span.start, diagnostic.rule))
-            .next()
+    /// The index in `diagnostics` of the first diagnostic since
+    /// `checkpoint` that fails a derivation, as
+    /// [`Parser::first_derivation_failure_since`] counts one.
+    fn first_derivation_failure_index(&self, checkpoint: Checkpoint) -> Option<usize> {
+        (checkpoint.diagnostics..self.diagnostics.len()).find(|index| {
+            let diagnostic = &self.diagnostics[*index];
+            diagnostic.severity == crate::diagnostic::Severity::Error
+                && diagnostic.rule != Some(RESERVED_WORD)
+        })
+    }
+
+    /// The first derivation failure since `checkpoint`, copied, for a
+    /// recovery that is about to drop it (`Parser::keeps_dropped_failure`).
+    pub(super) fn first_derivation_failure(&self, checkpoint: Checkpoint) -> Option<Diagnostic> {
+        self.first_derivation_failure_index(checkpoint)
+            .map(|index| self.diagnostics[index].clone())
+    }
+
+    /// Puts `diagnostic` at `index` of `diagnostics`, the indices of the
+    /// plain failures after it moved on with it.
+    pub(super) fn insert_diagnostic(&mut self, index: usize, diagnostic: Diagnostic) {
+        self.diagnostics.insert(index, diagnostic);
+        for plain in &mut self.plain_failures {
+            if *plain >= index {
+                *plain += 1;
+            }
+        }
     }
 
     /// `parse` with `expression_rule` set to `rule` for its length, and
@@ -406,11 +433,6 @@ impl<'a> Parser<'a> {
         result
     }
 
-    /// `identifier`, refused if it is a reserved word (`refuse_reserved_word`)
-    /// or no name at all -- then nothing is consumed and there is none: a
-    /// declaration without its name is left out, never given an empty one
-    /// the resolver would call a duplicate. A missing name is refused under
-    /// `rule`, the rule of the production that declares it.
     /// [`Parser::declared_identifier`] at a place where the book's grammar
     /// fails without a label: its refusal is recorded as a plain failure
     /// (`Parser::plain_failures`).
@@ -431,14 +453,15 @@ impl<'a> Parser<'a> {
     /// label, `Some(false)` where it is a plain failure, `None` where
     /// nothing failed.
     pub(crate) fn first_failure_throws(&self, checkpoint: Checkpoint) -> Option<bool> {
-        let index = (checkpoint.diagnostics..self.diagnostics.len()).find(|index| {
-            let diagnostic = &self.diagnostics[*index];
-            diagnostic.severity == crate::diagnostic::Severity::Error
-                && diagnostic.rule != Some(RESERVED_WORD)
-        })?;
+        let index = self.first_derivation_failure_index(checkpoint)?;
         Some(!self.plain_failures.contains(&index))
     }
 
+    /// `identifier`, refused if it is a reserved word (`refuse_reserved_word`)
+    /// or no name at all -- then nothing is consumed and there is none: a
+    /// declaration without its name is left out, never given an empty one
+    /// the resolver would call a duplicate. A missing name is refused under
+    /// `rule`, the label the book's grammar throws there.
     fn declared_identifier(&mut self, role: &str, rule: &'static str) -> Option<Identifier> {
         if !self.at_name() {
             let token = self.current();

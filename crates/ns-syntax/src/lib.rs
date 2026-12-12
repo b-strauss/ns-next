@@ -54,7 +54,7 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     if has_error(&lexed.diagnostics) {
         return Err(lexed.diagnostics);
     }
-    let mut parser = parser::Parser::new(source, lexed.tokens);
+    let mut parser = parser::Parser::new(source, lexed.tokens).keeping_dropped_failures();
     let mut module = parser.parse_module();
     let exclusions = parser.take_exclusions();
     let (tokens, diagnostics) = parser.into_parts();
@@ -83,7 +83,7 @@ pub fn parse_code_body(
     if has_error(&lexer_diagnostics) {
         return Err(lexer_diagnostics);
     }
-    let mut parser = parser::Parser::in_dialect(source, tokens, dialect);
+    let mut parser = parser::Parser::in_dialect(source, tokens, dialect).keeping_dropped_failures();
     let body = parser.parse_whole_code_body();
     let (_, diagnostics) = parser.into_parts();
     if has_error(&diagnostics) {
