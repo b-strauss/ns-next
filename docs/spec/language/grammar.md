@@ -141,10 +141,10 @@ as a statement, which begins at no `]`, `)`, `.` or end of input, as a
 class header's initializer, which begins at no `)`, `.` or end of input,
 as a tuple's element, which begins at no `}`, `]`, `)` or end of input,
 and after a `(`, a keyword, a binary operator, a setter keyword, a `^`,
-an initializer's `=` or `::=` -- before its first token is looked at; a nested class's at
-`[accessModifier] class name`; a pattern's at its `<`; a block type's, a
-tuple type's, a parenthesized type's and type arguments' at their `[`,
-`{`, `(` or `[`; an inference expression's where it stands; and a setter
+an initializer's `=` or `::=` -- before its first token is looked at; a
+nested class's at `[accessModifier] class name`; a pattern's at its `<`;
+a block type's, a tuple type's, a parenthesized type's and type
+arguments' at their `[`, `{`, `(` or `[`; an inference expression's where it stands; and a setter
 keyword's where it is read. Entering a 129th level is refused, a throw
 of this rule ([`syntax.peg`](#r-syntax.peg)), naming the kind whose level
 exceeds the limit,
