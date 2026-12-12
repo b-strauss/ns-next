@@ -1098,9 +1098,9 @@ reading nests from the depth the run reached:
   no throw of the nesting limit on the way -- which is the nesting
   throw's completeness half, obligation (d). Without the second
   alternative's success the first may throw at a greedy tail, as in
-  the example above. The relation lacks the PEG's predicates on what follows
-  (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends where
-  the PEG's does only by the tokens that may follow it, and the
+  the example above. The relation lacks the PEG's predicates on what
+  follows (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends
+  where the PEG's does only by the tokens that may follow it, and the
   choices that are not LL(1) -- `message`, `messagePattern`,
   `blockArgTypes`, `setterBound`, `whereClauseEntry` and
   `inferenceExpr` -- each need a lemma of their own. It asks nothing
@@ -1197,16 +1197,19 @@ nonterminal may leave) that allows the end-of-input token after the
 start symbol. `calls_complete` is the induction, on the tree's weight:
 a nonterminal the relation derives, leaving an input its follow allows
 and nesting within the limit from the depth it is entered at, is read
-by the PEG with the same tree, leaving the same input. The depth needs
-no obligation: the shapes the kernel checked
-(`grammarTable_nestingShapes`) carry the bound into every part --
-a flat alternative at the node's depth, a wrapped one one level down,
-an expression's send below its setter keywords
-(`expression_complete`), an outer send's class name beside its level
-(`outerSend_complete`) -- so that the PEG enters every level below
-the limit, which is the completeness half of obligation (d) for a
-reading within the limit. The obligations, stated in `Sites` with the
-items that follow each place in its alternative (`Continued`), are:
+by the PEG with the same tree, leaving the same input. At every
+alternative that is no PEG point the depth needs no obligation: the
+shapes the kernel checked (`grammarTable_nestingShapes`) carry the
+bound into every part -- a flat alternative at the node's depth, a
+wrapped one one level down, an expression's send below its setter
+keywords (`expression_complete`), an outer send's class name beside
+its level (`outerSend_complete`) -- so that the PEG enters every level
+below the limit, which is the completeness half of obligation (d) for
+a reading within the limit; at a PEG point -- `super`'s level, the
+class declarations and slot sections a method, a slot section or a
+class declaration reads -- it is part of `PointComplete`. The
+obligations, stated in `Sites` with the items that follow each place in
+its alternative (`Continued`), are:
 
 - at a choice, every earlier alternative fails where a later one
   derives and what follows it derives, or in a labeled choice answers
@@ -1218,6 +1221,8 @@ items that follow each place in its alternative (`Continued`), are:
   where what follows derives (`FailsBefore`), the greedy parts' stop;
 - a predicate `!x` fails, and `&x` succeeds, where what follows
   derives;
+- each of these three only at depths within the limit, the depths the
+  induction asks them at;
 - a nonterminal called inside an alternative leaves only inputs its
   follow allows;
 - at each PEG point, completeness of the alternative given
@@ -1225,10 +1230,11 @@ items that follow each place in its alternative (`Continued`), are:
 
 None of them is discharged yet: that is a FIRST and FOLLOW analysis
 over the grammar's tokens, each obligation proved from it once for
-every token sequence, and the reverse bridges. `FirstAlternativeExcluded`
-is discharged from completeness once that holds for a prefix with any
-continuation the second alternative's success allows, and obligation
-(c) follows from `parse_complete` with the relation's determinism: a
+every token sequence, and the reverse bridges.
+`FirstAlternativeExcluded` is discharged from completeness once that
+holds for a prefix with any continuation the second alternative's
+success allows, and obligation (c) follows from `parse_complete` with
+the PEG's determinism: a
 throw that took a module's derivation would leave a `Valid` tree the
 parse refuses.
 
