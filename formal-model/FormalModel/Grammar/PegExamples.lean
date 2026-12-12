@@ -180,6 +180,14 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard module (typedParameter s!"{repeated 129 "A["}A{repeated 129 "]"}") == .thrown .nestingLimit
 #guard accepted (typedParameter s!"{repeated 128 "{"}A{repeated 128 "}"}")
 #guard module (typedParameter s!"{repeated 129 "{"}A{repeated 129 "}"}") == .thrown .nestingLimit
+-- A module that derives only beyond the limit can be refused under
+-- another rule: the simultaneous section's slot type throws at its
+-- 129th level, the slot section's labeled choice takes the empty section
+-- `| |`, and the statement after it is refused at the block's missing
+-- bar. 126 brackets inside `A`'s type arguments derive within the limit.
+#guard accepted (inMethod s!"| | x <[:A[{repeated 126 "["}{repeated 126 "]"}] | B]> | |")
+#guard module (inMethod s!"| | x <[:A[{repeated 127 "["}{repeated 127 "]"}] | B]> | |") ==
+  .thrown .block
 -- Inference expressions, each `returnType of (` one more.
 #guard accepted
   s!"class A = () ( m: p <A> ^<A> where \{ X <: x:: {repeated 127 "returnType of ( "}receiverType{repeated 127 " )"} } = ( ^p ) )"

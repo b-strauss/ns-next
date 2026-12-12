@@ -29,9 +29,10 @@ gives the premise: the predicate's failure is the Boolean lookahead's
 `false`, the greedy repetition's end is the lookahead's end. The two
 negative premises are taken from `NegativePremises`, asked where the
 PEG took the second alternative of the class declaration or the slot
-section: `FirstAlternativeExcluded` where the first failed or threw a
-label other than the nesting limit's, `NestingNotMasked` where it threw
-that one.
+section, the first having failed or thrown any label: no reading
+through the first derives, `FirstAlternativeExcluded` for one that
+nests within the limit, `DeepFirstAlternativeExcluded` for one that
+nests beyond it.
 
 **The run.** The premises are asked only at the evaluations the run
 reaches (`Visits`): a success's parts, the alternatives a choice took,
@@ -306,9 +307,9 @@ kept, the inside of an optional part, a lookahead `&x`, a throw, a join
 and a level -- and into a nonterminal only through the alternative it
 took. A nonterminal's own evaluation is reached whatever it answers.
 The negative premises are asked only at what the accepted run reaches
-(`FirstAlternativeExcluded`, `NestingNotMasked`): a position the run
-reached holds the pieces of a split the run made, and a depth the run
-reached. -/
+(`FirstAlternativeExcluded`, `DeepFirstAlternativeExcluded`): a
+position the run reached holds the pieces of a split the run made, and
+a depth the run reached. -/
 inductive Visits (table : Nonterminal → PegExpression) (tokens : Array GrammarToken) :
     PegExpression → Position → Nat → Nonterminal → Position → Nat → Prop where
   | node {nonterminal : Nonterminal} {input : Position} {depth : Nat} :
@@ -1196,58 +1197,73 @@ end FailureInversion
 
 /-! ## The PEG points -/
 
-/-- The negative premise's question at one evaluation of `nonterminal`,
-at `input`, `depth` levels deep: where its first alternative failed
-there, or threw a label other than the nesting limit's, and its second
-succeeded, no reading through the first derives from a prefix of the
-input (`formal-model.md`, "What `parse_sound` still needs"). Asked only
-where the second alternative succeeds: where the first throws at a
-greedy tail -- `class A = x = (y) () : z` throws under the class side
-although a factory's prefix derives -- the second throws too, and the
-PEG takes neither. A nesting limit's throw is the nesting obligation's
-(`NestingNotMasked`): the relation has no depth, so a reading through
-the first alternative that nests too deep there still derives. -/
-def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
+/-- The negative premises' hypotheses at one evaluation of
+`nonterminal`, at `input`, `depth` levels deep: its first alternative
+did not succeed there -- it failed, or threw any label, the nesting
+limit's among them -- and its second succeeded. -/
+def SecondTaken (dialect : Dialect) (tokens : Array GrammarToken)
     (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
-  ∀ first second result secondChildren secondRest secondDepth,
-    (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first →
-    Evaluates (grammarTable dialect) tokens first input depth result →
-    result.failed ≠ none →
-    result ≠ .thrown .nestingLimit →
-    (grammarTable dialect nonterminal).alternativesOf.1[1]? = some second →
+  ∃ first second result secondChildren secondRest secondDepth,
+    (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first ∧
+    Evaluates (grammarTable dialect) tokens first input depth result ∧
+    result.failed ≠ none ∧
+    (grammarTable dialect nonterminal).alternativesOf.1[1]? = some second ∧
     Evaluates (grammarTable dialect) tokens second input depth
-      (.success secondChildren secondRest secondDepth) →
-    ¬ ∃ after children,
-      lower dialect nonterminal (input.input tokens) after (.node nonterminal 0 children)
-
-/-- The nesting obligation's half the negative premises need, at one
-evaluation of `nonterminal`: its first alternative did not throw the
-nesting limit's label there while its second succeeded. A labeled
-choice tries its next alternative after any throw; where the first
-alternative nests too deep, the second and what follows it read the
-same tokens no shallower. -/
-def NestingNotMasked (dialect : Dialect) (tokens : Array GrammarToken)
-    (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
-  ∀ first second secondChildren secondRest secondDepth,
-    (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first →
-    Evaluates (grammarTable dialect) tokens first input depth (.thrown .nestingLimit) →
-    (grammarTable dialect nonterminal).alternativesOf.1[1]? = some second →
-    ¬ Evaluates (grammarTable dialect) tokens second input depth
       (.success secondChildren secondRest secondDepth)
 
-/-- The two negative premises' questions, asked of the class declaration
+/-- A reading of a prefix of the input at `input` through the first
+alternative of `nonterminal`, as `lower` derives it, its node's children
+`children`. -/
+def FirstReading (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
+    (nonterminal : Nonterminal) (input : Position) (children : DerivationForest) : Prop :=
+  ∃ after, lower dialect nonterminal (input.input tokens) after (.node nonterminal 0 children)
+
+/-- The negative premise's half within the limit, at one evaluation of
+`nonterminal`: where the PEG took the second alternative there
+(`SecondTaken`), no reading through the first nests within the limit
+from `depth` (`formal-model.md`, "What `parse_sound` still needs").
+Asked only where the second alternative succeeds: where the first
+throws at a greedy tail -- `class A = x = (y) () : z` throws under the
+class side although a factory's prefix derives -- the second throws
+too, and the PEG takes neither. Discharging it is completeness at a
+lower weight, and asks nothing of the run around the evaluation. -/
+def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
+    (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
+  SecondTaken dialect tokens nonterminal input depth →
+    ∀ children, FirstReading dialect tokens lower nonterminal input children →
+      nestingLimit < depth + nestingDepth (.node nonterminal 0 children)
+
+/-- The negative premise's half beyond the limit, part of obligation
+(d), at one evaluation of `nonterminal`: where the PEG took the second
+alternative there, no reading through the first nests beyond the limit
+from `depth`. The relation has no depth, so such a reading derives
+wherever its tokens allow: `| | x = 1. | |` 128 blocks deep is read
+through the first alternative, whose run throws at the level of the
+`1`, while the second reads the empty section `| |`. It holds only where
+an accepted run reaches: the run that goes on after the second
+alternative reads the same tokens no shallower, and so throws. It
+covers both ways the depth ends the first alternative -- its own throw
+of the nesting limit, and a labeled choice inside it that catches the
+throw, so that the first alternative fails or throws another label. -/
+def DeepFirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken)
+    (lower : Lower) (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
+  SecondTaken dialect tokens nonterminal input depth →
+    ∀ children, FirstReading dialect tokens lower nonterminal input children →
+      depth + nestingDepth (.node nonterminal 0 children) ≤ nestingLimit
+
+/-- The negative premises' two halves, asked of the class declaration
 and the slot section, the nonterminals whose second alternative the
 relation reaches only where no reading through the first derives. -/
 def NegativePremises (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
     (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
   (nonterminal = .classDeclaration ∨ nonterminal = .slotSection) →
     FirstAlternativeExcluded dialect tokens lower nonterminal input depth ∧
-      NestingNotMasked dialect tokens nonterminal input depth
+      DeepFirstAlternativeExcluded dialect tokens lower nonterminal input depth
 
 /-- Where the first alternative did not succeed and the second did, no
-reading through the first derives: by `FirstAlternativeExcluded`, or,
-where the first threw the nesting limit's label, by `NestingNotMasked`'s
-contradiction. -/
+reading through the first derives: one within the limit by
+`FirstAlternativeExcluded`, one beyond it by
+`DeepFirstAlternativeExcluded`. -/
 theorem NegativePremises.excluded {dialect : Dialect} {tokens : Array GrammarToken}
     {lower : Lower} {nonterminal : Nonterminal} {input : Position} {depth : Nat}
     {first second : PegExpression} {result : Result} {secondChildren : List DerivationTree}
@@ -1262,13 +1278,14 @@ theorem NegativePremises.excluded {dialect : Dialect} {tokens : Array GrammarTok
       (.success secondChildren secondRest secondDepth)) :
     ¬ ∃ after children,
       lower dialect nonterminal (input.input tokens) after (.node nonterminal 0 children) := by
-  obtain ⟨excluded, unmasked⟩ := premises which
-  by_cases nesting : result = .thrown .nestingLimit
-  · subst nesting
-    exact (unmasked first second secondChildren secondRest secondDepth firstFound firstEvaluated
-      secondFound secondEvaluated).elim
-  · exact excluded first second result secondChildren secondRest secondDepth firstFound
-      firstEvaluated firstFailed nesting secondFound secondEvaluated
+  rintro ⟨after, children, derived⟩
+  obtain ⟨within, deep⟩ := premises which
+  have taken : SecondTaken dialect tokens nonterminal input depth :=
+    ⟨first, second, result, secondChildren, secondRest, secondDepth, firstFound,
+      firstEvaluated, firstFailed, secondFound, secondEvaluated⟩
+  have beyond := within taken children ⟨after, derived⟩
+  have inside := deep taken children ⟨after, derived⟩
+  omega
 
 section Points
 

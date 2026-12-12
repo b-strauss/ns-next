@@ -43,7 +43,7 @@ meaning (`Composition.lean`), and the meaning's successes proved to
 derive, what `parse` accepts `Valid` where the negative premises'
 question is answered and the tree nests within the limit
 (`Soundness.lean`). Not built yet are its soundness (`parse_sound`),
-those two premises discharged, its strong completeness
+the negative premises discharged, its strong completeness
 (`parse_complete`), the soundness of its refusals
 (`parse_refusal_sound`), the grammar's unambiguity (`valid_unique`), the
 obligation that every throw stands only where nothing around it derives,
@@ -1079,53 +1079,109 @@ the tree's conditions, as `parse_sound` has them.
 **What `parse_sound` still needs.** These theorems are conditional on
 one premise, which is what remains of `parse_sound`: the negative
 premises at every evaluation of the class declaration and the slot
-section the accepted run reaches (`ReachedPremises`), each in two
-halves (`NegativePremises`):
+section the accepted run reaches (`ReachedPremises`). Where the first
+alternative did not succeed there -- it failed, or threw any label,
+the nesting limit's among them -- and the second did
+(`SecondTaken`), no reading through the first derives from a prefix of
+the input one level down. It is asked only where the second
+alternative succeeds: where the first throws at a greedy tail --
+`class A = x = (y) () : z` throws under the class side although a
+factory's prefix derives -- the second throws too, and the PEG takes
+neither. `NegativePremises` asks it in two halves, by how deep the
+reading nests from the depth the run reached:
 
-- `FirstAlternativeExcluded`: where the first alternative failed or
-  threw a label other than the nesting limit's and the second
-  succeeded, no reading through the first derives from a prefix of
-  the input one level down. It is asked only where the second
-  alternative succeeds: where the first throws at a greedy tail --
-  `class A = x = (y) () : z` throws under the class side although a
-  factory's prefix derives -- the second throws too, and the PEG
-  takes neither. Discharging it is completeness at a lower weight:
-  where the relation derives a prefix through the first alternative
-  and the reading nests within the limit from the depth the run
-  reached, the PEG's first alternative succeeds or throws the nesting
-  limit's label. The relation lacks the PEG's predicates on what
-  follows (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends
-  where the PEG's does only by the tokens that may follow it, and the
+- `FirstAlternativeExcluded`: no reading through the first alternative
+  nests within the limit. Discharging it is completeness at a lower
+  weight: where the relation derives a prefix through the first
+  alternative and the reading nests within the limit, the PEG's first
+  alternative succeeds, meeting no throw of the nesting limit on the
+  way -- which is the nesting throw's completeness half, obligation
+  (d). The relation lacks the PEG's predicates on what follows
+  (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends where
+  the PEG's does only by the tokens that may follow it, and the
   choices that are not LL(1) -- `message`, `messagePattern`,
   `blockArgTypes`, `setterBound`, `whereClauseEntry` and
-  `inferenceExpr` -- each need a lemma of their own. A labeled choice
-  inside the first alternative catches a nesting limit's throw, so
-  the first alternative can fail without that label because a reading
-  through it nests too deep; the discharge must show that the run that
-  goes on after the second alternative then throws, so that no
-  accepted run reaches such an evaluation;
-- `NestingNotMasked`, part of obligation (d): where the first
-  alternative threw the nesting limit's label, the second did not
-  succeed. The relation has no depth, so a reading through the first
-  alternative that nests too deep still derives, and a second
-  alternative the PEG took there would be a tree the relation does
-  not derive. The argument it needs: the second alternative and what
-  follows it read the same tokens no shallower than the first did,
-  and so throw too.
+  `inferenceExpr` -- each need a lemma of their own. It asks nothing
+  of the run around the evaluation, and a labeled choice inside the
+  first alternative that catches the nesting limit's throw matters to
+  it only where its own reading nests too deep, which this half does
+  not ask about.
+- `DeepFirstAlternativeExcluded`, part of obligation (d): no reading
+  through the first alternative nests beyond the limit. The relation
+  has no depth, so such a reading derives wherever its tokens allow:
+  `| | x = 1. | |` 128 blocks deep is read through the first
+  alternative, whose run throws at the level of the `1`, while the
+  second reads the empty section `| |`. The half holds only where an
+  accepted run reaches: the run that goes on after the second
+  alternative reads the same tokens no shallower, and so throws --
+  there, `x = 1` read as a statement enters the level of `x`'s primary
+  128 deep. It covers both ways the depth ends the first alternative:
+  its own throw of the nesting limit, and a labeled choice inside it
+  that catches the throw, so that the first alternative fails, or
+  throws another label (the refusal below is one), although its
+  reading nests too deep. Its proof compares two readings of the same
+  tokens -- a slot definition's type read again as a binary message's
+  argument, a class header read again as a parenthesized argument, a
+  block type as a block -- and shows the second no shallower wherever
+  it goes on; where it does not, it stops at a token no closing
+  `)`, `]` or end of input stands at, and the run throws there.
+
+The premise asks nothing more of the nesting limit's throw: the bridges
+need only that no reading through the first alternative derives, so
+whether the first threw that label where the second succeeded matters
+only through the reading it leaves, which the second half excludes.
 
 An `#eval` search found no text breaking either half where the whole
-text is accepted. For `NestingNotMasked`, the slot section opening a
+text is accepted. Where the first alternative threw the nesting
+limit's label and the second succeeded, the slot section opening a
 block's code body nested 125 to 128 blocks deep and the class
 declaration nested 125 to 128 classes deep, over about 1.24 million
 slot sections and 194,000 class declarations, among them every slot
 definition whose expression, type or setter keyword reaches the
-limit; for `FirstAlternativeExcluded`, about 389,000 slot sections in
-a method's body and 37,000 class declarations at the top and nested
-one deep, and 74,000 slot sections and 111,000 class declarations
-nested 125 to 128 deep, a bounded recognizer of the relation deciding
-whether a reading through the first alternative derives -- the
-hypotheses held for about 9,700 of the slot sections and 92 of the
-class declarations built of up to three fragments at depth 0.
+limit; where the first failed or threw another label, about 389,000
+slot sections in a method's body and 37,000 class declarations at the
+top and nested one deep, and 74,000 slot sections and 111,000 class
+declarations nested 125 to 128 deep, a bounded recognizer of the
+relation deciding whether a reading through the first alternative
+derives -- the hypotheses held for about 9,700 of the slot sections
+and 92 of the class declarations built of up to three fragments at
+depth 0; and, for a labeled choice inside the first alternative
+catching the throw, 98,000 class declarations and 49,000 slot
+sections at the top and nested 124 to 128 deep, built of up to three
+fragments holding slot sections with a slot type that reaches the
+limit, in class headers, methods' bodies and blocks, with the
+hypotheses held and a reading through the first alternative found for
+4 slot sections, none of them in an accepted text.
+
+**A module that derives only beyond the limit.** Since a labeled
+choice catches the nesting limit's throw, a module whose tokens derive,
+but only by a reading that nests beyond the limit, can be refused under
+another rule. In a method's body, `| | x <[:A[[[…]]] | B]> | |` with
+127 brackets inside `A`'s type arguments throws at the 129th level in
+the simultaneous section's slot type; the labeled choice takes the
+empty section `| |`, and the statement `x < [:A[…` after it is refused
+at the block's missing bar, under `syntax.block`; 126 brackets are
+accepted (`Grammar/PegExamples.lean`). `ns-syntax` refuses it under
+the same rule. This is the book's grammar as written -- the throw is
+caught as every label beneath a labeled choice's first alternative is
+-- and the refusal stays a refusal; but a refusal under a rule other
+than a condition's then means that no reading within the limit
+derives, not that none derives, and `parse_refusal_sound` is to be
+stated so.
+
+**Label safety needs what follows.** Obligation (c) is the book's
+"so the labels change no module's derivation": what the grammar
+accepts, and its tree, are the same with every throw `x^r` read as `x`.
+No check confined to a choice decides it. In a method's body,
+`foo[T]: 3; x` is refused under `syntax.implicit-keyword-send`, thrown
+after the implicit receiver's keyword message where `;` follows it,
+while the expression's other alternative, the primary `foo[T]`, would
+succeed on the same tokens; the throw changes no derivation only
+because nothing a statement stands in may go on at the `:` -- the code
+body would end there without the method's `)`. So a throw is safe by
+the tokens that may follow the part it stands in, through every
+production that part is called from, the follow reasoning
+`FirstAlternativeExcluded`'s discharge needs for the greedy parts too.
 
 Not proved either: strong completeness (`parse_complete`), the
 soundness of refusals (`parse_refusal_sound`, decision 37), label
