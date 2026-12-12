@@ -3,7 +3,8 @@
 How the tokens of the lexical structure form a module. The grammar is
 written over tokens: a quoted `"x"` is the token spelled `x`, a lowercase
 name is a production, `[x]` is optional, `!x` derives nothing and holds
-only where `x` does not begin there, `x ~ y` is `x` followed by `y` with
+only where `x` does not begin there, `&x` derives nothing and holds only
+where `x` begins there, `x ~ y` is `x` followed by `y` with
 `y`'s first token touching `x`'s last -- no whitespace and no comment
 between them --, `x (~ y)*` is `x` followed by any number of `y`, each
 touching the token before it, `x but not y` derives what `x` derives
@@ -27,7 +28,8 @@ The grammar is a parsing expression grammar over tokens. An optional part
 `[x]` is taken whenever it matches and is never retried as absent; a
 repetition `x*` or `x+` takes as many as match; of alternatives `a | b`
 the first that matches in full wins. A not-predicate `!x` consumes no
-token and succeeds only where `x` does not match at that point; a joined
+token and succeeds only where `x` does not match at that point, an
+and-predicate `&x` consumes none and succeeds only where `x` matches; a joined
 sequence `x ~ y` is the sequence `x y` that fails where a whitespace or a
 comment stands between the two, and in `x (~ y)*` each `y` is so joined to
 the token before it, the repetition ending at the first that is not. Where a production could be read two
@@ -75,15 +77,19 @@ and `| public = 1. |` are the same tokens and are refused alike (Bracha
 r[syntax.reserved-word]
 A reserved word ([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words))
 may not name a parameter, a block parameter, a slot or a temporary, a
-class, a superclass, an enclosing class after `outer` in a superclass
-clause, a type parameter or a method, may not be the target of a setter
-send (`nil:: 3`), and may not stand as a unary message's selector
-(`3 nil`, `3 printString; self`). Two places take one as Bracha's
-canonical grammar does, as any identifier: a type primary's name,
-`<Integer | nil>` ([`syntax.type`](#r-syntax.type)), and the unary
-selector of a where clause's message form,
+class, a superclass, an enclosing class after `outer` -- in a superclass
+clause and in an outer send, `outer nil bar` --, a type parameter or a
+method, may not be the target of a setter send (`nil:: 3`), and may not
+stand as a unary message's selector (`3 nil`, `3 printString; self`).
+The places of a type take one as Bracha's canonical grammar does, as any
+identifier: a type primary's name, `<Integer | nil>`
+([`syntax.type`](#r-syntax.type)), a where clause entry's name,
+`where { nil:: arg 1 }`, and the unary selector of its message form,
 `where { R:: self message of (arg 1) }`
-([`syntax.where-clause`](#r-syntax.where-clause)).
+([`syntax.where-clause`](#r-syntax.where-clause)); and so does a generic
+keyword's name, which is a keyword's, as a keyword that begins with one
+is, `self nil[Integer]: 3`
+([`syntax.generic-keyword`](#r-syntax.generic-keyword)).
 Each such use is refused naming what the word may not be:
 ``  `nil` is a reserved word and cannot name a parameter (§4.1) ``. A
 keyword that merely begins with a reserved word, `ifNil:` or `selfish:`,
@@ -116,8 +122,11 @@ Primaries, class declarations, chains of setter keywords, pattern
 literals and types -- a block type, a tuple type, a type in
 parentheses or type arguments inside another
 ([`syntax.type`](#r-syntax.type)), and an inference expression in
-another ([`syntax.where-clause`](#r-syntax.where-clause)) -- nest at
-most 128 deep. A source nesting one of them deeper is refused,
+another ([`syntax.where-clause`](#r-syntax.where-clause)) -- nest
+together at most 128 deep: each of them opens one level of one depth,
+whichever of them encloses it, so that a parser reading them by
+recursion never recurses more than 128 levels. A source nesting deeper
+is refused naming the kind whose level exceeds the limit,
 `expression nested too deeply`, `class nesting too deep`, `pattern
 nested too deeply` or `type nested too deeply`. A chain of messages,
 `a b c + d …`, is not a nesting in this sense: every length of it is
@@ -239,7 +248,7 @@ most one message to the class it names (§6.1)`: `Object new foo`.
 
 ```text
 inheritanceClause → inheritancePrefix name^syntax.inheritance-clause [typeArguments] [message]
-                  | !inheritancePrefix name [typeArguments] [message]
+                  | !("outer" | "self" | "super") name [typeArguments] [message]
 inheritancePrefix → "outer" name^syntax.inheritance-clause | "self" | "super"
 message → unaryMessage | binaryMessage | keywordMessage
 ```
@@ -767,7 +776,7 @@ A cascade follows a primary and at least one message sent to it; each
 `;` and a unary, binary or keyword message sends that message to the same
 receiver as the message before the first `;`. A cascade after a primary
 alone is refused, ``a cascade follows a message sent to its receiver
-(§5.4.4)``: `self; foo`, `(self foo); bar`. A `;` with no message after it
+(§5.4.4)``: `self; foo`, `(self foo); bar`, `outer Bank; foo`. A `;` with no message after it
 is refused, ``expected a message after `;` ``.
 
 ```text
@@ -786,7 +795,7 @@ send does is the semantics' to say ([Semantics](semantics.md)).
 
 r[syntax.primary]
 A primary is a name, a literal, a block, a parenthesized expression,
-`self`, `super` with its message, or an outer send. A parenthesized
+`self`, `super`, which a message follows, or an outer send. A parenthesized
 expression is `(`, an expression and `)`; parentheses change grouping and
 nothing else. Type arguments, which have no meaning
 ([`syntax.type-annotation`](#r-syntax.type-annotation)), may follow
@@ -810,7 +819,7 @@ primary → (name but not reservedWord) [typeArguments]
         | literal
         | block
         | "(" expression^syntax.primary ")"^syntax.primary
-        | "super" [typeArguments] message^syntax.super
+        | "super" [typeArguments] &message^syntax.super
         | outerSend
 literal → number | string | symbol | tuple | pattern | ("true" | "false" | "nil") [typeArguments]
 ```
@@ -822,11 +831,17 @@ and `nil` are literals ([`syntax.literal`](#r-syntax.literal)).
 r[syntax.super]
 `super` is always followed by a message, unary, binary or keyword: a
 `super` without one is refused, ``` `super` is followed by a message
-(§5.10) ```.
+(§5.10) ```. The messages after it are a primary's, as Bracha's
+canonical grammar reads `super` (`NewspeakGrammar.ns`, `primary`,
+`cascadedMessageExpression`): `super foo bar` sends `bar` to what
+`super foo` answers, `super foo; bar` sends `bar` to `super` too, and
+`a + super + 1` is `(a + super) + 1`.
 
 r[syntax.outer.send]
-An outer send is `outer`, the name of a lexically enclosing class, and a
-message: `outer Bank balance`. `outer` not followed by a name is refused,
+An outer send is `outer` and the name of a lexically enclosing class,
+the receiver the messages after it go to as after any primary: `outer
+Bank balance`, and `outer Bank balance; deposit: 3`, whose cascade goes
+to `outer Bank` too. `outer` not followed by a name is refused,
 ``` `outer` is followed by the name of an enclosing class (§5.9) ```. A
 name that names no enclosing class is an error of the resolver's
 ([Semantics](semantics.md)).
@@ -839,7 +854,7 @@ would send its message to: `outer Bank` alone answers the enclosing
 appendix.
 
 ```text
-outerSend → "outer" [typeArguments] name^syntax.outer.send [typeArguments] [message]
+outerSend → "outer" [typeArguments] name^syntax.outer.send [typeArguments]
 ```
 
 ## Literals
@@ -859,7 +874,9 @@ binary operator `-` and the number without its sign
 `3 - 4`, while `{3. -4}` and `foo: -4` hold negative numbers. A radix
 number's radix is between 2 and 36, and each of its digits is less than
 its radix: ``the radix of `37r1` is not between 2 and 36 (§5.1.1)``,
-``` `2` is not a digit of radix 2 in `2r12` (§5.1.1) ```.
+``` `2` is not a digit of radix 2 in `2r12` (§5.1.1) ```, wherever the number
+stands, a where clause's argument index too, `arg 37r1`
+([`syntax.where-clause`](#r-syntax.where-clause)).
 
 r[syntax.tuple]
 A tuple is `{`, expressions separated by single dots, a dot after the

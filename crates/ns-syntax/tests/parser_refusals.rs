@@ -553,6 +553,17 @@ fn a_primary_is_refused_under_the_rule_of_its_form() {
         "`2` is not a digit of radix 2 in `2r12` (§5.1.1)",
         "syntax.literal.number",
     );
+    // A where clause's argument index is a number like any other.
+    assert_refused(
+        "class A = () ( m: x ^<Integer> where { E:: arg 37r1 } = ( ^x ) )",
+        "the radix of `37r1` is not between 2 and 36 (§5.1.1)",
+        "syntax.literal.number",
+    );
+    assert_refused(
+        "class A = () ( m: x ^<Integer> where { E:: arg 2r12 } = ( ^x ) )",
+        "`2` is not a digit of radix 2 in `2r12` (§5.1.1)",
+        "syntax.literal.number",
+    );
     assert_refused(
         &in_method("{1 2}"),
         "expected `.` between a tuple's elements",
@@ -619,6 +630,13 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
     );
     assert_refused(
         &in_method("self; foo"),
+        "a cascade follows a message sent to its receiver (§5.4.4)",
+        "syntax.cascade",
+    );
+    // `outer Bank` is one primary, the enclosing object, and its class's
+    // name no message sent to `outer`.
+    assert_refused(
+        &in_method("outer Bank; foo"),
         "a cascade follows a message sent to its receiver (§5.4.4)",
         "syntax.cascade",
     );

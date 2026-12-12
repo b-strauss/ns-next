@@ -217,7 +217,7 @@ impl<'a> Parser<'a> {
     /// refuses the rest while it parses ("Malformed number: digit exceeds
     /// radix", `NewspeakParsing.ns`), and so does this one; a radix is
     /// between 2 and 36, the most that ten digits and 26 letters can spell.
-    fn check_radix_number(&mut self, text: &str, span: crate::span::Span) {
+    pub(super) fn check_radix_number(&mut self, text: &str, span: crate::span::Span) {
         let Some((radix_text, rest)) = text.split_once('r') else {
             return;
         };
@@ -549,7 +549,11 @@ impl<'a> Parser<'a> {
         if !self.at_kind(TokenKind::Semicolon) {
             return expression;
         }
-        if !sent {
+        // `outer Bank` is one primary, the enclosing object an outer send
+        // goes to (`r[syntax.outer.alone]`), though the tree sends the
+        // class's name to `outer` as a unary message: a cascade after it
+        // follows no message sent to its receiver (`r[syntax.cascade]`).
+        if !sent || names_enclosing_object(&expression) {
             self.push_refusal(
                 self.current().span,
                 "a cascade follows a message sent to its receiver (§5.4.4)",
@@ -962,6 +966,15 @@ impl<'a> Parser<'a> {
 /// Whether a token of this kind can begin a `primary` (§5.4.3): a name, a
 /// literal -- `<` opening a pattern -- a block or a parenthesized
 /// expression.
+/// Whether `expression` is an outer send's receiver alone, `outer Bank`:
+/// the class's name sent to `outer` and no message after it.
+fn names_enclosing_object(expression: &Expression) -> bool {
+    let ExpressionKind::Send(send) = &expression.kind else {
+        return false;
+    };
+    matches!(&send.receiver.kind, ExpressionKind::Identifier(identifier) if identifier.name == "outer")
+}
+
 pub(super) fn starts_primary(kind: TokenKind) -> bool {
     super::is_name(kind)
         || matches!(

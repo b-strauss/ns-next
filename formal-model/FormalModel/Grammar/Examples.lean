@@ -82,6 +82,7 @@ def derivationSteps (goalType : Expr) : MetaM (List (TacticM Unit)) := do
       | some ``Item.choice =>
         return [applyNamed ``DerivesItems.choiceFirst, applyNamed ``DerivesItems.choiceLater]
       | some ``Item.touching => return [applyNamed ``DerivesItems.touching]
+      | some ``Item.followedBy => return [applyNamed ``DerivesItems.followedBy]
       | _ => return []
     | _, _ => return []
   | some ``Matches =>
@@ -401,63 +402,130 @@ def sendGreaterEqualsTokens : List GrammarToken :=
     ⟨.identifier, "b", 5, 6, false⟩,
     ⟨.endOfInput, "", 6, 6, true⟩]
 
+/-- The terminals of `class A = p = outer[T] B () ()`. -/
+def outerTypedSuperclassTokens : List GrammarToken :=
+  [⟨.classWord, "class", 0, 5, false⟩,
+    ⟨.identifier, "A", 6, 7, false⟩,
+    ⟨.equals, "=", 8, 9, false⟩,
+    ⟨.identifier, "p", 10, 11, false⟩,
+    ⟨.equals, "=", 12, 13, false⟩,
+    ⟨.identifier, "outer", 14, 19, false⟩,
+    ⟨.leftBracket, "[", 19, 20, true⟩,
+    ⟨.identifier, "T", 20, 21, true⟩,
+    ⟨.rightBracket, "]", 21, 22, true⟩,
+    ⟨.identifier, "B", 23, 24, false⟩,
+    ⟨.leftParenthesis, "(", 25, 26, false⟩,
+    ⟨.rightParenthesis, ")", 26, 27, true⟩,
+    ⟨.leftParenthesis, "(", 28, 29, false⟩,
+    ⟨.rightParenthesis, ")", 29, 30, true⟩,
+    ⟨.endOfInput, "", 30, 30, true⟩]
+
+/-- The terminals of `super foo; bar`. -/
+def superCascadeTokens : List GrammarToken :=
+  [⟨.identifier, "super", 0, 5, false⟩,
+    ⟨.identifier, "foo", 6, 9, false⟩,
+    ⟨.semicolon, ";", 9, 10, true⟩,
+    ⟨.identifier, "bar", 11, 14, false⟩,
+    ⟨.endOfInput, "", 14, 14, true⟩]
+
+/-- The terminals of `outer A foo; bar`. -/
+def outerCascadeTokens : List GrammarToken :=
+  [⟨.identifier, "outer", 0, 5, false⟩,
+    ⟨.identifier, "A", 6, 7, false⟩,
+    ⟨.identifier, "foo", 8, 11, false⟩,
+    ⟨.semicolon, ";", 11, 12, true⟩,
+    ⟨.identifier, "bar", 13, 16, false⟩,
+    ⟨.endOfInput, "", 16, 16, true⟩]
+
+/-- The terminals of `outer A; bar`. -/
+def outerAloneCascadeTokens : List GrammarToken :=
+  [⟨.identifier, "outer", 0, 5, false⟩,
+    ⟨.identifier, "A", 6, 7, false⟩,
+    ⟨.semicolon, ";", 7, 8, true⟩,
+    ⟨.identifier, "bar", 9, 12, false⟩,
+    ⟨.endOfInput, "", 12, 12, true⟩]
+
+/-- The terminals of `class A = Object new foo () ()`. -/
+def classTwoMessagesTokens : List GrammarToken :=
+  [⟨.classWord, "class", 0, 5, false⟩,
+    ⟨.identifier, "A", 6, 7, false⟩,
+    ⟨.equals, "=", 8, 9, false⟩,
+    ⟨.identifier, "Object", 10, 16, false⟩,
+    ⟨.identifier, "new", 17, 20, false⟩,
+    ⟨.identifier, "foo", 21, 24, false⟩,
+    ⟨.leftParenthesis, "(", 25, 26, false⟩,
+    ⟨.rightParenthesis, ")", 26, 27, true⟩,
+    ⟨.leftParenthesis, "(", 28, 29, false⟩,
+    ⟨.rightParenthesis, ")", 29, 30, true⟩,
+    ⟨.endOfInput, "", 30, 30, true⟩]
+
 /-! ## The splits the texts need -/
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.closing-angle
 theorem angleBarAtSixteen :
     splitClosingAngle ⟨.binarySelector, ">|", 16, 18, true⟩ =
       some (⟨.greaterThan, ">", 16, 17, true⟩, [⟨.bar, "|", 17, 18, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.closing-angle
 theorem angleEqualsAtSixteen :
     splitClosingAngle ⟨.binarySelector, ">=", 16, 18, true⟩ =
       some (⟨.greaterThan, ">", 16, 17, true⟩, [⟨.equals, "=", 17, 18, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.vertical-bar
 theorem doubleBarAtSix :
     splitDoubleBar ⟨.doubleBar, "||", 6, 8, false⟩ =
       some (⟨.bar, "|", 6, 7, false⟩, [⟨.bar, "|", 7, 8, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.vertical-bar
 theorem doubleBarAtZero :
     splitDoubleBar ⟨.doubleBar, "||", 0, 2, false⟩ =
       some (⟨.bar, "|", 0, 1, false⟩, [⟨.bar, "|", 1, 2, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.closing-angle
 theorem angleDoubleBarAtSeven :
     splitClosingAngle ⟨.binarySelector, ">||", 7, 10, true⟩ =
       some (⟨.greaterThan, ">", 7, 8, true⟩, [⟨.doubleBar, "||", 8, 10, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.vertical-bar
 theorem doubleBarAtEight :
     splitDoubleBar ⟨.doubleBar, "||", 8, 10, true⟩ =
       some (⟨.bar, "|", 8, 9, true⟩, [⟨.bar, "|", 9, 10, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.closing-angle
 theorem angleEqualsAtThirteen :
     splitClosingAngle ⟨.binarySelector, ">=", 13, 15, true⟩ =
       some (⟨.greaterThan, ">", 13, 14, true⟩, [⟨.equals, "=", 14, 15, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.closing-angle
 theorem angleAngleAtNine :
     splitClosingAngle ⟨.binarySelector, ">>", 9, 11, true⟩ =
       some (⟨.greaterThan, ">", 9, 10, true⟩, [⟨.greaterThan, ">", 10, 11, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.closing-angle
 theorem angleAngleAngleAtThirteen :
     splitClosingAngle ⟨.binarySelector, ">>>", 13, 16, true⟩ =
       some (⟨.greaterThan, ">", 13, 14, true⟩, [⟨.binarySelector, ">>", 14, 16, true⟩]) := by
   decide +kernel
 
 /-- A split the texts need, decided by evaluation. -/
+-- spec: syntax.closing-angle
 theorem angleAngleAtFourteen :
     splitClosingAngle ⟨.binarySelector, ">>", 14, 16, true⟩ =
       some (⟨.greaterThan, ">", 14, 15, true⟩, [⟨.greaterThan, ">", 15, 16, true⟩]) := by
@@ -774,6 +842,74 @@ def sendGreaterEqualsTree : DerivationTree :=
               node .primary 0 [
                 leaf ⟨.identifier, "b", 5, 6, false⟩]]]]]]]
 
+/-- The tree of `class A = p = outer[T] B () ()`. -/
+def outerTypedSuperclassTree : DerivationTree :=
+  node .compilationUnit 0 [
+    node .classDeclaration 1 [
+      leaf ⟨.classWord, "class", 0, 5, false⟩,
+      leaf ⟨.identifier, "A", 6, 7, false⟩,
+      leaf ⟨.equals, "=", 8, 9, false⟩,
+      node .inheritanceListAndOrBody 1 [
+        node .inheritanceClause 1 [
+          leaf ⟨.identifier, "p", 10, 11, false⟩,
+          node .message 1 [
+            node .binaryMessage 0 [
+              node .binaryOperator 1 [
+                leaf ⟨.equals, "=", 12, 13, false⟩],
+              node .primary 6 [
+                node .outerSend 0 [
+                  leaf ⟨.identifier, "outer", 14, 19, false⟩,
+                  node .typeArguments 0 [
+                    leaf ⟨.leftBracket, "[", 19, 20, true⟩,
+                    node .typeExpr 0 [
+                      node .typeTerm 0 [
+                        node .typeFactor 0 [
+                          node .typePrimary 0 [
+                            leaf ⟨.identifier, "T", 20, 21, true⟩]]]],
+                    leaf ⟨.rightBracket, "]", 21, 22, true⟩],
+                  leaf ⟨.identifier, "B", 23, 24, false⟩]]]]],
+        node .classBody 0 [
+          leaf ⟨.leftParenthesis, "(", 25, 26, false⟩,
+          node .classHeader 0 [],
+          leaf ⟨.rightParenthesis, ")", 26, 27, true⟩,
+          leaf ⟨.leftParenthesis, "(", 28, 29, false⟩,
+          node .instanceSide 0 [],
+          leaf ⟨.rightParenthesis, ")", 29, 30, true⟩]]]]
+
+/-- The tree of `super foo; bar`. -/
+def superCascadeTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 5 [
+            leaf ⟨.identifier, "super", 0, 5, false⟩],
+          node .messages 0 [
+            node .unaryMessage 0 [
+              leaf ⟨.identifier, "foo", 6, 9, false⟩],
+            node .cascade 0 [
+              leaf ⟨.semicolon, ";", 9, 10, true⟩,
+              node .unaryMessage 0 [
+                leaf ⟨.identifier, "bar", 11, 14, false⟩]]]]]]]
+
+/-- The tree of `outer A foo; bar`. -/
+def outerCascadeTree : DerivationTree :=
+  node .codeBody 0 [
+    node .statements 1 [
+      node .expression 0 [
+        node .sendExpression 1 [
+          node .primary 6 [
+            node .outerSend 0 [
+              leaf ⟨.identifier, "outer", 0, 5, false⟩,
+              leaf ⟨.identifier, "A", 6, 7, false⟩]],
+          node .messages 0 [
+            node .unaryMessage 0 [
+              leaf ⟨.identifier, "foo", 8, 11, false⟩],
+            node .cascade 0 [
+              leaf ⟨.semicolon, ";", 11, 12, true⟩,
+              node .unaryMessage 0 [
+                leaf ⟨.identifier, "bar", 13, 16, false⟩]]]]]]]
+
 /-! ## Review focus: the PEG points -/
 
 /-- `lazy public = 1.` is refused (`r[syntax.lazy-slot]`): `"lazy"
@@ -782,6 +918,8 @@ def sendGreaterEqualsTree : DerivationTree :=
 pattern, then `public` where `=` must be -- nor a nested class begins
 so. The instance side derives none of it: a class body around it stops
 at `lazy`, where its `)` is expected. -/
+-- spec: syntax.lazy-slot
+-- spec: syntax.instance-side
 theorem lazy_public_is_no_member (lower : Lower) (dialect : Dialect) (rest : List GrammarToken)
     (tree : DerivationTree) (derivation : Derives lower dialect .instanceSide lazyPublicTokens rest tree) :
     rest = lazyPublicTokens := by
@@ -792,6 +930,8 @@ theorem lazy_public_is_no_member (lower : Lower) (dialect : Dialect) (rest : Lis
 standing first in a slot is its access modifier, which leaves the closing
 `|` where the slot's name stands, so no slot section derives; without
 one, no statement begins at `|`, and no code body reaches the end. -/
+-- spec: syntax.unreserved-word
+-- spec: syntax.slot-definition
 theorem bar_public_bar_refused (dialect : Dialect) (tree : DerivationTree) :
     ¬ Valid dialect .codeBody barPublicBarTokens tree := by
   rintro ⟨_, last, _, derivation, _⟩
@@ -803,6 +943,8 @@ standing first in a method is its access modifier, which leaves `= (` as
 the message pattern -- the binary selector `=` with no parameter -- and
 no lazy slot or nested class begins so. The instance side derives none
 of it. -/
+-- spec: syntax.unreserved-word
+-- spec: syntax.method
 theorem public_method_is_no_member (lower : Lower) (dialect : Dialect) (rest : List GrammarToken)
     (tree : DerivationTree) (derivation : Derives lower dialect .instanceSide publicMethodTokens rest tree) :
     rest = publicMethodTokens := by
@@ -811,6 +953,8 @@ theorem public_method_is_no_member (lower : Lower) (dialect : Dialect) (rest : L
 
 /-- From `|| x + 1]` no simultaneous slot section derives: after its two
 bars, `x` is a slot and `+` neither a slot nor the closing bar. -/
+-- spec: syntax.slot-section
+-- spec: syntax.vertical-bar
 theorem block_double_bar_has_no_simultaneous_section (lower : Lower) (dialect : Dialect) :
     ¬ ∃ after children, Derives lower dialect .slotSection
       [⟨.doubleBar, "||", 6, 8, false⟩,
@@ -828,6 +972,9 @@ theorem block_double_bar_has_no_simultaneous_section (lower : Lower) (dialect : 
 (`r[syntax.slot-section]`): the simultaneous form derives nothing from
 `||`, so the sequential one reads the `||` as its two bars, the first by
 the split of decision 28. -/
+-- spec: syntax.slot-section
+-- spec: syntax.vertical-bar
+-- spec: syntax.block
 theorem block_double_bar_is_empty_temporaries : Valid .newspeak3 .codeBody blockDoubleBarTokens blockDoubleBarTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 15, 15, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived blockDoubleBarTokens
@@ -839,6 +986,7 @@ theorem block_double_bar_is_empty_temporaries : Valid .newspeak3 .codeBody block
 the parameter `other` and the superclass clause `Object new`
 (`r[syntax.class-declaration]`): the reading with a message pattern
 derives the declaration. -/
+-- spec: syntax.class-declaration
 theorem class_pair_has_binary_factory : Valid .newspeak3 .compilationUnit classPairTokens classPairTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 37, 37, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived classPairTokens
@@ -848,6 +996,8 @@ theorem class_pair_has_binary_factory : Valid .newspeak3 .compilationUnit classP
 /-- `class A = p = S foo bar () ()` has no reading with a message pattern
 (decision 25): with the factory `= p`, the superclass clause `S foo`
 leaves `bar` where the class body begins. -/
+-- spec: syntax.class-declaration
+-- spec: syntax.inheritance-clause
 theorem class_superclass_send_has_no_factory_reading (lower : Lower) (dialect : Dialect) :
     ¬ ∃ after children, Derives lower dialect .classDeclaration classSuperclassSendTokens
       after (.node .classDeclaration 0 children) := by
@@ -860,6 +1010,7 @@ clause `p = S foo bar`, the superclass `p` sent `=` with the argument
 `S foo bar` (`r[syntax.class-declaration]`): the reading with a message
 pattern derives no declaration from any prefix of the tokens, so the one
 without derives it. -/
+-- spec: syntax.class-declaration
 theorem class_superclass_sends_equals : Valid .newspeak3 .compilationUnit classSuperclassSendTokens classSuperclassSendTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 29, 29, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived classSuperclassSendTokens
@@ -871,6 +1022,7 @@ theorem class_superclass_sends_equals : Valid .newspeak3 .compilationUnit classS
 (`r[syntax.inheritance-clause]`): from `Object new foo () ()` it derives
 `Object` or `Object new`, never `Object new foo`, so in `class A = Object
 new foo () ()` the `foo` stands where the class body begins. -/
+-- spec: syntax.inheritance-clause
 theorem superclass_clause_sends_one_message (lower : Lower) (dialect : Dialect)
     (rest : List GrammarToken) (tree : DerivationTree)
     (derivation : Derives lower dialect .inheritanceClause superclassTwoMessagesTokens rest tree) :
@@ -882,6 +1034,7 @@ theorem superclass_clause_sends_one_message (lower : Lower) (dialect : Dialect)
 
 /-- From `| count <Integer>| count` no simultaneous slot section derives:
 `count` stands where its second bar does. -/
+-- spec: syntax.slot-section
 theorem temporary_typed_has_no_simultaneous_section (lower : Lower) (dialect : Dialect) :
     ¬ ∃ after children, Derives lower dialect .slotSection
       [⟨.bar, "|", 0, 1, false⟩,
@@ -899,6 +1052,8 @@ theorem temporary_typed_has_no_simultaneous_section (lower : Lower) (dialect : D
 /-- `| count <Integer>| count`: the type's closing `>` is the first
 character of `>|` (`r[syntax.closing-angle]`), and the `|` it leaves
 closes the temporary section. -/
+-- spec: syntax.closing-angle
+-- spec: syntax.slot-section
 theorem temporary_section_closed_by_split_angle : Valid .newspeak3 .codeBody temporaryTypedTokens temporaryTypedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 24, 24, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived temporaryTypedTokens
@@ -908,6 +1063,8 @@ theorem temporary_section_closed_by_split_angle : Valid .newspeak3 .codeBody tem
 
 /-- `[:count <Integer>| count]`: the `|` the type's split `>|` leaves ends
 the block's parameters (`r[syntax.closing-angle]`). -/
+-- spec: syntax.closing-angle
+-- spec: syntax.block
 theorem block_parameters_closed_by_split_angle : Valid .newspeak3 .codeBody blockParameterTypedTokens blockParameterTypedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 25, 25, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived blockParameterTypedTokens
@@ -916,6 +1073,7 @@ theorem block_parameters_closed_by_split_angle : Valid .newspeak3 .codeBody bloc
 
 /-- From `| count <Integer>= 1. |` no simultaneous slot section derives:
 `count` stands where its second bar does. -/
+-- spec: syntax.slot-section
 theorem temporary_initialized_has_no_simultaneous_section (lower : Lower) (dialect : Dialect) :
     ¬ ∃ after children, Derives lower dialect .slotSection
       [⟨.bar, "|", 0, 1, false⟩,
@@ -934,6 +1092,8 @@ theorem temporary_initialized_has_no_simultaneous_section (lower : Lower) (diale
 
 /-- `| count <Integer>= 1. |`: the `=` the type's split `>=` leaves
 initializes the temporary (`r[syntax.closing-angle]`). -/
+-- spec: syntax.closing-angle
+-- spec: syntax.slot-definition
 theorem temporary_initialized_after_split_angle : Valid .newspeak3 .codeBody temporaryTypedInitializedTokens temporaryTypedInitializedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 23, 23, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived temporaryTypedInitializedTokens
@@ -945,6 +1105,9 @@ theorem temporary_initialized_after_split_angle : Valid .newspeak3 .codeBody tem
 bars (`r[syntax.vertical-bar]`), and the type's closing `>` is the first
 character of `>||`, whose `||` is the two bars that close it
 (`r[syntax.closing-angle]`). -/
+-- spec: syntax.closing-angle
+-- spec: syntax.vertical-bar
+-- spec: syntax.slot-section
 theorem simultaneous_section_closed_by_splits : Valid .newspeak3 .codeBody simultaneousTypedTokens simultaneousTypedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 10, 10, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived simultaneousTypedTokens
@@ -955,6 +1118,8 @@ theorem simultaneous_section_closed_by_splits : Valid .newspeak3 .codeBody simul
 the first character of `>=`, the `=` it leaves the method's
 (`r[syntax.closing-angle]`). A method is no start symbol, so the theorem
 derives the member and checks its tree. -/
+-- spec: syntax.closing-angle
+-- spec: syntax.message-pattern
 theorem return_type_closed_by_split_angle :
     Derived .newspeak3 .method returnTypeMethodTokens [⟨.endOfInput, "", 22, 22, true⟩] returnTypeMethodTree ∧
       WellFormed returnTypeMethodTree := by
@@ -966,6 +1131,8 @@ theorem return_type_closed_by_split_angle :
 /-- `<x: <y: 1>>`: the inner pattern's closing `>` is the first character
 of `>>`, and the `>` it leaves closes the outer one
 (`r[syntax.closing-angle]`). -/
+-- spec: syntax.closing-angle
+-- spec: syntax.pattern
 theorem pattern_two_deep_closed_by_split : Valid .newspeak3 .codeBody patternTwoDeepTokens patternTwoDeepTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 11, 11, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived patternTwoDeepTokens
@@ -974,6 +1141,8 @@ theorem pattern_two_deep_closed_by_split : Valid .newspeak3 .codeBody patternTwo
 
 /-- `<x: <y: <z: 1>>>`: `>>>` is split twice, each `>` closing one
 pattern (`r[syntax.closing-angle]`). -/
+-- spec: syntax.closing-angle
+-- spec: syntax.pattern
 theorem pattern_three_deep_closed_by_splits : Valid .newspeak3 .codeBody patternThreeDeepTokens patternThreeDeepTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 16, 16, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold Derived patternThreeDeepTokens
@@ -983,6 +1152,8 @@ theorem pattern_three_deep_closed_by_splits : Valid .newspeak3 .codeBody pattern
 /-- `a >| b` sends the one binary selector `>|`: a token is split
 only where a `>` closes something or a `|` is expected, and a binary
 operator is neither, so the text has this tree and no other. -/
+-- spec: syntax.binary-operator
+-- spec: syntax.closing-angle
 theorem greater_bar_is_one_selector :
     Valid .newspeak3 .codeBody sendGreaterBarTokens sendGreaterBarTree ∧
       ∀ dialect tree, Valid dialect .codeBody sendGreaterBarTokens tree → tree = sendGreaterBarTree := by
@@ -997,6 +1168,8 @@ theorem greater_bar_is_one_selector :
 /-- `a >= b` sends the one binary selector `>=`: a token is split
 only where a `>` closes something or a `|` is expected, and a binary
 operator is neither, so the text has this tree and no other. -/
+-- spec: syntax.binary-operator
+-- spec: syntax.closing-angle
 theorem greater_equals_is_one_selector :
     Valid .newspeak3 .codeBody sendGreaterEqualsTokens sendGreaterEqualsTree ∧
       ∀ dialect tree, Valid dialect .codeBody sendGreaterEqualsTokens tree → tree = sendGreaterEqualsTree := by
@@ -1007,5 +1180,97 @@ theorem greater_equals_is_one_selector :
     unfold Derived sendGreaterEqualsTokens at derivation
     unfold sendGreaterEqualsTree
     refute_derivation
+
+/-- `class A = Object new foo () ()` is refused (`r[syntax.inheritance-clause]`):
+its superclass clause sends `Object` one message, so `foo` stands where
+the class body begins, and no module derives from it. -/
+-- spec: syntax.inheritance-clause
+-- spec: syntax.compilation-unit
+theorem class_two_messages_refused (dialect : Dialect) (tree : DerivationTree) :
+    ¬ Valid dialect .compilationUnit classTwoMessagesTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold Derived classTwoMessagesTokens at derivation
+  refute_derivation
+
+/-- `class A = p = outer[T] B () ()` has no reading with a message pattern:
+with the factory `= p`, a superclass clause beginning with `outer` is a
+prefixed one, and `outer [` is none (`r[syntax.inheritance-clause]`). -/
+-- spec: syntax.inheritance-clause
+-- spec: syntax.class-declaration
+theorem outer_typed_superclass_has_no_factory_reading (lower : Lower) (dialect : Dialect) :
+    ¬ ∃ after children, Derives lower dialect .classDeclaration outerTypedSuperclassTokens
+      after (.node .classDeclaration 0 children) := by
+  rintro ⟨after, children, derivation⟩
+  unfold outerTypedSuperclassTokens at derivation
+  refute_derivation
+
+/-- `class A = p = outer[T] B () ()` has the factory `new` and the superclass
+clause `p = outer[T] B`, the superclass `p` sent `=` with the outer send
+`outer[T] B` (`r[syntax.class-declaration]`, `r[syntax.inheritance-clause]`). -/
+-- spec: syntax.class-declaration
+-- spec: syntax.inheritance-clause
+theorem outer_typed_superclass_sends_equals : Valid .newspeak3 .compilationUnit outerTypedSuperclassTokens outerTypedSuperclassTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 30, 30, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived outerTypedSuperclassTokens
+  use_splits
+  have := outer_typed_superclass_has_no_factory_reading
+  derive_tree
+
+/-! ## Review focus: `super` and `outer` before a cascade -/
+
+/-- `super foo; bar` sends `foo` and then `bar` to `super` (`r[syntax.super]`,
+`r[syntax.cascade]`): `super` is a primary a message follows, and the
+messages after it are any primary's, its cascade included. -/
+-- spec: syntax.super
+-- spec: syntax.cascade
+theorem super_cascade : Valid .newspeak3 .codeBody superCascadeTokens superCascadeTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 14, 14, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived superCascadeTokens
+  use_splits
+  derive_tree
+
+/-- `outer A foo; bar` sends `foo` and then `bar` to `outer A`
+(`r[syntax.outer.send]`, `r[syntax.cascade]`): the outer send is a
+primary and the messages after it are any primary's. -/
+-- spec: syntax.outer.send
+-- spec: syntax.cascade
+theorem outer_cascade : Valid .newspeak3 .codeBody outerCascadeTokens outerCascadeTree := by
+  refine ⟨rfl, ⟨.endOfInput, "", 16, 16, true⟩, rfl, ?_, WellFormed.of_check (by decide) (by decide)⟩
+  unfold Derived outerCascadeTokens
+  use_splits
+  derive_tree
+
+/-- `outer A; bar` is refused (`r[syntax.cascade]`): `outer A` is one
+primary (`r[syntax.outer.alone]`), and a cascade follows a message sent
+to its receiver. -/
+-- spec: syntax.outer.alone
+-- spec: syntax.cascade
+theorem outer_alone_cascade_refused (dialect : Dialect) (tree : DerivationTree) :
+    ¬ Valid dialect .codeBody outerAloneCascadeTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold Derived outerAloneCascadeTokens at derivation
+  refute_derivation
+
+/-! ## Review focus: the conditions on the tree -/
+
+/-- A reserved word naming the class of an outer send is refused
+(`r[syntax.reserved-word]`): `outer nil`. -/
+-- spec: syntax.reserved-word
+theorem outer_send_reserved_class_refused :
+    ¬ WellFormed (node .outerSend 0
+      [leaf ⟨.identifier, "outer", 0, 5, false⟩, leaf ⟨.identifier, "nil", 6, 9, false⟩]) := by
+  rintro ⟨unrefused⟩
+  exact unrefused ⟨.reservedWord⟩ (.here (by decide))
+
+/-- A where clause's argument index is a number like any other, its radix
+checked (`r[syntax.literal.number]`): `arg 37r1`. -/
+-- spec: syntax.literal.number
+-- spec: syntax.where-clause
+theorem where_argument_radix_refused :
+    ¬ WellFormed (node .argInferenceExpr 0
+      [leaf ⟨.identifier, "arg", 0, 3, false⟩,
+        node .number 1 [leaf ⟨.radixNumber, "37r1", 4, 8, false⟩]]) := by
+  rintro ⟨unrefused⟩
+  exact unrefused ⟨.literalNumber⟩ (.here (by decide))
 
 end FormalModel.Grammar.Examples

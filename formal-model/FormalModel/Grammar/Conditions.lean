@@ -69,12 +69,12 @@ def setterTarget (token : GrammarToken) : String :=
 /-- The rules of the reserved-word condition a node breaks
 (`r[syntax.reserved-word]`): a reserved word naming a parameter, a block
 parameter, a slot or a temporary (`slotName`), a class, a superclass, an
-enclosing class after `outer` in a superclass clause, a type parameter
-or a method (a unary message pattern's selector), assigned by a setter
-keyword, or standing as a unary message's selector. A type primary's
-name, a where clause's unary selector, a generic keyword's name and an
-outer send's class name take one, as the canonical grammar reads them,
-and `primary`'s name never derives one. -/
+enclosing class after `outer` in a superclass clause or an outer send, a
+type parameter or a method (a unary message pattern's selector),
+assigned by a setter keyword, or standing as a unary message's selector.
+The places of a type -- a type primary's name, a where clause entry's
+name and its message form's unary selector -- and a generic keyword's
+name take one, and `primary`'s name never derives one. -/
 -- spec: syntax.reserved-word
 def reservedWordRefused : Nonterminal → Nat → DerivationForest → Bool
   | .parameter, _, children => reservedName children.firstLeaf
@@ -87,6 +87,7 @@ def reservedWordRefused : Nonterminal → Nat → DerivationForest → Bool
   | .selectorTypeParameters, _, children =>
     children.leaves.any TokenCondition.isReservedWord
   | .unaryPattern, _, children => reservedName children.firstLeaf
+  | .outerSend, _, children => reservedName (children.leaves[1]?)
   | .expression, _, children =>
     children.leaves.any fun token =>
       token.kind == .setterKeyword && Lexical.isReservedWord (setterTarget token)
@@ -120,14 +121,23 @@ def moduleClassAccessRefused (children : DerivationForest) : Bool :=
       classChildren.firstLeaf.any TokenCondition.isAccessModifier
     | _ => false
 
-/-- Whether a literal's number denotes no number
-(`r[syntax.literal.number]`): a radix outside 2 to 36 or a digit not
-less than it. -/
+/-- Whether a number node denotes no number (`r[syntax.literal.number]`):
+a radix outside 2 to 36 or a digit not less than it. -/
 -- spec: syntax.literal.number
-def numberRefused (children : DerivationForest) : Bool :=
-  match children.childAt 0 with
+def numberNodeRefused : Option DerivationTree → Bool
   | some (.node .number _ numberChildren) =>
     numberChildren.leaves.any fun token => !TokenCondition.isNumberWellFormed token
+  | _ => false
+
+/-- Whether a node's number denotes no number, wherever a number stands
+(`r[syntax.literal.number]`): a literal's and a pattern literal's, their
+first child, and a where clause's argument index, the child after
+`arg`. -/
+-- spec: syntax.literal.number
+def numberRefused (nonterminal : Nonterminal) (children : DerivationForest) : Bool :=
+  match nonterminal with
+  | .literal | .patternLiteral => numberNodeRefused (children.childAt 0)
+  | .argInferenceExpr => numberNodeRefused (children.childAt 1)
   | _ => false
 
 /-- The rules a node breaks by itself, its children aside: the
@@ -145,11 +155,8 @@ def localRefusals (nonterminal : Nonterminal) (alternative : Nat)
     | .compilationUnit =>
       (if languageIdRefused children then [.languageIdUnknown] else []) ++
         (if moduleClassAccessRefused children then [.moduleClassAccess] else [])
-    | .literal => if alternative == 0 && numberRefused children then [.literalNumber] else []
-    | .patternLiteral =>
-      if alternative == 0 && numberRefused children then [.literalNumber] else []
     | .objectLiteral => [.gapObjectLiteral]
-    | _ => [])
+    | _ => if numberRefused nonterminal children then [.literalNumber] else [])
 
 /-! ## The nesting limit -/
 
@@ -165,8 +172,8 @@ nests two deep --, a type that is a block type, a tuple type or a type
 in parentheses one, type arguments one, an inference expression one,
 and an expression one for each setter keyword of its chain. An outer
 send opens the one of the primary it is, which itself opens none
-there. The four kinds nest together, as `ns-syntax` counts them on one
-depth. -/
+there. All kinds nest together on one depth, as `ns-syntax` counts them
+on one counter. -/
 -- spec: syntax.nesting-limit
 def nestingWeight : Nonterminal → Nat → DerivationForest → Nat
   | .primary, alternative, _ => if alternative == 6 then 0 else 1
@@ -181,15 +188,14 @@ def nestingWeight : Nonterminal → Nat → DerivationForest → Nat
   | _, _, _ => 0
 
 /-- How many of a node's children stand inside the levels it opens: all
-of them, but for a `super` primary's message, its last child, and an
-outer send's class name and what follows it, which nest as the messages
-after any primary do, outside it, as `ns-syntax` reads `super` and
-`outer` as primaries the messages after them follow. -/
+of them, but for an outer send's class name and its type arguments,
+which nest as a unary message after the primary does, outside it, as
+`ns-syntax` reads `outer` as the primary and the class's name as the
+message sent to it. -/
 -- spec: syntax.nesting-limit
 def insideCount (nonterminal : Nonterminal) (alternative : Nat)
     (children : List DerivationTree) : Nat :=
   match nonterminal, alternative with
-  | .primary, 5 => children.length - 1
   | .outerSend, _ =>
     (children.takeWhile fun child =>
       !(child.leafToken.any fun token => !TokenCondition.isWord "outer" token)).length

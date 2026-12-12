@@ -14,7 +14,7 @@ an optional part present or absent, a repetition taken any number of
 times, any alternative of a group. It knows no order between
 alternatives and no labels: the book's PEG decides by its order and its
 labels which derivation it answers and which rule a refusal names, and
-the PEG as data is the next task's.
+the PEG as data, the reference parser's, is not built yet.
 
 The relation reads a prefix of its input and leaves the rest
 (`Derives lower dialect nonterminal input rest tree`), for two reasons
@@ -23,8 +23,8 @@ as the closing `>` or the expected `|` and leave the rest of its
 characters to whatever follows, however far out (`| count <Integer>| … |`
 closes the slot section with the `|` the type's `>|` leaves); and where
 the PEG's order or its greedy commitment is a rule of the language --
-the class declaration's two readings, the slot section's two forms, a
-`super`'s or an outer send's message -- the relation states it as a
+the class declaration's two readings, the slot section's two forms --
+the relation states it as a
 premise over the tokens from the position on, past what the derivation
 reads. Each such premise is stated where the PEG decides it, and only
 there; where the PEG's order and commitment choose among derivations
@@ -35,11 +35,26 @@ A premise that no derivation of another alternative exists from the
 position is about the same relation, which an inductive definition
 cannot name negatively. It names `lower`, the relation one level down:
 `derivesBelow` builds the levels, and `Derived` takes as many as the
-input has tokens, since every derivation a negative premise consults
-decides its own negative premises strictly further on (the nested class
-declarations of a class declaration, the slot sections in a simultaneous
-section's initializers, the `super` sends in a message's arguments), so
-that a chain of them is shorter than the input.
+input has tokens. The measure is the text's own tokens, not the
+terminals left: a derivation a negative premise consults decides its
+own negative premises at least one token of the text further on (the
+nested class declarations after a declaration's `class`, the slot
+sections in a section's initializers after its first bar), while a
+split can leave more terminals than it read (`>|||`). So a chain of
+negative premises, each link beginning at least one of the text's
+tokens after the one before, is no longer than the input.
+
+Two proof obligations follow from that argument and are not proved
+here; the reference parser's theorem needs both:
+
+- **level stabilization**: at every level at or above the one a
+  position needs -- as many as the text's tokens from it -- `Derives`
+  is the same relation;
+- **prefix-level completeness**: for any `input` and `rest` a
+  derivation reads, at any position of the text, the derivation at the
+  whole text's level is the one at the position's own level, which the
+  negative premises force on the parser's completeness, since its
+  sub-derivations consult the levels below the whole text's.
 -/
 
 namespace FormalModel.Grammar
@@ -334,10 +349,9 @@ def Terminal.accepts : Terminal → GrammarToken → Bool
 /-- A part of an alternative's right-hand side: a terminal, a
 nonterminal, an optional part `[x]`, a repetition `x*`, an inner choice
 `(a | b)`, a joined part `~ x`, whose first token touches the token
-before it, and the two parts whose derivation is the longest from where
-they stand, the message after `super` and the optional message of an
-outer send (`r[syntax.primary]`). A repetition `x+` is `x` followed by
-`x*`. -/
+before it, and a lookahead `&x`, which reads nothing but only derives
+where `x` derives from where it stands. A repetition `x+` is `x`
+followed by `x*`. -/
 -- spec: syntax.peg
 inductive Item where
   | terminal (terminal : Terminal)
@@ -346,8 +360,7 @@ inductive Item where
   | many (items : List Item)
   | choice (alternatives : List (List Item))
   | touching (items : List Item)
-  | longest (nonterminal : Nonterminal)
-  | longestOptional (nonterminal : Nonterminal)
+  | followedBy (nonterminal : Nonterminal)
 
 /-- A token of exactly this kind. -/
 @[reducible] def Item.token (kind : TokenKind) : Item := .terminal (.kind kind)
@@ -419,16 +432,16 @@ declaration follows it, and begins the class declaration otherwise
 def languageIdBegins (tokens : List GrammarToken) : Bool :=
   beginsWithClassOrAccessModifier tokens && languageIdFollows tokens.tail
 
-/-- `inheritancePrefix` at the tokens' start: `self`, `super`, or
-`outer` and a name (`r[syntax.inheritance-clause]`). -/
+/-- `("outer" | "self" | "super")` at the tokens' start, the words an
+inheritance prefix begins with (`r[syntax.inheritance-clause]`): a
+clause beginning with one is a prefixed clause or none, whether a name
+follows `outer` or not, so that `outer[T] B` derives no superclass clause
+and `class A = p = outer[T] B () ()` sends `=` to `p`. -/
 -- spec: syntax.inheritance-clause
 def beginsWithInheritancePrefix : List GrammarToken → Bool
-  | first :: later =>
+  | first :: _ =>
     TokenCondition.isWord "self" first || TokenCondition.isWord "super" first ||
-      (TokenCondition.isWord "outer" first &&
-        match later with
-        | name :: _ => TokenCondition.isName name
-        | [] => false)
+      TokenCondition.isWord "outer" first
   | [] => false
 
 /-- Whether the tokens begin with a special token joined to the token
@@ -505,9 +518,11 @@ language, the constructor carries it as a premise:
   `lazy` and a method begin with no access modifier unless they take it
   as theirs (`!accessModifier`, `"lazy" [accessModifier]`,
   `[accessModifier] messagePattern`);
-- a `||` selector's greedy join;
-- a `super`'s message and an outer send's message, the longest from
-  where they stand (`Item.longest`).
+- a `||` selector's greedy join.
+
+`super` is followed by a message, which the primary does not read: the
+messages after it are any primary's, its cascade included
+(`primarySuper`'s lookahead, `&message`).
 -/
 -- spec: syntax.peg
 -- spec: syntax.dialect
@@ -638,8 +653,8 @@ inductive Derives (lower : Lower) :
         [.rule .inheritancePrefix, .terminal .name, .optional [.rule .typeArguments],
           .optional [.rule .message]] input rest children) :
       Derives lower dialect .inheritanceClause input rest (.node .inheritanceClause 0 children)
-  /-- `inheritanceClause → !inheritancePrefix name [typeArguments]
-  [message]`. -/
+  /-- `inheritanceClause → !("outer" | "self" | "super") name
+  [typeArguments] [message]`. -/
   | inheritanceClausePlain {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems lower dialect
@@ -1335,12 +1350,13 @@ inductive Derives (lower : Lower) :
         [.token .leftParenthesis, .rule .expression, .token .rightParenthesis]
         input rest children) :
       Derives lower dialect .primary input rest (.node .primary 4 children)
-  /-- `primary → "super" [typeArguments] message`, the message as long as
-  it derives from where it stands. -/
+  /-- `primary → "super" [typeArguments] &message`: a message follows,
+  which the primary leaves to the messages after it, as after any
+  primary (`r[syntax.super]`). -/
   | primarySuper {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems lower dialect
-        [.word "super", .optional [.rule .typeArguments], .longest .message]
+        [.word "super", .optional [.rule .typeArguments], .followedBy .message]
         input rest children) :
       Derives lower dialect .primary input rest (.node .primary 5 children)
   /-- `primary → outerSend`. -/
@@ -1397,14 +1413,14 @@ inductive Derives (lower : Lower) :
       (items : DerivesItems lower dialect
         [.terminal (.selector "-"), .touching [.token .decimalNumber]] input rest children) :
       Derives lower dialect .number input rest (.node .number 2 children)
-  /-- `outerSend → "outer" [typeArguments] name [typeArguments]
-  [message]`, the message present and as long as it derives wherever one
-  derives. -/
+  /-- `outerSend → "outer" [typeArguments] name [typeArguments]`, the
+  receiver the messages after it go to, as after any primary
+  (`r[syntax.outer.send]`, `r[syntax.outer.alone]`). -/
   | outerSend {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems lower dialect
         [.word "outer", .optional [.rule .typeArguments], .terminal .name,
-          .optional [.rule .typeArguments], .longestOptional .message] input rest children) :
+          .optional [.rule .typeArguments]] input rest children) :
       Derives lower dialect .outerSend input rest (.node .outerSend 0 children)
   /-- `tuple → "{" [expression ("." expression)* ["."]] "}"`. -/
   | tuple {dialect : Dialect} {input rest : List GrammarToken}
@@ -1490,7 +1506,7 @@ inductive Derives (lower : Lower) :
 context-free grammar reads them -- an optional part present or absent,
 a repetition any number of times, any alternative of a choice --, a
 joined part only where its first token touches the one before it, and
-a longest part only as the longest derivation from where it stands. -/
+a lookahead only where its nonterminal derives, reading nothing. -/
 -- spec: syntax.peg
 -- spec: syntax.whitespace-free
 inductive DerivesItems (lower : Lower) :
@@ -1541,29 +1557,12 @@ inductive DerivesItems (lower : Lower) :
       (joined : beginsJoined input = true)
       (later : DerivesItems lower dialect (inner ++ items) input rest children) :
       DerivesItems lower dialect (.touching inner :: items) input rest children
-  | longest {dialect : Dialect} {nonterminal : Nonterminal} {items : List Item}
-      {input after rest : List GrammarToken} {tree : DerivationTree}
+  | followedBy {dialect : Dialect} {nonterminal : Nonterminal} {items : List Item}
+      {input after rest : List GrammarToken} {aheadTree : DerivationTree}
       {children : DerivationForest}
-      (derives : Derives lower dialect nonterminal input after tree)
-      (noLonger : ∀ other otherTree, lower dialect nonterminal input other otherTree →
-        after.length ≤ other.length)
-      (later : DerivesItems lower dialect items after rest children) :
-      DerivesItems lower dialect (.longest nonterminal :: items) input rest
-        (.cons tree children)
-  | longestOptionalPresent {dialect : Dialect} {nonterminal : Nonterminal}
-      {items : List Item} {input after rest : List GrammarToken} {tree : DerivationTree}
-      {children : DerivationForest}
-      (derives : Derives lower dialect nonterminal input after tree)
-      (noLonger : ∀ other otherTree, lower dialect nonterminal input other otherTree →
-        after.length ≤ other.length)
-      (later : DerivesItems lower dialect items after rest children) :
-      DerivesItems lower dialect (.longestOptional nonterminal :: items) input rest
-        (.cons tree children)
-  | longestOptionalAbsent {dialect : Dialect} {nonterminal : Nonterminal}
-      {items : List Item} {input rest : List GrammarToken} {children : DerivationForest}
-      (none : ¬ ∃ other otherTree, lower dialect nonterminal input other otherTree)
+      (ahead : Derives lower dialect nonterminal input after aheadTree)
       (later : DerivesItems lower dialect items input rest children) :
-      DerivesItems lower dialect (.longestOptional nonterminal :: items) input rest children
+      DerivesItems lower dialect (.followedBy nonterminal :: items) input rest children
 
 end
 
@@ -1571,17 +1570,19 @@ end
 
 /-- The relation `level` levels deep: at the bottom, nothing derives;
 each level above is `Derives` with the level below as what its negative
-premises consult. A level higher than the tokens left at a position
-decides every premise from that position as the relation itself would,
-since each consulted derivation decides its own premises strictly
-further on. -/
+premises consult. That every level at or above the text's tokens from a
+position gives the same relation there is a proof obligation, not
+proved here (the module's comment, "level stabilization"). -/
 def derivesBelow : Nat → Lower
   | 0 => fun _ _ _ _ _ => False
   | level + 1 => Derives (derivesBelow level)
 
 /-- `nonterminal` derives the tokens of `input` before `rest` as `tree`,
 in `dialect`: `Derives` with as many levels below it as `input` has
-tokens. -/
+tokens, which bounds the chains of negative premises from `input`'s
+start when `input` is a text's terminals unsplit. That it is complete
+for any `input` and `rest` a derivation reads is a proof obligation, not
+proved here (the module's comment, "prefix-level completeness"). -/
 -- spec: syntax.peg
 def Derived (dialect : Dialect) (nonterminal : Nonterminal) (input rest : List GrammarToken)
     (tree : DerivationTree) : Prop :=

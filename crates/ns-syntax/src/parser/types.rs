@@ -722,6 +722,9 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let number = self.bump();
                 let index = self.text(number).to_string();
+                // A number denotes one wherever it stands
+                // (`r[syntax.literal.number]`), an argument's index too.
+                self.check_radix_number(&index, number.span);
                 let mut end = number.span;
                 let argument = if self.at_word("of") {
                     let (argument, close) = self.parse_of_argument()?;
