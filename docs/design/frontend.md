@@ -936,6 +936,15 @@ them.
   `the_editor_parse_agrees_with_parse` checks over every corpus module,
   golden and the kernel.
 
+Every diagnostic either entry answers names the rule of the book that
+refuses its text (`Diagnostic::rule`): the lexer's a rule of the lexical
+structure, the parser's the rule of the production that fails to derive
+where the diagnostic stands -- a generic `expected X, found Y` the rule
+of the production that expects `X` there -- or of the side condition
+the derived tree breaks, a recovery's diagnostics included, so that a
+refusal compares with the formal model's by rule
+(`crates/ns-syntax/tests/parser_refusals.rs`).
+
 **Resynchronisation.** Two means:
 
 - *Balanced skipping* (`Parser::skip_balanced`): `( )`, `[ ]` and `{ }` are

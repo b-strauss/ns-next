@@ -15,12 +15,17 @@ pub struct Diagnostic {
     pub severity: Severity,
     /// The identifier of the specification's rule that refuses the text,
     /// `lex.source` and the like, so that a tool comparing a refusal with
-    /// the formal model's names the same rule the book does. Every lexer
-    /// diagnostic names one; a parser diagnostic does not yet.
+    /// the formal model's names the same rule the book does. Every
+    /// diagnostic the lexer and the parser emit names one: the rule of the
+    /// production that fails to derive where it stands, or of the side
+    /// condition the derived tree breaks (`r[syntax.reserved-word]`,
+    /// `r[syntax.module-class-access]`, `r[syntax.language-id.unknown]`).
     pub rule: Option<&'static str>,
 }
 
 impl Diagnostic {
+    /// An error no rule of the specification names, for a tool outside
+    /// the lexer and the parser; theirs are [`Diagnostic::refusal`]s.
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
             span,

@@ -26,10 +26,10 @@ the book states the decided grammar, and `ns-syntax` reads it -- type
 annotations by the canonical type grammar, the class header's two
 readings, pattern literals kept structured, vertical bars read as
 Bracha's, a `||` split where a `|` is expected, a binary selector that
-begins with `||` and goes on, and the dialect the language id selects,
-which the parser carries. Not built yet are the rule named by every
-parser diagnostic of `ns-syntax`, the grammar over tokens and its side
-conditions, the PEG as data and the reference parser, the theorem that
+begins with `||` and goes on, the dialect the language id selects,
+which the parser carries, and every parser diagnostic naming the rule
+of the book that refuses its text. Not built yet are the grammar over
+tokens and its side conditions, the PEG as data and the reference parser, the theorem that
 composes the lexer with the grammar, the two trees, `dump-syntax` and
 the grammar's differential tests, the dialect carried by the model,
 the dumps and the differential tests (decision 33), and the book's
@@ -381,10 +381,13 @@ What the first batch decided, beside the design above:
   states the radix's range and the digits' values under
   `r[syntax.literal.number]`; `ns-syntax`'s parser refuses them, and
   the second batch holds that refusal to the model.
-- **Every lexer diagnostic names its rule.** `Diagnostic::rule` holds
-  the rule's identifier for every diagnostic of `ns-syntax`'s lexer and
-  for `source_too_long`, and `dump-tokens` writes them with their
-  bytes; the parser's diagnostics name none yet.
+- **Every diagnostic names its rule.** `Diagnostic::rule` holds the
+  rule's identifier for every diagnostic of `ns-syntax`'s lexer, for
+  `source_too_long` and for every diagnostic of its parser -- the rule
+  of the production that fails to derive where it stands, or of the
+  side condition the derived tree breaks, a recovery's included
+  (`crates/ns-syntax/tests/parser_refusals.rs`) -- and `dump-tokens`
+  writes the lexer's with their bytes.
 - **The lexers are compared up to the first refusal.** The model's
   reading ends at its first refusal, so the comparison checks the
   tokens before it and the first refusal by its rule and its byte, and

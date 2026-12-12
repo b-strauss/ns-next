@@ -19,7 +19,11 @@ impl<'a> Parser<'a> {
             self.parse_primary_inner()
         } else {
             let token = self.current();
-            self.push_error(token.span, "expression nested too deeply");
+            self.push_refusal(
+                token.span,
+                "expression nested too deeply",
+                super::types::NESTING_LIMIT,
+            );
             self.skip_to_structural();
             bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
         };
@@ -58,12 +62,13 @@ impl<'a> Parser<'a> {
                     // token already: one diagnostic for one fault.
                     if self.position != before {
                         let token = self.current();
-                        self.push_error(
+                        self.push_refusal(
                             token.span,
                             &format!(
                                 "expected `)` to close the parenthesis, found {}",
                                 self.found(token)
                             ),
+                            "syntax.primary",
                         );
                     }
                     // A parenthesis holds one expression and no `.`: a `.`
@@ -112,7 +117,11 @@ impl<'a> Parser<'a> {
                         // super, followed by a message clause"; alone it
                         // denotes nothing.
                         if !self.at_message() {
-                            self.push_error(token.span, "`super` is followed by a message (§5.10)");
+                            self.push_refusal(
+                                token.span,
+                                "`super` is followed by a message (§5.10)",
+                                "syntax.super",
+                            );
                         }
                         expression
                     }
@@ -128,9 +137,10 @@ impl<'a> Parser<'a> {
                         // with the user on 2026-09-27;
                         // `docs/design/frontend.md`).
                         if !self.at_name() {
-                            self.push_error(
+                            self.push_refusal(
                                 token.span,
                                 "`outer` is followed by the name of an enclosing class (§5.9)",
+                                "syntax.outer.send",
                             );
                         }
                         expression
@@ -151,10 +161,11 @@ impl<'a> Parser<'a> {
             TokenKind::LessThan => bare(ExpressionKind::Literal(self.parse_pattern_literal())),
             _ => {
                 let token = self.current();
-                self.diagnostics.push(crate::diagnostic::Diagnostic::error(
+                self.push_refusal(
                     token.span,
-                    format!("expected an expression, found {}", self.found(token)),
-                ));
+                    &format!("expected an expression, found {}", self.found(token)),
+                    "syntax.primary",
+                );
                 bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
             }
         }
@@ -212,9 +223,10 @@ impl<'a> Parser<'a> {
         let radix = match radix_text.parse::<u32>() {
             Ok(radix) if (2..=36).contains(&radix) => radix,
             _ => {
-                self.push_error(
+                self.push_refusal(
                     span,
                     &format!("the radix of `{text}` is not between 2 and 36 (§5.1.1)"),
+                    "syntax.literal.number",
                 );
                 return;
             }
@@ -225,9 +237,10 @@ impl<'a> Parser<'a> {
             .filter(|character| character.is_ascii_alphanumeric())
             .find(|character| character.to_digit(36).is_none_or(|value| value >= radix))
         {
-            self.push_error(
+            self.push_refusal(
                 span,
                 &format!("`{digit}` is not a digit of radix {radix} in `{text}` (§5.1.1)"),
+                "syntax.literal.number",
             );
         }
     }
@@ -298,7 +311,7 @@ impl<'a> Parser<'a> {
         };
         let close = self.take_closing_angle();
         if close.is_none() {
-            self.expect(TokenKind::GreaterThan);
+            self.expect(TokenKind::GreaterThan, PATTERN);
         }
         let span = open.merge(close.unwrap_or_else(|| self.previous_span()));
         Pattern {
@@ -377,7 +390,7 @@ impl<'a> Parser<'a> {
 
     fn parse_block(&mut self) -> Expression {
         let left_bracket = self
-            .expect(TokenKind::LeftBracket)
+            .expect(TokenKind::LeftBracket, "syntax.block")
             .unwrap_or(self.current());
         let mut parameters = Vec::new();
         // `blockParameters → blockParameter+ vbar`, `blockParameter → colon
@@ -388,7 +401,7 @@ impl<'a> Parser<'a> {
         while self.at_kind(TokenKind::Colon) {
             self.bump();
             has_parameters = true;
-            let name = self.declared_identifier("name a block parameter");
+            let name = self.declared_identifier("name a block parameter", "syntax.block");
             // `[:x <T> :y <T> | ...]` — block parameters carry the same
             // declaration-position `<Type>` annotations as method parameters.
             let type_annotation = self.take_type();
@@ -398,10 +411,10 @@ impl<'a> Parser<'a> {
             }));
         }
         if has_parameters {
-            self.expect_bar();
+            self.expect_bar("syntax.block");
         }
         let body = self.parse_code_body();
-        let right_bracket = self.expect(TokenKind::RightBracket);
+        let right_bracket = self.expect(TokenKind::RightBracket, "syntax.block");
         let end = right_bracket.map_or_else(|| self.previous_span(), |token| token.span);
         let span = left_bracket.span.merge(end);
         bare(ExpressionKind::Block(Box::new(BlockExpression {
@@ -429,12 +442,13 @@ impl<'a> Parser<'a> {
             // already: one diagnostic for one fault.
             if self.position != before {
                 let token = self.current();
-                self.push_error(
+                self.push_refusal(
                     token.span,
                     &format!(
                         "expected `.` between a tuple's elements, found {}",
                         self.found(token)
                     ),
+                    "syntax.tuple",
                 );
             }
             // The skip stops at the tuple's own `}`, which closes no group it
@@ -444,7 +458,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let right_brace = self.expect(TokenKind::RightBrace);
+        let right_brace = self.expect(TokenKind::RightBrace, "syntax.tuple");
         let end = right_brace.map_or_else(|| self.previous_span(), |token| token.span);
         bare(ExpressionKind::DynamicArray {
             elements,
@@ -467,7 +481,11 @@ impl<'a> Parser<'a> {
             if !self.enter() {
                 self.leave();
                 let token = self.current();
-                self.push_error(token.span, "expression nested too deeply");
+                self.push_refusal(
+                    token.span,
+                    "expression nested too deeply",
+                    super::types::NESTING_LIMIT,
+                );
                 self.skip_to_structural();
                 return bare(ExpressionKind::Literal(Literal::Nil { span: token.span }));
             }
@@ -512,9 +530,10 @@ impl<'a> Parser<'a> {
             receiver.synthesized = true;
             let expression = self.parse_keyword_messages(receiver);
             if self.at_kind(TokenKind::Semicolon) {
-                self.push_error(
+                self.push_refusal(
                     self.current().span,
                     "a keyword send to the implicit receiver cannot be cascaded (§5.4.4)",
+                    "syntax.implicit-keyword-send",
                 );
                 return self.parse_cascade_on(expression);
             }
@@ -526,9 +545,10 @@ impl<'a> Parser<'a> {
             return expression;
         }
         if !sent {
-            self.push_error(
+            self.push_refusal(
                 self.current().span,
                 "a cascade follows a message sent to its receiver (§5.4.4)",
+                "syntax.cascade",
             );
         }
         self.parse_cascade_on(expression)
@@ -765,9 +785,10 @@ impl<'a> Parser<'a> {
     fn refuse_setter_after_receiver(&mut self) {
         if self.at_kind(TokenKind::SetterKeyword) {
             let token = self.bump();
-            self.push_error(
+            self.push_refusal(
                 token.span,
                 "a setter send `name:: value` stands only at the start of an expression (§5.4.3)",
+                "syntax.expression",
             );
             let _ = self.parse_binary_message();
         }
@@ -825,7 +846,7 @@ impl<'a> Parser<'a> {
         if token.kind == TokenKind::SetterKeyword {
             self.refuse_setter_after_receiver();
         } else {
-            self.push_error(token.span, "expected a message after `;`");
+            self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
         }
         None
     }
@@ -915,7 +936,11 @@ impl<'a> Parser<'a> {
             self.position -= 1;
             return false;
         }
-        self.push_error(operator.span, "expected a message after `<-:` (§5.6)");
+        self.push_refusal(
+            operator.span,
+            "expected a message after `<-:` (§5.6)",
+            "syntax.eventual-send",
+        );
         false
     }
 }

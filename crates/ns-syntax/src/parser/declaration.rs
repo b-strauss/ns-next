@@ -44,9 +44,10 @@ impl<'a> Parser<'a> {
                     let caret = self.bump();
                     let expression = self.parse_statement().unwrap_or_else(|| {
                         let token = self.current();
-                        self.push_error(
+                        self.push_refusal(
                             token.span,
                             &format!("expected an expression, found {}", self.found(token)),
+                            "syntax.primary",
                         );
                         super::expression::bare(ExpressionKind::Literal(Literal::Nil {
                             span: caret.span,
@@ -64,12 +65,13 @@ impl<'a> Parser<'a> {
                     // body was never closed, which its owner reports.
                     if !self.at_body_close() && !self.at_member_start() {
                         let token = self.current();
-                        self.push_error(
+                        self.push_refusal(
                             token.span,
                             &format!(
                                 "expected the end of the body after a return (§7.2), found {}",
                                 self.found(token)
                             ),
+                            "syntax.statements",
                         );
                         self.skip_rest_of_body();
                     }
@@ -77,7 +79,11 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Dot => {
                     let dot = self.bump();
-                    self.push_error(dot.span, "a `.` ends a statement, and none is here");
+                    self.push_refusal(
+                        dot.span,
+                        "a `.` ends a statement, and none is here",
+                        "syntax.statements",
+                    );
                 }
                 _ => {
                     let before = self.position;
@@ -96,12 +102,13 @@ impl<'a> Parser<'a> {
                     // that consumed nothing has reported its token already.
                     if self.position != before {
                         let token = self.current();
-                        self.push_error(
+                        self.push_refusal(
                             token.span,
                             &format!(
                                 "expected `.` between statements, found {}",
                                 self.found(token)
                             ),
+                            "syntax.statements",
                         );
                     }
                     self.skip_rest_of_statement();
@@ -130,9 +137,10 @@ impl<'a> Parser<'a> {
         let body = self.parse_code_body();
         if !self.at_kind(TokenKind::EndOfInput) {
             let token = self.current();
-            self.push_error(
+            self.push_refusal(
                 token.span,
                 &format!("expected the end of the code, found {}", self.found(token)),
+                "syntax.code-body",
             );
         }
         body
@@ -328,8 +336,8 @@ impl<'a> Parser<'a> {
         }
         let _ = self.parse_access_modifier();
         let _ = self.parse_message_pattern();
-        self.expect(TokenKind::Equals);
-        self.expect(TokenKind::LeftParenthesis);
+        self.expect(TokenKind::Equals, "syntax.method");
+        self.expect(TokenKind::LeftParenthesis, "syntax.method");
         let _ = self.parse_code_body();
         if self.diagnostics.len() != diagnostics {
             return None;
@@ -469,7 +477,7 @@ impl<'a> Parser<'a> {
         let pattern = if self.at_binary_selector_pattern() {
             let (name, span) = self.take_binary_selector();
             let selector = Identifier { name, span };
-            let name = self.declared_identifier("name a parameter");
+            let name = self.declared_identifier("name a parameter", "syntax.message-pattern");
             let type_annotation = self.take_type();
             name.map(|name| MessagePattern::Binary {
                 selector,
@@ -499,7 +507,7 @@ impl<'a> Parser<'a> {
                 } else {
                     break;
                 };
-                let name = self.declared_identifier("name a parameter");
+                let name = self.declared_identifier("name a parameter", "syntax.message-pattern");
                 let type_annotation = self.take_type();
                 match name {
                     Some(name) => parts.push(KeywordPart {
@@ -517,7 +525,8 @@ impl<'a> Parser<'a> {
                 type_arguments,
             })
         } else {
-            let selector = self.declared_identifier("be a message selector");
+            let selector =
+                self.declared_identifier("be a message selector", "syntax.message-pattern");
             // `unaryPattern → name [selectorTypeParameters]`
             // (`r[syntax.type-parameters]`): `echo[R] = (...)`.
             let type_parameters = if self.at_kind(TokenKind::LeftBracket) {
@@ -569,8 +578,8 @@ impl<'a> Parser<'a> {
         let start = self.current().span;
         let access = self.parse_access_modifier();
         let (pattern, types) = self.parse_message_pattern();
-        self.expect(TokenKind::Equals);
-        let open = self.expect(TokenKind::LeftParenthesis);
+        self.expect(TokenKind::Equals, "syntax.method");
+        let open = self.expect(TokenKind::LeftParenthesis, "syntax.method");
         let body = self.parse_code_body();
         let close = self.close_method_body();
         let end = close.map_or_else(|| self.previous_span(), |token| token.span);
@@ -598,12 +607,13 @@ impl<'a> Parser<'a> {
             return Some(self.bump());
         }
         let token = self.current();
-        self.push_error(
+        self.push_refusal(
             token.span,
             &format!(
                 "expected `)` to end the method body, found {}",
                 self.found(token)
             ),
+            "syntax.method",
         );
         self.skip_rest_of_body();
         self.eat_token(TokenKind::RightParenthesis)
@@ -659,7 +669,7 @@ impl<'a> Parser<'a> {
             return (Vec::new(), None);
         };
         let mut open = first.span;
-        if simultaneous && let Some(second) = self.expect_bar() {
+        if simultaneous && let Some(second) = self.expect_bar("syntax.slot-section") {
             open = open.merge(second.span);
         }
         let mut slots = Vec::new();
@@ -673,7 +683,7 @@ impl<'a> Parser<'a> {
             let access = self.parse_access_modifier();
             if !self.at_name() {
                 let token = self.current();
-                self.push_error(token.span, "expected a slot name");
+                self.push_refusal(token.span, "expected a slot name", "syntax.slot-definition");
                 // The section's close stays for `expect` below, and an
                 // owner's bracket for its owner; a token the skip refuses
                 // that is neither is taken, so the loop always moves on.
@@ -717,9 +727,10 @@ impl<'a> Parser<'a> {
             // §6.3.2: "The trailing dot is mandatory after an initializer
             // and optional after an uninitialized slot".
             if !self.eat(TokenKind::Dot) && initializer.is_some() {
-                self.push_error(
+                self.push_refusal(
                     self.current().span,
                     "expected `.` after a slot's initializer (§6.3.2)",
+                    "syntax.slot-definition",
                 );
             }
             slots.push(SlotDeclaration {
@@ -735,10 +746,12 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
         }
-        let mut close = self.expect_bar().map(|token| token.span);
+        let mut close = self
+            .expect_bar("syntax.slot-section")
+            .map(|token| token.span);
         if simultaneous
             && let Some(first) = close
-            && let Some(second) = self.expect_bar()
+            && let Some(second) = self.expect_bar("syntax.slot-section")
         {
             close = Some(first.merge(second.span));
         }
@@ -834,9 +847,10 @@ impl<'a> Parser<'a> {
         let root_class = self.parse_class_declaration();
         let end = self.current().span;
         if !self.at_kind(TokenKind::EndOfInput) {
-            self.push_error(
+            self.push_refusal(
                 self.current().span,
                 "unexpected tokens after the top-level class",
+                "syntax.compilation-unit",
             );
         }
         Module {
@@ -894,16 +908,18 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_class_declaration(&mut self) -> ClassDeclaration {
         let start = self.current().span;
         let access = self.parse_access_modifier();
-        self.expect(TokenKind::Class);
+        self.expect(TokenKind::Class, "syntax.class-declaration");
         // The root class is kept without a name: without it there is no
         // module. A nested one always has its name (`at_nested_class`).
-        let name = self.declared_identifier("name a class").unwrap_or_else(|| {
-            let offset = self.current().span.start;
-            Identifier {
-                name: String::new(),
-                span: crate::span::Span::new(offset, offset),
-            }
-        });
+        let name = self
+            .declared_identifier("name a class", "syntax.class-declaration")
+            .unwrap_or_else(|| {
+                let offset = self.current().span.start;
+                Identifier {
+                    name: String::new(),
+                    span: crate::span::Span::new(offset, offset),
+                }
+            });
         // A generic class's type parameters: §6's `class Map <[K, V]> ...`
         // or the canonical grammar's `class List[E <: Object] ...`
         // (`r[syntax.type-parameters]`).
@@ -1020,7 +1036,7 @@ impl<'a> Parser<'a> {
         } else {
             (None, PatternTypes::default())
         };
-        self.expect(TokenKind::Equals);
+        self.expect(TokenKind::Equals, "syntax.class-declaration");
         let superclass = if self.at_kind(TokenKind::LeftParenthesis) {
             None
         } else {
@@ -1080,11 +1096,11 @@ impl<'a> Parser<'a> {
         }
 
         // --- G1: classHeader body `( classComment? slotDecls? initExprs )` ---
-        let instance_open = self.expect(TokenKind::LeftParenthesis);
+        let instance_open = self.expect(TokenKind::LeftParenthesis, "syntax.class-body");
         let (header_slots, slot_delimiters, initializer_expressions, g1_span) =
             self.parse_header_body();
         let g1_end = self.end_of_group();
-        self.expect(TokenKind::RightParenthesis);
+        self.expect(TokenKind::RightParenthesis, "syntax.class-body");
 
         // --- G2: sideDecl body `( ( classDecl | lazySlotDecl | methodDecl )* )` ---
         // §6.3's `classBody → classHeader sideDecl [classSideDecl]`: the
@@ -1094,16 +1110,17 @@ impl<'a> Parser<'a> {
                 let open = self.bump();
                 let members = self.parse_side_body();
                 let end = self.end_of_group();
-                let close = self.expect(TokenKind::RightParenthesis);
+                let close = self.expect(TokenKind::RightParenthesis, "syntax.class-body");
                 let delimiters = Delimiters {
                     open: open.span,
                     close: close.map(|token| token.span),
                 };
                 (members, end, Some(delimiters), close)
             } else {
-                self.push_error(
+                self.push_refusal(
                     self.current().span,
                     "expected the instance side's `( ... )` after the class header (§6.3)",
+                    "syntax.class-body",
                 );
                 (Vec::new(), g1_end, None, None)
             };
@@ -1124,9 +1141,9 @@ impl<'a> Parser<'a> {
 
         // --- G3: classSideDecl body `: ( methodDecl* )` ---
         let class_side = if self.eat(TokenKind::Colon) {
-            let open = self.expect(TokenKind::LeftParenthesis);
+            let open = self.expect(TokenKind::LeftParenthesis, "syntax.class-body");
             let mut body = self.parse_class_side_body();
-            let close = self.expect(TokenKind::RightParenthesis);
+            let close = self.expect(TokenKind::RightParenthesis, "syntax.class-body");
             body.delimiters = open.map(|open| Delimiters {
                 open: open.span,
                 close: close.map(|token| token.span),
@@ -1174,9 +1191,10 @@ impl<'a> Parser<'a> {
                 }
                 "outer" => {
                     self.bump();
-                    Some(SuperclassPrefix::Outer(
-                        self.declared_identifier("name an enclosing class")?,
-                    ))
+                    Some(SuperclassPrefix::Outer(self.declared_identifier(
+                        "name an enclosing class",
+                        "syntax.inheritance-clause",
+                    )?))
                 }
                 _ => None,
             },
@@ -1185,7 +1203,8 @@ impl<'a> Parser<'a> {
         // §6.1's `inheritanceClause → [inheritancePrefix] unarySelector
         // [message]`: the receiver is a unary selector, an identifier, never
         // a literal or a reserved word.
-        let receiver = self.declared_identifier("name a superclass")?;
+        let receiver =
+            self.declared_identifier("name a superclass", "syntax.inheritance-clause")?;
         // `Collection[E] new` — type arguments on the superclass receiver.
         let receiver_type_arguments = self.take_type_arguments();
         let mut messages = Vec::new();
@@ -1264,9 +1283,10 @@ impl<'a> Parser<'a> {
             });
         }
         if self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword) {
-            self.push_error(
+            self.push_refusal(
                 self.current().span,
                 "a superclass clause sends at most one message to the class it names (§6.1)",
+                "syntax.inheritance-clause",
             );
         }
     }
@@ -1302,9 +1322,10 @@ impl<'a> Parser<'a> {
                 // `initExprs → [expression (dot expression)* [dot]]`.
                 TokenKind::Dot => {
                     let dot = self.bump();
-                    self.push_error(
+                    self.push_refusal(
                         dot.span,
                         "a `.` ends an initializer expression, and none is here",
+                        "syntax.class-header",
                     );
                 }
                 _ => {
@@ -1316,9 +1337,10 @@ impl<'a> Parser<'a> {
                             TokenKind::RightParenthesis | TokenKind::EndOfInput
                         )
                     {
-                        self.push_error(
+                        self.push_refusal(
                             self.current().span,
                             "expected `.` between initializer expressions (§6.3)",
+                            "syntax.class-header",
                         );
                     }
                     if self.position == before {
@@ -1326,7 +1348,11 @@ impl<'a> Parser<'a> {
                         // consuming a token (a stray `^ ; + = ]` etc). Force
                         // progress and drop the bogus node.
                         let token = self.bump();
-                        self.push_error(token.span, "expected an init expression or `)`");
+                        self.push_refusal(
+                            token.span,
+                            "expected an init expression or `)`",
+                            "syntax.class-header",
+                        );
                     } else {
                         initializer_expressions.push(Statement::of_expression(expression));
                     }
@@ -1359,16 +1385,21 @@ impl<'a> Parser<'a> {
                 // methodDecl)* rparen` has no separator.
                 TokenKind::Dot => {
                     let dot = self.bump();
-                    self.push_error(dot.span, "no `.` stands between a class's members (§6.3)");
+                    self.push_refusal(
+                        dot.span,
+                        "no `.` stands between a class's members (§6.3)",
+                        "syntax.instance-side",
+                    );
                 }
                 // A `| parameter ... = (...)` binary-operator method named `|`
                 // is valid here; only a genuine `|...|` slot section is not.
                 TokenKind::Bar | TokenKind::DoubleBar if !self.looks_like_method() => {
                     let token = self.bump();
-                    self.push_error(
+                    self.push_refusal(
                         token.span,
                         "a `|...|` slot section is not allowed in the class body \
                          (grammar line 199); it belongs in the class header",
+                        "syntax.instance-side",
                     );
                 }
                 _ if self.at_nested_class() => {
@@ -1381,7 +1412,11 @@ impl<'a> Parser<'a> {
                     if !self.enter() {
                         self.leave();
                         let token = self.current();
-                        self.push_error(token.span, "class nesting too deep");
+                        self.push_refusal(
+                            token.span,
+                            "class nesting too deep",
+                            super::types::NESTING_LIMIT,
+                        );
                         self.skip_to_structural();
                         break;
                     }
@@ -1405,9 +1440,10 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     let token = self.current();
-                    self.push_error(
+                    self.push_refusal(
                         token.span,
                         "expected a method, nested class, or lazy slot declaration",
+                        "syntax.instance-side",
                     );
                     // One error for the whole run, up to the next member.
                     if !self.skip_balanced(&[]) && !self.at_kind(TokenKind::RightParenthesis) {
@@ -1418,7 +1454,11 @@ impl<'a> Parser<'a> {
             if self.position == before {
                 // Forward-progress guard: nothing above consumed a token.
                 let token = self.bump();
-                self.push_error(token.span, "unexpected token in class body");
+                self.push_refusal(
+                    token.span,
+                    "unexpected token in class body",
+                    "syntax.instance-side",
+                );
             }
         }
         members
@@ -1439,9 +1479,10 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 TokenKind::Dot => {
                     let dot = self.bump();
-                    self.push_error(
+                    self.push_refusal(
                         dot.span,
                         "no `.` stands between a class side's methods (§6.3)",
+                        "syntax.class-side",
                     );
                 }
                 _ if self.looks_like_method() => {
@@ -1449,7 +1490,11 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     let token = self.current();
-                    self.push_error(token.span, "expected a method declaration");
+                    self.push_refusal(
+                        token.span,
+                        "expected a method declaration",
+                        "syntax.class-side",
+                    );
                     // One error for the whole run, up to the next method.
                     if !self.skip_balanced(&[]) && !self.at_kind(TokenKind::RightParenthesis) {
                         self.bump(); // a stray `]` or `}`
@@ -1458,7 +1503,11 @@ impl<'a> Parser<'a> {
             }
             if self.position == before {
                 let token = self.bump();
-                self.push_error(token.span, "unexpected token on the class side");
+                self.push_refusal(
+                    token.span,
+                    "unexpected token on the class side",
+                    "syntax.class-side",
+                );
             }
         }
         let end = self.end_of_group();
@@ -1584,12 +1633,12 @@ impl<'a> Parser<'a> {
     fn parse_lazy_slot_declaration(&mut self) -> Option<SlotDeclaration> {
         let start = self.current().span;
         let (access, access_before_lazy) = self.lazy_slot_modifiers().unwrap_or((None, false));
-        let name = self.declared_identifier("name a slot or a temporary");
+        let name = self.declared_identifier("name a slot or a temporary", "syntax.lazy-slot");
         let type_annotation = self.take_type();
         let mutability = if self.eat(TokenKind::ColonColonEquals) {
             SlotMutability::MutableInitialized
         } else {
-            self.expect(TokenKind::Equals);
+            self.expect(TokenKind::Equals, "syntax.lazy-slot");
             SlotMutability::Immutable
         };
         let initializer = Some(self.parse_expression());
@@ -1600,9 +1649,10 @@ impl<'a> Parser<'a> {
             self.previous_span()
         };
         if !self.eat(TokenKind::Dot) {
-            self.push_error(
+            self.push_refusal(
                 self.current().span,
                 "expected `.` after a lazy slot's initializer (§6.3.3)",
+                "syntax.lazy-slot",
             );
         }
         name.map(|name| SlotDeclaration {

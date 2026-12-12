@@ -481,7 +481,7 @@ impl<'a> Parser<'a> {
         let open = self.bump().span;
         let mut parameters = Vec::new();
         loop {
-            let name = self.declared_identifier("name a type parameter");
+            let name = self.declared_identifier("name a type parameter", TYPE_PARAMETERS);
             let bound = if self.eat(TokenKind::MixinOperator) {
                 let bound = self.parse_type_expression(false).map(|(bound, _)| bound);
                 if bound.is_none() {
@@ -530,7 +530,7 @@ impl<'a> Parser<'a> {
     fn parse_type_parameter_names(&mut self, bound_refused: &str) -> Vec<TypeParameter> {
         let mut parameters = Vec::new();
         loop {
-            let name = self.declared_identifier("name a type parameter");
+            let name = self.declared_identifier("name a type parameter", TYPE_PARAMETERS);
             if self.at_kind(TokenKind::MixinOperator) {
                 let operator = self.bump().span;
                 self.push_refusal(operator, bound_refused, TYPE_PARAMETERS);

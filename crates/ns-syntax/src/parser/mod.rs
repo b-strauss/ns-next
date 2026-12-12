@@ -272,15 +272,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect(&mut self, kind: TokenKind) -> Option<Token> {
+    /// Consumes a token of `kind`, or refuses the text under `rule`, the
+    /// rule of the production that expects the token there and fails to
+    /// derive without it.
+    fn expect(&mut self, kind: TokenKind, rule: &'static str) -> Option<Token> {
         if self.at_kind(kind) {
             Some(self.bump())
         } else {
             let token = self.current();
-            self.diagnostics.push(Diagnostic::error(
+            self.push_refusal(
                 token.span,
-                format!("expected {kind:?}, found {}", self.found(token)),
-            ));
+                &format!("expected {kind:?}, found {}", self.found(token)),
+                rule,
+            );
             None
         }
     }
@@ -348,13 +352,15 @@ impl<'a> Parser<'a> {
     /// `identifier`, refused if it is a reserved word (`refuse_reserved_word`)
     /// or no name at all -- then nothing is consumed and there is none: a
     /// declaration without its name is left out, never given an empty one
-    /// the resolver would call a duplicate.
-    fn declared_identifier(&mut self, role: &str) -> Option<Identifier> {
+    /// the resolver would call a duplicate. A missing name is refused under
+    /// `rule`, the rule of the production that declares it.
+    fn declared_identifier(&mut self, role: &str, rule: &'static str) -> Option<Identifier> {
         if !self.at_name() {
             let token = self.current();
-            self.push_error(
+            self.push_refusal(
                 token.span,
                 &format!("expected a name to {role}, found {}", self.found(token)),
+                rule,
             );
             return None;
         }
@@ -363,12 +369,9 @@ impl<'a> Parser<'a> {
         Some(identifier)
     }
 
-    fn push_error(&mut self, span: crate::span::Span, message: &str) {
-        self.diagnostics
-            .push(crate::diagnostic::Diagnostic::error(span, message));
-    }
-
-    /// An error the book's rule `rule` refuses the text under.
+    /// An error the book's rule `rule` refuses the text under. Every
+    /// diagnostic the parser pushes is one, so that a tool comparing a
+    /// refusal with the formal model's names the rule the book does.
     fn push_refusal(&mut self, span: crate::span::Span, message: &str, rule: &'static str) {
         self.diagnostics
             .push(Diagnostic::refusal(span, message.to_string(), rule));
@@ -479,12 +482,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// [`Parser::take_bar`], refusing the text where no bar stands, as
-    /// [`Parser::expect`] refuses a missing token.
-    pub(super) fn expect_bar(&mut self) -> Option<Token> {
+    /// [`Parser::take_bar`], refusing the text under `rule` where no bar
+    /// stands, as [`Parser::expect`] refuses a missing token.
+    pub(super) fn expect_bar(&mut self, rule: &'static str) -> Option<Token> {
         match self.take_bar() {
             Some(bar) => Some(bar),
-            None => self.expect(TokenKind::Bar),
+            None => self.expect(TokenKind::Bar, rule),
         }
     }
 
@@ -739,7 +742,7 @@ mod tests {
         parser.bump();
         parser.bump();
         assert!(parser.at_two_bars());
-        assert!(parser.expect_bar().is_some());
+        assert!(parser.expect_bar("syntax.slot-section").is_some());
         assert_eq!(
             token_texts(&parser),
             [
@@ -751,8 +754,11 @@ mod tests {
                 (TokenKind::Identifier, "y".to_string()),
             ]
         );
-        assert!(parser.expect_bar().is_some());
-        assert!(parser.expect_bar().is_none(), "no bar before `y`");
+        assert!(parser.expect_bar("syntax.slot-section").is_some());
+        assert!(
+            parser.expect_bar("syntax.slot-section").is_none(),
+            "no bar before `y`"
+        );
         parser.restore(checkpoint);
         assert_eq!(token_texts(&parser), before);
     }

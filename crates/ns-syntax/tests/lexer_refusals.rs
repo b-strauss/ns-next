@@ -97,27 +97,3 @@ fn a_source_past_four_gibibytes_is_refused_under_the_source_rule() {
     assert_eq!(diagnostic.span.start, 0);
     assert!(ns_syntax::source_too_long(u32::MAX as usize).is_none());
 }
-
-/// The parser's rules are named in a later step; until then none of its
-/// diagnostics claims one, so that no refusal names a rule by accident --
-/// here a class header without its instance side, which the book refuses
-/// under `syntax.class-body`.
-// spec: syntax.class-body
-#[test]
-fn a_parser_diagnostic_names_no_rule_yet() {
-    let Err(diagnostics) = ns_syntax::parse("class A = ( foo") else {
-        panic!("an unclosed class is refused");
-    };
-    assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic
-            .message
-            .starts_with("expected the instance side's `( ... )`")),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.rule.is_none()),
-        "{diagnostics:?}"
-    );
-}
