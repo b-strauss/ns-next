@@ -150,6 +150,9 @@ def nestedClasses (count : Nat) (member : String) : String :=
 -- An empty block or tuple 128 deep reads no expression.
 #guard accepted (inMethod s!"^{repeated 127 "("}[ ]{repeated 127 ")"}")
 #guard accepted (inMethod s!"^{repeated 127 "("}\{ }{repeated 127 ")"}")
+-- 128 parentheses around an empty block or tuple throw, as around `1`.
+#guard module (inMethod s!"^{repeated 128 "("}[ ]{repeated 128 ")"}") == .thrown .nestingLimit
+#guard module (inMethod s!"^{repeated 128 "("}\{ }{repeated 128 ")"}") == .thrown .nestingLimit
 -- Setter keywords: 127 and the primary after them nest 128 deep.
 #guard accepted (inMethod s!"{repeated 127 "x:: "}1")
 #guard module (inMethod s!"{repeated 128 "x:: "}1") == .thrown .nestingLimit
