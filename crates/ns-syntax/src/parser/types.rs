@@ -257,7 +257,7 @@ impl<'a> Parser<'a> {
     /// Enters a nested type, as `Parser::enter` does a primary; refused
     /// past the nesting limit, the parser then stopping at the next
     /// structural token.
-    pub(super) fn enter_type(&mut self) -> bool {
+    fn enter_type(&mut self) -> bool {
         if self.enter() {
             return true;
         }
@@ -884,6 +884,27 @@ impl<'a> Parser<'a> {
             && self.at_kind(TokenKind::Colon);
         self.restore(checkpoint);
         matched
+    }
+
+    /// The nesting limit's refusal a generic keyword's type arguments
+    /// throw at the cursor, if they throw it: the cursor at a name and a
+    /// `[`, the type arguments read and given up, nothing consumed. A
+    /// message pattern's labeled choice refuses with it where no later
+    /// form derives (`r[syntax.message-pattern]`).
+    pub(super) fn generic_keyword_nesting_refusal(
+        &mut self,
+    ) -> Option<crate::diagnostic::Diagnostic> {
+        if !(self.at_name() && self.peek2() == TokenKind::LeftBracket) {
+            return None;
+        }
+        let checkpoint = self.checkpoint();
+        self.bump();
+        let _ = self.parse_type_arguments();
+        let refusal = self
+            .first_derivation_failure(checkpoint)
+            .filter(|diagnostic| diagnostic.rule == Some(NESTING_LIMIT));
+        self.restore(checkpoint);
+        refusal
     }
 
     /// `genericKeyword → name typeArguments ":"`, the cursor at the name

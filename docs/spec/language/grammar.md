@@ -146,10 +146,12 @@ nested class's at `[accessModifier] class name`; a pattern's at its `<`;
 a block type's, a tuple type's, a parenthesized type's and type
 arguments' at their `[`, `{`, `(` or `[`; an inference expression's
 where it stands; and a setter keyword's where it is read. A generic
-keyword pattern's type arguments, read before the unary pattern's type
-parameters, which open no level, are the first alternative of a labeled
-choice ([`syntax.message-pattern`](#r-syntax.message-pattern)). Entering a
-129th level is refused, a throw of this rule
+keyword pattern, whose type arguments open a level where a unary
+pattern's type parameters open none, is the first alternative of a
+labeled choice ([`syntax.message-pattern`](#r-syntax.message-pattern)),
+so that its throw at those type arguments refuses only where the unary
+pattern does not derive. Entering a 129th level is refused, a throw of
+this rule
 ([`syntax.peg`](#r-syntax.peg)), naming the kind whose level exceeds
 the limit, `expression nested too deeply`, `class nesting too deep`,
 `pattern nested too deeply` or `type nested too deeply`. A chain of messages,

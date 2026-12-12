@@ -151,6 +151,9 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard module (nestedClasses 127 "m[T]: = ( )") == .thrown .messagePattern
 #guard accepted (nestedClasses 127 "m[T]: x = ( )")
 #guard module "class A = () ( m[T] : = ( ) )" == .thrown .messagePattern
+#guard module (nestedClasses 128 "m[T] <T> = ( )") == .thrown .nestingLimit
+#guard module (nestedClasses 127 "at[List[T]]: x = ( )") == .thrown .nestingLimit
+#guard module (nestedClasses 126 "at[List[List[T]]]: x = ( )") == .thrown .nestingLimit
 -- A primary enters its level wherever an expression is read: 127
 -- parentheses and their `1` nest 128 deep, 128 parentheses around `1`
 -- or around nothing throw, and 127 around nothing fail to derive.

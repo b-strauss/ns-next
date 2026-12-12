@@ -1,6 +1,6 @@
 //! Declaration-level parsing: classes, methods, slots and code bodies.
 
-use super::{MAX_DEPTH, Parser};
+use super::Parser;
 use crate::ast::*;
 use crate::token::{Token, TokenKind};
 
@@ -568,42 +568,38 @@ impl<'a> Parser<'a> {
         } else {
             // No form of a message pattern begins: a failure without a
             // label, after which a member or a class declaration tries its
-            // next alternative.
+            // next alternative. The patterns are a labeled choice
+            // (`r[syntax.message-pattern]`), the generic keyword pattern
+            // tried first: where its type arguments threw the nesting limit,
+            // the refusal is that label unless the unary pattern
+            // `name [selectorTypeParameters] !":" !"<"` derives, since a
+            // unary pattern's type parameters open no level.
+            let generic_refusal = self.generic_keyword_nesting_refusal();
             let selector = self.declared_identifier_without_label(
                 "be a message selector",
                 "syntax.message-pattern",
             );
-            // `unaryPattern → name [selectorTypeParameters] !":"`
-            // (`r[syntax.type-parameters]`): `echo[R] = (...)`. The patterns
-            // are a labeled choice (`r[syntax.message-pattern]`): where the
-            // generic keyword pattern, tried first, threw at its type
-            // arguments' 129th level, the unary pattern derives only where
-            // its type parameters do and no `:` follows them, and otherwise
-            // the refusal is that first label, the nesting limit.
-            let generic_too_deep = self.at_kind(TokenKind::LeftBracket) && self.depth >= MAX_DEPTH;
-            let type_parameters = if self.at_kind(TokenKind::LeftBracket) {
-                let checkpoint = self.checkpoint();
-                let parameters = self.parse_selector_type_parameters();
-                if generic_too_deep
-                    && (self.first_derivation_failure_since(checkpoint).is_some()
-                        || self.at_kind(TokenKind::Colon))
-                {
-                    self.restore(checkpoint);
-                    let _ = self.enter_type();
-                    None
-                } else {
-                    Some(parameters)
-                }
-            } else {
-                None
-            };
-            if self.at_kind(TokenKind::LessThan) {
+            // `unaryPattern → name [selectorTypeParameters] !":" !"<"`
+            // (`r[syntax.type-parameters]`): `echo[R] = (...)`.
+            let checkpoint = self.checkpoint();
+            let mut type_parameters = None;
+            if self.at_kind(TokenKind::LeftBracket) {
+                type_parameters = Some(self.parse_selector_type_parameters());
+            }
+            let unary_derives = self.first_derivation_failure_since(checkpoint).is_none()
+                && !self.at_kind(TokenKind::Colon)
+                && !self.at_kind(TokenKind::LessThan);
+            if let Some(refusal) = generic_refusal.filter(|_| !unary_derives) {
+                self.restore(checkpoint);
+                type_parameters = None;
+                self.push_refusal(refusal.span, &refusal.message, super::types::NESTING_LIMIT);
+                self.skip_to_structural();
+            } else if self.at_kind(TokenKind::LessThan) {
                 let start = self.current().span;
                 let _ = self.take_type();
                 self.push_refusal(
                     start.merge(self.previous_span()),
-                    "a unary pattern's selector takes no type: a return type is written \
-                     `^<Type>`",
+                    "a unary pattern's selector takes no type: a return type is written                      `^<Type>`",
                     "syntax.message-pattern",
                 );
             }

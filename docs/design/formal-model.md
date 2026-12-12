@@ -35,13 +35,17 @@ abstract syntax"), the grammar over tokens with its side conditions
 with its interpreter, the reference parser ("The reference parser").
 Built of the reference parser's theorem are the interpreter's weight
 invariant (`Weight.lean`) and the levels' stabilization and prefix-level
-completeness (`Levels.lean`); not built yet are its soundness and
-completeness,
-the theorem that
-composes the lexer with the grammar, the two trees, `dump-syntax` and
-the grammar's differential tests, the grammar's derivations carrying
-the dialect, the dumps and the differential tests (decision 33), and the book's
-grammar blocks generated from the model. NewspeakNext's own
+completeness (`Levels.lean`). Not built yet are its soundness
+(`parse_sound`), its strong completeness (`parse_complete`), the
+soundness of its refusals (`parse_refusal_sound`), the grammar's
+unambiguity (`valid_unique`), the obligation that every throw stands
+only where nothing around it derives, the obligation that the nesting
+limit's throw changes no derivation of a text within the limit, the
+theorem that composes the lexer with the grammar (`parseText_spec`),
+the two trees, `dump-syntax` and the grammar's differential tests, the
+grammar's derivations carrying the dialect, the dumps and the
+differential tests (decision 33), and the book's grammar blocks
+generated from the model. NewspeakNext's own
 productions are a later batch's (decision 33).
 
 ## Why
@@ -723,9 +727,10 @@ an input's weight `Derives` is the same relation on it, by strong
 induction on the bound up to which the two levels agree on the negative
 premises' questions (`questions_agree`) and a transfer of a derivation
 between two levels that agree up to its weight (`Derives.transfer`);
-and *prefix-level completeness* (`derived_at_any_level`), that for any
-`input` a derivation reads, anywhere in a text, the whole text's level
-gives the derivation the input's own level gives, which the negative
+and *prefix-level completeness* (`derived_at_any_level`), that the
+level of any list weighing at least a derivation's `input` -- the whole
+text's, for an input anywhere in it -- gives the derivation the input's
+own level gives, which the negative
 premises force on the parser's completeness, since its sub-derivations
 consult the levels below the whole text's.
 
@@ -769,12 +774,12 @@ tell apart before either could go on, and a where clause's three entry
 forms, a setter bound ending in a setter keyword where the colon form
 reads two colons. Every other greedy part is followed by terminals that
 cannot begin it, so its shorter derivations reach no module. And the
-predicates `!":"` after a unary message, `!":"` and `!"<"` after a
-unary pattern, `!setterKeyword` and `!"<-:"` after an expression, `!";"`
-after a send without a cascade and `!"."` where no statement stands only
+predicates `!":"` after a unary message, `!":"` and `!"<"` after a unary
+pattern, `!setterKeyword` and `!"<-:"` after an expression, `!";"` after
+a send without a cascade and `!"."` where no statement stands only
 choose the label a refusal names: what they refuse, no derivation
-completes either. That the PEG's language is exactly the relation's well-formed trees is
-the reference parser's theorem, not built yet.
+completes either. That the PEG's language is exactly the relation's
+well-formed trees is the reference parser's theorem, not built yet.
 
 `formal-model/FormalModel/Grammar/Conditions.lean` holds the side
 conditions on a derived tree (decision 4) and a valid text. A node's own
@@ -841,15 +846,15 @@ binary factory, `class A = p = S foo bar () ()` the superclass clause `p
 clause sends at most one message, the splits read `| count <Integer>|
 count`, `[:count <Integer>| count]`, `| count <Integer>= 1. |`, `|| a
 <A>||`, `run ^<Integer>= ( ^1 )`, `<x: <y: 1>>` and `<x: <y: <z: 1>>>`,
-and `a >| b` and `a >= b` have one tree each, a binary selector
-whole; `class A = p = outer[T] B () ()` sends `=` to `p`, `class A =
-Object new foo () ()` is refused, `super foo; bar` and `outer A foo;
-bar` cascade to `super` and `outer A`, `outer A; bar` and `super <-:`
-are refused, and a reserved word after `outer` and a where clause's
-malformed argument index break their conditions. Each theorem names the rules it
-shows in its `-- spec:` lines. A derivation is found by a search tactic and a refusal by
-inverting every derivation a hypothesis could be; the kernel checks
-what they prove.
+and `a >| b` and `a >= b` have one tree each, a binary selector whole;
+`class A = p = outer[T] B () ()` sends `=` to `p`, `class A = Object new
+foo () ()` is refused, `super foo; bar` and `outer A foo; bar` cascade
+to `super` and `outer A`, `outer A; bar` and `super <-:` are refused,
+and a reserved word after `outer` and a where clause's malformed
+argument index break their conditions. Each theorem names the rules it
+shows in its `-- spec:` lines. A derivation is found by a search tactic
+and a refusal by inverting every derivation a hypothesis could be; the
+kernel checks what they prove.
 
 ## The reference parser
 
@@ -860,33 +865,35 @@ enumeration of short programs to run over it. Packrat memoization is
 proved equal to the plain interpreter and is its compiled code
 (decision 18; "Memoization", below).
 
-**The expressions** (`Grammar/Peg.lean`, `PegExpression`) are the
-book's notation: a terminal class of `Terminal`, read whole or, at the
-closing `>` and the expected `|`, split as `Matches` splits it
-(decision 28); a nonterminal; a sequence; the ordered choice; the
-labeled choice, whose `L` is every label thrown beneath its first
-alternative; `x*` and `x+`; an optional part; the predicates `!x` and
-`&x`; the throw `x^r`; the join `~ x`; and the nesting limit's two marks,
-`level x`, inside which `x` stands one level deeper, and `opensLevel x`,
-after whose match the rest of its production does, as a setter keyword
-of an expression's chain; entering a level past the limit throws
-`syntax.nesting-limit` before anything inside it is read. An expression answers a success with its
-children and the input it left, a plain failure, or a throw; a choice
-passes a throw on, a labeled choice tries its next alternative after one
-and refuses with the first label where none derives, a predicate never
-turns a throw into a success, and an optional part and a repetition end
-only at a plain failure. A nonterminal's node is the relation's
-`DerivationTree`, numbered by the alternative of its top-level choice.
+**The expressions** (`Grammar/Peg.lean`, `PegExpression`) are the book's
+notation: a terminal class of `Terminal`, read whole or, at the closing
+`>` and the expected `|`, split as `Matches` splits it (decision 28); a
+nonterminal; a sequence; the ordered choice; the labeled choice, whose
+`L` is every label thrown beneath its first alternative; `x*` and `x+`;
+an optional part; the predicates `!x` and `&x`; the throw `x^r`; the
+join `~ x`; and the nesting limit's two marks, `level x`, inside which
+`x` stands one level deeper, and `opensLevel x`, after whose match the
+rest of its production does, as a setter keyword of an expression's
+chain; entering a level past the limit throws `syntax.nesting-limit`
+before anything inside it is read. An expression answers a success with
+its children and the input it left, a plain failure, or a throw; a
+choice passes a throw on, a labeled choice tries its next alternative
+after one and refuses with the first label where none derives, a
+predicate never turns a throw into a success, and an optional part and a
+repetition end only at a plain failure. A nonterminal's node is the
+relation's `DerivationTree`, numbered by the alternative of its
+top-level choice.
 
 **The table** (`Grammar/PegTable.lean`, `grammarTable dialect`) is the
 book's productions, their labels and the predicates the relation leaves
 out because they only label -- `!":"` after a unary message, `!":"` and
-`!"<"` after a unary pattern, `!setterKeyword`, `!"<-:"`, `!";"` and `!"."` --
-with the levels placed where `nestingWeight` and `insideCount` place
-them on the tree and entered where `ns-syntax` enters them, behind the
-predicates that commit the reading (decision 37). The dialects differ in the compilation unit only:
-NewspeakNext's begins `&"NewspeakNext"`, Newspeak3's `!"NewspeakNext"`,
-and `parseModule` takes the dialect the first token selects.
+`!"<"` after a unary pattern, `!setterKeyword`, `!"<-:"`, `!";"` and
+`!"."` -- with the levels placed where `nestingWeight` and `insideCount`
+place them on the tree and entered where `ns-syntax` enters them, behind
+the predicates that commit the reading (decision 37). The dialects
+differ in the compilation unit only: NewspeakNext's begins
+`&"NewspeakNext"`, Newspeak3's `!"NewspeakNext"`, and `parseModule`
+takes the dialect the first token selects.
 
 **Admissibility** (`Grammar/Admissible.lean`) is Ford's well-formedness
 (Ford 2004, §3.6): the nullable nonterminals are the least fixpoint, a
@@ -900,8 +907,8 @@ highest it calls at its position, is the certificate, which
 `grammarTable_admissible` checks by `decide +kernel` for both dialects.
 
 **Termination without fuel.** The interpreter carries the weight of the
-input left, each terminal weighing the square of its byte width and
-one, so that a read terminal and a split -- whose pieces after the first
+input left, each terminal weighing the square of its byte width and one,
+so that a read terminal and a split -- whose pieces after the first
 cover the token's other bytes, each at least one, as `touchesThrough`
 states -- both lower it, and whether an expression read is one
 comparison. Its recursion is well founded on the weight, then the rank
@@ -911,20 +918,20 @@ proves never happens -- then the expression's size; the carried weight
 is the input's own weight at every call, the invariant the reference
 parser's theorem rests on, proved in `Grammar/Weight.lean`
 (`evaluate_weighed`, `step_weighed`, by mutual theorems that mirror the
-interpreter's definitions and their termination measure). A repetition, a sequence and a choice are
-loops over their parts, and a nonterminal's own call last in an
-alternative -- `statements`, `typeExpr`, `setterBound`,
-`blockArgTypes` -- runs in a loop over a stack of frames on the heap,
-decreasing a potential of the alternatives each frame has left, and
-builds the right-nested tree `Derives` gives when the innermost
-alternative completes. So the native stack grows only with the nesting
-the limit bounds: a hundred thousand statements, unary or binary
+interpreter's definitions and their termination measure). A repetition,
+a sequence and a choice are loops over their parts, and a nonterminal's
+own call last in an alternative -- `statements`, `typeExpr`,
+`setterBound`, `blockArgTypes` -- runs in a loop over a stack of frames
+on the heap, decreasing a potential of the alternatives each frame has
+left, and builds the right-nested tree `Derives` gives when the
+innermost alternative completes. So the native stack grows only with the
+nesting the limit bounds: a hundred thousand statements, unary or binary
 messages, type alternatives, setter bound terms or block argument
-keywords parse in the compiled interpreter, and a million. The input
-is a position (`Position`): the pieces a split left of the terminal
-read last and the index of the next of the lexer's terminals, which
-stands for those pieces and the terminals from that index on
-(`Position.input`) and, unlike that list, is compared at once.
+keywords parse in the compiled interpreter, and a million. The input is
+a position (`Position`): the pieces a split left of the terminal read
+last and the index of the next of the lexer's terminals, which stands
+for those pieces and the terminals from that index on (`Position.input`)
+and, unlike that list, is compared at once.
 
 **Memoization** (`Grammar/PegMemo.lean`). Without it, every
 alternative that begins with a nested part reads that part again: a
@@ -959,19 +966,18 @@ rule, so that it never answers a plain failure (`parse_ne_failure`;
 decision 37). `parseNonterminal` runs any nonterminal and checks no
 condition.
 
-**The checks by evaluation.** The interpreter is defined by
-well-founded recursion, which the kernel does not unfold: its
-accessibility proofs, over a lexicographic order of naturals whose
-decreasing steps `omega` proves with `propext`, do not reduce to
-constructors, so `decide +kernel` cannot evaluate `parse` on the
-relation's examples (`Grammar/Examples.lean`). They are checked by `#guard` in `Grammar/PegExamples.lean`,
-which the compiled interpreter evaluates at `lake build`: every
-accepted example's tree is the relation's, and every refused example
-is refused under the rule the book names; and so is each kind of
-nesting at the limit and past it, the four that memoization reads once
-among them. These are tests, not
-theorems (decision 19), and the reference parser's soundness and
-completeness are not proved yet.
+**The checks by evaluation.** The interpreter is defined by well-founded
+recursion, which the kernel does not unfold: its accessibility proofs,
+over a lexicographic order of naturals whose decreasing steps `omega`
+proves with `propext`, do not reduce to constructors, so `decide
++kernel` cannot evaluate `parse` on the relation's examples
+(`Grammar/Examples.lean`). They are checked by `#guard` in
+`Grammar/PegExamples.lean`, which the compiled interpreter evaluates at
+`lake build`: every accepted example's tree is the relation's, and every
+refused example is refused under the rule the book names; and so is each
+kind of nesting at the limit and past it, the four that memoization
+reads once among them. These are tests, not theorems (decision 19), and
+the reference parser's soundness and completeness are not proved yet.
 
 ## Trust
 

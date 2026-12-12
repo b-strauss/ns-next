@@ -331,9 +331,15 @@ fn every_kind_the_limit_counts_nests_128_deep_and_no_deeper() {
 fn a_unary_pattern_s_type_parameters_open_no_level() {
     assert_accepted(&nested_classes(128, "m[T] = ( )"));
     assert_accepted(&nested_classes(127, "m[T]: x = ( )"));
-    for member in ["m[T]: x = ( )", "m[T]: = ( )"] {
+    for (depth, member) in [
+        (128, "m[T]: x = ( )"),
+        (128, "m[T]: = ( )"),
+        (128, "m[T] <T> = ( )"),
+        (127, "at[List[T]]: x = ( )"),
+        (126, "at[List[List[T]]]: x = ( )"),
+    ] {
         assert_refused(
-            &nested_classes(128, member),
+            &nested_classes(depth, member),
             "type nested too deeply",
             "syntax.nesting-limit",
         );

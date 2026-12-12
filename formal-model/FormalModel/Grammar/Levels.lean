@@ -771,11 +771,12 @@ theorem derived_iff_level {lower : Nat} {dialect : Dialect} {nonterminal : Nonte
       Derives (derivesBelow lower) dialect nonterminal input rest tree :=
   derivesBelow_stable (Nat.lt_succ_self _) above
 
-/-- **Prefix-level completeness**: from any position of a text whose
-input weighs no more than the whole text's, with any rest, the
-derivation at the whole text's level is the one at the position's own
-level -- so the sub-derivations the reference parser reads, which
-consult the levels below the whole text's, are the relation's. -/
+/-- **Prefix-level completeness**: for any list of terminals `text`
+weighing at least the input, with any rest, the derivation at `text`'s
+level is the one at the input's own level -- so the sub-derivations the
+reference parser reads anywhere in a text, whose inputs weigh no more
+than the whole text, and which consult the levels below the whole
+text's, are the relation's. -/
 -- spec: syntax.peg
 theorem derived_at_any_level {dialect : Dialect} {nonterminal : Nonterminal}
     {text input rest : List GrammarToken} {tree : DerivationTree}
