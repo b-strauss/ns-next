@@ -1,4 +1,5 @@
 import FormalModel.Grammar.PegTable
+import FormalModel.Grammar.PegMemo
 
 /-!
 # The PEG's admissibility, and the reference parser
@@ -227,6 +228,32 @@ def admissible (table : Nonterminal → PegExpression) (rank : Nonterminal → N
     ((table nonterminal).leftCalls nullable).all (fun callee => rank callee < rank nonterminal) &&
       (table nonterminal).repetitionsRead nullable
 
+mutual
+
+/-- Whether an expression enters a nesting level. -/
+def PegExpression.entersLevel : PegExpression → Bool
+  | .level _ | .opensLevel _ => true
+  | .sequence items | .choice items | .labeledChoice items => anyEntersLevel items
+  | .star inner | .plus inner | .optional inner | .notFollowedBy inner | .followedBy inner
+  | .throwing inner _ | .touching inner => inner.entersLevel
+  | .terminal _ | .nonterminal _ => false
+
+/-- Whether an expression of a list enters a nesting level. -/
+def anyEntersLevel : List PegExpression → Bool
+  | [] => false
+  | item :: later => item.entersLevel || anyEntersLevel later
+
+end
+
+/-- The memoized interpreter keeps the outcomes of exactly the
+nonterminals whose productions enter a nesting level, in both dialects
+(`memoized`). -/
+theorem memoized_enters_level :
+    allNonterminals.all (fun nonterminal =>
+      memoized nonterminal == (grammarTable .newspeak3 nonterminal).entersLevel &&
+        memoized nonterminal == (grammarTable .newspeakNext nonterminal).entersLevel) = true := by
+  decide +kernel
+
 /-- The book's PEG is admissible in both dialects, under the ranks the
 interpreter measures by: the kernel checks the certificate. -/
 -- spec: syntax.peg
@@ -342,10 +369,11 @@ left, a plain failure, or a throw, no condition checked. -/
 def parseNonterminal (dialect : Dialect) (nonterminal : Nonterminal)
     (tokens : List GrammarToken) : ParseResult :=
   let table := grammarTable dialect
+  let terminals := tokens.toArray
   let (alternatives, labeled) := (table nonterminal).alternativesOf
-  match step table grammarRank grammarTop nonterminal alternatives labeled (inputWeight tokens)
-      [] 0 none tokens (inputWeight tokens) 0 with
-  | .success tree rest _ => .success tree rest
+  match step table grammarRank grammarTop terminals nonterminal alternatives labeled
+      (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 with
+  | .success tree rest _ => .success tree (rest.input terminals)
   | .failure => .failure
   | .thrown rule => .thrown rule
 

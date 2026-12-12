@@ -170,4 +170,29 @@ def nestedClasses (count : Nat) (member : String) : String :=
     s!"class A = () ( m: p <A> ^<A> where \{ X <: x:: {repeated 128 "returnType of ( "}receiverType{repeated 128 " )"} } = ( ^p ) )" ==
   .thrown .nestingLimit
 
+-- Nested parts that more than one alternative begins with, read once by
+-- the memoized interpreter (`PegMemo.lean`) and 2 to the depth times
+-- without it: block types, a keyword term's type factor and a type
+-- term's being the same, 128 deep and 129, and with keywords; a setter
+-- bound over them, a setter term's type factor and a type term's alike;
+-- a simultaneous slot section and an empty one, both reading the code
+-- after `||`, 127 deep and 128; and a class declaration's two labeled
+-- alternatives, both reading a body refused deep inside.
+#guard accepted (typedParameter s!"{repeated 128 "[: "}A{repeated 128 "]"}")
+#guard module (typedParameter s!"{repeated 129 "[: "}A{repeated 129 "]"}") ==
+  .thrown .nestingLimit
+#guard accepted (typedParameter s!"{repeated 128 "[: "}A{repeated 128 " k: A]"}")
+#guard module (typedParameter s!"{repeated 129 "[: "}A{repeated 129 " k: A]"}") ==
+  .thrown .nestingLimit
+#guard accepted
+  s!"class A = () ( m: p <A> where \{ T <: {repeated 128 "[: "}A{repeated 128 "]"} | {repeated 128 "[: "}A{repeated 128 "]"} x:: arg 1 } = ( ^p ) )"
+#guard module
+    s!"class A = () ( m: p <A> where \{ T <: {repeated 129 "[: "}A{repeated 129 "]"} x:: arg 1 } = ( ^p ) )" ==
+  .thrown .nestingLimit
+#guard accepted (inMethod s!"^{repeated 127 "[ || x = "}1{repeated 127 ". y ]"}")
+#guard module (inMethod s!"^{repeated 128 "[ || x = "}1{repeated 128 ". y ]"}") ==
+  .thrown .nestingLimit
+#guard module s!"class A = () ( {repeated 127 "class C = p = S () ( "}m = ( ){repeated 127 " ) ()"} )" ==
+  .thrown .instanceSide
+
 end FormalModel.Grammar.PegExamples

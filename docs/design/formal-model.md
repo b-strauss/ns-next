@@ -845,8 +845,8 @@ The PEG is data: a table of expressions, interpreted by one generic
 function, to be proved equal to the recognition relation. Because the
 grammar is data, the book's blocks are to be generated from it and the
 enumeration of short programs to run over it. Packrat memoization is
-optional, for the generated tests' speed, and proved equal to the plain
-interpreter where it is built (decision 18); it is not built.
+proved equal to the plain interpreter and is its compiled code
+(decision 18; "Memoization", below).
 
 **The expressions** (`Grammar/Peg.lean`, `PegExpression`) are the
 book's notation: a terminal class of `Terminal`, read whole or, at the
@@ -906,7 +906,35 @@ builds the right-nested tree `Derives` gives when the innermost
 alternative completes. So the native stack grows only with the nesting
 the limit bounds: a hundred thousand statements, unary or binary
 messages, type alternatives, setter bound terms or block argument
-keywords parse in the compiled interpreter, and a million.
+keywords parse in the compiled interpreter, and a million. The input
+is a position (`Position`): the pieces a split left of the terminal
+read last and the index of the next of the lexer's terminals, which
+stands for those pieces and the terminals from that index on
+(`Position.input`) and, unlike that list, is compared at once.
+
+**Memoization** (`Grammar/PegMemo.lean`). Without it, every
+alternative that begins with a nested part reads that part again: a
+keyword term and a type term begin with the same type factor in
+`blockArgTypes`, a setter term and a type term in `setterBound`, a
+slot section opened by `||` is read as a simultaneous section and as
+an empty one before the code after it, and a class declaration's two
+labeled alternatives each read its body -- 2 to the depth readings,
+slot sections 18 deep taking four seconds. `evaluateMemo` is the interpreter
+with a table (`Memo`, a hash map) of the outcome of every nonterminal
+whose production enters a nesting level (`memoized`, which
+`memoized_enters_level` holds to the table in both dialects), by the
+position, weight and depth it was entered at; every nested part is
+read inside such a nonterminal, so each is read once for each way into
+it the grammar has. The rank bound is no part of the key: it decides
+only whether the nonterminal is entered, before the table is
+consulted. `stepMemo_agrees` proves, by the same well-founded
+recursion, that the memoized interpreter answers what `step` answers
+and leaves a table every entry of which is what its nonterminal
+answers where it was entered, and `step_eq_stepCached` makes it
+`step`'s compiled code (`@[csimp]`), so that `parse` runs it while the
+proofs speak of the plain interpreter. Nested 128 deep, each of those
+four parses in milliseconds; a flat text of a million terminals takes
+about a third longer than without the table, and a third more memory.
 
 **`parse dialect start tokens`** runs the start symbol; where it
 derives the tokens up to their end-of-input token, it answers the tree,
@@ -925,7 +953,9 @@ constructors, so `decide +kernel` cannot evaluate `parse` on the
 relation's examples (`Grammar/Examples.lean`). They are checked by `#guard` in `Grammar/PegExamples.lean`,
 which the compiled interpreter evaluates at `lake build`: every
 accepted example's tree is the relation's, and every refused example
-is refused under the rule the book names. These are tests, not
+is refused under the rule the book names; and so is each kind of
+nesting at the limit and past it, the four that memoization reads once
+among them. These are tests, not
 theorems (decision 19), and the reference parser's soundness and
 completeness are not proved yet.
 

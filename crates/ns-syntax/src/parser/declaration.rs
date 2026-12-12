@@ -4428,6 +4428,34 @@ mod recovery_work_tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
+    /// Block types nested 128 deep, plain and with keywords, and a setter
+    /// bound over them. A keyword term and a type term begin with the
+    /// same type factor, and so do a setter term and a type term; the
+    /// parser reads it once over one list of operands, where trying each
+    /// reading afresh is work exponential in the depth, as the formal
+    /// model's interpreter did before its outcomes were kept.
+    // spec: syntax.type
+    // spec: syntax.where-clause
+    #[test]
+    fn nested_block_types_and_setter_bounds_are_parsed_in_work_bounded_by_their_tokens() {
+        let started = std::time::Instant::now();
+        let nest = |ending: &str| format!("{}A{}", "[: ".repeat(128), ending.repeat(128));
+        let bound = nest("]");
+        let sources = [
+            format!("class A = () ( m: p <{}> = ( ^p ) )", nest("]")),
+            format!("class A = () ( m: p <{}> = ( ^p ) )", nest(" k: A]")),
+            format!(
+                "class A = () ( m: p <A> where {{ T <: {bound} | {bound} x:: arg 1 }} = ( ^p ) )"
+            ),
+        ];
+        for source in sources {
+            let (steps, _) = steps_per_token(&source);
+            assert!(steps <= STEPS_PER_TOKEN_AT_MOST, "{steps} steps per token");
+            assert!(crate::parse(&source).is_ok(), "{source}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
     /// A slot section that opens with two bars is read as a simultaneous
     /// one over the whole section first, and as a sequential one where that
     /// fails. The reading each section takes is kept by where it starts, so

@@ -15,6 +15,7 @@ import FormalModel.Grammar.Derivation
 import FormalModel.Grammar.Conditions
 import FormalModel.Grammar.Examples
 import FormalModel.Grammar.Peg
+import FormalModel.Grammar.PegMemo
 import FormalModel.Grammar.PegTable
 import FormalModel.Grammar.Admissible
 import FormalModel.Grammar.PegExamples

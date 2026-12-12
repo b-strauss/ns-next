@@ -43,6 +43,13 @@ native stack grows only with the nesting the limit bounds
 (`r[syntax.nesting-limit]`): entering a 129th level throws
 `syntax.nesting-limit` (decision 37), and the table enters each level
 only where its reading is committed, where `ns-syntax` enters it.
+
+**Positions and memoization.** The input is a `Position`, the pieces a
+split left and the index of the next terminal, so that where a
+nonterminal was entered is compared at once: the compiled code of
+`step` is `PegMemo.lean`'s memoized interpreter, proved to answer the
+same, which reads a nested part that several alternatives begin with
+once rather than once for each.
 -/
 
 namespace FormalModel.Grammar
@@ -118,11 +125,34 @@ end PegExpression
 
 /-! ## Outcomes -/
 
+deriving instance Hashable for TokenKind
+deriving instance Hashable for GrammarToken
+
+/-- A position in the input: the pieces a split left of the terminal
+read last, and the index of the next of the lexer's terminals. The
+input at a position is its pieces and the terminals from its index on
+(`Position.input`); a position, unlike that list, is compared in a
+step, which the memoized interpreter's table needs (`PegMemo.lean`). -/
+structure Position where
+  pieces : List GrammarToken
+  index : Nat
+  deriving DecidableEq, Hashable
+
+/-- The input at `position` in `tokens`. -/
+def Position.input (tokens : Array GrammarToken) (position : Position) : List GrammarToken :=
+  position.pieces ++ tokens.toList.drop position.index
+
+/-- The terminal at `position` and the position after it. -/
+def Position.next (tokens : Array GrammarToken) : Position → Option (GrammarToken × Position)
+  | ⟨piece :: pieces, index⟩ => some (piece, ⟨pieces, index⟩)
+  | ⟨[], index⟩ => if inside : index < tokens.size then some (tokens[index], ⟨[], index + 1⟩)
+    else none
+
 /-- What an expression answers: the children it derived, last first, the
 input it left with its weight and the nesting depth after it; a plain
 failure; or a throw of a label. -/
 inductive Outcome where
-  | success (reversedChildren : List DerivationTree) (rest : List GrammarToken)
+  | success (reversedChildren : List DerivationTree) (rest : Position)
       (remaining : Nat) (depth : Nat)
   | failure
   | thrown (rule : RefusalRule)
@@ -130,9 +160,16 @@ inductive Outcome where
 /-- What a nonterminal answers: its tree and the input it left, with its
 weight; a plain failure; or a throw. -/
 inductive NodeOutcome where
-  | success (tree : DerivationTree) (rest : List GrammarToken) (remaining : Nat)
+  | success (tree : DerivationTree) (rest : Position) (remaining : Nat)
   | failure
   | thrown (rule : RefusalRule)
+
+/-- A nonterminal's outcome as the outcome of the expression that
+calls it, `depth` deep: its tree its one child. -/
+def NodeOutcome.lift (depth : Nat) : NodeOutcome → Outcome
+  | .success tree rest remaining => .success [tree] rest remaining depth
+  | .failure => .failure
+  | .thrown rule => .thrown rule
 
 /-- What the reference parser answers (`r[syntax.peg]`): a derivation
 tree and the input it left, a plain failure, or a refusal with its
@@ -193,29 +230,32 @@ def Terminal.split : Terminal → GrammarToken → Option (GrammarToken × List 
   | .expectedBar, token => splitDoubleBar token
   | _, _ => none
 
-/-- A terminal read at the input's start, whole or split (`Matches`):
-the terminal as read, the input left and its weight, below `remaining`. -/
-def readTerminal (terminal : Terminal) (input : List GrammarToken) (remaining : Nat) :
-    Option (GrammarToken × List GrammarToken × { left : Nat // left < remaining }) :=
-  match input with
-  | [] => none
-  | token :: rest =>
+/-- A terminal read at `position`, whole or split (`Matches`): the
+terminal as read, the position after it and the weight of the input
+left, below `remaining`. -/
+def readTerminal (tokens : Array GrammarToken) (terminal : Terminal) (position : Position)
+    (remaining : Nat) : Option (GrammarToken × Position × { left : Nat // left < remaining }) :=
+  match position.next tokens with
+  | none => none
+  | some (token, after) =>
     if terminal.accepts token then
       if bounded : tokenWeight token ≤ remaining then
-        some (token, rest, ⟨remaining - tokenWeight token, by unfold tokenWeight at *; omega⟩)
+        some (token, after, ⟨remaining - tokenWeight token, by unfold tokenWeight at *; omega⟩)
       else none
     else
       match terminal.split token with
       | some (first, more) =>
         if bounded : inputWeight more < tokenWeight token ∧ tokenWeight token ≤ remaining then
-          some (first, more ++ rest, ⟨remaining - tokenWeight token + inputWeight more, by omega⟩)
+          some (first, ⟨more ++ after.pieces, after.index⟩,
+            ⟨remaining - tokenWeight token + inputWeight more, by omega⟩)
         else none
       | none => none
 
-/-- Whether the input begins with a token joined to the one before it. -/
-def beginsTouching : List GrammarToken → Bool
-  | token :: _ => token.joined
-  | [] => false
+/-- Whether the terminal at `position` is joined to the one before it. -/
+def beginsTouching (tokens : Array GrammarToken) (position : Position) : Bool :=
+  match position.next tokens with
+  | some (token, _) => token.joined
+  | none => false
 
 /-! ## The tail calls a nonterminal makes to itself -/
 
@@ -254,7 +294,7 @@ part, with the children, the input and its weight from before it, where
 the alternative completes if the call fails; a throw, which a failure of
 the call becomes. -/
 inductive Layer where
-  | optional (saved : List DerivationTree) (position : List GrammarToken) (remaining : Nat)
+  | optional (saved : List DerivationTree) (position : Position) (remaining : Nat)
   | throwing (rule : RefusalRule)
 
 /-- A level of a nonterminal waiting for its tail call: the alternative
@@ -263,7 +303,7 @@ the children before the call, last first, and the layers around it. -/
 structure Frame where
   alternative : Nat
   pending : Option RefusalRule
-  start : List GrammarToken
+  start : Position
   startRemaining : Nat
   depth : Nat
   accumulated : List DerivationTree
@@ -275,7 +315,7 @@ failure into its label; otherwise the alternative fails as the call
 did. -/
 def resolveLayers :
     List Layer → Option RefusalRule →
-      (List DerivationTree × List GrammarToken × Nat) ⊕ Option RefusalRule
+      (List DerivationTree × Position × Nat) ⊕ Option RefusalRule
   | [], result => .inr result
   | .optional saved position remaining :: _, none => .inl (saved, position, remaining)
   | .optional .. :: outer, some rule => resolveLayers outer (some rule)
@@ -318,7 +358,7 @@ alternative, with the levels below it. -/
 inductive UnwindResult where
   | done (outcome : NodeOutcome)
   | retry (frames : List Frame) (alternative : Nat) (pending : Option RefusalRule)
-      (position : List GrammarToken) (remaining : Nat) (depth : Nat)
+      (position : Position) (remaining : Nat) (depth : Nat)
 
 /-- A failure as a nonterminal's outcome. -/
 def NodeOutcome.ofFailure : Option RefusalRule → NodeOutcome
@@ -415,7 +455,7 @@ theorem loopPotential_push {alternativeCount alternative remaining left : Nat}
 it came from. -/
 theorem unwind_retry_le {nonterminal : Nonterminal} {alternativeCount : Nat} {labeled : Bool} :
     ∀ {frames : List Frame} {result : Option RefusalRule} {below : List Frame}
-      {alternative : Nat} {pending : Option RefusalRule} {position : List GrammarToken}
+      {alternative : Nat} {pending : Option RefusalRule} {position : Position}
       {remaining depth : Nat},
     unwind nonterminal alternativeCount labeled frames result =
         .retry below alternative pending position remaining depth →
@@ -445,7 +485,7 @@ theorem unwind_retry_le {nonterminal : Nonterminal} {alternativeCount : Nat} {la
 while its current level still had an alternative. -/
 theorem unwind_retry_lt {nonterminal : Nonterminal} {alternativeCount : Nat} {labeled : Bool}
     {frames : List Frame} {result : Option RefusalRule} {below : List Frame}
-    {alternative current : Nat} {pending : Option RefusalRule} {position : List GrammarToken}
+    {alternative current : Nat} {pending : Option RefusalRule} {position : Position}
     {remaining currentRemaining depth : Nat}
     (unwound : unwind nonterminal alternativeCount labeled frames result =
         .retry below alternative pending position remaining depth)
@@ -468,8 +508,8 @@ completed because an optional part around the call did not begin, with
 its children and the input before that part; a failure; or a throw. -/
 inductive Descent where
   | reachedTail (accumulated : List DerivationTree) (layers : List Layer)
-      (rest : List GrammarToken) (remaining : Nat) (depth : Nat)
-  | completed (accumulated : List DerivationTree) (rest : List GrammarToken) (remaining : Nat)
+      (rest : Position) (remaining : Nat) (depth : Nat)
+  | completed (accumulated : List DerivationTree) (rest : Position) (remaining : Nat)
   | failed
   | thrownOut (rule : RefusalRule)
 
@@ -478,9 +518,10 @@ inductive Descent where
 section Interpreter
 
 variable (table : Nonterminal → PegExpression) (rank : Nonterminal → Nat) (top : Nat)
+  (tokens : Array GrammarToken)
 
 /-- Proves a measure of the interpreter lower, lexicographically. -/
-local macro "lexicographic" : tactic =>
+scoped macro "lexicographic" : tactic =>
   `(tactic| (simp_wf; first
     | (apply Prod.Lex.left; omega)
     | (apply Prod.Lex.right; apply Prod.Lex.left; omega)
@@ -500,20 +541,17 @@ nonterminals entered at this position ranking below `bound`, `depth`
 levels of nesting deep (`r[syntax.peg]`). -/
 -- spec: syntax.peg
 -- spec: syntax.nesting-limit
-def evaluate (expression : PegExpression) (input : List GrammarToken)
+def evaluate (expression : PegExpression) (input : Position)
     (remaining bound depth : Nat) : Outcome :=
   match expression with
   | .terminal terminal =>
-    match readTerminal terminal input remaining with
+    match readTerminal tokens terminal input remaining with
     | some (token, rest, left) => .success [.leaf token] rest left.1 depth
     | none => .failure
   | .nonterminal nonterminal =>
     if ranked : rank nonterminal < bound then
       let (alternatives, labeled) := (table nonterminal).alternativesOf
-      match step nonterminal alternatives labeled remaining [] 0 none input remaining depth with
-      | .success tree rest left => .success [tree] rest left depth
-      | .failure => .failure
-      | .thrown rule => .thrown rule
+      (step nonterminal alternatives labeled remaining [] 0 none input remaining depth).lift depth
     else .failure
   | .sequence items => evaluateSequence items input remaining bound depth []
   | .choice alternatives => evaluateChoice alternatives input remaining bound depth
@@ -545,7 +583,7 @@ def evaluate (expression : PegExpression) (input : List GrammarToken)
     | .failure => .thrown rule
     | other => other
   | .touching inner =>
-    if beginsTouching input then evaluate inner input remaining bound depth else .failure
+    if beginsTouching tokens input then evaluate inner input remaining bound depth else .failure
   | .level inner =>
     if nestingLimit ≤ depth then .thrown .nestingLimit
     else
@@ -563,7 +601,7 @@ decreasing_by all_goals lexicographic
 
 /-- A sequence's items one after another, the children so far last
 first. -/
-def evaluateSequence (items : List PegExpression) (input : List GrammarToken)
+def evaluateSequence (items : List PegExpression) (input : Position)
     (remaining bound depth : Nat) (accumulated : List DerivationTree) : Outcome :=
   match items with
   | [] => .success accumulated input remaining depth
@@ -582,7 +620,7 @@ decreasing_by all_goals (try subst same); all_goals lexicographic
 
 /-- An ordered choice: the first alternative that derives; a throw ends
 it. -/
-def evaluateChoice (alternatives : List PegExpression) (input : List GrammarToken)
+def evaluateChoice (alternatives : List PegExpression) (input : Position)
     (remaining bound depth : Nat) : Outcome :=
   match alternatives with
   | [] => .failure
@@ -596,7 +634,7 @@ decreasing_by all_goals lexicographic
 /-- The book's labeled choice: an alternative that fails or throws hands
 on to the next, and where none derives, the refusal is the first label
 thrown, or a plain failure where none was. -/
-def evaluateLabeled (alternatives : List PegExpression) (input : List GrammarToken)
+def evaluateLabeled (alternatives : List PegExpression) (input : Position)
     (remaining bound depth : Nat) (pending : Option RefusalRule) : Outcome :=
   match alternatives with
   | [] =>
@@ -613,7 +651,7 @@ decreasing_by all_goals lexicographic
 
 /-- A repetition, as a loop: it ends where its expression fails, or
 derives without reading, which admissibility excludes. -/
-def evaluateStar (inner : PegExpression) (input : List GrammarToken)
+def evaluateStar (inner : PegExpression) (input : Position)
     (remaining bound depth : Nat) (accumulated : List DerivationTree) : Outcome :=
   match evaluate inner input remaining bound depth with
   | .success children rest left newDepth =>
@@ -632,7 +670,7 @@ nonterminal last, and assembling the tree once the innermost level
 completes. -/
 def step (nonterminal : Nonterminal) (alternatives : List PegExpression) (labeled : Bool)
     (base : Nat) (frames : List Frame) (alternative : Nat) (pending : Option RefusalRule)
-    (position : List GrammarToken) (positionRemaining depth : Nat) : NodeOutcome :=
+    (position : Position) (positionRemaining depth : Nat) : NodeOutcome :=
   if valid : alternative < alternatives.length then
     let expression := alternatives[alternative]
     match tailShape nonterminal expression with
@@ -690,7 +728,7 @@ tries its next alternative, or the level fails and the waiting levels
 unwind, one of them perhaps trying again. -/
 def continueAfterFailure (nonterminal : Nonterminal) (alternatives : List PegExpression)
     (labeled : Bool) (base : Nat) (frames : List Frame) (alternative : Nat)
-    (pending : Option RefusalRule) (position : List GrammarToken)
+    (pending : Option RefusalRule) (position : Position)
     (positionRemaining depth : Nat) (result : Option RefusalRule) : NodeOutcome :=
   if valid : alternative < alternatives.length then
     match afterFailure labeled (alternative + 1 == alternatives.length) pending result with
@@ -721,7 +759,7 @@ decreasing_by
 call, evaluating what stands before the call and recording the layers
 around it. -/
 def descend (nonterminal : Nonterminal) (base : Nat) (shape : TailShape)
-    (position : List GrammarToken) (positionRemaining depth : Nat)
+    (position : Position) (positionRemaining depth : Nat)
     (accumulated : List DerivationTree) (layers : List Layer) : Descent :=
   match shape with
   | .call => .reachedTail accumulated layers position positionRemaining depth
