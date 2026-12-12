@@ -369,49 +369,59 @@ theorem DerivesItems.lookahead {lower : Lower} {dialect : Dialect} {items : List
 /-! ## Where a nonterminal stands -/
 
 /-- Where `called` stands in `expression`, with the items after it in
-its alternative, `after`, as `Sites` walks the expression with the items
-`later` after it: the nonterminals it calls through every operator but
-the predicates, which read nothing the relation keeps. -/
-inductive OccursIn : PegExpression → List Item → Nonterminal → List Item → Prop where
-  | nonterminal {called : Nonterminal} {later : List Item} :
-      OccursIn (.nonterminal called) later called later
+its alternative, `after`, and its placement there, as `Sites` walks the
+expression with the items `later` after it, placed by `placement`: the
+nonterminals it calls through every operator but the predicates, which
+read nothing the relation keeps. -/
+inductive OccursIn : PegExpression → List Item → Placement → Nonterminal → List Item → Placement →
+    Prop where
+  | nonterminal {called : Nonterminal} {later : List Item} {placement : Placement} :
+      OccursIn (.nonterminal called) later placement called later placement
   | sequenceHead {part : PegExpression} {parts : List PegExpression}
-      {later after : List Item} {called : Nonterminal}
-      (inner : OccursIn part (PegExpression.itemsOfSequence parts ++ later) called after) :
-      OccursIn (.sequence (part :: parts)) later called after
+      {later after : List Item} {placement placed : Placement} {called : Nonterminal}
+      (inner : OccursIn part (PegExpression.itemsOfSequence parts ++ later) placement called after
+        placed) :
+      OccursIn (.sequence (part :: parts)) later placement called after placed
   | sequenceTail {part : PegExpression} {parts : List PegExpression}
-      {later after : List Item} {called : Nonterminal}
-      (inner : OccursIn (.sequence parts) later called after) :
-      OccursIn (.sequence (part :: parts)) later called after
+      {later after : List Item} {placement placed : Placement} {called : Nonterminal}
+      (inner : OccursIn (.sequence parts) later (placement.after part) called after placed) :
+      OccursIn (.sequence (part :: parts)) later placement called after placed
   | choice {alternative : PegExpression} {alternatives : List PegExpression}
-      {later after : List Item} {called : Nonterminal} (member : alternative ∈ alternatives)
-      (inner : OccursIn alternative later called after) :
-      OccursIn (.choice alternatives) later called after
+      {later after : List Item} {placement placed : Placement} {called : Nonterminal}
+      (member : alternative ∈ alternatives)
+      (inner : OccursIn alternative later placement called after placed) :
+      OccursIn (.choice alternatives) later placement called after placed
   | labeledChoice {alternative : PegExpression} {alternatives : List PegExpression}
-      {later after : List Item} {called : Nonterminal} (member : alternative ∈ alternatives)
-      (inner : OccursIn alternative later called after) :
-      OccursIn (.labeledChoice alternatives) later called after
-  | star {inner : PegExpression} {later after : List Item} {called : Nonterminal}
-      (within : OccursIn inner (.many inner.items :: later) called after) :
-      OccursIn (.star inner) later called after
-  | plus {inner : PegExpression} {later after : List Item} {called : Nonterminal}
-      (within : OccursIn inner (.many inner.items :: later) called after) :
-      OccursIn (.plus inner) later called after
-  | optional {inner : PegExpression} {later after : List Item} {called : Nonterminal}
-      (within : OccursIn inner later called after) :
-      OccursIn (.optional inner) later called after
+      {later after : List Item} {placement placed : Placement} {called : Nonterminal}
+      (member : alternative ∈ alternatives)
+      (inner : OccursIn alternative later placement called after placed) :
+      OccursIn (.labeledChoice alternatives) later placement called after placed
+  | star {inner : PegExpression} {later after : List Item} {placement placed : Placement}
+      {called : Nonterminal}
+      (within : OccursIn inner (.many inner.items :: later) (placement.after inner) called after
+        placed) :
+      OccursIn (.star inner) later placement called after placed
+  | plus {inner : PegExpression} {later after : List Item} {placement placed : Placement}
+      {called : Nonterminal}
+      (within : OccursIn inner (.many inner.items :: later) (placement.after inner) called after
+        placed) :
+      OccursIn (.plus inner) later placement called after placed
+  | optional {inner : PegExpression} {later after : List Item} {placement placed : Placement}
+      {called : Nonterminal} (within : OccursIn inner later placement called after placed) :
+      OccursIn (.optional inner) later placement called after placed
   | throwing {inner : PegExpression} {rule : RefusalRule} {later after : List Item}
-      {called : Nonterminal} (within : OccursIn inner later called after) :
-      OccursIn (.throwing inner rule) later called after
-  | touching {inner : PegExpression} {later after : List Item} {called : Nonterminal}
-      (within : OccursIn inner later called after) :
-      OccursIn (.touching inner) later called after
-  | level {inner : PegExpression} {later after : List Item} {called : Nonterminal}
-      (within : OccursIn inner later called after) :
-      OccursIn (.level inner) later called after
-  | opensLevel {inner : PegExpression} {later after : List Item} {called : Nonterminal}
-      (within : OccursIn inner later called after) :
-      OccursIn (.opensLevel inner) later called after
+      {placement placed : Placement} {called : Nonterminal}
+      (within : OccursIn inner later placement called after placed) :
+      OccursIn (.throwing inner rule) later placement called after placed
+  | touching {inner : PegExpression} {later after : List Item} {placement placed : Placement}
+      {called : Nonterminal} (within : OccursIn inner later placement called after placed) :
+      OccursIn (.touching inner) later placement called after placed
+  | level {inner : PegExpression} {later after : List Item} {placement placed : Placement}
+      {called : Nonterminal} (within : OccursIn inner later placement.deeper called after placed) :
+      OccursIn (.level inner) later placement called after placed
+  | opensLevel {inner : PegExpression} {later after : List Item} {placement placed : Placement}
+      {called : Nonterminal} (within : OccursIn inner later placement called after placed) :
+      OccursIn (.opensLevel inner) later placement called after placed
 
 mutual
 
@@ -457,7 +467,8 @@ theorem occurrencesInAlternatives_mem {alternative : PegExpression} {later : Lis
 
 /-- `occurrencesIn` lists every place `OccursIn` finds. -/
 theorem OccursIn.listed {expression : PegExpression} {later after : List Item}
-    {called : Nonterminal} (occurs : OccursIn expression later called after) :
+    {placement placed : Placement} {called : Nonterminal}
+    (occurs : OccursIn expression later placement called after placed) :
     (called, after) ∈ occurrencesIn expression later := by
   induction occurs with
   | nonterminal => simp [occurrencesIn]
@@ -504,7 +515,17 @@ end
 
 /-- The items of the constructors of `Derives` at the PEG points, where
 the relation states the PEG's decision as a premise of its own: the
-places their nonterminals stand are what `Follows` follows there. -/
+places their nonterminals stand are what `Follows` follows there.
+
+Written by hand, they are kept in step with those constructors --
+`compilationUnitWithLanguageId`, `compilationUnitWithoutLanguageId`,
+`classDeclarationWithoutFactory`, `inheritanceClausePlain`,
+`slotSectionSequential`, `slotDefinitionWithModifier`,
+`slotDefinitionWithoutModifier`, `lazySlotAlone`, `lazySlotLazyFirst`,
+`lazySlotModifierFirst`, `methodWithModifier`,
+`methodWithoutModifier`, `primarySuper` and `doubleBarSelector` --
+whenever one changes: a place missing here leaves `Follows` without
+an input `PointComplete` needs there, and its hypothesis false. -/
 def pointItems : Nonterminal → List (List Item)
   | .compilationUnit =>
     [[.rule .languageId, .optional [.rule .classCategory], .rule .classDeclaration],
@@ -537,30 +558,45 @@ def pointItems : Nonterminal → List (List Item)
 
 /-! ## The follow -/
 
-/-- `Follows lower dialect start nonterminal rest`: a derivation of
-`nonterminal` may leave `rest` -- the start symbol the end of input, and
-a nonterminal standing in an alternative what the items after it derive
-from there, followed by what the alternative's own nonterminal may
-leave. The follow strong completeness is asked under
-(`CompletenessObligations`). -/
+/-- Where a nonterminal stands in a PEG point's constructor, against the
+depth the point's nonterminal was entered at: the type arguments after
+`super` inside its level, every other one at the point's own depth. -/
+def pointPlacement : Nonterminal → Placement
+  | .primary => ⟨1, false⟩
+  | _ => Placement.entry
+
+/-- `Follows lower dialect start nonterminal depth rest`: a derivation of
+`nonterminal` entered at `depth` may leave `rest` -- the start symbol,
+entered at depth 0, the end of input, and a nonterminal standing in an
+alternative what the items after it derive from there, nesting within
+the limit from the alternative's depth, followed by what the
+alternative's own nonterminal may leave from that depth, the
+nonterminal entered where its placement puts it. The follow strong
+completeness is asked under (`CompletenessObligations`). -/
 inductive Follows (lower : Lower) (dialect : Dialect) (start : Nonterminal) :
-    Nonterminal → List GrammarToken → Prop where
-  | atEnd {last : GrammarToken} (isEnd : last.kind = .endOfInput) : Follows lower dialect start start [last]
+    Nonterminal → Nat → List GrammarToken → Prop where
+  | atEnd {last : GrammarToken} (isEnd : last.kind = .endOfInput) :
+      Follows lower dialect start start 0 [last]
   | plain {owner called : Nonterminal} {alternative : Nat} {expression : PegExpression}
-      {later : List Item} {middle rest : List GrammarToken} {children : DerivationForest}
+      {later : List Item} {placement : Placement} {middle rest : List GrammarToken}
+      {children : DerivationForest} {ownerDepth depth : Nat}
       (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some expression)
       (notPoint : pegPoint owner alternative = false)
-      (occurs : OccursIn expression [] called later)
+      (occurs : OccursIn expression [] Placement.entry called later placement)
       (derived : DerivesItems lower dialect later middle rest children)
-      (follows : Follows lower dialect start owner rest) :
-      Follows lower dialect start called middle
+      (shallow : ShallowAt ownerDepth children.toList)
+      (follows : Follows lower dialect start owner ownerDepth rest)
+      (allows : placement.Allows ownerDepth depth) :
+      Follows lower dialect start called depth middle
   | point {owner called : Nonterminal} {items later : List Item}
-      {middle rest : List GrammarToken} {children : DerivationForest}
+      {middle rest : List GrammarToken} {children : DerivationForest} {ownerDepth depth : Nat}
       (listed : items ∈ pointItems owner)
       (occurs : (called, later) ∈ occurrencesInItems items [])
       (derived : DerivesItems lower dialect later middle rest children)
-      (follows : Follows lower dialect start owner rest) :
-      Follows lower dialect start called middle
+      (shallow : ShallowAt ownerDepth children.toList)
+      (follows : Follows lower dialect start owner ownerDepth rest)
+      (allows : (pointPlacement owner).Allows ownerDepth depth) :
+      Follows lower dialect start called depth middle
 
 /-- What a derivation of each nonterminal may leave begins with one of
 these shapes: the least solution over every place a nonterminal stands,
@@ -721,14 +757,15 @@ theorem lookaheadSet_has {lower : Lower} {dialect : Dialect} {owner : Nontermina
 `relationFollow`, where the start symbol's end is among its shapes. -/
 theorem follows_accounted {lower : Lower} {dialect : Dialect} {start : Nonterminal}
     (startEnds : (relationFollow start).has 53 = true) {nonterminal : Nonterminal}
-    {rest : List GrammarToken} (follows : Follows lower dialect start nonterminal rest) :
+    {depth : Nat} {rest : List GrammarToken}
+    (follows : Follows lower dialect start nonterminal depth rest) :
     (relationFollow nonterminal).has (headShape rest) = true := by
   induction follows with
   | atEnd isEnd => simpa [headShape, shapeOf, isEnd, otherShape] using startEnds
-  | plain found notPoint occurs derived _ inductionHypothesis =>
+  | plain found notPoint occurs derived _ _ _ inductionHypothesis =>
     have closed := followClosed_plain found notPoint occurs.listed
     exact ShapeSet.has_of_within closed (lookaheadSet_has derived inductionHypothesis)
-  | point listed occurs derived _ inductionHypothesis =>
+  | point listed occurs derived _ _ _ inductionHypothesis =>
     have closed := followClosed_point (dialect := dialect) listed occurs
     exact ShapeSet.has_of_within closed (lookaheadSet_has derived inductionHypothesis)
 
@@ -742,10 +779,11 @@ theorem relationFollow_start_ends {start : Nonterminal}
 begins with a shape of the place's lookahead set. -/
 theorem Continued.lookaheadSet {lower : Lower} {dialect : Dialect} {start owner : Nonterminal}
     (startEnds : (relationFollow start).has 53 = true) {later : List Item}
-    {middle : List GrammarToken}
-    (continued : Continued lower dialect (Follows lower dialect start) owner later middle) :
+    {middle : List GrammarToken} {ownerDepth : Nat}
+    (continued : Continued lower dialect (Follows lower dialect start) owner later middle
+      ownerDepth) :
     (lookaheadSet owner later).has (headShape middle) = true := by
-  obtain ⟨rest, children, derived, follows⟩ := continued
+  obtain ⟨rest, children, derived, -, follows⟩ := continued
   exact lookaheadSet_has derived (follows_accounted startEnds follows)
 
 end FormalModel.Grammar

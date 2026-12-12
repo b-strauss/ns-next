@@ -9,10 +9,11 @@ where the relation goes on (`Completeness.lean`, `Sites`). Most of these
 places are decided by the first token alone, and only by what the
 grammar's terminals can tell of it: its kind, and for an identifier or a
 binary selector the few spellings the grammar names. A token's *shape*
-is that much of it (`shapeOf`): one of 54 numbers, the input's end the
-55th (`headShape`), so that a set of shapes is one natural number, its
-bits the shapes it holds, and the analyses over the grammar
-(`FirstFollow.lean`, `Starts.lean`) are computations the kernel checks
+is that much of it (`shapeOf`): one of 53 numbers, 1 to 53, the
+`endOfInput` token's 53, and an empty input 0 (`headShape`), so that a
+set of shapes is one natural number, its bits the shapes it holds, and
+the analyses over the grammar (`FirstFollow.lean`, `Starts.lean`) are
+computations the kernel checks
 (`docs/design/formal-model.md`, "What `parse_complete` still needs").
 
 Every terminal class has the shapes it may read (`terminalStarts`), a
@@ -118,7 +119,7 @@ def ShapeSet.ofList : List Nat → ShapeSet
   | [] => 0
   | shape :: shapes => 2 ^ shape ||| ShapeSet.ofList shapes
 
-/-- Every shape: the input's end and the 54 shapes of a token. -/
+/-- Every shape: an empty input's 0 and a token's 1 to 53. -/
 def ShapeSet.everything : ShapeSet := 2 ^ 54 - 1
 
 /-- Whether every shape of the first set is in the second. -/

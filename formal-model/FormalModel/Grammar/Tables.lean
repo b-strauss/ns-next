@@ -164,7 +164,7 @@ def tablesSource : List String :=
     tableSource 0 (fun shapes => s!"{shapes}") computedFollow ++
   ["", "-- grammarStarts (SiteCheck.lean)"] ++
     tableSource Starts.none (fun starts =>
-      s!"⟨{starts.fails}, {starts.consumes}, {starts.throws}, {starts.mayThrow}⟩") computedStarts ++
+      s!"⟨{starts.mayNotFail}, {starts.consumes}, {starts.throws}, {starts.mayThrow}⟩") computedStarts ++
   ["", "-- residueOwners (SiteCheck.lean)",
     "  [" ++ ", ".intercalate (computedResidueOwners.map fun owner => "." ++ nonterminalName owner) ++
       "]"]

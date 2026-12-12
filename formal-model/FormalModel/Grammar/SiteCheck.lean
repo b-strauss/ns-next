@@ -121,30 +121,32 @@ theorem grammarStarts_closed (dialect : Dialect) :
 
 /-- An obligation of `Sites` the first token may not settle. -/
 inductive Obligation where
-  | fails (expression : PegExpression) (later : List Item)
-  | succeeds (expression : PegExpression) (later : List Item)
-  | excludes (labeled : Bool) (earlier chosen : PegExpression) (later : List Item)
+  | fails (placement : Placement) (expression : PegExpression) (later : List Item)
+  | succeeds (placement : Placement) (expression : PegExpression) (later : List Item)
+  | excludes (placement : Placement) (labeled : Bool) (earlier chosen : PegExpression)
+      (later : List Item)
 
 /-- What an obligation states, at an alternative of `owner`, under the
 follow `Follows`. -/
 def Obligation.Holds (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
     (start owner : Nonterminal) : Obligation → Prop
-  | .fails expression later =>
+  | .fails placement expression later =>
     FailsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
-      expression later
-  | .succeeds expression later =>
+      placement expression later
+  | .succeeds placement expression later =>
     SucceedsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
-      expression later
-  | .excludes labeled earlier chosen later =>
-    Excludes (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner labeled
-      earlier chosen later
+      placement expression later
+  | .excludes placement labeled earlier chosen later =>
+    Excludes (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+      placement labeled earlier chosen later
 
 /-- Whether `expression` surely fails wherever the rest of an
 alternative of `owner`, `later`, may go on: no shape it may do anything
 but fail at begins that rest. -/
 def failsChecked (dialect : Dialect) (owner : Nonterminal) (expression : PegExpression)
     (later : List Item) : Bool :=
-  ShapeSet.disjoint (startsOf grammarStarts (nullableNonterminals (grammarTable dialect)) expression).fails
+  ShapeSet.disjoint (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+    expression).mayNotFail
     (lookaheadSet owner later)
 
 /-- Whether `expression` surely succeeds wherever `later` may go on. -/
@@ -157,51 +159,57 @@ def unlessChecked (checked : Bool) (obligation : Obligation) : List Obligation :
 
 mutual
 
-/-- The obligations of `Sites` at `expression`, `later` after it in an
-alternative of `owner`, the first token does not settle. -/
-def residue (dialect : Dialect) (owner : Nonterminal) : PegExpression → List Item → List Obligation
+/-- The obligations of `Sites` at `expression`, placed by `placement`,
+`later` after it in an alternative of `owner`, the first token does not
+settle. -/
+def residue (dialect : Dialect) (owner : Nonterminal) (placement : Placement) :
+    PegExpression → List Item → List Obligation
   | .terminal _, _ => []
   | .nonterminal _, _ => []
-  | .sequence parts, later => residueSequence dialect owner parts later
-  | .choice alternatives, later => residueChoice dialect owner false [] alternatives later
-  | .labeledChoice alternatives, later => residueChoice dialect owner true [] alternatives later
+  | .sequence parts, later => residueSequence dialect owner placement parts later
+  | .choice alternatives, later => residueChoice dialect owner placement false [] alternatives later
+  | .labeledChoice alternatives, later =>
+    residueChoice dialect owner placement true [] alternatives later
   | .star inner, later =>
-    residue dialect owner inner (.many inner.items :: later) ++
-      unlessChecked (failsChecked dialect owner inner later) (.fails inner later)
+    residue dialect owner (placement.after inner) inner (.many inner.items :: later) ++
+      unlessChecked (failsChecked dialect owner inner later) (.fails (placement.after inner) inner
+        later)
   | .plus inner, later =>
-    residue dialect owner inner (.many inner.items :: later) ++
-      unlessChecked (failsChecked dialect owner inner later) (.fails inner later)
+    residue dialect owner (placement.after inner) inner (.many inner.items :: later) ++
+      unlessChecked (failsChecked dialect owner inner later) (.fails (placement.after inner) inner
+        later)
   | .optional inner, later =>
-    residue dialect owner inner later ++
-      unlessChecked (failsChecked dialect owner inner later) (.fails inner later)
+    residue dialect owner placement inner later ++
+      unlessChecked (failsChecked dialect owner inner later) (.fails placement inner later)
   | .notFollowedBy inner, later =>
-    unlessChecked (failsChecked dialect owner inner later) (.fails inner later)
+    unlessChecked (failsChecked dialect owner inner later) (.fails placement inner later)
   | .followedBy inner, later =>
-    unlessChecked (succeedsChecked owner inner later) (.succeeds inner later)
-  | .throwing inner _, later => residue dialect owner inner later
-  | .touching inner, later => residue dialect owner inner later
-  | .level inner, later => residue dialect owner inner later
-  | .opensLevel inner, later => residue dialect owner inner later
+    unlessChecked (succeedsChecked owner inner later) (.succeeds placement inner later)
+  | .throwing inner _, later => residue dialect owner placement inner later
+  | .touching inner, later => residue dialect owner placement inner later
+  | .level inner, later => residue dialect owner placement.deeper inner later
+  | .opensLevel inner, later => residue dialect owner placement inner later
 
 /-- A sequence's parts' residue, each with the parts after it. -/
-def residueSequence (dialect : Dialect) (owner : Nonterminal) :
+def residueSequence (dialect : Dialect) (owner : Nonterminal) (placement : Placement) :
     List PegExpression → List Item → List Obligation
   | [], _ => []
   | part :: parts, later =>
-    residue dialect owner part (PegExpression.itemsOfSequence parts ++ later) ++
-      residueSequence dialect owner parts later
+    residue dialect owner placement part (PegExpression.itemsOfSequence parts ++ later) ++
+      residueSequence dialect owner (placement.after part) parts later
 
 /-- A choice's alternatives' residue, each excluded by every one before
 it. -/
-def residueChoice (dialect : Dialect) (owner : Nonterminal) (labeled : Bool) :
+def residueChoice (dialect : Dialect) (owner : Nonterminal) (placement : Placement) (labeled :
+  Bool) :
     List PegExpression → List PegExpression → List Item → List Obligation
   | _, [], _ => []
   | earlier, alternative :: alternatives, later =>
-    residue dialect owner alternative later ++
+    residue dialect owner placement alternative later ++
       earlier.flatMap (fun previous =>
         unlessChecked (failsChecked dialect owner previous (alternative.items ++ later))
-          (.excludes labeled previous alternative later)) ++
-      residueChoice dialect owner labeled (earlier ++ [alternative]) alternatives later
+          (.excludes placement labeled previous alternative later)) ++
+      residueChoice dialect owner placement labeled (earlier ++ [alternative]) alternatives later
 
 end
 
@@ -214,12 +222,14 @@ def nodeResidue (dialect : Dialect) (owner : Nonterminal) : List Obligation :=
     if pegPoint owner index then [] else
     match alternatives[index]? with
     | some expression =>
-      residue dialect owner expression [] ++
+      residue dialect owner Placement.entry expression [] ++
         (List.range index).flatMap fun earlier =>
           match alternatives[earlier]? with
           | some earlierExpression =>
             unlessChecked (failsChecked dialect owner earlierExpression (expression.items ++ []))
-              (.excludes (grammarTable dialect owner).alternativesOf.2 earlierExpression expression [])
+              (.excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
+                earlierExpression
+                expression [])
           | none => []
     | none => []
 
@@ -231,27 +241,27 @@ variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {star
 
 /-- The checked failure is a failure the PEG reads. -/
 theorem failsBefore_of_checked (startEnds : (relationFollow start).has 53 = true)
-    {expression : PegExpression} {later : List Item}
+    {placement : Placement} {expression : PegExpression} {later : List Item}
     (checked : failsChecked dialect owner expression later = true) :
     FailsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
-      expression later := by
-  intro middle position depth _ continued placed
+      placement expression later := by
+  intro middle position _ depth _ _ continued placed
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
   have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
     evaluated
   have member := Continued.lookaheadSet startEnds continued
   rw [← placed] at member
-  rw [← obeys.fails (ShapeSet.not_has_of_disjoint checked member)]
+  rw [← obeys.mayNotFail (ShapeSet.not_has_of_disjoint checked member)]
   exact evaluated
 
 /-- The checked success is a success the PEG reads. -/
 theorem succeedsBefore_of_checked (startEnds : (relationFollow start).has 53 = true)
-    {expression : PegExpression} {later : List Item}
+    {placement : Placement} {expression : PegExpression} {later : List Item}
     (checked : succeedsChecked owner expression later = true) :
     SucceedsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
-      expression later := by
-  intro middle position depth _ continued placed
+      placement expression later := by
+  intro middle position _ depth _ _ continued placed
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
   have member := Continued.lookaheadSet startEnds continued
@@ -262,20 +272,20 @@ theorem succeedsBefore_of_checked (startEnds : (relationFollow start).has 53 = t
 
 /-- The checked exclusion holds: the earlier alternative fails wherever
 the chosen one derives and the rest goes on. -/
-theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true) {labeled : Bool}
-    {earlier chosen : PegExpression} {later : List Item}
+theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
+    {placement : Placement} {labeled : Bool} {earlier chosen : PegExpression} {later : List Item}
     (checked : failsChecked dialect owner earlier (chosen.items ++ later) = true) :
-    Excludes (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner labeled
-      earlier chosen later := by
-  intro input middle children position depth rest newDepth _ derived continued placed _ _
-  obtain ⟨final, finalChildren, derivedLater, follows⟩ := continued
+    Excludes (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+      placement labeled earlier chosen later := by
+  intro input middle children position _ depth rest newDepth _ _ derived _ continued placed _ _
+  obtain ⟨final, finalChildren, derivedLater, -, follows⟩ := continued
   have member := lookaheadSet_has (derived.append derivedLater) (follows_accounted startEnds follows)
   rw [← placed] at member
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     earlier position depth
   have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
     evaluated
-  have failed := obeys.fails (ShapeSet.not_has_of_disjoint checked member)
+  have failed := obeys.mayNotFail (ShapeSet.not_has_of_disjoint checked member)
   subst failed
   refine ⟨_, evaluated, ?_⟩
   cases labeled
@@ -301,106 +311,116 @@ mutual
 holds: `wrap` places it in an alternative that is no PEG point. -/
 theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
     (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
-    (notPoint : pegPoint owner alternative = false) :
+    (notPoint : pegPoint owner alternative = false) (placement : Placement) :
     (expression : PegExpression) → (later : List Item) →
-      (∀ called after, OccursIn expression later called after → OccursIn root [] called after) →
-      (∀ obligation ∈ residue dialect owner expression later,
+      (∀ called after placed, OccursIn expression later placement called after placed →
+        OccursIn root [] Placement.entry called after placed) →
+      (∀ obligation ∈ residue dialect owner placement expression later,
         obligation.Holds dialect tokens lower start owner) →
       Sites (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
-        expression later
+        placement expression later
   | .terminal _, _, _, _ => trivial
-  | .nonterminal _, _, wrap, _ => fun _ ⟨_, _, derived, follows⟩ =>
-    .plain found notPoint (wrap _ _ .nonterminal) derived follows
+  | .nonterminal _, _, wrap, _ => fun _ _ _ allows ⟨_, _, derived, shallow, follows⟩ =>
+    .plain found notPoint (wrap _ _ _ .nonterminal) derived shallow follows allows
   | .sequence parts, later, wrap, given =>
-    sitesSequence_of_residue startEnds found notPoint parts later
+    sitesSequence_of_residue startEnds found notPoint placement parts later
       wrap given
   | .choice alternatives, later, wrap, given =>
-    sitesChoice_of_residue startEnds found notPoint false [] alternatives later
-      (fun _ _ _ member occurs => wrap _ _ (.choice member occurs)) given
+    sitesChoice_of_residue startEnds found notPoint placement false [] alternatives later
+      (fun _ _ _ _ member occurs => wrap _ _ _ (.choice member occurs)) given
   | .labeledChoice alternatives, later, wrap, given =>
-    sitesChoice_of_residue startEnds found notPoint true [] alternatives later
-      (fun _ _ _ member occurs => wrap _ _ (.labeledChoice member occurs)) given
+    sitesChoice_of_residue startEnds found notPoint placement true [] alternatives later
+      (fun _ _ _ _ member occurs => wrap _ _ _ (.labeledChoice member occurs)) given
   | .star inner, later, wrap, given => by
     simp only [residue, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint inner _ (fun _ _ occurs => wrap _ _ (.star occurs))
+    exact ⟨sites_of_residue startEnds found notPoint _ inner _
+        (fun _ _ _ occurs => wrap _ _ _ (.star occurs))
         (fun obligation member => given obligation (.inl member)),
-      holds_of_unlessChecked (obligation := .fails inner later) (failsBefore_of_checked startEnds)
+      holds_of_unlessChecked (obligation := .fails (placement.after inner) inner later)
+        (failsBefore_of_checked startEnds)
         (fun obligation member => given obligation (.inr member))⟩
   | .plus inner, later, wrap, given => by
     simp only [residue, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint inner _ (fun _ _ occurs => wrap _ _ (.plus occurs))
+    exact ⟨sites_of_residue startEnds found notPoint _ inner _
+        (fun _ _ _ occurs => wrap _ _ _ (.plus occurs))
         (fun obligation member => given obligation (.inl member)),
-      holds_of_unlessChecked (obligation := .fails inner later) (failsBefore_of_checked startEnds)
+      holds_of_unlessChecked (obligation := .fails (placement.after inner) inner later)
+        (failsBefore_of_checked startEnds)
         (fun obligation member => given obligation (.inr member))⟩
   | .optional inner, later, wrap, given => by
     simp only [residue, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint inner _
-        (fun _ _ occurs => wrap _ _ (.optional occurs))
+    exact ⟨sites_of_residue startEnds found notPoint placement inner _
+        (fun _ _ _ occurs => wrap _ _ _ (.optional occurs))
         (fun obligation member => given obligation (.inl member)),
-      holds_of_unlessChecked (obligation := .fails inner later) (failsBefore_of_checked startEnds)
+      holds_of_unlessChecked (obligation := .fails placement inner later)
+        (failsBefore_of_checked startEnds)
         (fun obligation member => given obligation (.inr member))⟩
   | .notFollowedBy inner, later, _, given =>
-    holds_of_unlessChecked (obligation := .fails inner later) (failsBefore_of_checked startEnds) given
+    holds_of_unlessChecked (obligation := .fails placement inner later)
+      (failsBefore_of_checked startEnds) given
   | .followedBy inner, later, _, given =>
-    holds_of_unlessChecked (obligation := .succeeds inner later) (succeedsBefore_of_checked startEnds)
-      given
+    holds_of_unlessChecked (obligation := .succeeds placement inner later)
+      (succeedsBefore_of_checked startEnds) given
   | .throwing inner _, later, wrap, given =>
-    sites_of_residue startEnds found notPoint inner later
-      (fun _ _ occurs => wrap _ _ (.throwing occurs)) given
+    sites_of_residue startEnds found notPoint placement inner later
+      (fun _ _ _ occurs => wrap _ _ _ (.throwing occurs)) given
   | .touching inner, later, wrap, given =>
-    sites_of_residue startEnds found notPoint inner later
-      (fun _ _ occurs => wrap _ _ (.touching occurs)) given
+    sites_of_residue startEnds found notPoint placement inner later
+      (fun _ _ _ occurs => wrap _ _ _ (.touching occurs)) given
   | .level inner, later, wrap, given =>
-    sites_of_residue startEnds found notPoint inner later
-      (fun _ _ occurs => wrap _ _ (.level occurs)) given
+    sites_of_residue startEnds found notPoint placement.deeper inner later
+      (fun _ _ _ occurs => wrap _ _ _ (.level occurs)) given
   | .opensLevel inner, later, wrap, given =>
-    sites_of_residue startEnds found notPoint inner later
-      (fun _ _ occurs => wrap _ _ (.opensLevel occurs)) given
+    sites_of_residue startEnds found notPoint placement inner later
+      (fun _ _ _ occurs => wrap _ _ _ (.opensLevel occurs)) given
 
 /-- A sequence's parts' obligations, where everything the check leaves
 holds. -/
 theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = true)
     (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
-    (notPoint : pegPoint owner alternative = false) :
+    (notPoint : pegPoint owner alternative = false) (placement : Placement) :
     (parts : List PegExpression) → (later : List Item) →
-      (∀ called after, OccursIn (.sequence parts) later called after → OccursIn root [] called after) →
-      (∀ obligation ∈ residueSequence dialect owner parts later,
+      (∀ called after placed, OccursIn (.sequence parts) later placement called after placed →
+        OccursIn root [] Placement.entry called after placed) →
+      (∀ obligation ∈ residueSequence dialect owner placement parts later,
         obligation.Holds dialect tokens lower start owner) →
       SitesSequence (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
-        parts later
+        placement parts later
   | [], _, _, _ => trivial
   | part :: parts, later, wrap, given => by
     simp only [residueSequence, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint part _
-        (fun _ _ occurs => wrap _ _ (.sequenceHead occurs))
+    exact ⟨sites_of_residue startEnds found notPoint placement part _
+        (fun _ _ _ occurs => wrap _ _ _ (.sequenceHead occurs))
         (fun obligation member => given obligation (.inl member)),
-      sitesSequence_of_residue startEnds found notPoint parts later
-        (fun _ _ occurs => wrap _ _ (.sequenceTail occurs))
+      sitesSequence_of_residue startEnds found notPoint (placement.after part) parts later
+        (fun _ _ _ occurs => wrap _ _ _ (.sequenceTail occurs))
         (fun obligation member => given obligation (.inr member))⟩
 
 /-- A choice's alternatives' obligations, where everything the check
 leaves holds. -/
 theorem sitesChoice_of_residue (startEnds : (relationFollow start).has 53 = true)
     (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
-    (notPoint : pegPoint owner alternative = false) (labeled : Bool) :
+    (notPoint : pegPoint owner alternative = false) (placement : Placement) (labeled : Bool) :
     (earlier alternatives : List PegExpression) → (later : List Item) →
-      (∀ called after chosen, chosen ∈ alternatives → OccursIn chosen later called after →
-        OccursIn root [] called after) →
-      (∀ obligation ∈ residueChoice dialect owner labeled earlier alternatives later,
+      (∀ called after placed chosen, chosen ∈ alternatives →
+        OccursIn chosen later placement called after placed →
+          OccursIn root [] Placement.entry called after placed) →
+      (∀ obligation ∈ residueChoice dialect owner placement labeled earlier alternatives later,
         obligation.Holds dialect tokens lower start owner) →
       SitesChoice (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
-        labeled earlier alternatives later
+        placement labeled earlier alternatives later
   | _, [], _, _, _ => trivial
   | earlier, chosen :: alternatives, later, wrap, given => by
     simp only [residueChoice, List.mem_append, List.mem_flatMap] at given
-    refine ⟨sites_of_residue startEnds found notPoint chosen later
-        (fun _ _ occurs => wrap _ _ _ (.head _) occurs)
+    refine ⟨sites_of_residue startEnds found notPoint placement chosen later
+        (fun _ _ _ occurs => wrap _ _ _ _ (.head _) occurs)
         (fun obligation member => given obligation (.inl (.inl member))),
       fun previous member => holds_of_unlessChecked
-        (obligation := .excludes labeled previous chosen later) (excludes_of_checked startEnds)
+        (obligation := .excludes placement labeled previous chosen later)
+        (excludes_of_checked startEnds)
         (fun obligation listed => given obligation (.inl (.inr ⟨previous, member, listed⟩))),
-      sitesChoice_of_residue startEnds found notPoint labeled _ alternatives later
-        (fun _ _ _ member occurs => wrap _ _ _ (.tail _ member) occurs)
+      sitesChoice_of_residue startEnds found notPoint placement labeled _ alternatives later
+        (fun _ _ _ _ member occurs => wrap _ _ _ _ (.tail _ member) occurs)
         (fun obligation member => given obligation (.inr member))⟩
 
 end
@@ -416,12 +436,14 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken} {
     NodeSites dialect tokens lower (Follows lower dialect start) owner := by
   intro alternative expression found notPoint
   have inside := (List.getElem?_eq_some_iff.mp found).1
-  have atIndex : ∀ obligation, obligation ∈ residue dialect owner expression [] ++
+  have atIndex : ∀ obligation, obligation ∈ residue dialect owner Placement.entry expression [] ++
       (List.range alternative).flatMap (fun earlier =>
         match (grammarTable dialect owner).alternativesOf.1[earlier]? with
         | some earlierExpression =>
           unlessChecked (failsChecked dialect owner earlierExpression (expression.items ++ []))
-            (.excludes (grammarTable dialect owner).alternativesOf.2 earlierExpression expression [])
+            (.excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
+              earlierExpression
+              expression [])
         | none => []) → obligation.Holds dialect tokens lower start owner := by
     intro obligation member
     apply given
@@ -430,12 +452,14 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken} {
     refine ⟨alternative, inside, ?_⟩
     rw [notPoint, found]
     exact member
-  refine ⟨sites_of_residue startEnds found notPoint expression [] (fun _ _ occurs => occurs)
+  refine ⟨sites_of_residue startEnds found notPoint Placement.entry expression []
+    (fun _ _ _ occurs => occurs)
     (fun obligation member => atIndex obligation (List.mem_append_left _ member)), ?_⟩
   intro earlier earlierExpression before earlierFound
   refine holds_of_unlessChecked
-    (obligation := .excludes (grammarTable dialect owner).alternativesOf.2 earlierExpression
-      expression []) (excludes_of_checked startEnds) (fun obligation member => atIndex obligation ?_)
+    (obligation := .excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
+      earlierExpression expression []) (excludes_of_checked startEnds)
+    (fun obligation member => atIndex obligation ?_)
   refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨earlier, List.mem_range.mpr before, ?_⟩)
   rw [earlierFound]
   exact member

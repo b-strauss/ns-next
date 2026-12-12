@@ -1193,11 +1193,12 @@ reduces strong completeness to obligations at the PEG's choice points
 and proves the rest. `parse_complete_of`: where the tokens have a
 `Valid` tree, `parse` accepts them with it, given
 `CompletenessObligations` of a follow (`Follow`, the inputs each
-nonterminal may leave) that allows the end-of-input token after the
-start symbol. `calls_complete` is the induction, on the tree's weight:
-a nonterminal the relation derives, leaving an input its follow allows
-and nesting within the limit from the depth it is entered at, is read
-by the PEG with the same tree, leaving the same input. At every
+nonterminal may leave, by the depth it is entered at) that allows the
+end-of-input token after the start symbol entered at depth 0.
+`calls_complete` is the induction, on the tree's weight: a nonterminal
+the relation derives, leaving an input its follow allows and nesting
+within the limit from the depth it is entered at, is read by the PEG
+with the same tree, leaving the same input. At every
 alternative that is no PEG point the depth needs no obligation: the
 shapes the kernel checked (`grammarTable_nestingShapes`) carry the
 bound into every part -- a flat alternative at the node's depth, a
@@ -1208,8 +1209,17 @@ below the limit, which is the completeness half of obligation (d) for
 a reading within the limit; at a PEG point -- `super`'s level, the
 class declarations and slot sections a method, a slot section or a
 class declaration reads -- it is part of `PointComplete`. The
-obligations, stated in `Sites` with the items that follow each place in
-its alternative (`Continued`), are:
+obligations are stated in `Sites` with the items that follow each place
+in its alternative and the place's `Placement`: how many levels below
+the alternative's own depth the place runs, exactly, or at least, after
+a part that may leave levels open -- the setter keywords before an
+expression's send, the level an outer send opens. What follows a place
+(`Continued`) derives, nests within the limit from the alternative's
+depth, and leaves an input the follow allows at that depth, so that an
+obligation is asked only where the text after it still nests within
+the limit: at depth 128 a greedy part's stop throws at its first level
+instead of failing, and a text that nests too deep for what follows
+derives nothing. The obligations are:
 
 - at a choice, every earlier alternative fails where a later one
   derives and what follows it derives, or in a labeled choice answers
@@ -1221,18 +1231,20 @@ its alternative (`Continued`), are:
   where what follows derives (`FailsBefore`), the greedy parts' stop;
 - a predicate `!x` fails, and `&x` succeeds, where what follows
   derives;
-- each of these three only at depths within the limit, the depths the
-  induction asks them at;
+- each of these three only at the depths its placement allows, within
+  the limit;
 - a nonterminal called inside an alternative leaves only inputs its
-  follow allows;
+  follow allows at the depth it is called at;
 - at each PEG point, completeness of the alternative given
   completeness below it (`PointComplete`): the reverse of the bridges.
 
 The first token settles most of them. `Grammar/FirstFollow.lean` takes
 the follow to be `Follows`, what a derivation of a nonterminal may leave
--- the end of input after the start symbol, and at each place a
-nonterminal stands in an alternative what the items after it derive,
-followed by what the alternative's own nonterminal may leave -- and
+-- the end of input after the start symbol entered at depth 0, and at
+each place a nonterminal stands in an alternative, entered where the
+place's placement puts it, what the items after it derive nesting
+within the limit from the alternative's depth, followed by what the
+alternative's own nonterminal may leave from there -- and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
 what each nonterminal's derivations begin with, and `relationFollow`,
 what each may leave, both computed once and checked closed by the kernel
@@ -1241,7 +1253,8 @@ an identifier or a binary selector the grammar names by its text counted
 apart (`Grammar/Shapes.lean`). `Grammar/Starts.lean` bounds the PEG the
 same way: by the first token, where an expression fails, reads nothing
 or throws (`Evaluates.obeys`), over a table of each nonterminal's,
-`grammarStarts`, checked closed for both dialects.
+`grammarStarts`, checked closed for both dialects; the shape-only
+lemmas ignore the depth, which the follow's shapes do not record.
 `Grammar/SiteCheck.lean` discharges every obligation of an alternative
 that is no PEG point the two settle -- a part that can only fail where
 what follows begins, a `&x` that surely succeeds there, an earlier
@@ -1249,12 +1262,29 @@ alternative that can only fail where the later one and what follows
 begin (`failsBefore_of_checked`, `succeedsBefore_of_checked`,
 `excludes_of_checked`) -- and lists what remains, `nodeResidue`, which
 the kernel finds empty but at the eighteen nonterminals of
-`residueOwners` (`nodeResidue_outside`): the choices that are not LL(1)
-named above, and those of `messages`, `keywordMessage`,
-`sendExpression`, `cascade`, `primary`, `instanceSide` and
-`nestedClass`, and the stops of the greedy parts of `classDeclaration`,
-`classHeader`, `keywordArgument`, `binaryMessage` and `tuple`, which a
-second token decides. `parse_complete_of_residue` states strong
+`residueOwners` (`nodeResidue_outside`), 49 obligations in each
+dialect. No bounded number of tokens decides most of them:
+
+- a unary message against a keyword message's generic selector,
+  `foo[A, B[C]]` against `foo[A, B[C]]:`, is told apart only after a
+  whole `typeArguments`: the exclusions of `message`, `messages`,
+  `cascade`, `sendExpression` and `keywordMessage`, and the stops of
+  the unary messages in `messages`, `binaryMessage`, `keywordArgument`
+  and `keywordMessage`; likewise `messagePattern`'s keyword pattern
+  against its unary one;
+- `classDeclaration`'s angled class type parameters, `<T>`, against a
+  factory's binary pattern, `< other`, both beginning with `<` and a
+  name;
+- a type term of any length comes first in both alternatives of
+  `blockArgTypes`, `setterBound` and `whereClauseEntry`;
+- `primary`'s and `inferenceExpr`'s alternatives are levels, which the
+  first token decides below the limit and which all throw at it;
+- a few tokens decide the rest: `instanceSide`'s lazy slot against a
+  method and its nested class against both, the `&` before
+  `nestedClass`'s declaration, and the stops of `classHeader`'s and
+  `tuple`'s separators, which the token after a `.` decides.
+
+`parse_complete_of_residue` states strong
 completeness from a start symbol of the book's under the residue's
 obligations and `PointComplete` at every PEG point, which, with the
 reverse bridges, is what remains open.

@@ -6,7 +6,7 @@ import FormalModel.Grammar.Shapes
 The PEG's side of the choice points' obligations
 (`docs/design/formal-model.md`, "What `parse_complete` still needs"): for
 every expression, three sets of shapes and a flag (`Starts`) -- outside
-`fails` it fails, outside `consumes` it reads nothing where it succeeds,
+`mayNotFail` it fails, outside `consumes` it reads nothing where it succeeds,
 outside `throws` it throws nothing, and with `mayThrow` false it throws
 nowhere -- computed over a table of each nonterminal's (`startsOf`),
 and proved of every evaluation (`Evaluates.obeys`).
@@ -22,11 +22,11 @@ namespace FormalModel.Grammar
 open FormalModel.Lexical
 
 /-- What an expression may do, by the shape of the input's first token:
-outside `fails` it fails, outside `consumes` every success reads
+outside `mayNotFail` it fails, outside `consumes` every success reads
 nothing, outside `throws` it throws nothing, and where `mayThrow` is
 false it throws nowhere. -/
 structure Starts where
-  fails : ShapeSet
+  mayNotFail : ShapeSet
   consumes : ShapeSet
   throws : ShapeSet
   mayThrow : Bool
@@ -35,12 +35,13 @@ structure Starts where
 /-- Whether one analysis says no more than another: each set within the
 other's, and throwing anywhere only where the other may. -/
 def Starts.within (one other : Starts) : Bool :=
-  one.fails.within other.fails && one.consumes.within other.consumes &&
+  one.mayNotFail.within other.mayNotFail && one.consumes.within other.consumes &&
     one.throws.within other.throws && (!one.mayThrow || other.mayThrow)
 
 /-- Either of two expressions' analyses. -/
 def Starts.or (one other : Starts) : Starts :=
-  ⟨one.fails ||| other.fails, one.consumes ||| other.consumes, one.throws ||| other.throws,
+  ⟨one.mayNotFail ||| other.mayNotFail, one.consumes ||| other.consumes, one.throws |||
+    other.throws,
     one.mayThrow || other.mayThrow⟩
 
 /-- Nothing at all: the analysis of no alternative. -/
@@ -79,7 +80,7 @@ def startsOf : PegExpression → Starts
       innerStarts.mayThrow⟩
   | .plus inner =>
     let innerStarts := startsOf inner
-    ⟨innerStarts.fails, innerStarts.consumes,
+    ⟨innerStarts.mayNotFail, innerStarts.consumes,
       innerStarts.throws ||| (if innerStarts.mayThrow then innerStarts.consumes else 0),
       innerStarts.mayThrow⟩
   | .optional inner =>
@@ -91,14 +92,15 @@ def startsOf : PegExpression → Starts
       innerStarts.mayThrow⟩
   | .followedBy inner =>
     let innerStarts := startsOf inner
-    ⟨innerStarts.fails, 0, innerStarts.throws, innerStarts.mayThrow⟩
+    ⟨innerStarts.mayNotFail, 0, innerStarts.throws, innerStarts.mayThrow⟩
   | .throwing inner _ =>
     ⟨ShapeSet.everything, (startsOf inner).consumes, ShapeSet.everything, true⟩
   | .touching inner => startsOf inner
   | .level inner => ⟨ShapeSet.everything, (startsOf inner).consumes, ShapeSet.everything, true⟩
   | .opensLevel inner =>
     let innerStarts := startsOf inner
-    ⟨innerStarts.fails, innerStarts.consumes, innerStarts.fails ||| innerStarts.throws, true⟩
+    ⟨innerStarts.mayNotFail, innerStarts.consumes, innerStarts.mayNotFail ||| innerStarts.throws,
+      true⟩
 
 /-- A sequence's analysis: its first part's, and the rest's where the
 first part may succeed without reading. -/
@@ -108,9 +110,10 @@ def sequenceStarts : List PegExpression → Starts
     let first := startsOf part
     let later := sequenceStarts parts
     let empty := part.nullableWith nullable
-    ⟨first.fails &&& (first.consumes ||| first.throws ||| (if empty then later.fails else 0)),
+    ⟨first.mayNotFail &&& (first.consumes ||| first.throws ||| (if empty then later.mayNotFail else
+      0)),
       first.consumes ||| (if empty then later.consumes else 0),
-      first.fails &&& (first.throws ||| (if later.mayThrow then first.consumes else 0) |||
+      first.mayNotFail &&& (first.throws ||| (if later.mayThrow then first.consumes else 0) |||
         (if empty then later.throws else 0)),
       first.mayThrow || later.mayThrow⟩
 
@@ -142,7 +145,7 @@ def NotThrown : Result → Prop
 /-- A result as an analysis says, at the shape the input begins with. -/
 structure Obeys (tokens : Array GrammarToken) (starts : Starts) (input : Position)
     (result : Result) : Prop where
-  fails : starts.fails.has (shapeAt tokens input) = false → result = .failure
+  mayNotFail : starts.mayNotFail.has (shapeAt tokens input) = false → result = .failure
   consumes : starts.consumes.has (shapeAt tokens input) = false → Stays tokens input result
   throws : starts.throws.has (shapeAt tokens input) = false → NotThrown result
   never : starts.mayThrow = false → NotThrown result
@@ -167,7 +170,7 @@ theorem Obeys.of_within {tokens : Array GrammarToken} {one other : Starts} {inpu
     · rfl
     · rw [ShapeSet.has_of_within inside member] at outsideSecond
       cases outsideSecond
-  refine ⟨fun outsideFails => obeys.fails (outside fails outsideFails),
+  refine ⟨fun outsideFails => obeys.mayNotFail (outside fails outsideFails),
     fun outsideConsumes => obeys.consumes (outside consumes outsideConsumes),
     fun outsideThrows => obeys.throws (outside throws outsideThrows), fun notMay => ?_⟩
   rcases never with notOne | may
@@ -190,7 +193,7 @@ theorem ShapeSet.within_of_has {first second : ShapeSet}
     rfl
 
 theorem Starts.within_of_has {one other : Starts}
-    (fails : ∀ shape, one.fails.has shape = true → other.fails.has shape = true)
+    (fails : ∀ shape, one.mayNotFail.has shape = true → other.mayNotFail.has shape = true)
     (consumes : ∀ shape, one.consumes.has shape = true → other.consumes.has shape = true)
     (throws : ∀ shape, one.throws.has shape = true → other.throws.has shape = true)
     (never : one.mayThrow = true → other.mayThrow = true) : one.within other = true := by
@@ -392,9 +395,9 @@ theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
         simp only [weightAt, stays] at consumed
         omega
       · rfl
-    have reads : (startsOf nodes nullable inner).fails.has (shapeAt tokens input) = true := by
-      cases member : (startsOf nodes nullable inner).fails.has (shapeAt tokens input)
-      · cases firstObeys.fails member
+    have reads : (startsOf nodes nullable inner).mayNotFail.has (shapeAt tokens input) = true := by
+      cases member : (startsOf nodes nullable inner).mayNotFail.has (shapeAt tokens input)
+      · cases firstObeys.mayNotFail member
       · rfl
     refine ⟨fun outside => ?_, fun outside => ?_, fun outside => ?_, fun notMay => ?_⟩
     · simp only [startsOf] at outside
@@ -414,10 +417,10 @@ theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
     have firstObeys := Evaluates.obeys closedNodes closedNullable first
     refine ⟨fun outside => ?_, fun outside => firstObeys.consumes (by simpa [startsOf] using outside),
       fun _ => trivial, fun _ => trivial⟩
-    exact firstObeys.fails (by simpa [startsOf] using outside)
+    exact firstObeys.mayNotFail (by simpa [startsOf] using outside)
   | .plus inner, result, .plusFails first notRead => by
     have firstObeys := Evaluates.obeys closedNodes closedNullable first
-    refine ⟨fun outside => firstObeys.fails (by simpa [startsOf] using outside), fun _ => ?_,
+    refine ⟨fun outside => firstObeys.mayNotFail (by simpa [startsOf] using outside), fun _ => ?_,
       fun outside => firstObeys.throws (has_or_false (by simpa [startsOf] using outside)).1,
       fun notMay => firstObeys.never (by simpa [startsOf] using notMay)⟩
     cases result <;> simp_all [Result.failed, Stays]
@@ -453,7 +456,7 @@ theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
   | .followedBy inner, _, .followedBy (result := result) evaluated => by
     have innerObeys := Evaluates.obeys closedNodes closedNullable evaluated
     refine ⟨fun outside => ?_, fun _ => ?_, fun outside => ?_, fun notMay => ?_⟩
-    · have failed := innerObeys.fails (by simpa [startsOf] using outside)
+    · have failed := innerObeys.mayNotFail (by simpa [startsOf] using outside)
       subst failed
       rfl
     · cases result <;> simp [followedByResult, Stays]
@@ -487,7 +490,7 @@ theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
     have innerObeys := Evaluates.obeys closedNodes closedNullable evaluated
     refine ⟨fun outside => ?_, fun outside => ?_, fun outside => ?_,
       fun notMay => by simp [startsOf] at notMay⟩
-    · have failed := innerObeys.fails (by simpa [startsOf] using outside)
+    · have failed := innerObeys.mayNotFail (by simpa [startsOf] using outside)
       subst failed
       rfl
     · have stays := innerObeys.consumes (by simpa [startsOf] using outside)
@@ -499,7 +502,7 @@ theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
         · exact stays
       | failure => trivial
       | thrown => trivial
-    · have failed := innerObeys.fails (has_or_false (by simpa [startsOf] using outside)).1
+    · have failed := innerObeys.mayNotFail (has_or_false (by simpa [startsOf] using outside)).1
       subst failed
       trivial
 
@@ -516,9 +519,9 @@ theorem EvaluatesSequence.obeys (closedNodes : StartsClosed table nodes nullable
   | part :: _, _, .cons (rest := rest) first more => by
     have firstObeys := Evaluates.obeys closedNodes closedNullable first
     have moreObeys := EvaluatesSequence.obeys closedNodes closedNullable more
-    have reads : (startsOf nodes nullable part).fails.has (shapeAt tokens input) = true := by
-      cases member : (startsOf nodes nullable part).fails.has (shapeAt tokens input)
-      · cases firstObeys.fails member
+    have reads : (startsOf nodes nullable part).mayNotFail.has (shapeAt tokens input) = true := by
+      cases member : (startsOf nodes nullable part).mayNotFail.has (shapeAt tokens input)
+      · cases firstObeys.mayNotFail member
       · rfl
     have staying : (startsOf nodes nullable part).consumes.has (shapeAt tokens input) = false →
         rest.input tokens = input.input tokens ∧ part.nullableWith nullable = true := by
@@ -534,7 +537,7 @@ theorem EvaluatesSequence.obeys (closedNodes : StartsClosed table nodes nullable
           (has_or_false rest).imp_left has_or_false
         obtain ⟨same, empty⟩ := staying outsideConsumes
         have laterOutside := has_if_false outsideLater empty
-        exact moreObeys.fails (by simpa [shapeAt, same] using laterOutside)
+        exact moreObeys.mayNotFail (by simpa [shapeAt, same] using laterOutside)
     · simp only [sequenceStarts] at outside
       obtain ⟨outsideConsumes, outsideLater⟩ := has_or_false outside
       obtain ⟨same, empty⟩ := staying outsideConsumes
@@ -560,13 +563,13 @@ theorem EvaluatesSequence.obeys (closedNodes : StartsClosed table nodes nullable
     refine ⟨fun outside => ?_, fun _ => ?_, fun outside => ?_, fun notMay => ?_⟩
     · simp only [sequenceStarts] at outside
       rcases has_and_false outside with notReads | rest
-      · exact firstObeys.fails notReads
+      · exact firstObeys.mayNotFail notReads
       · obtain ⟨⟨_, outsideThrows⟩, _⟩ := (has_or_false rest).imp_left has_or_false
         exact (Result.failed_clean notRead (firstObeys.throws outsideThrows)).1
     · cases result <;> simp_all [Result.failed, Stays]
     · simp only [sequenceStarts] at outside
       rcases has_and_false outside with notReads | rest
-      · rw [firstObeys.fails notReads]
+      · rw [firstObeys.mayNotFail notReads]
         trivial
       · exact firstObeys.throws ((has_or_false rest).1 |> has_or_false).1
     · simp only [sequenceStarts, Bool.or_eq_false_iff] at notMay
@@ -616,7 +619,7 @@ theorem EvaluatesLabeled.obeys (closedNodes : StartsClosed table nodes nullable)
     refine ⟨fun outside => moreObeys.1 (Obeys.consumes_within within outside), fun _ => ?_⟩
     refine ⟨fun outside => ?_, fun outside => moreObeys.1 (Obeys.consumes_within within outside),
       fun outside => (firstObeys.throws outside).elim, fun notMay => (firstObeys.never notMay).elim⟩
-    cases firstObeys.fails outside
+    cases firstObeys.mayNotFail outside
   | head :: tail, _, .succeeded first => by
     have firstObeys : Obeys tokens (alternativesStarts nodes nullable (head :: tail)) input _ :=
       (Evaluates.obeys closedNodes closedNullable first).of_within (Starts.within_or_left _ _)
@@ -684,7 +687,7 @@ theorem EvaluatesAlternatives.obeys (closedNodes : StartsClosed table nodes null
       (alternativesStarts_within found)
     refine ⟨fun outside => obeys.consumes outside, fun _ => ⟨fun outside => ?_,
       fun outside => obeys.consumes outside, fun _ => trivial, fun _ => trivial⟩⟩
-    cases obeys.fails outside
+    cases obeys.mayNotFail outside
   | _, .next (failed := failed) found evaluated notRead decided more => by
     have obeys := (Evaluates.obeys closedNodes closedNullable evaluated).of_within
       (alternativesStarts_within found)
@@ -693,10 +696,10 @@ theorem EvaluatesAlternatives.obeys (closedNodes : StartsClosed table nodes null
     subst clean
     have cleanMore := fun (notThrown : NotThrown _) => moreObeys.2 (afterFailure_clean_next
       ((Result.failed_clean notRead notThrown).2 ▸ decided))
-    refine ⟨fun outside => (cleanMore ?_).fails outside, moreObeys.1,
+    refine ⟨fun outside => (cleanMore ?_).mayNotFail outside, moreObeys.1,
       fun outside => (cleanMore (obeys.throws outside)).throws outside,
       fun notMay => (cleanMore (obeys.never notMay)).never notMay⟩
-    rw [obeys.fails outside]
+    rw [obeys.mayNotFail outside]
     trivial
   | _, .fails (levelResult := levelResult) found evaluated notRead decided => by
     have obeys := (Evaluates.obeys closedNodes closedNullable evaluated).of_within
@@ -708,7 +711,7 @@ theorem EvaluatesAlternatives.obeys (closedNodes : StartsClosed table nodes null
     have cleanResult := fun (notThrown : NotThrown _) =>
       afterFailure_clean_fails ((Result.failed_clean notRead notThrown).2 ▸ decided)
     refine ⟨fun outside => ?_, fun _ => stays, fun outside => ?_, fun notMay => ?_⟩
-    · have failed := obeys.fails outside
+    · have failed := obeys.mayNotFail outside
       rw [cleanResult (by rw [failed]; trivial)]
       rfl
     · rw [cleanResult (obeys.throws outside)]
