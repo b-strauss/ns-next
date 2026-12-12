@@ -994,10 +994,9 @@ reads once among them. These are tests, not theorems (decision 19).
 **The PEG's meaning** (`Grammar/Semantics.lean`). `Evaluates` says what
 an expression answers at a position, `depth` levels deep, as an
 inductive big-step relation over the table: no weight, no rank bound,
-no frames, a
-nonterminal its production's alternatives in order, each failure handed
-on as the book's choice hands it (`EvaluatesAlternatives`,
-`afterFailure`). It is deterministic (`Evaluates.deterministic`), a
+no frames, a nonterminal its production's alternatives in order, each
+failure handed on as the book's choice hands it
+(`EvaluatesAlternatives`, `afterFailure`). It is deterministic (`Evaluates.deterministic`), a
 success never leaves a heavier input (`Evaluates.lighter`), and a
 success that reads nothing comes from an expression the nullable
 analysis calls nullable (`Evaluates.nullable`, the fixpoint closed).
@@ -1021,9 +1020,10 @@ it never happens. Since the meaning is deterministic, it answers no
 more than the interpreter does (`evaluatesNode_eq_step`).
 `parse_evaluates` follows: what `parse` accepts, the start symbol
 derives in the PEG's meaning from the beginning of the tokens, leaving
-only the end-of-input token, its tree breaking no condition. `Grammar/Composition.lean` defines `parseText` -- `lex`,
-`tokensOf`, `parseModule` -- and `parseCodeBodyText`, and proves of an
-accepted text that its pieces are its one segmentation (`lex_sound`) and
+only the end-of-input token, its tree breaking no condition.
+`Grammar/Composition.lean` defines `parseText` -- `lex`, `tokensOf`,
+`parseModule` -- and `parseCodeBodyText`, and proves of an accepted
+text that its pieces are its one segmentation (`lex_sound`) and
 `parse_evaluates` of its terminals (`parseText_evaluates`), and of a
 refused one that the lexer's refusal is the segmentation's
 (`parseText_lexRefused`).
@@ -1042,36 +1042,71 @@ unit's guard and the language id it did or did not find
 language id's two forms, the inheritance clause without a prefix, the
 access modifier a method, a lazy slot or a slot definition did not
 take, the lookahead after `super`, whose message stands on a lighter
-input, and the end of a `||` selector's joined special tokens.
-`calls_derive` closes the induction, on the input's weight and then on
-the tree's, and `evaluatesNode_derives` and `parse_derived` follow: a
-nonterminal's success, and what `parse` accepts, derive, and
-`parse_valid_of` makes the tree `Valid`, the walk that finds no
-condition proving that no node breaks one
-(`firstCondition_none_unrefused`).
+input, and the end of a `||` selector's joined special tokens. The
+class declaration's and the slot section's second alternatives take
+their negative premise from `NegativePremises`, asked at the evaluation
+itself. The question is carried down the run as the derivation is
+carried up (`AtVisited`): `Visits` names the evaluations a run reaches
+-- a success's parts, the alternative a choice took, the iterations a
+repetition kept, a lookahead's inside, and a nonterminal's own
+evaluation, entered only through the alternative it took -- so that a
+position the question is asked at holds only the pieces of a split the
+run made, and a depth only one the run reached. `calls_derive` closes
+the induction, on the input's weight and then on the tree's, and
+`evaluatesNode_derives` and `parse_derived` follow: a nonterminal's
+success, and what `parse` accepts, derive, and `parse_valid_of` makes
+the tree `Valid`, the walk that finds no condition proving that no node
+breaks one (`firstCondition_none_unrefused`).
 
 **What `parse_sound` still needs.** These theorems are conditional on
 two premises, which are what remains of `parse_sound`:
 
-- the negative premises' question, `FirstAlternativeExcluded`, for the
-  class declaration and the slot section: where the PEG took the
-  second alternative -- its first failed or threw, its second
-  succeeded -- no reading through the first derives from a prefix one
-  level down. It is asked only where the second alternative succeeds:
-  where the first throws at a greedy tail -- `class A = x = (y) () : z`
-  throws under the class side although a factory's prefix derives --
-  the second throws too, and the PEG takes neither. An `#eval` search
-  over about 1.17 million class declarations and 480,000 slot sections
-  at depths 0 and 120 to 128 found no text where the first alternative
-  throws and the second is accepted while a reading through the first
-  derives. Proving it is completeness at a lower weight: that where
-  the relation derives a prefix through the first alternative, the
-  PEG's first alternative succeeds -- the relation lacks the PEG's
-  predicates on what follows (`!":"`, `!";"`, `!"."`), so a greedy
-  part's derivation ends where the PEG's does only by the tokens that
-  may follow it, and the choices that are not LL(1) -- `message`,
-  `messagePattern`, `blockArgTypes`, `setterBound`, `whereClauseEntry`
-  and `inferenceExpr` -- each need a lemma of their own;
+- the negative premises at every evaluation of the class declaration
+  and the slot section the accepted run reaches (`ReachedPremises`),
+  each in two halves (`NegativePremises`):
+  - `FirstAlternativeExcluded`: where the first alternative failed or
+    threw a label other than the nesting limit's and the second
+    succeeded, no reading through the first derives from a prefix of
+    the input one level down. It is asked only where the second
+    alternative succeeds: where the first throws at a greedy tail --
+    `class A = x = (y) () : z` throws under the class side although a
+    factory's prefix derives -- the second throws too, and the PEG
+    takes neither. Discharging it is completeness at a lower weight:
+    where the relation derives a prefix through the first alternative
+    and the reading nests within the limit from the depth the run
+    reached, the PEG's first alternative succeeds or throws the nesting
+    limit's label. The relation lacks the PEG's predicates on what
+    follows (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends
+    where the PEG's does only by the tokens that may follow it, and the
+    choices that are not LL(1) -- `message`, `messagePattern`,
+    `blockArgTypes`, `setterBound`, `whereClauseEntry` and
+    `inferenceExpr` -- each need a lemma of their own. A labeled choice
+    inside the first alternative catches a nesting limit's throw, so
+    the first alternative can fail without that label because a reading
+    through it nests too deep; the discharge must show that the second
+    alternative's run then fails too;
+  - `NestingNotMasked`, part of obligation (d): where the first
+    alternative threw the nesting limit's label, the second did not
+    succeed. The relation has no depth, so a reading through the first
+    alternative that nests too deep still derives, and a second
+    alternative the PEG took there would be a tree the relation does
+    not derive. The argument it needs: the second alternative and what
+    follows it read the same tokens no shallower than the first did,
+    and so throw too;
+
+  an `#eval` search found no text breaking either half where the whole
+  text is accepted. For `NestingNotMasked`, the slot section opening a
+  block's code body nested 125 to 128 blocks deep and the class
+  declaration nested 125 to 128 classes deep, over about 1.24 million
+  slot sections and 194,000 class declarations, among them every slot
+  definition whose expression, type or setter keyword reaches the
+  limit; for `FirstAlternativeExcluded`, about 389,000 slot sections in
+  a method's body and 37,000 class declarations at the top and nested
+  one deep, and 74,000 slot sections and 111,000 class declarations
+  nested 125 to 128 deep, a bounded recognizer of the relation deciding
+  whether a reading through the first alternative derives -- the
+  hypotheses held for about 9,700 of the slot sections and 92 of the
+  class declarations of three fragments at depth 0;
 - the nesting bound, `nestingDepth tree ≤ nestingLimit`, obligation
   (d)'s soundness half: a success entered `depth` levels deep, its tree
   breaking no condition, has `depth + nestingDepth tree` within the
