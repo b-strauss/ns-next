@@ -451,13 +451,16 @@ def beginsJoined : List GrammarToken → Bool
   | [] => false
 
 /-- The dialect a language id selects for the module's class
-(`r[syntax.dialect]`): `NewspeakNext` the dialect NewspeakNext, every
-other id Newspeak3 -- an unknown one derived so and refused by the tree's
-condition (`r[syntax.language-id.unknown]`). -/
+(`r[syntax.dialect]`): the identifier `NewspeakNext` the dialect
+NewspeakNext, every other id Newspeak3 -- an unknown one derived so and
+refused by the tree's condition (`r[syntax.language-id.unknown]`). It
+asks for an identifier, as the table's guard `&"NewspeakNext"` does: a
+word with a token of its own, which a language id can be, is never
+spelled `NewspeakNext` by the lexer. -/
 -- spec: syntax.dialect
 -- spec: syntax.language-id
-def selectedDialect (identifier : String) : Dialect :=
-  if identifier == "NewspeakNext" then .newspeakNext else .newspeak3
+def selectedDialect (identifier : GrammarToken) : Dialect :=
+  if TokenCondition.isWord "NewspeakNext" identifier then .newspeakNext else .newspeak3
 
 /-! ## The relation -/
 
@@ -572,7 +575,7 @@ inductive Derives (lower : Lower) :
       (items : DerivesItems lower dialect
         [.rule .languageId, .optional [.rule .classCategory], .rule .classDeclaration]
         (identifier :: after) rest children)
-      (selects : selectedDialect identifier.text = dialect) :
+      (selects : selectedDialect identifier = dialect) :
       Derives lower dialect .compilationUnit (identifier :: after) rest
         (.node .compilationUnit 0 children)
   /-- Without a language id: only where none begins, and in Newspeak3. -/

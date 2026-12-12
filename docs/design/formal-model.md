@@ -741,9 +741,15 @@ each a premise of the constructor that implements it:
 - the language id: a leading `class` or access modifier is the
   language id exactly when a class category or a class declaration
   follows it (`languageIdWord`, `languageIdName`,
-  `compilationUnitWithoutLanguageId`, `languageIdBegins`), and the id's
-  text selects the dialect the module's class is derived in
-  (`selectedDialect`);
+  `compilationUnitWithoutLanguageId`, `languageIdBegins`), and the id
+  selects the dialect the module's class is derived in
+  (`selectedDialect`): NewspeakNext where it is the identifier
+  `NewspeakNext`, by kind and text as the table's guard
+  `&"NewspeakNext"` asks, so that the relation and the table read every
+  terminal alike and the reference parser's theorems need no premise on
+  the tokens; `ns-syntax`'s `Dialect::of_language_id` reads the text
+  alone, which is the same on every lexed token, since the lexer spells
+  `NewspeakNext` only as an identifier;
 - the class declaration (decision 25): the reading without a message
   pattern only where no reading with one derives from any prefix of the
   tokens from the declaration's start (`classDeclarationWithoutFactory`);

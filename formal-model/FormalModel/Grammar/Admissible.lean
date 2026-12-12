@@ -410,7 +410,7 @@ token selects as its language id (`selectedDialect`), Newspeak3 for a
 module that begins otherwise (`r[syntax.dialect]`). -/
 -- spec: syntax.dialect
 def moduleDialect : List GrammarToken → Dialect
-  | first :: _ => if first.kind == .identifier then selectedDialect first.text else .newspeak3
+  | first :: _ => selectedDialect first
   | [] => .newspeak3
 
 /-- A module parsed in the dialect its language id selects. -/
