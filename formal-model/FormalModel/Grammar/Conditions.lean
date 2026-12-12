@@ -287,7 +287,10 @@ mutual
 
 /-- `Refuses tree refusal`: `tree` breaks the condition `refusal`
 names -- at a node, below one, or by nesting deeper than the limit
-(decision 36: a side condition names its own rule). -/
+(decision 36: a side condition names its own rule). The depth is a
+property of the tree here; the reference parser realizes it as a throw
+at the entry of a 129th level rather than as a condition it checks on a
+derived tree, and its theorem relates the two (decision 37). -/
 -- spec: syntax.reserved-word
 -- spec: syntax.language-id.unknown
 -- spec: syntax.module-class-access

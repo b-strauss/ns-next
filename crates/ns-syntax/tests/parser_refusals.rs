@@ -168,6 +168,155 @@ fn a_failure_to_derive_comes_before_a_condition_on_the_tree() {
     );
 }
 
+/// A failure to derive comes before every condition on the tree, not the
+/// reserved word's alone: a malformed number, an unknown language id and
+/// an access modifier on the module's class each give way to the
+/// method's missing `)` (`r[syntax.peg]`, decision 37 of
+/// `docs/design/formal-model.md`).
+// spec: syntax.peg
+// spec: syntax.literal.number
+// spec: syntax.language-id.unknown
+// spec: syntax.module-class-access
+#[test]
+fn every_condition_gives_way_to_a_failure_to_derive() {
+    for source in [
+        "class A = () ( m = ( 37r1. ] ) )",
+        "Foo class A = () ( m = ( 3. ] ) )",
+        "Foo public class A = () ( m = ( 3. ] ) )",
+    ] {
+        assert_refused(
+            source,
+            "expected `)` to end the method body",
+            "syntax.method",
+        );
+    }
+}
+
+/// A malformed number is a condition on the tree, so it steers no choice
+/// between two readings: in `[ || x <A> = 37r1. || x ]` the simultaneous
+/// slot section derives, and its number is refused. Were the number a
+/// failure to derive, the parser would take the other reading, an empty
+/// sequential section before the statement `x < A > = …`, which fails at
+/// its `=` before the number, and refuse the text there
+/// (`r[syntax.peg]`).
+// spec: syntax.peg
+// spec: syntax.literal.number
+// spec: syntax.slot-section
+#[test]
+fn a_malformed_number_steers_no_choice_between_readings() {
+    assert_refused(
+        "class A = () ( m = ( [ || x <A> = 37r1. || x ] ) )",
+        "the radix of `37r1` is not between 2 and 36",
+        "syntax.literal.number",
+    );
+}
+
+/// `count` classes nested in a module's class, the innermost holding
+/// `member`.
+fn nested_classes(count: usize, member: &str) -> String {
+    let opens: String = (1..=count)
+        .map(|index| format!(" class C{index} = () ("))
+        .collect();
+    format!("class C0 = () ({opens} {member}{} )", " )".repeat(count))
+}
+
+/// A method whose parameter's type is `type_text`.
+fn typed_parameter(type_text: &str) -> String {
+    format!("class A = () ( m: p <{type_text}> = ( ^p ) )")
+}
+
+/// `source` is accepted.
+fn assert_accepted(source: &str) {
+    if let Err(diagnostics) = ns_syntax::parse(source) {
+        panic!("{source:?} is accepted, not refused with {diagnostics:?}");
+    }
+}
+
+/// Every kind the nesting limit counts is accepted 128 deep and refused
+/// at the entry of the 129th level, which is entered only where its
+/// reading commits -- a nested class at `[accessModifier] class name`,
+/// a primary wherever an expression is read, a pattern, a type factor and
+/// type arguments at their opening token, an inference expression and a
+/// setter keyword where they stand -- as the formal model's reference
+/// parser throws (`r[syntax.nesting-limit]`).
+// spec: syntax.nesting-limit
+#[test]
+fn every_kind_the_limit_counts_nests_128_deep_and_no_deeper() {
+    for member in [
+        "m = ( )",
+        "public m = ( )",
+        "private m = ( )",
+        "protected m = ( )",
+    ] {
+        assert_accepted(&nested_classes(128, member));
+    }
+    assert_refused(
+        &nested_classes(129, "m = ( )"),
+        "class nesting too deep",
+        "syntax.nesting-limit",
+    );
+    let parenthesized = |count: usize, inside: &str| {
+        in_method(&format!(
+            "^{}{inside}{}",
+            "(".repeat(count),
+            ")".repeat(count)
+        ))
+    };
+    assert_accepted(&parenthesized(127, "1"));
+    assert_accepted(&parenthesized(127, "[ ]"));
+    assert_accepted(&parenthesized(127, "{ }"));
+    assert_refused(
+        &parenthesized(127, " "),
+        "expected an expression",
+        "syntax.primary",
+    );
+    for inside in ["1", " ", "[ ]", "{ }"] {
+        assert_refused(
+            &parenthesized(128, inside),
+            "expression nested too deeply",
+            "syntax.nesting-limit",
+        );
+    }
+    assert_accepted(&in_method(&format!("{}1", "x:: ".repeat(127))));
+    assert_refused(
+        &in_method(&format!("{}1", "x:: ".repeat(128))),
+        "expression nested too deeply",
+        "syntax.nesting-limit",
+    );
+    let patterns =
+        |count: usize| in_method(&format!("^{}1{}", "<x: ".repeat(count), ">".repeat(count)));
+    assert_accepted(&patterns(127));
+    assert_refused(
+        &patterns(128),
+        "pattern nested too deeply",
+        "syntax.nesting-limit",
+    );
+    for (open, close) in [("(", ")"), ("A[", "]"), ("{", "}"), ("[: ", "]")] {
+        let types = |count: usize| {
+            typed_parameter(&format!("{}A{}", open.repeat(count), close.repeat(count)))
+        };
+        assert_accepted(&types(128));
+        assert_refused(
+            &types(129),
+            "type nested too deeply",
+            "syntax.nesting-limit",
+        );
+    }
+    let inference = |count: usize| {
+        format!(
+            "class A = () ( m: p <A> ^<A> where {{ X <: x:: {}receiverType{} }} = ( ^p ) )",
+            "returnType of ( ".repeat(count),
+            " )".repeat(count)
+        )
+    };
+    assert_accepted(&inference(127));
+    assert_refused(
+        &inference(128),
+        "type nested too deeply",
+        "syntax.nesting-limit",
+    );
+}
+
 /// A reserved word naming the enclosing class after `outer` is refused,
 /// with or without type arguments between them, and the places of a type
 /// and a generic keyword's name take one.

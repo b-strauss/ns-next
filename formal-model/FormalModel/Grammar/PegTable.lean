@@ -8,7 +8,14 @@ import FormalModel.Grammar.Peg
 `PegExpression`: its alternatives in the book's order, its labels where
 the book throws them, its predicates, joins and splits, and the levels
 `r[syntax.nesting-limit]` counts, placed as `nestingWeight` and
-`insideCount` place them on the tree (`Conditions.lean`). A top-level
+`insideCount` place them on the tree (`Conditions.lean`) and entered
+where the reading commits, where `ns-syntax` enters them: a nested
+class behind `&([accessModifier] "class" name)`, a pattern, a type
+factor and type arguments behind their opening token, a primary
+wherever an expression is read, which the predicates
+`statementBegins`, `headerExpressionBegins` and `elementBegins` place,
+since entering a 129th level throws however the reading would go on
+(decision 37). A top-level
 choice numbers the production's alternatives as `Derives` numbers its
 constructors; an inner choice is told apart by its children.
 
@@ -30,6 +37,26 @@ def typeOperator : PegExpression :=
 /-- `("=" | "::=")`, a slot's initializer's operator. -/
 def initializerOperator : PegExpression :=
   .choice [.token .equals, .token .colonColonEquals]
+
+/-- `!(")" | "." | end)`: where a class header's initializer expression
+can begin. The book's `[expression ...]` derives the same either way,
+since no expression begins with these; the predicate places where the
+reading commits to an expression, and so where its primary enters a
+level (`r[syntax.nesting-limit]`), where `ns-syntax` does. -/
+def headerExpressionBegins : PegExpression :=
+  .notFollowedBy (.choice [.token .rightParenthesis, .token .dot, .token .endOfInput])
+
+/-- `!("]" | ")" | "." | end)`: where a statement can begin, as
+`headerExpressionBegins` places a header's expression. -/
+def statementBegins : PegExpression :=
+  .notFollowedBy (.choice [.token .rightBracket, .token .rightParenthesis, .token .dot,
+    .token .endOfInput])
+
+/-- `!("}" | "]" | ")" | end)`: where a tuple's element can begin, as
+`headerExpressionBegins` places a header's expression. -/
+def elementBegins : PegExpression :=
+  .notFollowedBy (.choice [.token .rightBrace, .token .rightBracket, .token .rightParenthesis,
+    .token .endOfInput])
 
 /-- The book's PEG in `dialect` (`r[syntax.peg]`), production by
 production. -/
@@ -131,11 +158,16 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .rule .classSide, .throwing (.token .rightParenthesis) .classSide])]
   | .classHeader =>
     .sequence [.optional (.rule .slotSection),
-      .optional (.sequence [.rule .expression,
-        .star (.sequence [.token .dot, .rule .expression]), .optional (.token .dot)])]
+      .optional (.sequence [headerExpressionBegins, .rule .expression,
+        .star (.sequence [.token .dot, headerExpressionBegins, .rule .expression]),
+        .optional (.token .dot)])]
   | .instanceSide =>
     .star (.choice [.rule .nestedClass, .labeledChoice [.rule .lazySlot, .rule .method]])
-  | .nestedClass => .level (.rule .classDeclaration)
+  | .nestedClass =>
+    .sequence [
+      .followedBy (.sequence [.optional (.terminal .accessModifier), .token .classWord,
+        .terminal .name]),
+      .level (.rule .classDeclaration)]
   | .classSide => .star (.rule .method)
   | .slotSection =>
     .labeledChoice [
@@ -188,15 +220,16 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .typeFactor =>
     .choice [
       .rule .typePrimary,
-      .level (.rule .blockType),
-      .level (.rule .tupleType),
-      .level (.sequence [.token .leftParenthesis, .throwing (.rule .typeExpr) .type,
-        .throwing (.token .rightParenthesis) .type])]
+      .sequence [.followedBy (.token .leftBracket), .level (.rule .blockType)],
+      .sequence [.followedBy (.token .leftBrace), .level (.rule .tupleType)],
+      .sequence [.followedBy (.token .leftParenthesis),
+        .level (.sequence [.token .leftParenthesis, .throwing (.rule .typeExpr) .type,
+          .throwing (.token .rightParenthesis) .type])]]
   | .typePrimary => .sequence [.terminal .name, .optional (.rule .typeArguments)]
   | .typeArguments =>
-    .level (.sequence [.token .leftBracket, .throwing (.rule .typeExpr) .type,
+    .sequence [.followedBy (.token .leftBracket), .level (.sequence [.token .leftBracket, .throwing (.rule .typeExpr) .type,
       .star (.sequence [.selector ",", .throwing (.rule .typeExpr) .type]),
-      .throwing (.token .rightBracket) .type])
+      .throwing (.token .rightBracket) .type])]
   | .tupleType =>
     .sequence [.token .leftBrace,
       .optional (.sequence [.rule .typeExpr,
@@ -292,7 +325,8 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
     .choice [
       .sequence [.token .caret, .throwing (.rule .expression) .statements,
         .optional (.token .dot)],
-      .sequence [.rule .expression, .optional (.sequence [.token .dot, .rule .statements])],
+      .sequence [statementBegins, .rule .expression,
+        .optional (.sequence [.token .dot, .rule .statements])],
       .throwing (.notFollowedBy (.token .dot)) .statements]
   | .expression =>
     .sequence [.star (.opensLevel (.token .setterKeyword)), .rule .sendExpression,
@@ -358,8 +392,9 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .throwing (.terminal .name) .outerSend, .optional (.rule .typeArguments)]
   | .tuple =>
     .sequence [.token .leftBrace,
-      .optional (.sequence [.rule .expression,
-        .star (.sequence [.token .dot, .rule .expression]), .optional (.token .dot)]),
+      .optional (.sequence [elementBegins, .rule .expression,
+        .star (.sequence [.token .dot, elementBegins, .rule .expression]),
+        .optional (.token .dot)]),
       .throwing (.token .rightBrace) .tuple]
   | .block =>
     .sequence [.token .leftBracket,
@@ -368,10 +403,10 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .throwing (.terminal .expectedBar) .block]),
       .rule .codeBody, .throwing (.token .rightBracket) .block]
   | .pattern =>
-    .level (.sequence [.token .lessThan,
+    .sequence [.followedBy (.token .lessThan), .level (.sequence [.token .lessThan,
       .throwing (.choice [.word "_", .rule .patternLiteral,
         .plus (.sequence [.token .keyword, .optional (.rule .patternValue)])]) .pattern,
-      .throwing (.terminal .closingAngle) .pattern])
+      .throwing (.terminal .closingAngle) .pattern])]
   | .patternLiteral =>
     .choice [.rule .number, .token .symbol, .terminal .string, .rule .tuple]
   | .patternValue =>

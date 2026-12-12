@@ -325,7 +325,7 @@ decreasing_by
 /-- The first condition a tree breaks in the order of the text
 (decision 37): the broken condition whose token comes first, none for a
 tree no node of which breaks one. The nesting limit is no condition of a
-derived tree: the parse throws it where it reads past the limit. -/
+derived tree: the parse throws it where it enters a level past the limit. -/
 -- spec: syntax.peg
 -- spec: syntax.reserved-word
 -- spec: syntax.language-id.unknown

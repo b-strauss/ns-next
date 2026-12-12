@@ -40,8 +40,9 @@ tail-recursive over their parts, and a nonterminal's own tail call --
 `step`, a loop over a stack of frames on the heap that assembles Task
 8's right-nested tree when the innermost alternative completes. So the
 native stack grows only with the nesting the limit bounds
-(`r[syntax.nesting-limit]`): a terminal read inside the 129th level
-throws `syntax.nesting-limit` (decision 37).
+(`r[syntax.nesting-limit]`): entering a 129th level throws
+`syntax.nesting-limit` (decision 37), and the table enters each level
+only where its reading is committed, where `ns-syntax` enters it.
 -/
 
 namespace FormalModel.Grammar
@@ -60,8 +61,9 @@ joins of a `-` with its number and of a `||` with its special tokens
 written with it; and the two marks of the nesting limit, `level x`,
 inside which `x` stands one level deeper, and `opensLevel x`, after
 whose match everything that follows in its production stands one level
-deeper, as each setter keyword of an expression's chain does
-(`r[syntax.nesting-limit]`). -/
+deeper, as each setter keyword of an expression's chain does; entering a
+level past the limit, before anything inside it is read, throws
+`syntax.nesting-limit` (`r[syntax.nesting-limit]`). -/
 -- spec: syntax.peg
 -- spec: syntax.closing-angle
 -- spec: syntax.vertical-bar
@@ -503,9 +505,7 @@ def evaluate (expression : PegExpression) (input : List GrammarToken)
   match expression with
   | .terminal terminal =>
     match readTerminal terminal input remaining with
-    | some (token, rest, left) =>
-      if nestingLimit < depth then .thrown .nestingLimit
-      else .success [.leaf token] rest left.1 depth
+    | some (token, rest, left) => .success [.leaf token] rest left.1 depth
     | none => .failure
   | .nonterminal nonterminal =>
     if ranked : rank nonterminal < bound then
@@ -547,12 +547,16 @@ def evaluate (expression : PegExpression) (input : List GrammarToken)
   | .touching inner =>
     if beginsTouching input then evaluate inner input remaining bound depth else .failure
   | .level inner =>
-    match evaluate inner input remaining bound (depth + 1) with
-    | .success children rest left _ => .success children rest left depth
-    | other => other
+    if nestingLimit ≤ depth then .thrown .nestingLimit
+    else
+      match evaluate inner input remaining bound (depth + 1) with
+      | .success children rest left _ => .success children rest left depth
+      | other => other
   | .opensLevel inner =>
     match evaluate inner input remaining bound depth with
-    | .success children rest left newDepth => .success children rest left (newDepth + 1)
+    | .success children rest left newDepth =>
+      if nestingLimit ≤ newDepth then .thrown .nestingLimit
+      else .success children rest left (newDepth + 1)
     | other => other
 termination_by (remaining, bound, 0, 2 * sizeOf expression, 0)
 decreasing_by all_goals lexicographic

@@ -320,18 +320,31 @@ them, and the conditions only where the module derives, by position
 asks only whether a reading failed to derive, a number that denotes none
 counted as the condition it is; `parse_for_editor` answers every
 diagnostic it met, in the order it met them, the conditions of a module
-that does not derive among them. **The nesting limit is a throw**: the
-first token read inside a 129th level throws `syntax.nesting-limit`,
-which a labeled choice catches as any label of its first alternative --
+that does not derive among them. **The nesting limit is a throw** in
+the parser: entering a 129th level throws `syntax.nesting-limit`, which
+a labeled choice catches as any label of its first alternative --
 `ns-syntax`'s choices between two readings count it a failure to derive
-and try the other -- and nothing else does. It is no condition on a
-derived tree, since a parser that reads by recursion stops at the
-limit and has no tree to hold to it. That the throw changes no
-derivation of a text within the limit -- a choice, an optional part or
-a repetition that the throw ends where the grammar without the limit
-would have tried another reading derives nothing there either -- is an
-obligation of the reference parser's theorem, beside level
-stabilization and prefix-level completeness, and not proved yet.
+and try the other -- and nothing else does. A level is entered where its
+reading is committed, at the points `ns-syntax` calls `enter` and
+`r[syntax.nesting-limit]` names: a primary wherever an expression is
+read, before its first token is looked at, an expression read only
+where one can begin (`statementBegins`, `headerExpressionBegins`,
+`elementBegins` in the table); a nested class behind the lookahead
+`&([accessModifier] "class" name)`; a pattern, a block, tuple or
+parenthesized type and type arguments behind the lookahead of their
+opening token; an inference expression where it stands; and a setter
+keyword once read (the coordinator's ruling on the review of
+2026-12-12). The relation keeps the depth a property of the tree
+(`nestingDepth`, `Refuses.tooDeep`), as `ns-syntax`'s one counter
+measures it on what it derives; the parser realizes it as the throw;
+and the reference parser's theorem relates the two. That the throw
+changes no derivation of a text within the limit is an obligation of
+that theorem, beside level stabilization and prefix-level completeness,
+and not proved yet; the placement on commitment is what makes it hold:
+a level is entered only where every reading of the text from there
+enters it, so that a text within the limit never enters a 129th level
+on the way to a reading it then gives up, and one beyond it throws
+where every reading would go too deep.
 
 **Two trees.** The relation speaks of derivation trees, and unambiguity
 is proved on them. A function proved in Lean maps a derivation tree to
@@ -774,7 +787,10 @@ and an outer send's class name and type arguments stand beside the
 primary, as `ns-syntax` reads them; every kind counts on the one depth,
 as `ns-syntax`'s one counter does (`r[syntax.nesting-limit]`).
 `Refuses tree refusal` holds where a node breaks
-a condition, below one, or the tree nests deeper than 128;
+a condition, below one, or the tree nests deeper than 128, the depth a
+property of the tree that the reference parser realizes as a throw at a
+level's entry rather than as a condition it checks on a tree
+(decision 37);
 `WellFormed tree` where it breaks none, and `WellFormed.of_check`
 decides it for a concrete tree. `Valid dialect start tokens tree` is a
 derivation of a start symbol -- `compilationUnit`, whose language id
@@ -841,7 +857,8 @@ alternative; `x*` and `x+`; an optional part; the predicates `!x` and
 `&x`; the throw `x^r`; the join `~ x`; and the nesting limit's two marks,
 `level x`, inside which `x` stands one level deeper, and `opensLevel x`,
 after whose match the rest of its production does, as a setter keyword
-of an expression's chain. An expression answers a success with its
+of an expression's chain; entering a level past the limit throws
+`syntax.nesting-limit` before anything inside it is read. An expression answers a success with its
 children and the input it left, a plain failure, or a throw; a choice
 passes a throw on, a labeled choice tries its next alternative after one
 and refuses with the first label where none derives, a predicate never
@@ -854,7 +871,8 @@ book's productions, their labels and the predicates the relation leaves
 out because they only label -- `!":"` after a unary message, `!"<"`
 after a unary pattern, `!setterKeyword`, `!"<-:"`, `!";"` and `!"."` --
 with the levels placed where `nestingWeight` and `insideCount` place
-them on the tree. The dialects differ in the compilation unit only:
+them on the tree and entered where `ns-syntax` enters them, behind the
+predicates that commit the reading (decision 37). The dialects differ in the compilation unit only:
 NewspeakNext's begins `&"NewspeakNext"`, Newspeak3's `!"NewspeakNext"`,
 and `parseModule` takes the dialect the first token selects.
 

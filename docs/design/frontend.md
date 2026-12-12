@@ -799,8 +799,8 @@ Bracha's `msgCascade` and `sendExpression` nor the book's `messages`
 and `sendExpression` derive; the
 inheritance clause's one message, a production (decision 25); and the
 nesting limit, where the parser stops deriving, the book's throw at the
-first token of a 129th level, which a choice between two readings
-counts as a failure of the reading it ends (`r[syntax.nesting-limit]`;
+entry of a 129th level, which a choice between two readings counts as a
+failure of the reading it ends (`r[syntax.nesting-limit]`;
 `formal-model.md`, decision 37).
 
 ## Words that are not reserved
@@ -966,7 +966,7 @@ the grammar meets; where it derives, the conditions its tree breaks by
 position, the first the one whose token comes first. `parse_for_editor`
 answers every diagnostic the lexer and the parser met, in the order
 they met them, the conditions of a source that fails to derive among
-them, for an editor shows each where it stands.
+them, since an editor shows each where it stands.
 
 **Resynchronisation.** Two means:
 

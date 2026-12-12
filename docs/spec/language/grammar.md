@@ -71,10 +71,10 @@ tokens read so far break; where they derive, the refusal is the condition
 the derived tree breaks first in the text, the one whose token comes
 first, and where it breaks none, the module is accepted. The nesting
 limit ([`syntax.nesting-limit`](#r-syntax.nesting-limit)) is no condition
-on a derived tree but a throw: the first token read inside a 129th level
-throws `syntax.nesting-limit`, which a labeled choice catches as it
-catches every label thrown beneath its first alternative, and no ordered
-choice, optional part or repetition does.
+on a derived tree but a throw: entering a 129th level throws
+`syntax.nesting-limit`, at the point the rule names, which a labeled
+choice catches as it catches every label thrown beneath its first
+alternative, and no ordered choice, optional part or repetition does.
 
 r[syntax.whitespace-free]
 Whitespace and comments never appear in a production: they only separate
@@ -135,9 +135,18 @@ parentheses or type arguments inside another
 another ([`syntax.where-clause`](#r-syntax.where-clause)) -- nest
 together at most 128 deep: each of them opens one level of one depth,
 whichever of them encloses it, so that a parser reading them by
-recursion never recurses more than 128 levels. A source nesting deeper
-is refused at the first token read inside the 129th level, a throw of
-this rule ([`syntax.peg`](#r-syntax.peg)), naming the kind whose level
+recursion never recurses more than 128 levels. A level is entered where
+its reading is committed: a primary's wherever an expression is read --
+as a statement, which begins at no `]`, `)`, `.` or end of input, as a
+class header's initializer, which begins at no `)`, `.` or end of input,
+as a tuple's element, which begins at no `}`, `]`, `)` or end of input,
+and after a `(`, a keyword, a binary operator, a `^`, an initializer's
+`=` or `::=` -- before its first token is looked at; a nested class's at
+`[accessModifier] class name`; a pattern's at its `<`; a block type's, a
+tuple type's, a parenthesized type's and type arguments' at their `[`,
+`{`, `(` or `[`; an inference expression's where it stands; and a setter
+keyword's where it is read. Entering a 129th level is refused, a throw
+of this rule ([`syntax.peg`](#r-syntax.peg)), naming the kind whose level
 exceeds the limit,
 `expression nested too deeply`, `class nesting too deep`, `pattern
 nested too deeply` or `type nested too deeply`. A chain of messages,

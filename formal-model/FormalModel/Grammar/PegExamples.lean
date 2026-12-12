@@ -74,11 +74,6 @@ def spaced (parts : List (TokenKind × String)) : List GrammarToken :=
     ([], 0)
   (⟨.endOfInput, "", position, position, false⟩ :: tokens).reverse
 
-/-- `(` … `(a)` … `)`, `depth` parentheses deep. -/
-def parenthesized (depth : Nat) : List GrammarToken :=
-  spaced ((List.replicate depth (TokenKind.leftParenthesis, "(")) ++ [(.identifier, "a")] ++
-    List.replicate depth (TokenKind.rightParenthesis, ")"))
-
 -- A failure to derive comes before a condition (decision 37): `3 nil. ]`
 -- stops before `]`, its reserved word no matter.
 #guard refusedUnder
@@ -95,9 +90,84 @@ def parenthesized (depth : Nat) : List GrammarToken :=
   (parse .newspeak3 .codeBody (spaced [(.radixNumber, "37r1"), (.identifier, "nil")]))
   .literalNumber
 
--- The nesting limit: 127 parentheses and their name nest 128 deep, 128
--- parentheses throw at the 129th level's first token.
-#guard (parse .newspeak3 .codeBody (parenthesized 127)) matches .success ..
-#guard refusedUnder (parse .newspeak3 .codeBody (parenthesized 128)) .nestingLimit
+/-- A module's text, lexed and parsed in the dialect its language id
+selects; a text the lexer refuses answers a plain failure, which no
+check here expects. -/
+def module (text : String) : ParseResult :=
+  match FormalModel.Lexical.lex text with
+  | .ok pieces => parseModule (tokensOf text pieces)
+  | .error _ => .failure
+
+/-- Whether a module's text is accepted. -/
+def accepted (text : String) : Bool :=
+  module text matches .success ..
+
+/-- `text` written `count` times. -/
+def repeated (count : Nat) (text : String) : String :=
+  String.join (List.replicate count text)
+
+/-- A method whose body is `body`. -/
+def inMethod (body : String) : String :=
+  s!"class A = () ( m = ( {body} ) )"
+
+/-- A method whose parameter's type is `type`. -/
+def typedParameter (type : String) : String :=
+  s!"class A = () ( m: p <{type}> = ( ^p ) )"
+
+/-- `count` classes nested in a module's class, the innermost holding
+`member`. -/
+def nestedClasses (count : Nat) (member : String) : String :=
+  let opens := String.join ((List.range count).map fun index => s!" class C{index + 1} = () (")
+  s!"class C0 = () ({opens} {member}{repeated count " )"} )"
+
+-- A decision on a failure to derive comes before a condition (decision
+-- 37): a malformed number, an unknown language id and the module class's
+-- access modifier give way to the method's missing `)`.
+#guard module "class A = () ( m = ( 37r1. ] ) )" == .thrown .method
+#guard module "Foo class A = () ( m = ( 3. ] ) )" == .thrown .method
+#guard module "Foo public class A = () ( m = ( 3. ] ) )" == .thrown .method
+-- A malformed number steers no choice: the simultaneous slot section
+-- derives, and its number is refused, where the other reading, an empty
+-- section before `x < A > = …`, would fail at the `=`.
+#guard module "class A = () ( m = ( [ || x <A> = 37r1. || x ] ) )" == .thrown .literalNumber
+
+-- The nesting limit (`r[syntax.nesting-limit]`): a level is entered
+-- where its reading commits, and entering a 129th throws. 128 nested
+-- classes are accepted, a member with an access modifier in the
+-- innermost too, which no level is entered for; 129 are refused.
+#guard accepted (nestedClasses 128 "m = ( )")
+#guard accepted (nestedClasses 128 "public m = ( )")
+#guard accepted (nestedClasses 128 "private m = ( )")
+#guard accepted (nestedClasses 128 "protected m = ( )")
+#guard module (nestedClasses 129 "m = ( )") == .thrown .nestingLimit
+-- A primary enters its level wherever an expression is read: 127
+-- parentheses and their `1` nest 128 deep, 128 parentheses around `1`
+-- or around nothing throw, and 127 around nothing fail to derive.
+#guard accepted (inMethod s!"^{repeated 127 "("}1{repeated 127 ")"}")
+#guard module (inMethod s!"^{repeated 128 "("}1{repeated 128 ")"}") == .thrown .nestingLimit
+#guard module (inMethod s!"^{repeated 128 "("} {repeated 128 ")"}") == .thrown .nestingLimit
+#guard module (inMethod s!"^{repeated 127 "("} {repeated 127 ")"}") == .thrown .primary
+-- An empty block or tuple 128 deep reads no expression.
+#guard accepted (inMethod s!"^{repeated 127 "("}[ ]{repeated 127 ")"}")
+#guard accepted (inMethod s!"^{repeated 127 "("}\{ }{repeated 127 ")"}")
+-- Setter keywords: 127 and the primary after them nest 128 deep.
+#guard accepted (inMethod s!"{repeated 127 "x:: "}1")
+#guard module (inMethod s!"{repeated 128 "x:: "}1") == .thrown .nestingLimit
+-- Patterns, inside the primary that holds them.
+#guard accepted (inMethod s!"^{repeated 127 "<x: "}1{repeated 127 ">"}")
+#guard module (inMethod s!"^{repeated 128 "<x: "}1{repeated 128 ">"}") == .thrown .nestingLimit
+-- Types, in a parameter's type, nesting from 0.
+#guard accepted (typedParameter s!"{repeated 128 "("}A{repeated 128 ")"}")
+#guard module (typedParameter s!"{repeated 129 "("}A{repeated 129 ")"}") == .thrown .nestingLimit
+#guard accepted (typedParameter s!"{repeated 128 "A["}A{repeated 128 "]"}")
+#guard module (typedParameter s!"{repeated 129 "A["}A{repeated 129 "]"}") == .thrown .nestingLimit
+#guard accepted (typedParameter s!"{repeated 128 "{"}A{repeated 128 "}"}")
+#guard module (typedParameter s!"{repeated 129 "{"}A{repeated 129 "}"}") == .thrown .nestingLimit
+-- Inference expressions, each `returnType of (` one more.
+#guard accepted
+  s!"class A = () ( m: p <A> ^<A> where \{ X <: x:: {repeated 127 "returnType of ( "}receiverType{repeated 127 " )"} } = ( ^p ) )"
+#guard module
+    s!"class A = () ( m: p <A> ^<A> where \{ X <: x:: {repeated 128 "returnType of ( "}receiverType{repeated 128 " )"} } = ( ^p ) )" ==
+  .thrown .nestingLimit
 
 end FormalModel.Grammar.PegExamples
