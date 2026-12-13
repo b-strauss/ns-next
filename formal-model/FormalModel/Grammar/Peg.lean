@@ -27,7 +27,7 @@ lowers it too, since what it leaves covers exactly the split token's
 bytes after its first (`touchesThrough`); a split whose rest weighs as
 much as the token is refused, which no split of a lexed token is. That
 `remaining` is the input's weight at every call is proved in
-`Weight.lean` (`step_weighed`). The
+`Weight.lean` (`interpreter_weighed`). The
 recursion is well founded on `(remaining, bound, tier, size, subtier)`:
 `bound` is the admissibility rank (`Admissible.lean`) of the nonterminal
 entered at the current position, a nonterminal entered again there must

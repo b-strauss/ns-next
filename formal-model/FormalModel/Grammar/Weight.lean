@@ -9,7 +9,7 @@ expression read anything is one comparison. That the carried weight is
 the input's own, `inputWeight (position.input tokens)`, is the invariant
 every reading of the interpreter rests on: where it holds at an entry, it
 holds at every success, every waiting level of the frame loop and every
-layer around a pending tail call (`evaluate_weighed`, `step_weighed`).
+layer around a pending tail call (`interpreter_weighed`).
 -/
 
 namespace FormalModel.Grammar
@@ -216,6 +216,26 @@ theorem unwind_weighed {tokens : Array GrammarToken} {nonterminal : Nonterminal}
           · exact (earlier _).2 unwound
         · exact (earlier _).2 unwound
 
+theorem framesWeighed_nil {tokens : Array GrammarToken} : FramesWeighed tokens [] :=
+  fun _ absent => nomatch absent
+
+theorem framesWeighed_cons {tokens : Array GrammarToken} {frame : Frame}
+    {frames : List Frame} :
+    FramesWeighed tokens (frame :: frames) ↔ frame.Weighed tokens ∧ FramesWeighed tokens frames :=
+  List.forall_mem_cons
+
+theorem layersWeighed_nil {tokens : Array GrammarToken} : LayersWeighed tokens [] :=
+  fun _ absent => nomatch absent
+
+theorem layersWeighed_cons {tokens : Array GrammarToken} {layer : Layer}
+    {layers : List Layer} :
+    LayersWeighed tokens (layer :: layers) ↔ layer.Weighed tokens ∧ LayersWeighed tokens layers :=
+  List.forall_mem_cons
+
+theorem NodeOutcome.lift_weighed {tokens : Array GrammarToken} {depth : Nat}
+    {node : NodeOutcome} : (node.lift depth).Weighed tokens ↔ node.Weighed tokens := by
+  cases node <;> rfl
+
 /-! ## The interpreter keeps the weight -/
 
 section Interpreter
@@ -223,332 +243,83 @@ section Interpreter
 variable (table : Nonterminal → PegExpression) (rank : Nonterminal → Nat) (top : Nat)
   (tokens : Array GrammarToken)
 
-set_option maxHeartbeats 1000000 in
-mutual
+attribute [local simp] framesWeighed_nil framesWeighed_cons layersWeighed_nil layersWeighed_cons
+  NodeOutcome.lift_weighed Outcome.Weighed.eq_1 Outcome.Weighed.eq_2 Outcome.Weighed.eq_3
+  NodeOutcome.Weighed.eq_1 NodeOutcome.Weighed.eq_2 NodeOutcome.Weighed.eq_3
+  Descent.Weighed.eq_1 Descent.Weighed.eq_2 Descent.Weighed.eq_3 Descent.Weighed.eq_4
+  Frame.Weighed Layer.Weighed.eq_1 Layer.Weighed.eq_2
+
+/-- Closes a case of the interpreter's induction from its branch facts and
+hypotheses. -/
+local macro "weighed_cases" : tactic =>
+  `(tactic| simp_all +zetaDelta [-Nat.not_lt, -Nat.not_le])
+
+/-- Every success of an expression, a nonterminal's frame loop or a
+descent entered with its input's weight, and its waiting levels and
+layers weighed, leaves its rest's weight: one induction over the
+interpreter's eight functions. -/
+theorem interpreter_weighed :
+    (∀ expression input remaining bound depth, Weighed tokens input remaining →
+      (evaluate table rank top tokens expression input remaining bound depth).Weighed tokens) ∧
+    (∀ inner input remaining bound depth accumulated, Weighed tokens input remaining →
+      (evaluateStar table rank top tokens inner input remaining bound depth accumulated).Weighed
+        tokens) ∧
+    (∀ alternatives input remaining bound depth pending, Weighed tokens input remaining →
+      (evaluateLabeled table rank top tokens alternatives input remaining bound depth
+        pending).Weighed tokens) ∧
+    (∀ alternatives input remaining bound depth, Weighed tokens input remaining →
+      (evaluateChoice table rank top tokens alternatives input remaining bound depth).Weighed
+        tokens) ∧
+    (∀ items input remaining bound depth accumulated, Weighed tokens input remaining →
+      (evaluateSequence table rank top tokens items input remaining bound depth
+        accumulated).Weighed tokens) ∧
+    (∀ nonterminal alternatives labeled base frames alternative pending position
+        positionRemaining depth, FramesWeighed tokens frames →
+      Weighed tokens position positionRemaining →
+      (step table rank top tokens nonterminal alternatives labeled base frames alternative
+        pending position positionRemaining depth).Weighed tokens) ∧
+    (∀ nonterminal base shape position positionRemaining depth accumulated layers,
+      LayersWeighed tokens layers → Weighed tokens position positionRemaining →
+      (descend table rank top tokens nonterminal base shape position positionRemaining depth
+        accumulated layers).Weighed tokens) ∧
+    (∀ nonterminal alternatives labeled base frames alternative pending position
+        positionRemaining depth result, FramesWeighed tokens frames →
+      Weighed tokens position positionRemaining →
+      (continueAfterFailure table rank top tokens nonterminal alternatives labeled base frames
+        alternative pending position positionRemaining depth result).Weighed tokens) := by
+  apply evaluate.mutual_induct table rank top tokens
+  all_goals
+    intros
+    first
+      | rw [evaluate] | rw [evaluateStar] | rw [evaluateLabeled] | rw [evaluateChoice]
+      | rw [evaluateSequence] | rw [step] | rw [descend] | rw [continueAfterFailure]
+  all_goals try weighed_cases
+  case case1 => exact readTerminal_weighed ‹_› ‹_›
+  case case49 | case59 => split at * <;> (try split at *) <;> weighed_cases
+  case case69 =>
+    rename_i unwound framesWeighed _
+    split <;> rename_i found <;> rw [unwound] at found <;> cases found
+    exact (unwind_weighed framesWeighed).1 unwound
+  case case70 =>
+    rename_i unwound retried framesWeighed _
+    split <;> rename_i found <;> rw [unwound] at found <;> cases found
+    exact retried ((unwind_weighed framesWeighed).2 unwound).1
+      ((unwind_weighed framesWeighed).2 unwound).2
 
 /-- Every success of an expression entered with its input's weight
 leaves its rest's weight. -/
 theorem evaluate_weighed (expression : PegExpression) (input : Position)
     (remaining bound depth : Nat) (weighed : Weighed tokens input remaining) :
-    (evaluate table rank top tokens expression input remaining bound depth).Weighed tokens := by
-  cases expression with
-  | terminal terminal =>
-    rw [evaluate]
-    split
-    · rename_i read
-      exact readTerminal_weighed weighed read
-    · trivial
-  | nonterminal nonterminal =>
-    rw [evaluate]
-    by_cases ranked : rank nonterminal < bound
-    · simp only [ranked, ↓reduceDIte]
-      rcases (table nonterminal).alternativesOf with ⟨alternatives, labeled⟩
-      dsimp only
-      have stepped := step_weighed nonterminal alternatives labeled remaining [] 0 none input
-        remaining depth (fun _ absent => by cases absent) weighed
-      generalize step table rank top tokens nonterminal alternatives labeled remaining [] 0 none
-        input remaining depth = node at stepped ⊢
-      cases node <;> exact stepped
-    · simp only [ranked, ↓reduceDIte]
-      trivial
-  | sequence items =>
-    rw [evaluate]
-    exact evaluateSequence_weighed items input remaining bound depth [] weighed
-  | choice alternatives =>
-    rw [evaluate]
-    exact evaluateChoice_weighed alternatives input remaining bound depth weighed
-  | labeledChoice alternatives =>
-    rw [evaluate]
-    exact evaluateLabeled_weighed alternatives input remaining bound depth none weighed
-  | star inner =>
-    rw [evaluate]
-    exact evaluateStar_weighed inner input remaining bound depth [] weighed
-  | plus inner =>
-    rw [evaluate]
-    have inner_weighed := evaluate_weighed inner input remaining bound depth weighed
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at inner_weighed ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      dsimp only
-      by_cases consumed : left < remaining
-      · simp only [consumed, ↓reduceDIte]
-        exact evaluateStar_weighed inner rest left top newDepth children inner_weighed
-      · simp only [consumed, ↓reduceDIte]
-        exact inner_weighed
-    | failure => trivial
-    | thrown rule => trivial
-  | optional inner =>
-    rw [evaluate]
-    have inner_weighed := evaluate_weighed inner input remaining bound depth weighed
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at inner_weighed ⊢
-    cases outcome <;> first | exact inner_weighed | exact weighed
-  | notFollowedBy inner
-  | followedBy inner =>
-    rw [evaluate]
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-    cases outcome <;> first | trivial | exact weighed
-  | throwing inner rule =>
-    rw [evaluate]
-    have inner_weighed := evaluate_weighed inner input remaining bound depth weighed
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at inner_weighed ⊢
-    cases outcome <;> first | trivial | exact inner_weighed
-  | touching inner =>
-    rw [evaluate]
-    split
-    · exact evaluate_weighed inner input remaining bound depth weighed
-    · trivial
-  | level inner =>
-    rw [evaluate]
-    split
-    · trivial
-    · have inner_weighed := evaluate_weighed inner input remaining bound (depth + 1) weighed
-      generalize evaluate table rank top tokens inner input remaining bound (depth + 1) = outcome
-        at inner_weighed ⊢
-      cases outcome <;> first | trivial | exact inner_weighed
-  | opensLevel inner =>
-    rw [evaluate]
-    have inner_weighed := evaluate_weighed inner input remaining bound depth weighed
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at inner_weighed ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      dsimp only
-      split
-      · trivial
-      · exact inner_weighed
-    | failure => trivial
-    | thrown rule => trivial
-termination_by (remaining, bound, 0, 2 * sizeOf expression, 0)
-decreasing_by all_goals lexicographic
+    (evaluate table rank top tokens expression input remaining bound depth).Weighed tokens :=
+  (interpreter_weighed table rank top tokens).1 expression input remaining bound depth weighed
 
 theorem evaluateSequence_weighed (items : List PegExpression) (input : Position)
     (remaining bound depth : Nat) (accumulated : List DerivationTree)
     (weighed : Weighed tokens input remaining) :
     (evaluateSequence table rank top tokens items input remaining bound depth
-      accumulated).Weighed tokens := by
-  cases items with
-  | nil =>
-    rw [evaluateSequence]
-    exact weighed
-  | cons item later =>
-    rw [evaluateSequence]
-    have item_weighed := evaluate_weighed item input remaining bound depth weighed
-    generalize evaluate table rank top tokens item input remaining bound depth = outcome
-      at item_weighed ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      dsimp only
-      by_cases consumed : left < remaining
-      · simp only [consumed, ↓reduceDIte]
-        exact evaluateSequence_weighed later rest left top newDepth (children ++ accumulated)
-          item_weighed
-      · simp only [consumed, ↓reduceDIte]
-        by_cases same : left = remaining
-        · simp only [same, ↓reduceDIte]
-          subst same
-          exact evaluateSequence_weighed later rest left bound newDepth (children ++ accumulated)
-            item_weighed
-        · simp only [same, ↓reduceDIte]
-          trivial
-    | failure => trivial
-    | thrown rule => trivial
-termination_by (remaining, bound, 0, 2 * sizeOf items + 1, 0)
-decreasing_by all_goals (try subst same); all_goals lexicographic
-
-theorem evaluateChoice_weighed (alternatives : List PegExpression) (input : Position)
-    (remaining bound depth : Nat) (weighed : Weighed tokens input remaining) :
-    (evaluateChoice table rank top tokens alternatives input remaining bound depth).Weighed
-      tokens := by
-  cases alternatives with
-  | nil =>
-    rw [evaluateChoice]
-    trivial
-  | cons alternative later =>
-    rw [evaluateChoice]
-    have alternative_weighed := evaluate_weighed alternative input remaining bound depth weighed
-    generalize evaluate table rank top tokens alternative input remaining bound depth = outcome
-      at alternative_weighed ⊢
-    cases outcome with
-    | failure => exact evaluateChoice_weighed later input remaining bound depth weighed
-    | success => exact alternative_weighed
-    | thrown => trivial
-termination_by (remaining, bound, 0, 2 * sizeOf alternatives + 1, 0)
-decreasing_by all_goals lexicographic
-
-theorem evaluateLabeled_weighed (alternatives : List PegExpression) (input : Position)
-    (remaining bound depth : Nat) (pending : Option RefusalRule)
-    (weighed : Weighed tokens input remaining) :
-    (evaluateLabeled table rank top tokens alternatives input remaining bound depth
-      pending).Weighed tokens := by
-  cases alternatives with
-  | nil => cases pending <;> (rw [evaluateLabeled]; trivial)
-  | cons alternative later =>
-    rw [evaluateLabeled]
-    have alternative_weighed := evaluate_weighed alternative input remaining bound depth weighed
-    generalize evaluate table rank top tokens alternative input remaining bound depth = outcome
-      at alternative_weighed ⊢
-    cases outcome with
-    | failure => exact evaluateLabeled_weighed later input remaining bound depth pending weighed
-    | thrown rule =>
-      exact evaluateLabeled_weighed later input remaining bound depth (pending.or (some rule))
-        weighed
-    | success => exact alternative_weighed
-termination_by (remaining, bound, 0, 2 * sizeOf alternatives + 1, 0)
-decreasing_by all_goals lexicographic
-
-theorem evaluateStar_weighed (inner : PegExpression) (input : Position)
-    (remaining bound depth : Nat) (accumulated : List DerivationTree)
-    (weighed : Weighed tokens input remaining) :
-    (evaluateStar table rank top tokens inner input remaining bound depth accumulated).Weighed
-      tokens := by
-  rw [evaluateStar]
-  have inner_weighed := evaluate_weighed inner input remaining bound depth weighed
-  generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-    at inner_weighed ⊢
-  cases outcome with
-  | success children rest left newDepth =>
-    dsimp only
-    by_cases consumed : left < remaining
-    · simp only [consumed, ↓reduceDIte]
-      exact evaluateStar_weighed inner rest left top newDepth (children ++ accumulated)
-        inner_weighed
-    · simp only [consumed, ↓reduceDIte]
-      exact weighed
-  | failure => exact weighed
-  | thrown rule => trivial
-termination_by (remaining, bound, 0, 2 * sizeOf inner + 1, 0)
-decreasing_by all_goals lexicographic
-
-theorem step_weighed (nonterminal : Nonterminal) (alternatives : List PegExpression)
-    (labeled : Bool) (base : Nat) (frames : List Frame) (alternative : Nat)
-    (pending : Option RefusalRule) (position : Position) (positionRemaining depth : Nat)
-    (framesWeighed : FramesWeighed tokens frames)
-    (weighed : Weighed tokens position positionRemaining) :
-    (step table rank top tokens nonterminal alternatives labeled base frames alternative pending
-      position positionRemaining depth).Weighed tokens := by
-  rw [step]
-  by_cases inside : alternative < alternatives.length
-  · simp only [inside, ↓reduceDIte]
-    rcases shaped : tailShape nonterminal alternatives[alternative] with _ | shape
-    · dsimp only
-      have evaluated : (if deeper : positionRemaining < base then
-            evaluate table rank top tokens alternatives[alternative] position
-              positionRemaining top depth
-          else if atBase : positionRemaining = base then
-            evaluate table rank top tokens alternatives[alternative] position
-              positionRemaining (rank nonterminal) depth
-          else .failure).Weighed tokens := by
-        by_cases deeper : positionRemaining < base
-        · simp only [deeper, ↓reduceDIte]
-          exact evaluate_weighed alternatives[alternative] position positionRemaining top depth
-            weighed
-        · simp only [deeper, ↓reduceDIte]
-          by_cases atBase : positionRemaining = base
-          · simp only [dite_eq_left_of_eq_true (eq_true atBase)]
-            exact evaluate_weighed alternatives[alternative] position positionRemaining
-              (rank nonterminal) depth weighed
-          · simp only [atBase, ↓reduceDIte]
-            trivial
-      generalize (if deeper : positionRemaining < base then
-            evaluate table rank top tokens alternatives[alternative] position
-              positionRemaining top depth
-          else if atBase : positionRemaining = base then
-            evaluate table rank top tokens alternatives[alternative] position
-              positionRemaining (rank nonterminal) depth
-          else .failure) = outcome at evaluated ⊢
-      cases outcome with
-      | success => exact evaluated
-      | failure =>
-        exact continueAfterFailure_weighed nonterminal alternatives labeled base frames
-          alternative pending position positionRemaining depth none framesWeighed weighed
-      | thrown rule =>
-        exact continueAfterFailure_weighed nonterminal alternatives labeled base frames
-          alternative pending position positionRemaining depth (some rule) framesWeighed weighed
-    · dsimp only
-      have descended := descend_weighed nonterminal base shape position positionRemaining depth
-        [] [] (fun _ absent => by cases absent) weighed
-      generalize descend table rank top tokens nonterminal base shape position
-        positionRemaining depth [] [] = descent at descended ⊢
-      cases descent with
-      | reachedTail accumulated layers rest left tailDepth =>
-        dsimp only
-        by_cases consumed : left < positionRemaining
-        · simp only [consumed, ↓reduceDIte]
-          refine step_weighed nonterminal alternatives labeled base
-            (⟨alternative, pending, position, positionRemaining, depth, accumulated, layers⟩ ::
-              frames) 0 none rest left tailDepth ?_ descended.2
-          intro frame member
-          cases member with
-          | head => exact ⟨weighed, descended.1⟩
-          | tail _ later => exact framesWeighed frame later
-        · simp only [consumed, ↓reduceDIte]
-          exact continueAfterFailure_weighed nonterminal alternatives labeled base frames
-            alternative pending position positionRemaining depth none framesWeighed weighed
-      | completed => exact descended
-      | failed =>
-        exact continueAfterFailure_weighed nonterminal alternatives labeled base frames
-          alternative pending position positionRemaining depth none framesWeighed weighed
-      | thrownOut rule =>
-        exact continueAfterFailure_weighed nonterminal alternatives labeled base frames
-          alternative pending position positionRemaining depth (some rule) framesWeighed weighed
-  · simp only [inside, ↓reduceDIte]
-    trivial
-termination_by
-  (base, rank nonterminal, 2,
-    loopPotential alternatives.length frames alternative positionRemaining, 1)
-decreasing_by
-  all_goals (try subst atBase)
-  all_goals first
-    | lexicographic
-    | (simp_wf; apply Prod.Lex.right; apply Prod.Lex.right; apply Prod.Lex.right;
-        apply Prod.Lex.left; exact loopPotential_push _ inside rfl rfl consumed)
-
-theorem continueAfterFailure_weighed (nonterminal : Nonterminal)
-    (alternatives : List PegExpression) (labeled : Bool) (base : Nat) (frames : List Frame)
-    (alternative : Nat) (pending : Option RefusalRule) (position : Position)
-    (positionRemaining depth : Nat) (result : Option RefusalRule)
-    (framesWeighed : FramesWeighed tokens frames)
-    (weighed : Weighed tokens position positionRemaining) :
-    (continueAfterFailure table rank top tokens nonterminal alternatives labeled base frames
-      alternative pending position positionRemaining depth result).Weighed tokens := by
-  rw [continueAfterFailure]
-  by_cases inside : alternative < alternatives.length
-  · simp only [inside, ↓reduceDIte]
-    cases decided : afterFailure labeled (alternative + 1 == alternatives.length) pending result with
-    | nextAlternative held =>
-      dsimp only
-      by_cases more : alternative + 1 < alternatives.length
-      · simp only [more, ↓reduceDIte]
-        exact step_weighed nonterminal alternatives labeled base frames (alternative + 1) held
-          position positionRemaining depth framesWeighed weighed
-      · simp only [more, ↓reduceDIte]
-        trivial
-    | levelFails levelResult =>
-      dsimp only
-      have unwound_weighed := unwind_weighed (nonterminal := nonterminal)
-        (alternativeCount := alternatives.length) (labeled := labeled) (result := levelResult)
-        framesWeighed
-      cases unwound : unwind nonterminal alternatives.length labeled frames levelResult with
-      | done outcome => exact unwound_weighed.1 unwound
-      | retry below retried held retryPosition retryRemaining retryDepth =>
-        have retried_weighed := unwound_weighed.2 unwound
-        exact step_weighed nonterminal alternatives labeled base below retried held
-          retryPosition retryRemaining retryDepth retried_weighed.1 retried_weighed.2
-  · simp only [inside, ↓reduceDIte]
-    trivial
-termination_by
-  (base, rank nonterminal, 2,
-    loopPotential alternatives.length frames alternative positionRemaining, 0)
-decreasing_by
-  · simp_wf; apply Prod.Lex.right; apply Prod.Lex.right; apply Prod.Lex.right
-    apply Prod.Lex.left
-    exact loopPotential_next inside
-  · simp_wf; apply Prod.Lex.right; apply Prod.Lex.right; apply Prod.Lex.right
-    apply Prod.Lex.left
-    exact unwind_retry_lt unwound inside
+      accumulated).Weighed tokens :=
+  (interpreter_weighed table rank top tokens).2.2.2.2.1 items input remaining bound depth
+    accumulated weighed
 
 theorem descend_weighed (nonterminal : Nonterminal) (base : Nat) (shape : TailShape)
     (position : Position) (positionRemaining depth : Nat)
@@ -556,77 +327,9 @@ theorem descend_weighed (nonterminal : Nonterminal) (base : Nat) (shape : TailSh
     (layersWeighed : LayersWeighed tokens layers)
     (weighed : Weighed tokens position positionRemaining) :
     (descend table rank top tokens nonterminal base shape position positionRemaining depth
-      accumulated layers).Weighed tokens := by
-  cases shape with
-  | call =>
-    rw [descend]
-    exact ⟨layersWeighed, weighed⟩
-  | sequence before last =>
-    rw [descend]
-    have evaluated : (if deeper : positionRemaining < base then
-          evaluateSequence table rank top tokens before position positionRemaining top depth []
-        else if atBase : positionRemaining = base then
-          evaluateSequence table rank top tokens before position positionRemaining
-            (rank nonterminal) depth []
-        else .failure).Weighed tokens := by
-      by_cases deeper : positionRemaining < base
-      · simp only [deeper, ↓reduceDIte]
-        exact evaluateSequence_weighed before position positionRemaining top depth [] weighed
-      · simp only [deeper, ↓reduceDIte]
-        by_cases atBase : positionRemaining = base
-        · simp only [dite_eq_left_of_eq_true (eq_true atBase)]
-          exact evaluateSequence_weighed before position positionRemaining (rank nonterminal)
-            depth [] weighed
-        · simp only [atBase, ↓reduceDIte]
-          trivial
-    generalize (if deeper : positionRemaining < base then
-          evaluateSequence table rank top tokens before position positionRemaining top depth []
-        else if atBase : positionRemaining = base then
-          evaluateSequence table rank top tokens before position positionRemaining
-            (rank nonterminal) depth []
-        else .failure) = outcome at evaluated ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      dsimp only
-      by_cases bounded : left ≤ base
-      · simp only [bounded, ↓reduceDIte]
-        exact descend_weighed nonterminal base last rest left newDepth (children ++ accumulated)
-          layers layersWeighed evaluated
-      · simp only [bounded, ↓reduceDIte]
-        trivial
-    | failure => trivial
-    | thrown rule => trivial
-  | optional inner =>
-    rw [descend]
-    have inner_weighed := descend_weighed nonterminal base inner position positionRemaining
-      depth accumulated (.optional accumulated position positionRemaining :: layers)
-      (by
-        intro layer member
-        cases member with
-        | head => exact weighed
-        | tail _ later => exact layersWeighed layer later)
-      weighed
-    generalize descend table rank top tokens nonterminal base inner position positionRemaining
-      depth accumulated (.optional accumulated position positionRemaining :: layers) = descent
-      at inner_weighed ⊢
-    cases descent <;> first | exact inner_weighed | exact weighed
-  | throwing inner rule =>
-    rw [descend]
-    have inner_weighed := descend_weighed nonterminal base inner position positionRemaining
-      depth accumulated (.throwing rule :: layers)
-      (by
-        intro layer member
-        cases member with
-        | head => trivial
-        | tail _ later => exact layersWeighed layer later)
-      weighed
-    generalize descend table rank top tokens nonterminal base inner position positionRemaining
-      depth accumulated (.throwing rule :: layers) = descent at inner_weighed ⊢
-    cases descent <;> first | exact inner_weighed | trivial
-termination_by (base, rank nonterminal, 1, sizeOf shape, 0)
-decreasing_by all_goals (try subst atBase); all_goals lexicographic
-
-end
+      accumulated layers).Weighed tokens :=
+  (interpreter_weighed table rank top tokens).2.2.2.2.2.2.1 nonterminal base shape position
+    positionRemaining depth accumulated layers layersWeighed weighed
 
 end Interpreter
 
