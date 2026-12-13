@@ -687,7 +687,7 @@ impl ExpressionKind {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Send {
     pub receiver: Expression,
     pub message: MessageSend,
@@ -739,6 +739,36 @@ impl Clone for Send {
                 span: envelope.span,
             };
         }
+    }
+}
+
+/// Two chains of messages are compared link by link, for the reason a
+/// chain is dropped so (see the `Drop` impl): each link's message and
+/// span, the expression around each inner link -- its parentheses, type
+/// arguments, comments and span -- and the receivers the chains start
+/// from.
+impl PartialEq for Send {
+    fn eq(&self, other: &Send) -> bool {
+        let (links, start) = self.receiver_chain();
+        let (other_links, other_start) = other.receiver_chain();
+        links.len() == other_links.len()
+            && links.iter().zip(&other_links).all(|(link, other_link)| {
+                link.message == other_link.message && link.span == other_link.span
+            })
+            // Every link but the innermost has a send as its receiver,
+            // whose envelope is compared here and its kind as the next link.
+            && links[..links.len() - 1]
+                .iter()
+                .zip(&other_links)
+                .all(|(outer, other_outer)| {
+                    let (envelope, other_envelope) = (&outer.receiver, &other_outer.receiver);
+                    envelope.parentheses == other_envelope.parentheses
+                        && envelope.type_arguments == other_envelope.type_arguments
+                        && envelope.synthesized == other_envelope.synthesized
+                        && envelope.comments == other_envelope.comments
+                        && envelope.span == other_envelope.span
+                })
+            && start == other_start
     }
 }
 
@@ -1012,5 +1042,87 @@ mod tests {
             .expect("spawn the dropping thread")
             .join()
             .expect("the chain drops on a small stack");
+    }
+
+    /// A chain of `links` unary sends of `link` to `nil`, built in a loop.
+    fn chain_of(links: u32) -> Expression {
+        let mut chain = Expression::bare(
+            ExpressionKind::Literal(Literal::Nil {
+                span: Span::new(0, 0),
+            }),
+            Span::new(0, 0),
+        );
+        for link in 0..links {
+            let span = Span::new(0, link);
+            let send = ExpressionKind::Send(Box::new(Send {
+                receiver: chain,
+                message: MessageSend {
+                    selector: Selector::Unary("link".to_string()),
+                    arguments: Vec::new(),
+                    eventual: false,
+                    type_arguments: None,
+                    comments: Vec::new(),
+                    selector_spans: Vec::new(),
+                    span,
+                },
+                span,
+            }));
+            chain = Expression::bare(send, span);
+        }
+        chain
+    }
+
+    /// The innermost send of `chain`, reached in a loop.
+    fn innermost(chain: &mut Expression) -> &mut Send {
+        let ExpressionKind::Send(send) = &mut chain.kind else {
+            panic!("a chain is a send");
+        };
+        let mut send: &mut Send = send;
+        while matches!(send.receiver.kind, ExpressionKind::Send(_)) {
+            let ExpressionKind::Send(inner) = &mut send.receiver.kind else {
+                unreachable!("the receiver is a send");
+            };
+            send = inner;
+        }
+        send
+    }
+
+    /// Two chains of 100,000 sends compare on a small stack, link by link
+    /// as they drop, and a difference in the innermost link, in the
+    /// receiver the chain starts from or in the parentheses around an
+    /// inner link is seen: an editor's module is compared with `parse`'s
+    /// whatever the length of its chains (`r[syntax.precedence]`).
+    // spec: syntax.precedence
+    #[test]
+    fn two_long_chains_of_sends_compare_on_a_small_stack() {
+        const LINKS: u32 = 100_000;
+        const STACK_BYTES: usize = 256 * 1024;
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn(|| {
+                let chain = chain_of(LINKS);
+                let mut other = chain_of(LINKS);
+                assert!(chain == other);
+                innermost(&mut other).message.selector = Selector::Unary("other".to_string());
+                assert!(chain != other);
+                let mut other = chain_of(LINKS);
+                innermost(&mut other).receiver.synthesized = true;
+                assert!(chain != other);
+                let mut other = chain_of(LINKS);
+                let ExpressionKind::Send(outer) = &mut other.kind else {
+                    panic!("a chain is a send");
+                };
+                outer.receiver.parentheses.push(Parenthesis {
+                    delimiters: Delimiters {
+                        open: Span::new(0, 1),
+                        close: Some(Span::new(1, 2)),
+                    },
+                });
+                assert!(chain != other);
+                assert!(chain_of(LINKS) != chain_of(LINKS - 1));
+            })
+            .expect("spawn the comparing thread")
+            .join()
+            .expect("the chains compare on a small stack");
     }
 }
