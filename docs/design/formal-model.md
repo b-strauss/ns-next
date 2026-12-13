@@ -40,11 +40,10 @@ deterministic (`Semantics.lean`), the interpreter's frame loop proved to
 compute it (`FrameLoop.lean`), `parseText`, the lexer composed with the
 parser, proved to accept only a text whose start symbol succeeds in that
 meaning (`Composition.lean`), and the meaning's successes proved to
-derive, and what `parse` accepts `Valid` where the question of the
-first alternative is answered at what its run reaches and its tree is
-placed (`Soundness.lean`). Not built yet are its soundness
-(`parse_sound`), the question discharged and the accepted tree's
-placement proved, its strong completeness (`parse_complete`), the
+derive, what `parse` accepts placed where the question of the first
+alternative is answered at what its run reaches, and so `Valid` there
+(`Soundness.lean`). Not built yet are its soundness (`parse_sound`),
+the question discharged, its strong completeness (`parse_complete`), the
 placement handed to it among its premises, the soundness of its refusals
 (`parse_refusal_sound`), the grammar's unambiguity (`valid_unique`), the
 obligation that every throw stands only where nothing around it derives,
@@ -1125,25 +1124,40 @@ accepts, derive, and `parse_valid_of` makes the tree `Valid`, the walk
 that finds no condition proving that no node breaks one
 (`firstCondition_none_unrefused`).
 
-**The nesting bound.** `parse_shallow` proves obligation (d)'s
-soundness half: what `parse` accepts nests no deeper than the limit.
-`calls_shallow` shows, by induction on the tree's weight, that a
-success entered `depth` levels deep, its tree breaking no condition by
-a node of its own, has `depth + nestingDepth tree` within the limit.
-The kernel checks every alternative's shape against `nestingWeight`
+**The nesting bound and the placement.** One induction on the tree's
+weight, `calls_kept`, serves both: a success entered `depth` levels
+deep, its tree breaking no condition by a node of its own, lays each
+node's children where the walks of `nestingDepth` and `Placed` stand
+them (`NodeLaid`) -- the first `insideCount` inside the node's levels,
+the others beside them, each at the depth the run evaluated it at and
+on the input the run read it from (`Spread`, `ChildrenLaid`) -- so a
+fact that holds of every terminal and of every node whose children are
+laid holds of every tree the run builds (`CallsKept`). The kernel
+checks every alternative's shape against `nestingWeight`
 (`grammarTable_nestingShapes`): where the weight is 0 the alternative
 opens no level among the parts whose children it keeps
 (`PegExpression.flat`), where it is 1 one level stands around all of
 them (`PegExpression.wrapped`), and the two others are proved on their
 own -- an expression's setter keywords open a level each with its send
-inside all of them (`expression_shallow`), and an outer send's class
-name and type arguments stand beside its level (`outerSend_shallow`),
-since the reserved-word condition refuses a name spelled `outer` there,
-which would count the type arguments after it inside. The bound needs
-the tree's conditions, as `parse_sound` has them.
+inside all of them (`expression_laid`), and an outer send's class name
+and type arguments stand beside its level (`outerSend_laid`), since
+the reserved-word condition refuses a name spelled `outer` there, which
+would count the type arguments after it inside. The run's depth at a
+node is the walk's, not only at most it, since every level the PEG
+opens is one `nestingWeight` counts. Two facts instantiate the
+induction. `calls_shallow`: a success has `depth + nestingDepth tree`
+within the limit, and `parse_shallow` proves obligation (d)'s soundness
+half, that what `parse` accepts nests no deeper than the limit.
+`calls_placed`: wherever `FirstAlternativeExcluded` holds at what the
+run reaches, a success is `Placed` where it was entered -- a node with
+a negative premise was built by the evaluation that took its second
+alternative (`EvaluatesNode.secondTaken`), at the walk's depth and
+input, so the question asked there is the premise -- and
+`parse_placed` places what `parse` accepts at depth 0 on the tokens.
+Both need the tree's conditions, as `parse_sound` has them.
 
 **What `parse_sound` still needs.** `parse_valid_of` is conditional on
-two premises, which are what remains of `parse_sound`:
+one premise, which is what remains of `parse_sound`:
 
 - `ReachedPremises`: `FirstAlternativeExcluded` at every evaluation of
   the class declaration and the slot section the accepted run reaches.
@@ -1171,14 +1185,6 @@ two premises, which are what remains of `parse_sound`:
   the run around the evaluation, and a labeled choice inside the first
   alternative that catches the nesting limit's throw matters to it only
   where its own reading nests too deep, which it does not ask about.
-- `PlacementOfAccepted`: where `ReachedPremises` holds, the tree
-  `parse` accepts is placed (`Placed`). Each node with a negative
-  premise must be matched to the evaluation that produced it -- the
-  same input, and the walk's depth the depth the PEG evaluated it at --
-  so that the question asked there is the premise the walk asks; its
-  proof is an induction over the run beside `calls_shallow`'s, with
-  positions.
-
 A reading through the first alternative that nests beyond the limit
 need not be excluded (decision 39): the premise does not ask it, so
 whether the first alternative threw the nesting limit's label where

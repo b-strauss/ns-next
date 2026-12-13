@@ -46,19 +46,26 @@ and size, by induction on the input's weight and then on the tree's: a
 child is a smaller tree on no heavier an input, and the message `super`
 looks ahead to stands on a lighter one. `evaluatesNode_derives` and
 `parse_derived` follow, and `parse_valid_of`, conditional on the
-question at what the run reaches (`ReachedPremises`) and on the
-placement of the accepted tree it gives (`PlacementOfAccepted`), which
-are what remains of `parse_sound` (`formal-model.md`, "What
-`parse_sound` still needs").
+question at what the run reaches (`ReachedPremises`), which is what
+remains of `parse_sound` (`formal-model.md`, "What `parse_sound` still
+needs").
 
-**The nesting bound.** `calls_shallow` proves, by induction on the
-tree's weight, that a success entered within the limit, its tree
-breaking no condition by a node of its own, nests within the limit
-from where it was entered: the kernel checks that every alternative
-opens its levels where `nestingWeight` counts them
-(`grammarTable_nestingShapes`), and the expression's setter keywords
-and the outer send's level are proved on their own. `parse_shallow`
-gives obligation (d)'s soundness half.
+**The nesting bound and the placement.** One induction on the tree's
+weight, `calls_kept`, says what holds of every success entered within
+the limit, its tree breaking no condition by a node of its own: the run
+lays each node's children where the walks of `nestingDepth` and
+`Placed` stand them (`NodeLaid`) -- at the depth the run evaluated each
+at, inside the node's levels or beside them, and on the input the run
+read it from (`Spread`, `ChildrenLaid`) -- so that a fact that holds of
+every terminal and of every node whose children are laid holds of the
+tree. The kernel checks that every alternative opens its levels where
+`nestingWeight` counts them (`grammarTable_nestingShapes`), and the
+expression's setter keywords and the outer send's level are proved on
+their own. Two facts instantiate it: nesting within the limit
+(`calls_shallow`, `parse_shallow`, obligation (d)'s soundness half),
+and the placement (`calls_placed`, `parse_placed`), each node with a
+negative premise standing where the run took its second alternative, so
+that the question asked there is the premise.
 -/
 
 namespace FormalModel.Grammar
@@ -2702,27 +2709,14 @@ end Success
 
 /-- `FirstAlternativeExcluded` at every evaluation the run of `start`
 from the tokens' start reaches, over the readings `Valid` places the
-tree with: one of the two things that remain of `parse_sound`, which
-completeness at a lower weight discharges (`formal-model.md`, "What
-`parse_sound` still needs"). -/
+tree with: what remains of `parse_sound`, which completeness at a lower
+weight discharges (`formal-model.md`, "What `parse_sound` still
+needs"). -/
 def ReachedPremises (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken) :
     Prop :=
   AtVisited (grammarTable dialect) tokens.toArray
     (FirstAlternativeExcluded dialect tokens.toArray (readingsBelow (inputWeight tokens + 1)))
     (.nonterminal start) ⟨[], 0⟩ 0
-
-/-- The other thing that remains of `parse_sound` (decision 39): where
-the reached evaluations exclude the first alternative within the limit
-(`ReachedPremises`), the tree `parse` accepts is placed, every node with
-a negative premise standing at the depth and on the input the PEG
-evaluated it at, so that the question asked there is the premise the
-walk asks (`Placed`). Open: to be proved by an induction over the run
-beside `calls_shallow`'s. -/
-def PlacementOfAccepted (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken) :
-    Prop :=
-  ∀ tree rest, ReachedPremises dialect start tokens →
-    parse dialect start tokens = .success tree rest →
-      Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree
 
 /-- What `parse` accepts derives, its tree with no condition broken
 (`parse_evaluates`). -/
@@ -2800,11 +2794,13 @@ theorem firstCondition_none_unrefused {tree : DerivationTree}
   simp only [DerivationForest.unrefusedNodes, Bool.and_true] at unrefused
   exact unrefused
 
-/-! ## The nesting bound -/
+/-! ## The nesting bound and the placement -/
 
 section Nesting
 
 variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
+  {question : Nonterminal → Position → Nat → Prop}
+  {fact : Nat → List GrammarToken → DerivationTree → Prop}
 
 mutual
 
@@ -2846,27 +2842,6 @@ def PegExpression.wrapped : PegExpression → Bool
 /-- Children that nest within the limit from `depth`. -/
 def ShallowAt (depth : Nat) (children : List DerivationTree) : Prop :=
   ∀ child ∈ children, depth + nestingDepth child ≤ nestingLimit
-
-/-- What a success of a nonterminal standing in a reading must give: it
-nests within the limit from the depth it was entered at, for every
-call whose tree weighs less than `size` and breaks no condition by a
-node of its own. -/
-def CallsShallow (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
-    (size : Nat) : Prop :=
-  ∀ nonterminal input depth tree rest,
-    depth ≤ nestingLimit → tree.walkWeight < size → tree.unrefusedNodes = true →
-      EvaluatesNode table tokens nonterminal input depth (.success tree rest) →
-        depth + nestingDepth tree ≤ nestingLimit
-
-/-- What a flat expression's success gives: it leaves the depth it was
-entered at, and its children nest within the limit from there, where
-the children kept before it do. -/
-def Result.KeptShallow (depth size : Nat) (accumulated : List DerivationTree) : Result → Prop
-  | .success children _ newDepth =>
-    depth ≤ nestingLimit → (∀ child ∈ children, child.walkWeight < size) →
-      (∀ child ∈ children, child.unrefusedNodes = true) → ShallowAt depth accumulated →
-        newDepth = depth ∧ ShallowAt depth children
-  | _ => True
 
 /-- The children a success answers extend those it was handed. -/
 def Result.Extends (accumulated : List DerivationTree) : Result → Prop
@@ -2920,222 +2895,361 @@ theorem ShallowAt.append {depth : Nat} {first second : List DerivationTree}
   · exact firstShallow child inFirst
   · exact secondShallow child inSecond
 
+/-! ### Where the run read the children -/
+
+/-- Children read one after another from `start` to `finish`, given
+last first, each `depth` levels deep on what the terminals of those
+before it leave of `start`, and `fact` holding of it there. -/
+def Spread (fact : Nat → List GrammarToken → DerivationTree → Prop) (depth : Nat)
+    (start : List GrammarToken) : List DerivationTree → List GrammarToken → Prop
+  | [], finish => finish = start
+  | child :: earlier, finish => ∃ middle, Spread fact depth start earlier middle ∧
+      fact depth middle child ∧ consumeAll middle child.frontier = some finish
+
+/-- Children read one after another from `input`, in order, the first
+`inside` of them at `insideDepth`, the others at `outsideDepth`, each on
+what the terminals of those before it leave, and `fact` holding of each
+where it stands: `PlacedChildren`'s walk, for any fact. -/
+def ChildrenLaid (fact : Nat → List GrammarToken → DerivationTree → Prop)
+    (insideDepth outsideDepth : Nat) : Nat → List GrammarToken → List DerivationTree → Prop
+  | _, _, [] => True
+  | inside, input, head :: tail =>
+    fact (if inside = 0 then outsideDepth else insideDepth) input head ∧
+      ∃ after, consumeAll input head.frontier = some after ∧
+        ChildrenLaid fact insideDepth outsideDepth (inside - 1) after tail
+
+theorem Spread.append {depth : Nat} {start middle : List GrammarToken}
+    {earlier : List DerivationTree} (first : Spread fact depth start earlier middle) :
+    (later : List DerivationTree) → {finish : List GrammarToken} →
+      Spread fact depth middle later finish → Spread fact depth start (later ++ earlier) finish
+  | [], _, same => by
+    simp only [Spread] at same
+    subst same
+    exact first
+  | _ :: later, _, ⟨between, spread, holds, consumed⟩ =>
+    ⟨between, Spread.append first later spread, holds, consumed⟩
+
+theorem Spread.mono {other : Nat → List GrammarToken → DerivationTree → Prop}
+    {depth otherDepth : Nat} {start : List GrammarToken} :
+    (children : List DerivationTree) → {finish : List GrammarToken} →
+      (∀ input child, child ∈ children → other otherDepth input child →
+        fact depth input child) →
+      Spread other otherDepth start children finish → Spread fact depth start children finish
+  | [], _, _, same => same
+  | _ :: earlier, _, each, ⟨between, spread, holds, consumed⟩ =>
+    ⟨between, Spread.mono earlier
+      (fun input child member => each input child (List.mem_cons_of_mem _ member)) spread,
+      each _ _ (List.mem_cons_self ..) holds, consumed⟩
+
+/-- Children spread inside a node's levels begin its laid children. -/
+theorem Spread.laid {insideDepth outsideDepth : Nat} {start : List GrammarToken} :
+    (earlier : List DerivationTree) → {middle : List GrammarToken} →
+      Spread fact insideDepth start earlier middle → {inside : Nat} →
+      {tail : List DerivationTree} →
+      ChildrenLaid fact insideDepth outsideDepth inside middle tail →
+      ChildrenLaid fact insideDepth outsideDepth (earlier.length + inside) start
+        (earlier.reverse ++ tail)
+  | [], _, same, _, _, laid => by
+    simp only [Spread] at same
+    subst same
+    simpa using laid
+  | child :: earlier, _, ⟨between, spread, holds, consumed⟩, inside, tail, laid => by
+    have extended := Spread.laid earlier spread (inside := inside + 1) (tail := child :: tail)
+      ⟨by simpa using holds, _, consumed, by simpa using laid⟩
+    simpa [Nat.add_assoc, Nat.add_comm 1 inside] using extended
+
+/-- Children spread beside a node's levels end its laid children. -/
+theorem Spread.laid_outside {insideDepth outsideDepth : Nat} {start : List GrammarToken} :
+    (earlier : List DerivationTree) → {middle : List GrammarToken} →
+      Spread fact outsideDepth start earlier middle → {tail : List DerivationTree} →
+      ChildrenLaid fact insideDepth outsideDepth 0 middle tail →
+      ChildrenLaid fact insideDepth outsideDepth 0 start (earlier.reverse ++ tail)
+  | [], _, same, _, laid => by
+    simp only [Spread] at same
+    subst same
+    simpa using laid
+  | child :: earlier, _, ⟨between, spread, holds, consumed⟩, tail, laid => by
+    simpa using Spread.laid_outside earlier spread (tail := child :: tail)
+      ⟨by simpa using holds, _, consumed, laid⟩
+
+theorem ChildrenLaid.members {insideDepth outsideDepth : Nat} :
+    (inside : Nat) → (input : List GrammarToken) → (children : List DerivationTree) →
+      ChildrenLaid fact insideDepth outsideDepth inside input children →
+      (∀ child ∈ children.take inside, ∃ middle, fact insideDepth middle child) ∧
+        (∀ child ∈ children.drop inside, ∃ middle, fact outsideDepth middle child)
+  | _, _, [], _ => ⟨fun _ member => by simp at member, fun _ member => by simp at member⟩
+  | inside, input, head :: tail, ⟨holds, after, _, laid⟩ => by
+    obtain ⟨insideTail, outsideTail⟩ := ChildrenLaid.members (inside - 1) after tail laid
+    rcases inside with _ | inside
+    · refine ⟨fun _ member => by simp at member, fun child member => ?_⟩
+      simp only [List.drop_zero, List.mem_cons] at member
+      rcases member with rfl | inTail
+      · exact ⟨input, by simpa using holds⟩
+      · exact outsideTail child (by simpa using inTail)
+    · refine ⟨fun child member => ?_, fun child member => ?_⟩
+      · simp only [List.take_succ_cons, List.mem_cons] at member
+        rcases member with rfl | inTail
+        · exact ⟨input, by simpa using holds⟩
+        · exact insideTail child (by simpa using inTail)
+      · exact outsideTail child (by simpa using member)
+
+/-- What the run gives of a node: its levels fit from `depth`, and its
+children are laid inside them or beside them from `input`, as
+`nestingDepth` and `Placed` count them. -/
+def NodeLaid (fact : Nat → List GrammarToken → DerivationTree → Prop) (depth : Nat)
+    (input : List GrammarToken) (nonterminal : Nonterminal) (alternative : Nat)
+    (children : DerivationForest) : Prop :=
+  depth + nestingWeight nonterminal alternative children ≤ nestingLimit ∧
+    ChildrenLaid fact (depth + nestingWeight nonterminal alternative children) depth
+      (insideCount nonterminal alternative children.toList) input children.toList
+
+/-- What a success of a nonterminal standing in a reading must give, for
+every call entered within the limit whose tree weighs less than `size`
+and breaks no condition by a node of its own, wherever `question` holds
+at every evaluation its run reaches: `fact` of its tree, where it was
+entered, and the input it leaves after reading the tree's terminals; and
+`fact` of every terminal read within the limit. -/
+structure CallsKept (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
+    (question : Nonterminal → Position → Nat → Prop)
+    (fact : Nat → List GrammarToken → DerivationTree → Prop) (size : Nat) : Prop where
+  leaf : ∀ depth input token, depth ≤ nestingLimit → fact depth input (.leaf token)
+  node : ∀ nonterminal input depth tree rest,
+    depth ≤ nestingLimit → tree.walkWeight < size → tree.unrefusedNodes = true →
+      EvaluatesNode table tokens nonterminal input depth (.success tree rest) →
+        AtVisited table tokens question (.nonterminal nonterminal) input depth →
+          fact depth (input.input tokens) tree ∧
+            consumeAll (input.input tokens) tree.frontier = some (rest.input tokens)
+
 variable {size : Nat}
 
 mutual
 
 /-- A flat expression's success keeps its children at the depth it was
-entered at. -/
-theorem Evaluates.flat_kept (calls : CallsShallow table tokens size)
-    {expression : PegExpression} {input : Position} {depth : Nat} {result : Result}
+entered at, each where the run read it. -/
+theorem Evaluates.flat_spread (calls : CallsKept table tokens question fact size)
+    {expression : PegExpression} {input rest : Position} {depth newDepth : Nat}
+    {children : List DerivationTree} {result : Result}
     (flat : expression.flat = true)
-    (evaluated : Evaluates table tokens expression input depth result) :
-    result.KeptShallow depth size [] :=
+    (evaluated : Evaluates table tokens expression input depth result)
+    (succeeded : result = .success children rest newDepth)
+    (asked : AtVisited table tokens question expression input depth)
+    (within : depth ≤ nestingLimit)
+    (small : ∀ child ∈ children, child.walkWeight < size)
+    (unrefused : ∀ child ∈ children, child.unrefusedNodes = true) :
+    newDepth = depth ∧ Spread fact depth (input.input tokens) children (rest.input tokens) :=
   match evaluated with
-  | .terminal _ => fun within _ _ _ => ⟨rfl, fun child member => by
-      simp only [List.mem_singleton] at member
-      subst member
-      simpa [nestingDepth] using within⟩
-  | .terminalFails _ => trivial
+  | .terminal read => by
+    cases succeeded
+    refine ⟨rfl, _, rfl, calls.leaf _ _ _ within, ?_⟩
+    simp [DerivationTree.frontier, consumeAll, consumeTerminal_of_matches (readAt_matches read)]
+  | .terminalFails _ => by cases succeeded
   | .nonterminal (result := nodeResult) node => by
     cases nodeResult with
-    | success tree rest =>
-      intro within small unrefused _
-      refine ⟨rfl, fun child member => ?_⟩
-      simp only [List.mem_singleton] at member
-      subst member
-      exact calls _ _ _ _ _ within (small _ (List.mem_singleton_self _))
-        (unrefused _ (List.mem_singleton_self _)) node
-    | failure => trivial
-    | thrown => trivial
-  | .sequence (result := sequenceResult) sequenceEvaluated => by
+    | success tree treeRest =>
+      simp only [NodeResult.lift, Result.success.injEq] at succeeded
+      obtain ⟨rfl, rfl, rfl⟩ := succeeded
+      obtain ⟨holds, consumed⟩ := calls.node _ _ _ _ _ within
+        (small _ (List.mem_singleton_self _))
+        (unrefused _ (List.mem_singleton_self _)) node asked
+      exact ⟨rfl, _, rfl, holds, consumed⟩
+    | failure => cases succeeded
+    | thrown => cases succeeded
+  | .sequence sequenceEvaluated => by
     simp only [PegExpression.flat] at flat
-    have kept := EvaluatesSequence.flat_kept calls flat sequenceEvaluated
-    cases sequenceResult with
-    | success children rest newDepth =>
-      intro within small unrefused _
-      exact kept within small unrefused (fun _ member => by cases member)
-    | failure => trivial
-    | thrown => trivial
+    exact EvaluatesSequence.flat_spread calls flat sequenceEvaluated succeeded asked within small
+      unrefused rfl
   | .choice choiceEvaluated => by
     simp only [PegExpression.flat] at flat
-    exact EvaluatesChoice.flat_kept calls flat choiceEvaluated
+    exact EvaluatesChoice.flat_spread calls flat choiceEvaluated succeeded asked within small
+      unrefused
   | .labeledChoice labeledEvaluated => by
     simp only [PegExpression.flat] at flat
-    exact EvaluatesLabeled.flat_kept calls flat labeledEvaluated
-  | .star (result := starResult) starEvaluated => by
+    exact EvaluatesLabeled.flat_spread calls flat labeledEvaluated succeeded asked within small
+      unrefused
+  | .star starEvaluated => by
     simp only [PegExpression.flat] at flat
-    have kept := EvaluatesStar.flat_kept calls flat starEvaluated
-    cases starResult with
-    | success children rest newDepth =>
-      intro within small unrefused _
-      exact kept within small unrefused (fun _ member => by cases member)
-    | failure => trivial
-    | thrown => trivial
-  | .plusMore (result := plusResult) first _ more => by
+    exact EvaluatesStar.flat_spread calls flat starEvaluated succeeded asked within small
+      unrefused rfl
+  | .plusMore (children := firstChildren) first consumed more => by
     simp only [PegExpression.flat] at flat
-    have firstKept := Evaluates.flat_kept calls flat first
-    have moreKept := EvaluatesStar.flat_kept calls flat more
     have extended := EvaluatesStar.children_extend more
-    cases plusResult with
-    | success children rest newDepth =>
-      intro within small unrefused _
-      obtain ⟨found, rfl⟩ := extended
-      obtain ⟨firstDepthIs, firstShallow⟩ := firstKept within
-        (fun child member => small child (List.mem_append_right _ member))
-        (fun child member => unrefused child (List.mem_append_right _ member))
-        (fun _ member => by cases member)
-      subst firstDepthIs
-      exact moreKept within small unrefused firstShallow
-    | failure => trivial
-    | thrown => trivial
-  | .plusOnce first _ => Evaluates.flat_kept calls (by simpa [PegExpression.flat] using flat) first
-  | .plusFails (result := failedResult) _ notRead => by
-    cases failedResult with
-    | success => cases notRead
-    | failure => trivial
-    | thrown => trivial
-  | .optional (result := innerResult) inner => by
+    rw [succeeded] at extended
+    obtain ⟨found, isFound⟩ := extended
+    obtain ⟨firstDepthIs, firstSpread⟩ := Evaluates.flat_spread calls flat first rfl
+      (fun _ _ _ visits => asked _ _ _ (.plusHead first visits)) within
+      (fun child member => small child (by simp [isFound, member]))
+      (fun child member => unrefused child (by simp [isFound, member]))
+    subst firstDepthIs
+    exact EvaluatesStar.flat_spread calls flat more succeeded
+      (fun _ _ _ visits => asked _ _ _ (.plusTail first consumed visits)) within small unrefused
+      firstSpread
+  | .plusOnce first _ => by
     simp only [PegExpression.flat] at flat
-    have innerKept := Evaluates.flat_kept calls flat inner
-    cases innerResult with
-    | success => exact innerKept
-    | failure =>
-      intro _ _ _ _
-      exact ⟨rfl, fun _ member => by cases member⟩
-    | thrown => trivial
-  | .notFollowedBy (result := innerResult) _ => by
-    cases innerResult with
-    | failure =>
-      intro _ _ _ _
-      exact ⟨rfl, fun _ member => by cases member⟩
-    | success => trivial
-    | thrown => trivial
-  | .followedBy (result := innerResult) _ => by
-    cases innerResult with
-    | success =>
-      intro _ _ _ _
-      exact ⟨rfl, fun _ member => by cases member⟩
-    | failure => trivial
-    | thrown => trivial
-  | .throwing (result := innerResult) inner => by
+    exact Evaluates.flat_spread calls flat first succeeded
+      (fun _ _ _ visits => asked _ _ _ (.plusHead (succeeded ▸ first) visits)) within small
+      unrefused
+  | .plusFails _ notRead => by
+    subst succeeded
+    cases notRead
+  | .optional inner => by
     simp only [PegExpression.flat] at flat
-    have innerKept := Evaluates.flat_kept calls flat inner
-    cases innerResult with
-    | success => exact innerKept
-    | failure => trivial
-    | thrown => trivial
-  | .touching _ inner => Evaluates.flat_kept calls (by simpa [PegExpression.flat] using flat) inner
-  | .touchingFails _ => trivial
+    rcases optionalResult_success succeeded with isSuccess | ⟨_, rfl, rfl, rfl⟩
+    · exact Evaluates.flat_spread calls flat inner isSuccess
+        (fun _ _ _ visits => asked _ _ _ (.optional (isSuccess ▸ inner) visits)) within small
+        unrefused
+    · exact ⟨rfl, rfl⟩
+  | .notFollowedBy inner => by
+    obtain ⟨rfl, rfl, rfl⟩ :=
+      Evaluates.notFollowedBy_success_depth (.notFollowedBy inner) succeeded
+    exact ⟨rfl, rfl⟩
+  | .followedBy inner => by
+    obtain ⟨rfl, rfl, rfl⟩ := Evaluates.followedBy_success_depth (.followedBy inner) succeeded
+    exact ⟨rfl, rfl⟩
+  | .throwing inner => by
+    simp only [PegExpression.flat] at flat
+    have isSuccess := throwingResult_success succeeded
+    exact Evaluates.flat_spread calls flat inner isSuccess
+      (fun _ _ _ visits => asked _ _ _ (.throwing (isSuccess ▸ inner) visits)) within small
+      unrefused
+  | .touching joined inner => by
+    simp only [PegExpression.flat] at flat
+    exact Evaluates.flat_spread calls flat inner succeeded
+      (fun _ _ _ visits => asked _ _ _ (.touching joined (succeeded ▸ inner) visits)) within small
+      unrefused
+  | .touchingFails _ => by cases succeeded
   | .levelTooDeep _ => by simp [PegExpression.flat] at flat
   | .level _ _ => by simp [PegExpression.flat] at flat
   | .opensLevel _ => by simp [PegExpression.flat] at flat
 termination_by structural evaluated
 
 /-- A flat sequence's success keeps every part's children at the depth
-it was entered at. -/
-theorem EvaluatesSequence.flat_kept (calls : CallsShallow table tokens size)
-    {parts : List PegExpression} {input : Position} {depth : Nat}
-    {accumulated : List DerivationTree} {result : Result}
+it was entered at, after the children kept before it. -/
+theorem EvaluatesSequence.flat_spread (calls : CallsKept table tokens question fact size)
+    {parts : List PegExpression} {input rest : Position} {depth newDepth : Nat}
+    {accumulated children : List DerivationTree} {result : Result} {start : List GrammarToken}
     (flat : PegExpression.flatAll parts = true)
-    (evaluated : EvaluatesSequence table tokens parts input depth accumulated result) :
-    result.KeptShallow depth size accumulated :=
+    (evaluated : EvaluatesSequence table tokens parts input depth accumulated result)
+    (succeeded : result = .success children rest newDepth)
+    (asked : AtVisited table tokens question (.sequence parts) input depth)
+    (within : depth ≤ nestingLimit)
+    (small : ∀ child ∈ children, child.walkWeight < size)
+    (unrefused : ∀ child ∈ children, child.unrefusedNodes = true)
+    (accumulatedSpread : Spread fact depth start accumulated (input.input tokens)) :
+    newDepth = depth ∧ Spread fact depth start children (rest.input tokens) :=
   match evaluated with
-  | .nil => fun _ _ _ accumulatedShallow => ⟨rfl, accumulatedShallow⟩
-  | .cons (result := sequenceResult) first more => by
+  | .nil => by
+    cases succeeded
+    exact ⟨rfl, accumulatedSpread⟩
+  | .cons (children := firstChildren) first more => by
     simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    have firstKept := Evaluates.flat_kept calls flat.1 first
-    have moreKept := EvaluatesSequence.flat_kept calls flat.2 more
     have extended := EvaluatesSequence.children_extend more
-    cases sequenceResult with
-    | success children rest newDepth =>
-      intro within small unrefused accumulatedShallow
-      obtain ⟨found, rfl⟩ := extended
-      obtain ⟨firstDepthIs, firstShallow⟩ := firstKept within
-        (fun child member => small child (List.mem_append_right _ (List.mem_append_left _ member)))
-        (fun child member =>
-          unrefused child (List.mem_append_right _ (List.mem_append_left _ member)))
-        (fun _ member => by cases member)
-      subst firstDepthIs
-      exact moreKept within small unrefused (firstShallow.append accumulatedShallow)
-    | failure => trivial
-    | thrown => trivial
-  | .stops (result := failedResult) _ notRead => by
-    cases failedResult with
-    | success => cases notRead
-    | failure => trivial
-    | thrown => trivial
+    rw [succeeded] at extended
+    obtain ⟨found, isFound⟩ := extended
+    obtain ⟨firstDepthIs, firstSpread⟩ := Evaluates.flat_spread calls flat.1 first rfl
+      (fun _ _ _ visits => asked _ _ _ (.sequenceHead first visits)) within
+      (fun child member => small child (by simp [isFound, member]))
+      (fun child member => unrefused child (by simp [isFound, member]))
+    subst firstDepthIs
+    exact EvaluatesSequence.flat_spread calls flat.2 more succeeded
+      (fun _ _ _ visits => asked _ _ _ (.sequenceTail first visits)) within small unrefused
+      (accumulatedSpread.append firstChildren firstSpread)
+  | .stops _ notRead => by
+    subst succeeded
+    cases notRead
 termination_by structural evaluated
 
 /-- A flat choice's success is one of its alternatives'. -/
-theorem EvaluatesChoice.flat_kept (calls : CallsShallow table tokens size)
-    {alternatives : List PegExpression} {input : Position} {depth : Nat} {result : Result}
+theorem EvaluatesChoice.flat_spread (calls : CallsKept table tokens question fact size)
+    {alternatives : List PegExpression} {input rest : Position} {depth newDepth : Nat}
+    {children : List DerivationTree} {result : Result}
     (flat : PegExpression.flatAll alternatives = true)
-    (evaluated : EvaluatesChoice table tokens alternatives input depth result) :
-    result.KeptShallow depth size [] :=
+    (evaluated : EvaluatesChoice table tokens alternatives input depth result)
+    (succeeded : result = .success children rest newDepth)
+    (asked : AtVisited table tokens question (.choice alternatives) input depth)
+    (within : depth ≤ nestingLimit)
+    (small : ∀ child ∈ children, child.walkWeight < size)
+    (unrefused : ∀ child ∈ children, child.unrefusedNodes = true) :
+    newDepth = depth ∧ Spread fact depth (input.input tokens) children (rest.input tokens) :=
   match evaluated with
-  | .nil => trivial
-  | .failed _ more => by
+  | .nil => by cases succeeded
+  | .failed firstFailed more => by
     simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact EvaluatesChoice.flat_kept calls flat.2 more
+    exact EvaluatesChoice.flat_spread calls flat.2 more succeeded
+      (fun _ _ _ visits => asked _ _ _ (.choiceNext firstFailed visits)) within small unrefused
   | .decided first _ => by
     simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact Evaluates.flat_kept calls flat.1 first
+    exact Evaluates.flat_spread calls flat.1 first succeeded
+      (fun _ _ _ visits => asked _ _ _ (.choiceFirst (succeeded ▸ first) visits)) within small
+      unrefused
 termination_by structural evaluated
 
 /-- A flat labeled choice's success is one of its alternatives'. -/
-theorem EvaluatesLabeled.flat_kept (calls : CallsShallow table tokens size)
-    {alternatives : List PegExpression} {input : Position} {depth : Nat}
-    {pending : Option RefusalRule} {result : Result}
+theorem EvaluatesLabeled.flat_spread (calls : CallsKept table tokens question fact size)
+    {alternatives : List PegExpression} {input rest : Position} {depth newDepth : Nat}
+    {pending : Option RefusalRule} {children : List DerivationTree} {result : Result}
     (flat : PegExpression.flatAll alternatives = true)
-    (evaluated : EvaluatesLabeled table tokens alternatives input depth pending result) :
-    result.KeptShallow depth size [] :=
+    (evaluated : EvaluatesLabeled table tokens alternatives input depth pending result)
+    (succeeded : result = .success children rest newDepth)
+    (asked : AtVisited table tokens question (.labeledChoice alternatives) input depth)
+    (within : depth ≤ nestingLimit)
+    (small : ∀ child ∈ children, child.walkWeight < size)
+    (unrefused : ∀ child ∈ children, child.unrefusedNodes = true) :
+    newDepth = depth ∧ Spread fact depth (input.input tokens) children (rest.input tokens) :=
   match evaluated with
-  | .nil (pending := pending) => by cases pending <;> trivial
-  | .failed _ more => by
+  | .nil => (labeledEnd_not_success succeeded).elim
+  | .failed firstFailed more => by
     simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact EvaluatesLabeled.flat_kept calls flat.2 more
-  | .thrown _ more => by
+    exact EvaluatesLabeled.flat_spread calls flat.2 more succeeded
+      (fun _ _ _ visits => asked _ _ _ (.labeledNext firstFailed (by simp [Result.failed])
+        visits)) within small unrefused
+  | .thrown firstThrown more => by
     simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact EvaluatesLabeled.flat_kept calls flat.2 more
+    exact EvaluatesLabeled.flat_spread calls flat.2 more succeeded
+      (fun _ _ _ visits => asked _ _ _ (.labeledNext firstThrown (by simp [Result.failed])
+        visits)) within small unrefused
   | .succeeded first => by
     simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact Evaluates.flat_kept calls flat.1 first
+    exact Evaluates.flat_spread calls flat.1 first succeeded
+      (fun _ _ _ visits => asked _ _ _ (.labeledFirst first visits)) within small unrefused
 termination_by structural evaluated
 
 /-- A flat repetition's success keeps every iteration's children at the
-depth it was entered at. -/
-theorem EvaluatesStar.flat_kept (calls : CallsShallow table tokens size)
-    {inner : PegExpression} {input : Position} {depth : Nat}
-    {accumulated : List DerivationTree} {result : Result}
+depth it was entered at, after the children kept before it. -/
+theorem EvaluatesStar.flat_spread (calls : CallsKept table tokens question fact size)
+    {inner : PegExpression} {input rest : Position} {depth newDepth : Nat}
+    {accumulated children : List DerivationTree} {result : Result} {start : List GrammarToken}
     (flat : inner.flat = true)
-    (evaluated : EvaluatesStar table tokens inner input depth accumulated result) :
-    result.KeptShallow depth size accumulated :=
+    (evaluated : EvaluatesStar table tokens inner input depth accumulated result)
+    (succeeded : result = .success children rest newDepth)
+    (asked : AtVisited table tokens question (.star inner) input depth)
+    (within : depth ≤ nestingLimit)
+    (small : ∀ child ∈ children, child.walkWeight < size)
+    (unrefused : ∀ child ∈ children, child.unrefusedNodes = true)
+    (accumulatedSpread : Spread fact depth start accumulated (input.input tokens)) :
+    newDepth = depth ∧ Spread fact depth start children (rest.input tokens) :=
   match evaluated with
-  | .more (result := starResult) first _ again => by
-    have firstKept := Evaluates.flat_kept calls flat first
-    have againKept := EvaluatesStar.flat_kept calls flat again
+  | .more (children := firstChildren) first consumed again => by
     have extended := EvaluatesStar.children_extend again
-    cases starResult with
-    | success children rest newDepth =>
-      intro within small unrefused accumulatedShallow
-      obtain ⟨found, rfl⟩ := extended
-      obtain ⟨firstDepthIs, firstShallow⟩ := firstKept within
-        (fun child member => small child (List.mem_append_right _ (List.mem_append_left _ member)))
-        (fun child member =>
-          unrefused child (List.mem_append_right _ (List.mem_append_left _ member)))
-        (fun _ member => by cases member)
-      subst firstDepthIs
-      exact againKept within small unrefused (firstShallow.append accumulatedShallow)
-    | failure => trivial
-    | thrown => trivial
-  | .unconsumed _ _ => fun _ _ _ accumulatedShallow => ⟨rfl, accumulatedShallow⟩
-  | .fails _ => fun _ _ _ accumulatedShallow => ⟨rfl, accumulatedShallow⟩
-  | .throws _ => trivial
+    rw [succeeded] at extended
+    obtain ⟨found, isFound⟩ := extended
+    obtain ⟨firstDepthIs, firstSpread⟩ := Evaluates.flat_spread calls flat first rfl
+      (fun _ _ _ visits => asked _ _ _ (.starHead first consumed visits)) within
+      (fun child member => small child (by simp [isFound, member]))
+      (fun child member => unrefused child (by simp [isFound, member]))
+    subst firstDepthIs
+    exact EvaluatesStar.flat_spread calls flat again succeeded
+      (fun _ _ _ visits => asked _ _ _ (.starTail first consumed visits)) within small unrefused
+      (accumulatedSpread.append firstChildren firstSpread)
+  | .unconsumed _ _ => by
+    cases succeeded
+    exact ⟨rfl, accumulatedSpread⟩
+  | .fails _ => by
+    cases succeeded
+    exact ⟨rfl, accumulatedSpread⟩
+  | .throws _ => by cases succeeded
 termination_by structural evaluated
 
 end
-
 
 /-! ### A node's depth from its children's -/
 
@@ -3153,67 +3267,34 @@ theorem deepest_le {bound : Nat} {depths : List Nat} (each : ∀ depth ∈ depth
   exact general 0 (Nat.zero_le _)
 
 /-- A node nests within the limit from `depth` where its levels do and
-every child does inside them. -/
-theorem nestingDepth_node_le {nonterminal : Nonterminal} {alternative : Nat}
-    {children : DerivationForest} {depth : Nat}
-    (weightFits : depth + nestingWeight nonterminal alternative children ≤ nestingLimit)
-    (childrenFit : ∀ child ∈ children.toList,
-      depth + nestingWeight nonterminal alternative children + nestingDepth child ≤ nestingLimit) :
+its children laid inside them and beside them do from where they
+stand. -/
+theorem nestingDepth_node_of_laid {nonterminal : Nonterminal} {alternative : Nat}
+    {children : DerivationForest} {depth : Nat} {input : List GrammarToken}
+    (laid : NodeLaid (fun depth _ child => depth + nestingDepth child ≤ nestingLimit) depth input
+      nonterminal alternative children) :
     depth + nestingDepth (.node nonterminal alternative children) ≤ nestingLimit := by
+  obtain ⟨weightFits, laid⟩ := laid
+  obtain ⟨insideFit, outsideFit⟩ := ChildrenLaid.members _ _ _ laid
   rw [nestingDepth]
-  generalize nestingWeight nonterminal alternative children = weight at weightFits childrenFit ⊢
-  have bounded : deepest (contributions weight (insideCount nonterminal alternative
-      children.toList) (childDepths children)) ≤ nestingLimit - depth := by
-    apply deepest_le
-    intro reach member
-    unfold contributions at member
-    rw [childDepths_eq_map] at member
-    rcases List.mem_append.mp member with taken | dropped
-    · obtain ⟨childDepth, inTaken, rfl⟩ := List.mem_map.mp taken
-      obtain ⟨child, inChildren, rfl⟩ := List.mem_map.mp (List.mem_of_mem_take inTaken)
-      have fits := childrenFit child inChildren
-      omega
-    · obtain ⟨child, inChildren, rfl⟩ := List.mem_map.mp (List.mem_of_mem_drop dropped)
-      have fits := childrenFit child inChildren
-      omega
-  omega
-
-/-- A node whose first children stand inside its levels and the others
-beside them nests within the limit from `depth` where the inner ones
-do inside the levels and the outer ones beside them, as many inside as
-`insideCount` counts at most. -/
-theorem nestingDepth_node_split {nonterminal : Nonterminal} {alternative : Nat}
-    {children : DerivationForest} {depth : Nat} {inside outside : List DerivationTree}
-    (split : children.toList = inside ++ outside)
-    (counted : insideCount nonterminal alternative children.toList ≤ inside.length)
-    (weightFits : depth + nestingWeight nonterminal alternative children ≤ nestingLimit)
-    (insideFit : ShallowAt (depth + nestingWeight nonterminal alternative children) inside)
-    (outsideFit : ShallowAt depth outside) :
-    depth + nestingDepth (.node nonterminal alternative children) ≤ nestingLimit := by
-  rw [nestingDepth]
-  generalize insideCount nonterminal alternative children.toList = count at counted ⊢
+  generalize insideCount nonterminal alternative children.toList = count at insideFit outsideFit ⊢
   generalize nestingWeight nonterminal alternative children = weight at weightFits insideFit ⊢
   have bounded : deepest (contributions weight count (childDepths children)) ≤
       nestingLimit - depth := by
     apply deepest_le
     intro reach member
     unfold contributions at member
-    rw [childDepths_eq_map, split] at member
+    rw [childDepths_eq_map] at member
     rcases List.mem_append.mp member with taken | dropped
-    · obtain ⟨childDepth, inTaken, rfl⟩ := List.mem_map.mp taken
-      rw [← List.map_take] at inTaken
+    · rw [← List.map_take] at taken
+      obtain ⟨childDepth, inTaken, rfl⟩ := List.mem_map.mp taken
       obtain ⟨child, inChildren, rfl⟩ := List.mem_map.mp inTaken
-      rw [List.take_append_of_le_length counted] at inChildren
-      have fits := insideFit child (List.mem_of_mem_take inChildren)
+      obtain ⟨_, fits⟩ := insideFit child inChildren
       omega
     · rw [← List.map_drop] at dropped
       obtain ⟨child, inChildren, rfl⟩ := List.mem_map.mp dropped
-      rcases List.mem_append.mp (List.mem_of_mem_drop inChildren) with inInside | inOutside
-      · have fits := insideFit child inInside
-        omega
-      · have fits := outsideFit child inOutside
-        omega
-  have fitsZero : depth ≤ nestingLimit := by omega
+      obtain ⟨_, fits⟩ := outsideFit child inChildren
+      omega
   omega
 
 /-! ### The levels around a flat expression -/
@@ -3224,40 +3305,45 @@ theorem levelResult_success_depth {depth newDepth : Nat} {result : Result}
     newDepth = depth ∧ ∃ innerDepth, result = .success children rest innerDepth := by
   cases result <;> simp_all [levelResult]
 
-/-- One level around a flat expression: its children nest from one level
-deeper, and the level fits. -/
-theorem Evaluates.level_flat_shallow (calls : CallsShallow table tokens size)
+/-- One level around a flat expression: its children stand one level
+deeper, each where the run read it, and the level fits. -/
+theorem Evaluates.level_flat_spread (calls : CallsKept table tokens question fact size)
     {inner : PegExpression} {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree} {result : Result}
     (flat : inner.flat = true)
     (evaluated : Evaluates table tokens (.level inner) input depth result)
     (succeeded : result = .success children rest newDepth)
+    (asked : AtVisited table tokens question (.level inner) input depth)
     (small : ∀ child ∈ children, child.walkWeight < size)
     (unrefused : ∀ child ∈ children, child.unrefusedNodes = true) :
-    depth < nestingLimit ∧ newDepth = depth ∧ ShallowAt (depth + 1) children := by
+    depth < nestingLimit ∧ newDepth = depth ∧
+      Spread fact (depth + 1) (input.input tokens) children (rest.input tokens) := by
   cases evaluated with
   | levelTooDeep => cases succeeded
   | level within innerEvaluated =>
     obtain ⟨isDepth, innerDepth, isSuccess⟩ := levelResult_success_depth succeeded
     subst isSuccess
-    have kept := Evaluates.flat_kept calls flat innerEvaluated
-    obtain ⟨_, shallow⟩ := kept (by omega) small unrefused (fun _ member => by cases member)
-    exact ⟨by omega, isDepth, shallow⟩
+    obtain ⟨_, spread⟩ := Evaluates.flat_spread calls flat innerEvaluated rfl
+      (fun _ _ _ visits => asked _ _ _ (.level within innerEvaluated visits)) (by omega) small
+      unrefused
+    exact ⟨by omega, isDepth, spread⟩
 
-/-- A wrapped expression's success: its children nest from one level
-deeper, the level fits, and the depth after it is the one it was
-entered at. -/
-theorem Evaluates.wrapped_shallow (calls : CallsShallow table tokens size)
+/-- A wrapped expression's success: its children stand one level
+deeper, each where the run read it, the level fits, and the depth after
+it is the one it was entered at. -/
+theorem Evaluates.wrapped_spread (calls : CallsKept table tokens question fact size)
     {expression : PegExpression} {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
     (wrapped : expression.wrapped = true)
     (evaluated : Evaluates table tokens expression input depth (.success children rest newDepth))
+    (asked : AtVisited table tokens question expression input depth)
     (small : ∀ child ∈ children, child.walkWeight < size)
     (unrefused : ∀ child ∈ children, child.unrefusedNodes = true) :
-    depth < nestingLimit ∧ newDepth = depth ∧ ShallowAt (depth + 1) children := by
+    depth < nestingLimit ∧ newDepth = depth ∧
+      Spread fact (depth + 1) (input.input tokens) children (rest.input tokens) := by
   unfold PegExpression.wrapped at wrapped
   split at wrapped
-  · exact Evaluates.level_flat_shallow calls wrapped evaluated rfl small unrefused
+  · exact Evaluates.level_flat_spread calls wrapped evaluated rfl asked small unrefused
   · obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated, more⟩ :=
       EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
     obtain ⟨levelChildren, levelRest, levelDepth, levelEvaluated, ended⟩ :=
@@ -3265,36 +3351,41 @@ theorem Evaluates.wrapped_shallow (calls : CallsShallow table tokens size)
     obtain ⟨childrenIs, restIs, depthIs⟩ := EvaluatesSequence.nil_success ended rfl
     obtain ⟨rfl, rfl, rfl⟩ := Evaluates.followedBy_success_depth aheadEvaluated rfl
     simp only [List.append_nil] at childrenIs
-    subst childrenIs
-    obtain ⟨fits, levelDepthIs, shallow⟩ :=
-      Evaluates.level_flat_shallow calls wrapped levelEvaluated rfl small unrefused
-    exact ⟨fits, by omega, shallow⟩
+    subst childrenIs restIs
+    obtain ⟨fits, levelDepthIs, spread⟩ := Evaluates.level_flat_spread calls wrapped
+      levelEvaluated rfl
+      (fun _ _ _ visits => asked _ _ _ (.sequenceTail aheadEvaluated (.sequenceHead levelEvaluated
+        visits))) small unrefused
+    exact ⟨fits, by omega, spread⟩
   · obtain ⟨levelChildren, levelRest, levelDepth, levelEvaluated, more⟩ :=
       EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
     obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated, ended⟩ :=
       EvaluatesSequence.cons_success more rfl
     obtain ⟨childrenIs, restIs, depthIs⟩ := EvaluatesSequence.nil_success ended rfl
-    obtain ⟨rfl, _, rfl⟩ :=
+    obtain ⟨rfl, rfl, rfl⟩ :=
       Evaluates.followedBy_success_depth (Evaluates.throwing_success aheadEvaluated rfl) rfl
     simp only [List.append_nil, List.nil_append] at childrenIs
-    subst childrenIs
-    obtain ⟨fits, levelDepthIs, shallow⟩ :=
-      Evaluates.level_flat_shallow calls wrapped levelEvaluated rfl small unrefused
-    exact ⟨fits, by omega, shallow⟩
+    subst childrenIs restIs
+    obtain ⟨fits, levelDepthIs, spread⟩ := Evaluates.level_flat_spread calls wrapped
+      levelEvaluated rfl (fun _ _ _ visits => asked _ _ _ (.sequenceHead levelEvaluated visits))
+      small unrefused
+    exact ⟨fits, by omega, spread⟩
   · cases wrapped
 
 /-! ### The setter keywords' levels -/
 
 /-- What a repetition of setter keywords, each opening a level, gives
 where it succeeds: the keywords read, last first, before the children it
-was handed, each level fitting, the depth after them one deeper for
-each. -/
-def Result.SettersFrom (depth : Nat) (accumulated : List DerivationTree) : Result → Prop
-  | .success children _ newDepth =>
+was handed, each where the run read it, each level fitting, the depth
+after them one deeper for each. -/
+def Result.SettersFrom (tokens : Array GrammarToken) (depth : Nat) (input : Position)
+    (accumulated : List DerivationTree) : Result → Prop
+  | .success children rest newDepth =>
     depth ≤ nestingLimit →
       ∃ found, children = found ++ accumulated ∧
         (∀ child ∈ found, ∃ token, child = .leaf token ∧ token.kind = .setterKeyword) ∧
-        newDepth = depth + found.length ∧ newDepth ≤ nestingLimit
+        newDepth = depth + found.length ∧ newDepth ≤ nestingLimit ∧
+        Spread (fun _ _ _ => True) 0 (input.input tokens) found (rest.input tokens)
   | _ => True
 
 theorem opensLevelResult_success_depth {newDepth : Nat} {result : Result}
@@ -3320,7 +3411,9 @@ theorem Evaluates.setter_success {input rest : Position} {depth newDepth : Nat}
     (evaluated : Evaluates table tokens (.opensLevel (.token .setterKeyword)) input depth result)
     (succeeded : result = .success children rest newDepth) :
     ∃ token, children = [.leaf token] ∧ token.kind = .setterKeyword ∧ depth < nestingLimit ∧
-      newDepth = depth + 1 := by
+      newDepth = depth + 1 ∧
+      consumeAll (input.input tokens) (DerivationTree.leaf token).frontier =
+        some (rest.input tokens) := by
   cases evaluated with
   | opensLevel innerEvaluated =>
     obtain ⟨innerDepth, isSuccess, fits, isDepth⟩ := opensLevelResult_success_depth succeeded
@@ -3329,13 +3422,15 @@ theorem Evaluates.setter_success {input rest : Position} {depth newDepth : Nat}
     | terminal read =>
       have accepted := (readAt_some_whole (by decide) read).2
       simp only [Terminal.accepts, beq_iff_eq] at accepted
-      exact ⟨_, rfl, accepted, fits, isDepth⟩
+      refine ⟨_, rfl, accepted, fits, isDepth, ?_⟩
+      simp [DerivationTree.frontier, consumeAll,
+        consumeTerminal_of_matches (readAt_matches read)]
 
 theorem EvaluatesStar.setters {inner : PegExpression} {input : Position} {depth : Nat}
     {accumulated : List DerivationTree} {result : Result}
     (isSetter : inner = .opensLevel (.token .setterKeyword))
     (evaluated : EvaluatesStar table tokens inner input depth accumulated result) :
-    result.SettersFrom depth accumulated :=
+    result.SettersFrom tokens depth input accumulated :=
   match evaluated with
   | .more (children := firstChildren) (result := starResult) first _ again => by
     have againSetters := EvaluatesStar.setters isSetter again
@@ -3343,10 +3438,14 @@ theorem EvaluatesStar.setters {inner : PegExpression} {input : Position} {depth 
     cases starResult with
     | success children rest newDepth =>
       intro within
-      obtain ⟨token, rfl, isKind, fits, firstDepthIs⟩ := Evaluates.setter_success first rfl
+      obtain ⟨token, rfl, isKind, fits, firstDepthIs, consumed⟩ :=
+        Evaluates.setter_success first rfl
       subst firstDepthIs
-      obtain ⟨found, rfl, setterLeaves, newDepthIs, newFits⟩ := againSetters (by omega)
-      refine ⟨found ++ [.leaf token], by simp, ?_, by simp; omega, newFits⟩
+      obtain ⟨found, rfl, setterLeaves, newDepthIs, newFits, foundSpread⟩ :=
+        againSetters (by omega)
+      refine ⟨found ++ [.leaf token], by simp, ?_, by simp; omega, newFits,
+        Spread.append (earlier := [.leaf token]) ⟨_, rfl, trivial, consumed⟩ found
+          foundSpread⟩
       intro child member
       rcases List.mem_append.mp member with inFound | isToken
       · exact setterLeaves child inFound
@@ -3357,10 +3456,10 @@ theorem EvaluatesStar.setters {inner : PegExpression} {input : Position} {depth 
     | thrown => trivial
   | .unconsumed _ _ => by
     intro within
-    exact ⟨[], rfl, (fun _ member => by cases member), rfl, within⟩
+    exact ⟨[], rfl, (fun _ member => by cases member), rfl, within, rfl⟩
   | .fails _ => by
     intro within
-    exact ⟨[], rfl, (fun _ member => by cases member), rfl, within⟩
+    exact ⟨[], rfl, (fun _ member => by cases member), rfl, within, rfl⟩
   | .throws _ => trivial
 termination_by structural evaluated
 
@@ -3393,20 +3492,42 @@ theorem setter_leaves_counted {found : List DerivationTree}
       (fun child member => setterLeaves child (List.mem_cons_of_mem _ member))
     simp [DerivationTree.leafToken, isKind, tailCounted]
 
+/-- Children spread at one depth are a node's laid children, all inside
+its levels, at any node but an outer send's. -/
+theorem laid_of_spread {nonterminal : Nonterminal} {alternative insideDepth depth : Nat}
+    {children : List DerivationTree} {input finish : List GrammarToken}
+    (notOuterSend : nonterminal ≠ .outerSend)
+    (spread : Spread fact insideDepth input children finish) :
+    ChildrenLaid fact insideDepth depth
+      (insideCount nonterminal alternative (DerivationForest.ofReversed children .nil).toList) input
+      (DerivationForest.ofReversed children .nil).toList := by
+  have laid :=
+    Spread.laid children spread (inside := 0) (tail := []) (outsideDepth := depth) trivial
+  have counted :
+      insideCount nonterminal alternative (DerivationForest.ofReversed children .nil).toList =
+      children.length := by
+    cases nonterminal <;> simp_all [insideCount, DerivationForest.ofReversed_toList,
+      DerivationForest.toList]
+  rw [counted, DerivationForest.ofReversed_toList]
+  simpa [DerivationForest.toList] using laid
+
 /-- An expression: its setter keywords open a level each, which fit, and
-its send stands inside all of them. -/
-theorem expression_shallow
-    (calls : CallsShallow (grammarTable dialect) tokens size) {alternative : Nat}
+its send and the keywords stand inside all of them, each where the run
+read it. -/
+theorem expression_laid
+    (calls : CallsKept (grammarTable dialect) tokens question fact size) {alternative : Nat}
     {expression : PegExpression} {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
     (found : (grammarTable dialect .expression).alternativesOf.1[alternative]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (within : depth ≤ nestingLimit)
     (small : ∀ child ∈ children, child.walkWeight < size)
     (unrefused : ∀ child ∈ children, child.unrefusedNodes = true) :
-    depth + nestingDepth (.node .expression alternative (.ofReversed children .nil)) ≤
-      nestingLimit := by
+    NodeLaid fact depth (input.input tokens) .expression alternative
+      (.ofReversed children .nil) := by
+  unfold NodeLaid
   simp only [grammarTable, PegExpression.alternativesOf] at found
   rcases alternative with _ | alternative
   · simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -3419,22 +3540,27 @@ theorem expression_shallow
       EvaluatesSequence.cons_success afterSend rfl
     obtain ⟨eventualChildren, eventualRest, eventualDepth, eventualEvaluated, ended⟩ :=
       EvaluatesSequence.cons_success afterSetter rfl
-    obtain ⟨childrenIs, _, _⟩ := EvaluatesSequence.nil_success ended rfl
-    obtain ⟨rfl, _, _⟩ :=
+    obtain ⟨childrenIs, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
+    obtain ⟨rfl, rfl, _⟩ :=
       Evaluates.notFollowedBy_success_depth (Evaluates.throwing_success setterEvaluated rfl) rfl
-    obtain ⟨rfl, _, _⟩ :=
+    obtain ⟨rfl, rfl, _⟩ :=
       Evaluates.notFollowedBy_success_depth (Evaluates.throwing_success eventualEvaluated rfl) rfl
-    have setters : Result.SettersFrom depth [] (.success starChildren starRest starDepth) := by
+    subst restIs
+    have setters : Result.SettersFrom tokens depth input []
+        (.success starChildren starRest starDepth) := by
       cases starEvaluated with
       | star repetition => exact EvaluatesStar.setters rfl repetition
-    obtain ⟨setterLeavesFound, starChildrenIs, setterLeaves, starDepthIs, starFits⟩ :=
+    obtain ⟨setterLeavesFound, starChildrenIs, setterLeaves, starDepthIs, starFits,
+      settersSpread⟩ :=
       setters within
     obtain ⟨tree, node, rfl⟩ := Evaluates.nonterminal_success sendEvaluated rfl
     simp only [List.append_nil, List.nil_append, List.singleton_append, starChildrenIs] at childrenIs
     subst childrenIs
     have isNode := EvaluatesNode.success_node node
-    have treeFits := calls _ _ _ _ _ starFits (small tree (List.mem_cons_self ..))
-      (unrefused tree (List.mem_cons_self ..)) node
+    obtain ⟨treeHolds, treeConsumed⟩ := calls.node _ _ _ _ _ starFits
+      (small tree (List.mem_cons_self ..)) (unrefused tree (List.mem_cons_self ..)) node
+      (fun _ _ _ visits => asked _ _ _ (.sequenceTail starEvaluated
+        (.sequenceHead sendEvaluated visits)))
     have weightIs : nestingWeight .expression 0
         (.ofReversed (tree :: setterLeavesFound) .nil) = setterLeavesFound.length := by
       simp only [nestingWeight, DerivationForest.leaves, DerivationForest.ofReversed_toList,
@@ -3442,21 +3568,13 @@ theorem expression_shallow
         List.filterMap_cons, isNode, List.filterMap_nil, List.filterMap_reverse,
         List.filter_reverse, List.length_reverse]
       exact setter_leaves_counted setterLeaves
-    apply nestingDepth_node_le
-    · rw [weightIs]
-      omega
-    · intro child member
-      rw [weightIs]
-      simp only [DerivationForest.ofReversed_toList, DerivationForest.toList, List.reverse_cons,
-        List.append_nil, List.mem_append, List.mem_reverse, List.mem_singleton] at member
-      rcases member with inSetters | isTree
-      · obtain ⟨token, rfl, _⟩ := setterLeaves child inSetters
-        simp only [nestingDepth]
-        omega
-      · subst isTree
-        omega
+    rw [weightIs]
+    subst starDepthIs
+    refine ⟨starFits, laid_of_spread (by decide) ⟨_, ?_, treeHolds, treeConsumed⟩⟩
+    refine Spread.mono setterLeavesFound (fun _ child member _ => ?_) settersSpread
+    obtain ⟨token, rfl, _⟩ := setterLeaves child member
+    exact calls.leaf _ _ _ starFits
   · simp at found
-
 
 /-! ### A forest's children -/
 
@@ -3475,17 +3593,16 @@ theorem mem_ofReversed_nil {children : List DerivationTree} {child : DerivationT
     child ∈ (DerivationForest.ofReversed children .nil).toList ↔ child ∈ children := by
   simp [DerivationForest.ofReversed_toList, DerivationForest.toList]
 
-theorem takeWhile_length_le_of_stop {predicate : DerivationTree → Bool} {stop : DerivationTree}
+theorem takeWhile_length_of_stop {predicate : DerivationTree → Bool} {stop : DerivationTree}
     (stops : predicate stop = false) :
-    (before after : List DerivationTree) →
-      (List.takeWhile predicate (before ++ stop :: after)).length ≤ before.length
-  | [], after => by simp [stops]
-  | head :: before, after => by
-    simp only [List.cons_append, List.takeWhile_cons]
-    split
-    · simp only [List.length_cons, Nat.add_le_add_iff_right]
-      exact takeWhile_length_le_of_stop stops before after
-    · simp
+    (before after : List DerivationTree) → (∀ child ∈ before, predicate child = true) →
+      (List.takeWhile predicate (before ++ stop :: after)).length = before.length
+  | [], after, _ => by simp [stops]
+  | head :: before, after, taken => by
+    simp only [List.cons_append, List.takeWhile_cons, taken head (List.mem_cons_self ..),
+      ite_true, List.length_cons]
+    rw [takeWhile_length_of_stop stops before after
+      (fun child member => taken child (List.mem_cons_of_mem _ member))]
 
 /-! ### The shapes the nesting depth follows -/
 
@@ -3540,21 +3657,23 @@ variable {tokens : Array GrammarToken} {dialect : Dialect} {size : Nat}
 
 /-- An outer send: `outer` and its type arguments stand inside its
 level, the class's name and its type arguments beside it, since the
-name is no reserved word. -/
-theorem outerSend_shallow
-    (calls : CallsShallow (grammarTable dialect) tokens size) {alternative : Nat}
+name is no reserved word, each where the run read it. -/
+theorem outerSend_laid
+    (calls : CallsKept (grammarTable dialect) tokens question fact size) {alternative : Nat}
     {expression : PegExpression} {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
     (found : (grammarTable dialect .outerSend).alternativesOf.1[alternative]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (within : depth ≤ nestingLimit)
     (small : ∀ child ∈ children, child.walkWeight < size)
     (unrefused : ∀ child ∈ children, child.unrefusedNodes = true)
     (nodeUnrefused :
       (localRefusals .outerSend alternative (.ofReversed children .nil)).isEmpty = true) :
-    depth + nestingDepth (.node .outerSend alternative (.ofReversed children .nil)) ≤
-      nestingLimit := by
+    NodeLaid fact depth (input.input tokens) .outerSend alternative
+      (.ofReversed children .nil) := by
+  unfold NodeLaid
   simp only [grammarTable, PegExpression.alternativesOf] at found
   rcases alternative with _ | alternative
   · simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -3565,22 +3684,26 @@ theorem outerSend_shallow
       EvaluatesSequence.cons_success more rfl
     obtain ⟨argumentChildren, argumentRest, argumentDepth, argumentEvaluated, ended⟩ :=
       EvaluatesSequence.cons_success afterName rfl
-    obtain ⟨childrenIs, _, _⟩ := EvaluatesSequence.nil_success ended rfl
-    subst childrenIs
-    have smallLevel : ∀ child ∈ levelChildren, child.walkWeight < size := fun child member =>
-      small child (by simp [member])
-    have unrefusedLevel : ∀ child ∈ levelChildren, child.unrefusedNodes = true :=
-      fun child member => unrefused child (by simp [member])
-    obtain ⟨fits, levelDepthIs, levelShallow⟩ :=
-      Evaluates.level_flat_shallow calls (by decide) levelEvaluated rfl smallLevel unrefusedLevel
+    obtain ⟨childrenIs, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
+    subst childrenIs restIs
+    obtain ⟨fits, levelDepthIs, levelSpread⟩ :=
+      Evaluates.level_flat_spread calls (by decide) levelEvaluated rfl
+        (fun _ _ _ visits => asked _ _ _ (.sequenceHead levelEvaluated visits))
+        (fun child member => small child (by simp [member]))
+        (fun child member => unrefused child (by simp [member]))
     subst levelDepthIs
-    obtain ⟨nameDepthIs, _⟩ := Evaluates.flat_kept calls (by decide) nameEvaluated within
+    obtain ⟨nameDepthIs, nameSpread⟩ :=
+      Evaluates.flat_spread calls (by decide) nameEvaluated rfl
+      (fun _ _ _ visits => asked _ _ _ (.sequenceTail levelEvaluated
+        (.sequenceHead nameEvaluated visits))) within
       (fun child member => small child (by simp [member]))
-      (fun child member => unrefused child (by simp [member])) (fun _ member => by cases member)
+      (fun child member => unrefused child (by simp [member]))
     subst nameDepthIs
-    obtain ⟨_, argumentShallow⟩ := Evaluates.flat_kept calls (by decide) argumentEvaluated within
+    obtain ⟨_, argumentSpread⟩ := Evaluates.flat_spread calls (by decide) argumentEvaluated rfl
+      (fun _ _ _ visits => asked _ _ _ (.sequenceTail levelEvaluated
+        (.sequenceTail nameEvaluated (.sequenceHead argumentEvaluated visits)))) within
       (fun child member => small child (by simp [member]))
-      (fun child member => unrefused child (by simp [member])) (fun _ member => by cases member)
+      (fun child member => unrefused child (by simp [member]))
     obtain ⟨name, _, rfl⟩ :=
       Evaluates.terminal_success (Evaluates.throwing_success nameEvaluated rfl) rfl
     obtain ⟨innerDepth, innerEvaluated⟩ := Evaluates.level_success levelEvaluated rfl
@@ -3590,9 +3713,8 @@ theorem outerSend_shallow
       EvaluatesSequence.cons_success afterWord rfl
     obtain ⟨levelChildrenIs, _, _⟩ := EvaluatesSequence.nil_success innerEnded rfl
     subst levelChildrenIs
-    obtain ⟨outerWord, _, rfl⟩ := Evaluates.terminal_success wordEvaluated rfl
-    simp only [List.append_nil, List.singleton_append]
-      at nodeUnrefused levelShallow ⊢
+    obtain ⟨outerWord, wordRead, rfl⟩ := Evaluates.terminal_success wordEvaluated rfl
+    simp only [List.append_nil, List.singleton_append] at nodeUnrefused levelSpread ⊢
     have optionalLeaves : optionalChildren.filterMap DerivationTree.leafToken = [] := by
       rcases Evaluates.optional_success optionalEvaluated rfl with
         present | ⟨_, rfl, _, _⟩
@@ -3626,95 +3748,174 @@ theorem outerSend_shallow
           rw [isOuter] at notWord
           simp [Lexical.isReservedWord, reservedWords] at notWord
       simp [DerivationTree.leafToken, notOuter]
+    have levelTaken : ∀ child ∈ (optionalChildren ++ [DerivationTree.leaf outerWord]).reverse,
+        (!child.leafToken.any fun token => !TokenCondition.isWord "outer" token) = true := by
+      have isOuter := (readAt_some_whole (by decide) wordRead).2
+      simp only [Terminal.accepts] at isOuter
+      intro child member
+      simp only [List.reverse_append, List.reverse_cons, List.reverse_nil, List.nil_append,
+        List.mem_append, List.mem_singleton, List.mem_reverse] at member
+      rcases member with rfl | inOptional
+      · simp [DerivationTree.leafToken, isOuter]
+      · rcases Evaluates.optional_success optionalEvaluated rfl with
+          present | ⟨_, rfl, _, _⟩
+        · obtain ⟨tree, node, rfl⟩ := Evaluates.nonterminal_success present rfl
+          simp only [List.mem_singleton] at inOptional
+          subst inOptional
+          simp [EvaluatesNode.success_node node]
+        · cases inOptional
     have weightIs : nestingWeight .outerSend 0
         (.ofReversed (argumentChildren ++ DerivationTree.leaf name ::
           (optionalChildren ++ [.leaf outerWord])) .nil) = 1 := rfl
     have split : (DerivationForest.ofReversed (argumentChildren ++ DerivationTree.leaf name ::
         (optionalChildren ++ [.leaf outerWord])) .nil).toList =
         (optionalChildren ++ [DerivationTree.leaf outerWord]).reverse ++
-          (DerivationTree.leaf name :: argumentChildren.reverse) := by
+          ((argumentChildren ++ [DerivationTree.leaf name]).reverse ++ []) := by
       simp [DerivationForest.ofReversed_toList, DerivationForest.toList]
-    apply nestingDepth_node_split split
-    · simp only [insideCount, split]
-      exact takeWhile_length_le_of_stop nameStops _ _
-    · rw [weightIs]
-      omega
-    · rw [weightIs]
-      intro child member
-      exact levelShallow child (List.mem_reverse.mp member)
-    · intro child member
-      simp only [List.mem_cons, List.mem_reverse] at member
-      rcases member with rfl | inArguments
-      · simp only [nestingDepth]
-        omega
-      · exact argumentShallow child inArguments
+    have counted : insideCount .outerSend 0
+        (DerivationForest.ofReversed (argumentChildren ++ DerivationTree.leaf name ::
+          (optionalChildren ++ [.leaf outerWord])) .nil).toList =
+        (optionalChildren ++ [DerivationTree.leaf outerWord]).length + 0 := by
+      rw [split, insideCount, List.length_reverse.symm]
+      have stopped := takeWhile_length_of_stop nameStops
+        (optionalChildren ++ [DerivationTree.leaf outerWord]).reverse argumentChildren.reverse
+        levelTaken
+      simpa using stopped
+    rw [weightIs, counted, split]
+    refine ⟨by omega, Spread.laid _ levelSpread
+      (Spread.laid_outside _ (nameSpread.append argumentChildren argumentSpread) trivial)⟩
   · simp at found
 
 /-! ### Every node -/
 
-/-- A node the PEG built nests within the limit from the depth it was
-entered at, where its children do as their calls say. -/
-theorem node_shallow (calls : CallsShallow (grammarTable dialect) tokens size)
+/-- A node the PEG built: its levels fit, and its children are laid
+inside them or beside them, each at the depth and on the input the run
+evaluated it at, where their calls say what holds of them. -/
+theorem node_laid (calls : CallsKept (grammarTable dialect) tokens question fact size)
     {nonterminal : Nonterminal} {alternative : Nat} {expression : PegExpression}
     {input rest : Position} {depth newDepth : Nat} {children : List DerivationTree}
     (found : (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (within : depth ≤ nestingLimit)
     (small : ∀ child ∈ children, child.walkWeight < size)
     (unrefused : ∀ child ∈ children, child.unrefusedNodes = true)
     (nodeUnrefused :
       (localRefusals nonterminal alternative (.ofReversed children .nil)).isEmpty = true) :
-    depth + nestingDepth (.node nonterminal alternative (.ofReversed children .nil)) ≤
-      nestingLimit := by
+    NodeLaid fact depth (input.input tokens) nonterminal alternative
+      (.ofReversed children .nil) := by
+  unfold NodeLaid
   by_cases isExpression : nonterminal = .expression
   · subst isExpression
-    exact expression_shallow calls found evaluated within small unrefused
+    exact expression_laid calls found evaluated asked within small unrefused
   by_cases isOuterSend : nonterminal = .outerSend
   · subst isOuterSend
-    exact outerSend_shallow calls found evaluated within small unrefused nodeUnrefused
+    exact outerSend_laid calls found evaluated asked within small unrefused nodeUnrefused
   have shape := grammarTable_nestingShape dialect found
   have weightIs := nestingWeight_of_ne_expression (alternative := alternative)
     (.ofReversed children .nil) isExpression
   simp only [nestingShape, isExpression, isOuterSend, decide_false, Bool.false_or,
     Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at shape
+  rw [weightIs]
   rcases shape with ⟨weightZero, flat⟩ | ⟨weightOne, wrapped⟩
-  · obtain ⟨_, shallow⟩ := Evaluates.flat_kept calls flat evaluated within small unrefused
-      (fun _ member => by cases member)
-    apply nestingDepth_node_le
-    · rw [weightIs, weightZero]
-      omega
-    · intro child member
-      rw [weightIs, weightZero, Nat.add_zero]
-      exact shallow child (mem_ofReversed_nil.mp member)
-  · obtain ⟨fits, _, shallow⟩ := Evaluates.wrapped_shallow calls wrapped evaluated small unrefused
-    apply nestingDepth_node_le
-    · rw [weightIs, weightOne]
-      omega
-    · intro child member
-      rw [weightIs, weightOne]
-      exact shallow child (mem_ofReversed_nil.mp member)
+  · obtain ⟨_, spread⟩ := Evaluates.flat_spread calls flat evaluated rfl asked within small
+      unrefused
+    rw [weightZero, Nat.add_zero]
+    exact ⟨within, laid_of_spread isOuterSend spread⟩
+  · obtain ⟨fits, _, spread⟩ := Evaluates.wrapped_spread calls wrapped evaluated asked small
+      unrefused
+    rw [weightOne]
+    exact ⟨fits, laid_of_spread isOuterSend spread⟩
+
+/-- What holds of every success of a nonterminal entered within the
+limit, its tree breaking no condition by a node of its own, wherever
+`question` holds at what its run reaches: `fact`, where it holds of
+every terminal and of every node whose levels fit and whose children are
+laid where the run evaluated them. By induction on the tree's weight. -/
+theorem calls_kept
+    (leaf : ∀ depth input token, depth ≤ nestingLimit → fact depth input (.leaf token))
+    (assemble : ∀ nonterminal alternative children input depth rest,
+      EvaluatesNode (grammarTable dialect) tokens nonterminal input depth
+        (.success (.node nonterminal alternative (.ofReversed children .nil)) rest) →
+      AtVisited (grammarTable dialect) tokens question (.nonterminal nonterminal) input depth →
+      NodeLaid fact depth (input.input tokens) nonterminal alternative
+        (.ofReversed children .nil) →
+      fact depth (input.input tokens) (.node nonterminal alternative (.ofReversed children .nil))) :
+    ∀ size, CallsKept (grammarTable dialect) tokens question fact size
+  | 0 => ⟨leaf, fun _ _ _ _ _ _ small => absurd small (Nat.not_lt_zero _)⟩
+  | size + 1 => ⟨leaf, fun _ _ _ tree _ within small unrefused node asked => by
+    obtain ⟨alternative, expression, children, _, _, found, evaluated, rfl, _⟩ :=
+      EvaluatesAlternatives.success_alternative node rfl
+    simp only [DerivationTree.unrefusedNodes, Bool.and_eq_true] at unrefused
+    simp only [DerivationTree.walkWeight] at small
+    have laid := node_laid (calls_kept leaf assemble size) found evaluated
+      (fun _ _ _ visits => asked _ _ _ (.inside node found evaluated visits)) within
+      (fun child member => by
+        have lighter := DerivationForest.walkWeight_ofReversed_lt children .nil member
+        omega)
+      (fun child member =>
+        DerivationForest.unrefusedNodes_of_mem _ unrefused.2 (mem_ofReversed_nil.mpr member))
+      unrefused.1
+    exact ⟨assemble _ _ _ _ _ _ node asked laid,
+      Derives.consumes (evaluatesNode_derives node)⟩⟩
 
 /-- Every success of a nonterminal entered within the limit, its tree
 breaking no condition by a node of its own, nests within the limit
 (`r[syntax.nesting-limit]`): the PEG's levels are the nesting depth's. -/
 -- spec: syntax.nesting-limit
 theorem calls_shallow (dialect : Dialect) (tokens : Array GrammarToken) :
-    ∀ size, CallsShallow (grammarTable dialect) tokens size
-  | 0 => fun _ _ _ _ _ _ small => absurd small (Nat.not_lt_zero _)
-  | size + 1 => fun _ _ _ tree _ within small unrefused node => by
-    obtain ⟨alternative, expression, children, _, _, found, evaluated, rfl, _⟩ :=
-      EvaluatesAlternatives.success_alternative node rfl
-    simp only [DerivationTree.unrefusedNodes, Bool.and_eq_true] at unrefused
-    simp only [DerivationTree.walkWeight] at small
-    refine node_shallow (calls_shallow dialect tokens size) found evaluated within
-      (fun child member => ?_) (fun child member => ?_) unrefused.1
-    · have lighter := DerivationForest.walkWeight_ofReversed_lt children .nil member
-      omega
-    · exact DerivationForest.unrefusedNodes_of_mem _ unrefused.2 (mem_ofReversed_nil.mpr member)
+    ∀ size, CallsKept (grammarTable dialect) tokens (fun _ _ _ => True)
+      (fun depth _ tree => depth + nestingDepth tree ≤ nestingLimit) size :=
+  calls_kept (fun _ _ _ within => by simpa [nestingDepth] using within)
+    fun _ _ _ _ _ _ _ _ laid => nestingDepth_node_of_laid laid
+
+theorem PlacedChildren.of_laid {readings : Readings} {insideDepth outsideDepth : Nat} :
+    (children : DerivationForest) → (inside : Nat) → (input : List GrammarToken) →
+      ChildrenLaid (Placed readings dialect) insideDepth outsideDepth inside input
+        children.toList →
+      PlacedChildren readings dialect insideDepth outsideDepth inside input children
+  | .nil, _, _, _ => trivial
+  | .cons _ tail, inside, _, ⟨placed, after, consumed, laid⟩ =>
+    ⟨placed, after, consumed, PlacedChildren.of_laid tail (inside - 1) after laid⟩
+
+/-- Where a nonterminal's success took its second alternative, the PEG
+took it as `SecondTaken` says. -/
+theorem EvaluatesNode.secondTaken {nonterminal : Nonterminal} {input rest : Position}
+    {depth : Nat} {children : DerivationForest}
+    (evaluated : EvaluatesNode (grammarTable dialect) tokens nonterminal input depth
+      (.success (.node nonterminal 1 children) rest)) :
+    SecondTaken dialect tokens nonterminal input depth := by
+  obtain ⟨alternative, second, _, _, _, found, secondEvaluated, isTree, earlierFailed⟩ :=
+    EvaluatesAlternatives.success_alternative evaluated rfl
+  cases isTree
+  obtain ⟨first, firstResult, firstFound, firstEvaluated, firstFailed⟩ :=
+    earlierFailed 0 (Nat.le_refl 0) Nat.zero_lt_one
+  exact ⟨first, second, firstResult, _, _, _, firstFound, firstEvaluated, firstFailed, found,
+    secondEvaluated⟩
+
+/-- Every success of a nonterminal entered within the limit, its tree
+breaking no condition by a node of its own, is placed where the run
+evaluated it, wherever the first alternative is excluded within the
+limit at what its run reaches (`FirstAlternativeExcluded`): each node
+with a negative premise stands at the depth and on the input of the
+evaluation that built it, the question asked there its premise. -/
+-- spec: syntax.class-declaration
+-- spec: syntax.slot-section
+theorem calls_placed (dialect : Dialect) (tokens : Array GrammarToken) (readings : Readings) :
+    ∀ size, CallsKept (grammarTable dialect) tokens
+      (FirstAlternativeExcluded dialect tokens readings) (Placed readings dialect) size :=
+  calls_kept (fun _ _ _ _ => trivial)
+    fun nonterminal alternative _ _ _ _ node asked ⟨_, laid⟩ =>
+    ⟨fun premise => by
+      have isSecond : alternative = 1 := by
+        cases nonterminal <;> rcases alternative with _ | _ | alternative <;>
+          simp_all [hasNegativePremise]
+      subst isSecond
+      exact asked _ _ _ .node premise (EvaluatesNode.secondTaken node),
+      PlacedChildren.of_laid _ _ _ laid⟩
 
 end Shallow
-
 /-- What `parse` accepts nests no deeper than the limit
 (`r[syntax.nesting-limit]`, obligation (d)'s soundness half): its run
 enters no level past the limit, and its tree breaks no condition. -/
@@ -3724,26 +3925,43 @@ theorem parse_shallow {dialect : Dialect} {start : Nonterminal} {tokens : List G
     (accepted : parse dialect start tokens = .success tree rest) :
     nestingDepth tree ≤ nestingLimit := by
   obtain ⟨_, _, _, _, _, noCondition, evaluated⟩ := parse_evaluates accepted
-  have shallow := calls_shallow dialect tokens.toArray (tree.walkWeight + 1) _ _ 0 tree _
+  have shallow := ((calls_shallow dialect tokens.toArray (tree.walkWeight + 1)).node _ _ 0 tree _
     (Nat.zero_le _) (Nat.lt_succ_self _) (firstCondition_none_unrefused noCondition) evaluated
+    fun _ _ _ _ => trivial).1
   simpa using shallow
 
+/-- What `parse` accepts is placed, every node with a negative premise
+standing at the depth and on the input the PEG evaluated it at, wherever
+the first alternative is excluded within the limit at what its run
+reaches (`ReachedPremises`). -/
+-- spec: syntax.class-declaration
+-- spec: syntax.slot-section
+theorem parse_placed {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
+    {tree : DerivationTree} {rest : List GrammarToken}
+    (premises : ReachedPremises dialect start tokens)
+    (accepted : parse dialect start tokens = .success tree rest) :
+    Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree := by
+  obtain ⟨_, _, _, _, _, noCondition, evaluated⟩ := parse_evaluates accepted
+  have placed := ((calls_placed dialect tokens.toArray (readingsBelow (inputWeight tokens + 1))
+    (tree.walkWeight + 1)).node _ _ 0 tree _ (Nat.zero_le _) (Nat.lt_succ_self _)
+    (firstCondition_none_unrefused noCondition) evaluated premises).1
+  simpa [Position.input] using placed
+
+
 /-- What `parse` accepts is valid, wherever the first alternative is
-excluded within the limit at what its run reaches (`ReachedPremises`)
-and that places its tree (`PlacementOfAccepted`): it derives
-(`parse_derived`) and nests no deeper than the limit
-(`parse_shallow`). -/
+excluded within the limit at what its run reaches (`ReachedPremises`):
+it derives (`parse_derived`), is placed (`parse_placed`) and nests no
+deeper than the limit (`parse_shallow`). -/
 -- spec: syntax.peg
 -- spec: syntax.nesting-limit
 theorem parse_valid_of {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {rest : List GrammarToken}
     (startSymbol : isStartSymbol start = true)
     (premises : ReachedPremises dialect start tokens)
-    (placement : PlacementOfAccepted dialect start tokens)
     (accepted : parse dialect start tokens = .success tree rest) :
     ∃ last, rest = [last] ∧ Valid dialect start tokens tree := by
   obtain ⟨last, restIs, isEnd, noCondition, derived⟩ := parse_derived accepted
-  exact ⟨last, restIs, startSymbol, last, isEnd, derived, placement tree rest premises accepted,
+  exact ⟨last, restIs, startSymbol, last, isEnd, derived, parse_placed premises accepted,
     WellFormed.of_check (firstCondition_none_unrefused noCondition) (parse_shallow accepted)⟩
 
 end FormalModel.Grammar
