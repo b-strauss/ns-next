@@ -1396,11 +1396,15 @@ tokens:
 
 No depth is assumed: where the binary message's primary would throw the
 nesting limit, the second alternative does not succeed, and no case is
-left. The kernel checks every case, the first shapes by `decide` over
-the PEG analysis's starts (`Evaluates.success_has`,
-`Evaluates.fails_at_head`) and over the relation's lookahead
-(`DerivesItems.head_has`, `DerivesItems.clash`). Two results it rests
-on:
+left. The lemma is no clause of the site check: it ties two runs of the
+PEG, one level apart in depth where evaluation is not monotone, to a
+reading of the relation, and rests on the brackets' balance over whole
+frontiers, where the lockstep clause runs one expression against one
+derivation token by token. The kernel checks every case, the first
+shapes by `decide` over the PEG analysis's starts
+(`Evaluates.success_has`, `Evaluates.fails_at_head`) and over the
+relation's lookahead (`DerivesItems.head_has`, `DerivesItems.clash`).
+Two results it rests on:
 
 - The brackets. `Grammar/Brackets.lean` proves every derivation's
   frontier balanced in parentheses, square brackets and braces
@@ -1680,88 +1684,93 @@ follow, which the clause reads through `binaryMessage`'s call sites.
 `parseNonterminal_complete_of_points` states it from a start symbol of
 the book's under `PointComplete` at every PEG point.
 
-**The points.** At a PEG point the relation states the PEG's decision
-as a premise of the constructor, which holds of the derivation at hand
-and not of every input the follow allows, so that a point's decision is
-no obligation of `Sites` but is proved from that premise, in
+**The points.** At a PEG point the relation states the PEG's decision as
+a premise of the constructor, which holds of the derivation at hand and
+not of every input the follow allows, so that a point's decision is no
+obligation of `Sites` but is proved from that premise, in
 `Grammar/Points.lean`. The site check serves a point's other parts:
-`sites_of_residue` asks that `Follows` follow every place a
-nonterminal stands in the alternative (`PlacesFollowed`), which
-`Follows.plain` gives at an alternative that is no point and
-`Follows.point`, through `pointItems`, at one, and that every place
-after the obligation stand in the alternative too (`PlacedIn`). A
-repetition whose stop the constructor states is read through
-`EvaluatesStar.complete_until`, which asks the stop only at the input
-the derivation leaves.
-A flat part whose places a constructor's items list is served by
+`sites_of_residue` asks that `Follows` follow every place a nonterminal
+stands in the alternative (`PlacesFollowed`), which `Follows.plain`
+gives at an alternative that is no point and `Follows.point`, through
+`pointItems`, at one, and that every place after the obligation stand in
+the alternative too (`PlacedIn`). A repetition whose stop the
+constructor states is read through `EvaluatesStar.complete_until`, which
+asks the stop only at the input the derivation leaves. A flat part whose
+places a constructor's items list is served by
 `placesFollowed_of_point`, and a level around one, at `super`, by
-`placesFollowed_of_level_point`. The points are proved so, each from its
-constructors' premises: `compilationUnit_pointComplete`, its guard
-from the dialect the language id selects or, without one, from the
-first token of what follows (`unitGuard`), and its optional language
-id read where the constructor reads one and failing where it says
-none begins (`languageId_fails`, through the PEG's soundness:
-whatever the language id's PEG reads derives, and its derivations
-begin as `languageIdBegins` or `unitBody_begins` says they cannot);
-`doubleBarSelector_pointComplete`, its stop
-from `beginsWithJoinedSpecialToken` (`joinedSpecialToken_fails`);
-`languageId_word_pointComplete` and `languageId_name_pointComplete`,
-the `&` from `languageIdFollows` (`languageIdFollows_succeeds`), the
-`!` and the first alternative's failure from
-`beginsWithClassOrAccessModifier` (`classOrModifier_fails`);
-`method_pointComplete`, `lazySlot_pointComplete` and
-`slotDefinition_pointComplete`, whose optional access modifier reads
-the one the constructor reads and fails where it says none stands
-(`accessModifier_fails`); and
+`placesFollowed_of_level_point`; where the residue of such a part is
+empty, `sites_of_point` gives its obligations, and every point's node is
+read through its alternative by `EvaluatesNode.of_alternative`. A
+point's decision is no clause of the site check: it rests on its
+constructor's premise, a Boolean function of the tokens that looks past
+the first token (`languageIdFollows`, `beginsWithClassHead`,
+`beginsWithMessage` over the joined special tokens), on the dialect the
+language id selects, on the node's own children (`membersCommitted`) or
+on the negative premise, which needs the first alternatives' soundness
+-- none of them a fact about the derivation of what follows, which is
+all the clauses compute over. The points are proved so, each from its
+constructors' premises: `compilationUnit_pointComplete`, its guard from
+the dialect the language id selects or, without one, from the first
+token of what follows (`unitGuard`), and its optional language id read
+where the constructor reads one and failing where it says none begins
+(`languageId_fails`, through the PEG's soundness: whatever the language
+id's PEG reads derives, and its derivations begin as `languageIdBegins`
+or `unitBody_begins` says they cannot);
+`doubleBarSelector_pointComplete`, its stop from
+`beginsWithJoinedSpecialToken` (`joinedSpecialToken_fails`);
+`languageId_word_pointComplete` and `languageId_name_pointComplete`, the
+`&` from `languageIdFollows` (`languageIdFollows_succeeds`), the `!` and
+the first alternative's failure from `beginsWithClassOrAccessModifier`
+(`classOrModifier_fails`); `method_pointComplete`,
+`lazySlot_pointComplete` and `slotDefinition_pointComplete`, whose
+optional access modifier reads the one the constructor reads and fails
+where it says none stands (`accessModifier_fails`); and
 `inheritanceClause_plain_pointComplete`, whose `!` passes and whose
 first alternative fails where no prefix word begins the clause
 (`prefixWords_fail`, `inheritancePrefix_fails`); and
-`instanceSide_pointComplete`, whose members a nested class reads by
-the induction and a lazy slot or a method behind `nestedClass`'s plain
-failure (`nestedClass_fails`) and the `!` (`classHead_fails`), both
-from `membersCommitted`: a committed member's frontier begins with no
-class head and is three terminals long at least
-(`member_frontier_long`), so its input begins with none
-(`beginsWithClassHead_of_reading`). The instance side rests on one
-obligation the first token does not settle, the lazy slot against the
-method -- `lazy where {` throws where the method `lazy where { T ::
-receiverType } = ( ^1 )` derives -- stated at the place it stands
-(`instanceSideExclusion`) and settled by the lockstep clause
-(`instanceSideExclusion_holds`). And
+`instanceSide_pointComplete`, whose members a nested class reads by the
+induction and a lazy slot or a method behind `nestedClass`'s plain
+failure (`nestedClass_fails`) and the `!` (`classHead_fails`), both from
+`membersCommitted`: a committed member's frontier begins with no class
+head and is three terminals long at least (`member_frontier_long`), so
+its input begins with none (`beginsWithClassHead_of_reading`). The
+instance side rests on one obligation the first token does not settle,
+the lazy slot against the method -- `lazy where {` throws where the
+method `lazy where { T :: receiverType } = ( ^1 )` derives -- stated at
+the place it stands (`instanceSideExclusion`) and settled by the
+lockstep clause (`instanceSideExclusion_holds`). And
 `primary_super_pointComplete` reads `super` and its type arguments
-inside the primary's level and the `&` where `beginsWithMessage` says
-a message's first tokens follow (`messageBegins_succeeds`), and its
+inside the primary's level and the `&` where `beginsWithMessage` says a
+message's first tokens follow (`messageBegins_succeeds`), and its
 earlier alternatives, each a level, fail inside it, since `super`'s
-shape begins none of them.
-The class declaration's and the slot section's second alternatives
-are proved by one theorem, `secondAlternative_pointComplete`: the
-node's negative premise (`FirstAlternativeTooDeep`, below) says no
-reading through the first alternative nests within the limit from
-where the node stands, so the first alternative, whose success would
-be one, fails or throws a label the labeled choice catches, and the
-second reads what the relation derives
-(`classDeclaration_second_pointComplete`,
+shape begins none of them. The class declaration's and the slot
+section's second alternatives are proved by one theorem,
+`secondAlternative_pointComplete`: the node's negative premise
+(`FirstAlternativeTooDeep`, below) says no reading through the first
+alternative nests within the limit from where the node stands, so the
+first alternative, whose success would be one, fails or throws a label
+the labeled choice catches, and the second reads what the relation
+derives (`classDeclaration_second_pointComplete`,
 `slotSection_second_pointComplete`). That the first alternative's
-success would be such a reading is the PEG's soundness at its run,
-given up to the point's weight (`FirstAlternativesSoundBelow`) and
-proved by the induction of "The negative premises answered": wherever
-the PEG's first
-alternative succeeds entered within the limit, on an input no heavier
-than the tokens, its tree is a reading `validReadings` holds and nests
-within the limit. The weight bound ties the premise to the inputs the
-parse of the tokens reaches: the readings are taken one level above
+success would be such a reading is the PEG's soundness at its run, given
+up to the point's weight (`FirstAlternativesSoundBelow`) and proved by
+the induction of "The negative premises answered": wherever the PEG's
+first alternative succeeds entered within the limit, on an input no
+heavier than the tokens, its tree is a reading `validReadings` holds and
+nests within the limit. The weight bound ties the premise to the inputs
+the parse of the tokens reaches: the readings are taken one level above
 the tokens' weight, and each consultation below a reading lies on a
 lighter input, so the levels suffice only on such an input -- on a
 heavier one a chain of consultations may reach the bottom level, where
 every derivation is a reading, and the premise could be false.
-`PointCompleteUpTo` carries a bound of its own, the weights it is
-asked at, `PointComplete` the tokens' weight; `calls_complete_upTo`
-inducts on the weight up to the bound, and `points_upTo` proves every
-point up to it from the first alternatives' soundness up to it. The
-soundness is asked at every depth within the limit, so the case of the
-follow `Follows.shallower` widens -- a labeled choice whose first
-alternative throws the nesting limit's label at `d + 1` but succeeds at
-a shallower `d` -- is settled with it.
+`PointCompleteUpTo` carries a bound of its own, the weights it is asked
+at, `PointComplete` the tokens' weight; `calls_complete_upTo` inducts on
+the weight up to the bound, and `points_upTo` proves every point up to
+it from the first alternatives' soundness up to it. The soundness is
+asked at every depth within the limit, so the case of the follow
+`Follows.shallower` widens -- a labeled choice whose first alternative
+throws the nesting limit's label at `d + 1` but succeeds at a shallower
+`d` -- is settled with it.
 
 **The placement in completeness** (decision 39). `CallsComplete` asks of
 a derivation, beside the nesting bound, that it stand where it is
@@ -2196,11 +2205,11 @@ the 14 minutes its first run took. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.
 
-The model is about 37,550 lines of Lean: 7,650 in the lexical
-model's 11 modules, 29,200 in the grammar's 31 -- a fifth of them
+The model is about 38,600 lines of Lean: 7,650 in the lexical
+model's 11 modules, 30,200 in the grammar's 32 -- a fifth of them
 the alphabet, the abstract syntax, the relation, the PEG table and the
 examples, the rest the reference parser's proofs -- and the
-executables'. It declares 11,007 constants, 5,449 of them theorems,
+executables'. It declares 11,817 constants, 5,883 of them theorems,
 the equation lemmas and induction principles Lean derives among them.
 On the development machine `lake build` from a clean library takes
 about two minutes, the length of the chain of imports from
