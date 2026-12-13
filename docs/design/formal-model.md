@@ -1314,12 +1314,14 @@ obstacles stand in the way of the proof:
   through `DerivesItems` (`DerivesItems.profile`), a terminal class
   other than a kind never reading a bracket (`Matches.bracketStep`);
   and two balanced lists from one start, each followed by a closing
-  bracket, are one (`balanced_closing_unique`). Locating where the
-  second alternative's primary ends needs the frontier's profile
-  carried over to the input it consumes; since a split's pieces are a
-  `>` or a `|` and a rest of the kinds `continuesSelector` allows
-  (decision 28), no split reads a bracket, and the carry-over holds for
-  every list of tokens. It is not built yet.
+  bracket, are one (`balanced_closing_unique`). The frontier's profile
+  carries over to the input a derivation consumes
+  (`consumeAll_carries`, `Derives.carries`): a split's pieces are a `>`
+  or a `|` and a rest of the kinds `continuesSelector` allows (decision
+  28), so what a derivation leaves is the rest of its input with
+  bracket-free pieces in front. So two balanced frontiers read from one
+  input, each followed by a closing bracket, leave the same input
+  (`balanced_rests_agree`), for every list of tokens.
 - The depths. The second alternative's primary runs one level deeper
   than the first alternative's class header, inside the primary's
   level. Evaluation is not monotone in the depth: a labeled choice

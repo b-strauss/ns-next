@@ -856,4 +856,202 @@ theorem balanced_closing_unique {pair : BracketPair}
   first_unmatched_closing first (by rw [firstBalanced, secondBalanced])
     (by rw [firstBalanced]) (by rw [secondBalanced]) firstCloses secondCloses same
 
+/-! ## The profile carried over to the input
+
+A derivation reads its frontier from its input (`Derives.consumes`),
+each terminal the token itself or the first piece of a split. A split's
+pieces are a `>` or a `|` and a rest of kinds a selector's characters are
+read as (`continuesSelector`, decision 28), never a bracket, so the
+input a derivation consumes has its frontier's profile in every pair,
+and what it leaves is the rest of the input with bracket-free pieces in
+front (`consumeAll_carries`). So two balanced readings from one input,
+each followed by a closing bracket, leave the same input
+(`balanced_rests_agree`), whatever reads them. -/
+
+/-- No token of the list is a bracket. -/
+def BracketFree (pieces : List GrammarToken) : Prop :=
+  ∀ piece ∈ pieces, isBracketKind piece.kind = false
+
+theorem bracketFree_nil : BracketFree [] := fun _ member => nomatch member
+
+/-- A selector's characters are never read as a bracket. -/
+theorem isBracketKind_of_continuesSelector {kind : TokenKind}
+    (continues : continuesSelector kind = true) : isBracketKind kind = false := by
+  cases kind <;> simp_all [continuesSelector, isBracketKind]
+
+/-- A bracket-free list is balanced in every pair. -/
+theorem tokensProfile_bracketFree {pair : BracketPair} :
+    {pieces : List GrammarToken} → BracketFree pieces → tokensProfile pair pieces = (0, 0)
+  | [], _ => rfl
+  | piece :: later, free => by
+    have head := BracketPair.step_eq_zero (pair := pair) (free piece (List.mem_cons_self ..))
+    have tail := tokensProfile_bracketFree (pair := pair) (pieces := later)
+      fun other member => free other (List.mem_cons_of_mem _ member)
+    simp only [tokensProfile, head, tail, combineProfiles]
+    decide
+
+/-- A terminal read from the input is its first token, of the same step
+in every pair, or a split's first piece, the split's other pieces left
+in front of the rest. -/
+theorem consumeTerminal_carries {input rest : List GrammarToken} {terminal : GrammarToken}
+    (consumed : consumeTerminal input terminal = some rest) :
+    ∃ token suffix pieces, input = token :: suffix ∧ rest = pieces ++ suffix ∧
+      BracketFree pieces ∧ ∀ pair : BracketPair, pair.step token.kind = pair.step terminal.kind := by
+  cases input with
+  | nil => simp [consumeTerminal] at consumed
+  | cons token later =>
+    by_cases same : token = terminal
+    · subst same
+      simp only [consumeTerminal, ite_true, Option.some.injEq] at consumed
+      subst consumed
+      exact ⟨token, later, [], rfl, rfl, bracketFree_nil, fun _ => rfl⟩
+    · cases angle : splitClosingAngle token with
+      | some split =>
+        obtain ⟨first, more⟩ := split
+        by_cases isFirst : first = terminal
+        · subst isFirst
+          simp only [consumeTerminal, same, angle, ite_true, ite_false,
+            Option.some.injEq] at consumed
+          subst consumed
+          obtain ⟨selector, angleKind, _, _, kinds, _⟩ := splitClosingAngle_covers angle
+          refine ⟨token, later, more, rfl, rfl,
+            fun piece member => isBracketKind_of_continuesSelector (kinds piece member),
+            fun pair => ?_⟩
+          rw [selector, angleKind]
+          cases pair <;> rfl
+        · simp [consumeTerminal, same, angle, isFirst] at consumed
+      | none =>
+        cases bar : splitDoubleBar token with
+        | some split =>
+          obtain ⟨first, more⟩ := split
+          by_cases isFirst : first = terminal
+          · subst isFirst
+            simp only [consumeTerminal, same, angle, bar, ite_true, ite_false,
+              Option.some.injEq] at consumed
+            subst consumed
+            obtain ⟨bars, barKind, _, kinds, _, _⟩ := splitDoubleBar_covers bar
+            refine ⟨token, later, more, rfl, rfl,
+              fun piece member => by rw [kinds piece member]; rfl, fun pair => ?_⟩
+            rw [bars, barKind]
+            cases pair <;> rfl
+          · simp [consumeTerminal, same, angle, bar, isFirst] at consumed
+        | none => simp [consumeTerminal, same, angle, bar] at consumed
+
+/-- What a frontier is read from: a part of the input of the frontier's
+profile in every pair, and the input after it, with bracket-free pieces
+of a split in front, left. -/
+theorem consumeAll_carries :
+    (frontier : List GrammarToken) → {input rest : List GrammarToken} →
+      consumeAll input frontier = some rest →
+        ∃ consumed suffix pieces, input = consumed ++ suffix ∧ rest = pieces ++ suffix ∧
+          BracketFree pieces ∧
+          ∀ pair : BracketPair, tokensProfile pair consumed = tokensProfile pair frontier
+  | [], input, rest, consumed => by
+    simp only [consumeAll] at consumed
+    cases consumed
+    exact ⟨[], input, [], rfl, rfl, bracketFree_nil, fun _ => rfl⟩
+  | terminal :: later, input, rest, consumed => by
+    simp only [consumeAll] at consumed
+    cases first : consumeTerminal input terminal with
+    | none => simp [first] at consumed
+    | some middle =>
+      simp only [first, Option.bind_some] at consumed
+      obtain ⟨token, suffix, pieces, rfl, rfl, free, steps⟩ := consumeTerminal_carries first
+      obtain ⟨laterConsumed, laterSuffix, laterPieces, middleIs, rfl, laterFree, profiles⟩ :=
+        consumeAll_carries later consumed
+      rcases List.append_eq_append_iff.mp middleIs with
+        ⟨extra, laterIs, suffixIs⟩ | ⟨extra, piecesIs, laterSuffixIs⟩
+      · -- The later terminals read past the pieces, into the input.
+        subst laterIs suffixIs
+        refine ⟨token :: extra, laterSuffix, laterPieces, by simp, rfl, laterFree,
+          fun pair => ?_⟩
+        have extraProfile := profiles pair
+        rw [tokensProfile_append, tokensProfile_bracketFree free,
+          combineProfiles_balanced_left (tokensProfile_lowest pair extra)] at extraProfile
+        simp only [tokensProfile, steps pair, extraProfile]
+      · -- The later terminals read within the pieces.
+        subst piecesIs laterSuffixIs
+        refine ⟨[token], suffix, laterPieces ++ extra, rfl, by simp,
+          fun piece member => ?_, fun pair => ?_⟩
+        · rcases List.mem_append.mp member with inLater | inExtra
+          · exact laterFree piece inLater
+          · exact free piece (List.mem_append_right _ inExtra)
+        · have readFree : BracketFree laterConsumed :=
+            fun piece member => free piece (List.mem_append_left _ member)
+          have laterProfile := profiles pair
+          rw [tokensProfile_bracketFree readFree] at laterProfile
+          simp only [tokensProfile, steps pair, ← laterProfile]
+
+/-- A derivation consumes a part of its input of its frontier's profile
+in every pair, and leaves the input after it with bracket-free pieces in
+front. -/
+theorem Derives.carries {dialect : Dialect} {nonterminal : Nonterminal}
+    {input rest : List GrammarToken} {tree : DerivationTree}
+    (derivation : Derives dialect nonterminal input rest tree) :
+    ∃ consumed suffix pieces, input = consumed ++ suffix ∧ rest = pieces ++ suffix ∧
+      BracketFree pieces ∧
+      ∀ pair : BracketPair, tokensProfile pair consumed = tokensProfile pair tree.frontier :=
+  consumeAll_carries _ derivation.consumes
+
+/-- What a frontier leaves where a closing bracket follows is the rest
+of the input after a part of the frontier's profile: no piece of a split
+stands in front of a bracket. -/
+theorem consumeAll_before_closing {pair : BracketPair} {frontier input rest : List GrammarToken}
+    (consumed : consumeAll input frontier = some rest)
+    (closes : ∃ token later, rest = token :: later ∧ pair.step token.kind = -1) :
+    ∃ part, input = part ++ rest ∧ tokensProfile pair part = tokensProfile pair frontier := by
+  obtain ⟨part, suffix, pieces, rfl, rfl, free, profiles⟩ := consumeAll_carries frontier consumed
+  obtain ⟨token, later, restIs, closing⟩ := closes
+  cases pieces with
+  | nil => exact ⟨part, by simp, profiles pair⟩
+  | cons piece more =>
+    simp only [List.cons_append, List.cons.injEq] at restIs
+    obtain ⟨rfl, -⟩ := restIs
+    rw [BracketPair.step_eq_zero (free piece (List.mem_cons_self ..))] at closing
+    cases closing
+
+/-- Two balanced frontiers read from one input, each followed by a
+closing bracket of the pair, leave the same input: the shorter part of
+the input they consume would be followed in the longer by an unmatched
+closing bracket. -/
+theorem balanced_rests_agree {pair : BracketPair}
+    {input first second firstRest secondRest : List GrammarToken}
+    (firstConsumed : consumeAll input first = some firstRest)
+    (secondConsumed : consumeAll input second = some secondRest)
+    (firstBalanced : tokensProfile pair first = (0, 0))
+    (secondBalanced : tokensProfile pair second = (0, 0))
+    (firstCloses : ∃ token later, firstRest = token :: later ∧ pair.step token.kind = -1)
+    (secondCloses : ∃ token later, secondRest = token :: later ∧ pair.step token.kind = -1) :
+    firstRest = secondRest := by
+  obtain ⟨firstPart, firstIs, firstProfile⟩ := consumeAll_before_closing firstConsumed firstCloses
+  obtain ⟨secondPart, secondIs, secondProfile⟩ :=
+    consumeAll_before_closing secondConsumed secondCloses
+  rw [firstBalanced] at firstProfile
+  rw [secondBalanced] at secondProfile
+  have unmatched : ∀ {shorter longer extra rest : List GrammarToken},
+      tokensProfile pair shorter = (0, 0) → tokensProfile pair longer = (0, 0) →
+      longer = shorter ++ extra → rest = extra ++ (rest.drop extra.length) →
+      (∃ token later, rest = token :: later ∧ pair.step token.kind = -1) → extra = [] := by
+    intro shorter longer extra rest shorterProfile longerProfile longerIs restIs closes
+    cases extra with
+    | nil => rfl
+    | cons token more =>
+      obtain ⟨closing, later, restCons, steps⟩ := closes
+      rw [restCons, List.cons_append, List.cons.injEq] at restIs
+      obtain ⟨rfl, -⟩ := restIs
+      rw [longerIs, tokensProfile_append, shorterProfile] at longerProfile
+      have lowest := tokensProfile_lowest pair more
+      simp only [tokensProfile, steps, combineProfiles, Prod.mk.injEq] at longerProfile
+      omega
+  rcases List.append_eq_append_iff.mp (firstIs.symm.trans secondIs) with
+    ⟨extra, longerIs, restIs⟩ | ⟨extra, longerIs, restIs⟩
+  · have empty := unmatched firstProfile secondProfile longerIs
+      (by rw [restIs, List.drop_left]) firstCloses
+    subst empty
+    simpa using restIs
+  · have empty := unmatched secondProfile firstProfile longerIs
+      (by rw [restIs, List.drop_left]) secondCloses
+    subst empty
+    simpa using restIs.symm
+
 end FormalModel.Grammar
