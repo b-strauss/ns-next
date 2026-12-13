@@ -1244,14 +1244,6 @@ theorem Evaluates.choice_failure {alternatives : List PegExpression} {result : R
   cases evaluated with
   | choice evaluated => exact EvaluatesChoice.failure_each evaluated failed
 
-theorem Evaluates.throwing_failure {inner : PegExpression} {rule : RefusalRule} {result : Result}
-    (evaluated : Evaluates table tokens (.throwing inner rule) input depth result)
-    (failed : result = .failure) : False := by
-  cases evaluated with
-  | throwing innerEvaluated =>
-    rename_i innerResult
-    cases innerResult <;> simp [throwingResult] at failed
-
 /-- A sequence's first part whose success is known: the sequence goes
 on with the rest from where it left. -/
 theorem EvaluatesSequence.cons_known {part : PegExpression} {later : List PegExpression}
@@ -1268,33 +1260,6 @@ theorem EvaluatesSequence.cons_known {part : PegExpression} {later : List PegExp
   | stops first notRead =>
     cases Evaluates.deterministic first known
     simp [Result.failed] at notRead
-
-/-- An optional part and a throwing part never fail plainly. -/
-def PegExpression.failsOnlyByThrowing : PegExpression → Bool
-  | .optional _ => true
-  | .throwing _ _ => true
-  | _ => false
-
-/-- A sequence of parts none of which fails plainly does not fail
-plainly. -/
-theorem EvaluatesSequence.not_failure :
-    ∀ {parts : List PegExpression} {input : Position} {depth : Nat}
-      {accumulated : List DerivationTree} {result : Result},
-      EvaluatesSequence table tokens parts input depth accumulated result →
-        parts.all PegExpression.failsOnlyByThrowing = true → result ≠ .failure
-  | [], _, _, _, _, evaluated, _ => by
-    cases evaluated
-    simp
-  | item :: _, _, _, _, _, evaluated, never => by
-    simp only [List.all_cons, Bool.and_eq_true] at never
-    cases evaluated with
-    | cons _ more => exact EvaluatesSequence.not_failure more never.2
-    | stops first _ =>
-      intro isFailure
-      cases item with
-      | optional inner => exact Evaluates.optional_failure first isFailure
-      | throwing inner rule => exact Evaluates.throwing_failure first isFailure
-      | _ => simp [PegExpression.failsOnlyByThrowing] at never
 
 end FailureInversion
 

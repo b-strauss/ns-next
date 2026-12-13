@@ -183,325 +183,40 @@ theorem DerivationForest.frontier_append :
     simp [DerivationForest.append, DerivationForest.frontier,
       DerivationForest.frontier_append tail second]
 
-set_option maxHeartbeats 4000000 in
-mutual
-
 /-- A derivation from `input` leaves `rest` after the terminals of its
 tree, read one after another: the tree's frontier is what it read. -/
 theorem Derives.consumes {dialect : Dialect} {nonterminal : Nonterminal}
     {input rest : List GrammarToken} {tree : DerivationTree}
     (derivation : Derives dialect nonterminal input rest tree) :
-    consumeAll input tree.frontier = some rest :=
-  match derivation with
-  | .compilationUnitWithLanguageId items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .compilationUnitWithoutLanguageId items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .languageIdWord items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .languageIdName items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classCategory items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classDeclarationWithFactory items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inheritanceListAndOrBodyBody items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inheritanceListAndOrBodyClause items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inheritanceClausePrefixed items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inheritanceClausePlain items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inheritancePrefixOuter items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inheritancePrefixSelf items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inheritancePrefixSuper items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messageUnary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messageBinary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messageKeyword items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .mixinApplications items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classBody items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classHeader items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .instanceSide items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .nestedClass items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classSide items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .slotSectionSimultaneous items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .slotDefinitionWithModifier items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .slotDefinitionWithoutModifier items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .slotName items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .lazySlotAlone items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .lazySlotLazyFirst items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .lazySlotModifierFirst items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .methodWithModifier items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .methodWithoutModifier items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messagePattern items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .keywordPatternGeneric items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .keywordPatternPlain items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryPattern items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .unaryPattern items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .parameter items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .returnType items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .type items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeExpr items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeTerm items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeFactorPrimary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeFactorBlock items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeFactorTuple items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeFactorParenthesized items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typePrimary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeArguments items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .tupleType items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .blockType items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .nonEmptyBlockArgList items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .blockArgTypesKeyword items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .blockArgTypesTerm items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .keywordTermKeyword items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .keywordTermTerm items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .blockReturnType items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classTypeParametersAngled items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classTypeParametersBracketed items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeParameterDecl items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .typeParameter items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .selectorTypeParameters items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .whereClause items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .whereClauseEntrySetterBound items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .whereClauseEntryColons items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .whereClauseEntrySetterKeyword items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .setterBoundTerm items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .setterBoundOperator items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .setterTermKeyword items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .setterTermTerm items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inferenceExprMessage items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inferenceExprArgument items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inferenceExprReceiverType items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .inferenceExprReturnType items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .argInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .receiverTypeInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .returnTypeInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messageInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messageSelectorKeywords items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messageSelectorBinary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messageSelectorUnary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .genericKeyword items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .genericKeywordMessage items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .genericKeywordPattern items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .keywordArgument items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .codeBody items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .statementsReturn items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .statementsExpression items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .statementsNone => rfl
-  | .expression items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .sendExpressionImplicit items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .sendExpressionPrimary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messagesUnary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messagesBinary items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .messagesKeyword items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .unaryMessage items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryMessage items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .keywordMessageGeneric items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .keywordMessagePlain items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryOperatorSelector items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryOperatorEquals items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryOperatorLessThan items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryOperatorGreaterThan items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryOperatorBar items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .binaryOperatorDoubleBar items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .doubleBarSelector items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .specialTokenSelector items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .specialTokenEquals items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .specialTokenLessThan items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .specialTokenGreaterThan items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .specialTokenBar items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .specialTokenDoubleBar items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .cascade items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .primaryName items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .primarySelf items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .primaryLiteral items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .primaryBlock items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .primaryParenthesized items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .primarySuper items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .primaryOuter items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .literalNumber items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .literalString items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .literalSymbol items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .literalTuple items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .literalPattern items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .literalWord items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .numberDecimal items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .numberRadix items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .numberNegative items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .outerSend items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .tuple items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .block items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .pattern items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternLiteralNumber items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternLiteralSymbol items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternLiteralString items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternLiteralTuple items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternValueWildcard items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternValueLiteral items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternValueBinding items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .patternValueNested items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .objectLiteral items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .classDeclarationWithoutFactory items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
-  | .slotSectionSequential items .. => by
-    simpa only [DerivationTree.frontier] using DerivesItems.consumes items
+    consumeAll input tree.frontier = some rest := by
+  induction derivation using Derives.rec
+    (motive_2 := fun _ _ input rest children _ => consumeAll input children.frontier = some rest)
+  case done => rfl
+  case terminal matched _ later =>
+    simp [DerivationForest.frontier, DerivationTree.frontier, consumeAll,
+      consumeTerminal_of_matches matched, later]
+  case symbol _ _ derives later =>
+    simp [DerivationForest.frontier, consumeAll_append, derives, later]
+  case optionalPresent _ _ present later =>
+    simp [DerivationForest.frontier_append, consumeAll_append, present, later]
+  all_goals first | rfl | assumption | simpa only [DerivationTree.frontier]
 
 /-- The parts of an alternative leave `rest` after their children's
 terminals. -/
 theorem DerivesItems.consumes {dialect : Dialect} {items : List Item}
     {input rest : List GrammarToken} {children : DerivationForest}
     (derivation : DerivesItems dialect items input rest children) :
-    consumeAll input children.frontier = some rest :=
-  match derivation with
-  | .done => rfl
-  | .terminal matched later => by
+    consumeAll input children.frontier = some rest := by
+  induction derivation using DerivesItems.rec (motive_1 := fun _ _ _ _ _ _ => True)
+  case done => rfl
+  case terminal matched _ later =>
     simp [DerivationForest.frontier, DerivationTree.frontier, consumeAll,
-      consumeTerminal_of_matches matched, DerivesItems.consumes later]
-  | .symbol derives later => by
-    simp [DerivationForest.frontier, consumeAll_append, Derives.consumes derives,
-      DerivesItems.consumes later]
-  | .optionalPresent present later => by
-    simp [DerivationForest.frontier_append, consumeAll_append, DerivesItems.consumes present,
-      DerivesItems.consumes later]
-  | .optionalAbsent later => DerivesItems.consumes later
-  | .manyMore again => DerivesItems.consumes again
-  | .manyDone later => DerivesItems.consumes later
-  | .choiceFirst chosen => DerivesItems.consumes chosen
-  | .choiceLater chosen => DerivesItems.consumes chosen
-  | .touching _ later => DerivesItems.consumes later
-
-end
+      consumeTerminal_of_matches matched, later]
+  case symbol derives _ _ later =>
+    simp [DerivationForest.frontier, consumeAll_append, derives.consumes, later]
+  case optionalPresent _ _ present later =>
+    simp [DerivationForest.frontier_append, consumeAll_append, present, later]
+  all_goals first | trivial | assumption
 
 /-! ## A derivation leaves no heavier a rest -/
 

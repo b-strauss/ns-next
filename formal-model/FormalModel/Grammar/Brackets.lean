@@ -290,507 +290,88 @@ theorem combineProfiles_balanced_twice (profile : Int × Int) :
   simp only [combineProfiles, Prod.mk.injEq]
   constructor <;> omega
 
-set_option maxHeartbeats 4000000 in
-mutual
+/-- The parts of an alternative have the profile their items give, and
+every derivation among them is balanced in each pair of brackets. -/
+theorem DerivesItems.profile {pair : BracketPair} {dialect : Dialect} {items : List Item}
+    {input rest : List GrammarToken} {children : DerivationForest}
+    (derivation : DerivesItems dialect items input rest children) {profile : Int × Int}
+    (equal : itemsProfile pair items = some profile) :
+    tokensProfile pair children.frontier = profile := by
+  revert profile
+  show ∀ {profile : Int × Int}, itemsProfile pair items = some profile → _
+  induction derivation using DerivesItems.rec
+    (motive_1 := fun _ _ _ _ tree _ => tokensProfile pair tree.frontier = (0, 0))
+  case done =>
+    intro profile equal
+    simp only [itemsProfile, Option.some.injEq] at equal
+    subst equal
+    rfl
+  case terminal matched _ later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile, Option.some.injEq] at itemEqual
+    subst itemEqual
+    simp only [DerivationForest.frontier, DerivationTree.frontier, List.singleton_append,
+      tokensProfile, Matches.bracketStep matched, later laterEqual]
+  case symbol _ _ derives later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile, Option.some.injEq] at itemEqual
+    subst itemEqual
+    simp only [DerivationForest.frontier, tokensProfile_append, derives, later laterEqual]
+  case optionalPresent _ _ present later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨innerEqual, rfl⟩ := balancedPart_eq_some itemEqual
+    simp only [DerivationForest.frontier_append, tokensProfile_append, present innerEqual,
+      later laterEqual]
+  case optionalAbsent _ later | manyDone _ later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨-, rfl⟩ := balancedPart_eq_some itemEqual
+    rw [later laterEqual, combineProfiles_balanced_left (itemsProfile_lowest _ laterEqual)]
+  case manyMore _ again =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨innerEqual, rfl⟩ := balancedPart_eq_some itemEqual
+    rw [again (itemsProfile_append _ innerEqual equal), combineProfiles_balanced_twice]
+  case choiceFirst _ chosen =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨firstEqual, -⟩ := alternativesProfile_cons itemEqual
+    rw [alternativesProfile_balanced itemEqual]
+    exact chosen (itemsProfile_append _ firstEqual laterEqual)
+  case choiceLater _ chosen =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨-, othersEqual⟩ := alternativesProfile_cons itemEqual
+    rw [alternativesProfile_balanced itemEqual]
+    exact chosen (by simp only [itemsProfile, itemProfile, othersEqual, laterEqual])
+  case touching _ _ later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    exact later (itemsProfile_append _ itemEqual laterEqual)
+  all_goals first
+    | rfl
+    | (simp only [DerivationTree.frontier]; apply_assumption; cases pair <;> decide)
 
 /-- Every derivation is balanced in each pair of brackets: its frontier
 closes every bracket it opens and closes none it did not open. -/
 theorem Derives.balanced {pair : BracketPair} {dialect : Dialect} {nonterminal : Nonterminal}
     {input rest : List GrammarToken} {tree : DerivationTree}
     (derivation : Derives dialect nonterminal input rest tree) :
-    tokensProfile pair tree.frontier = (0, 0) :=
-  match derivation with
-  | .compilationUnitWithLanguageId items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .compilationUnitWithoutLanguageId items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .languageIdWord items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .languageIdName items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classCategory items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classDeclarationWithFactory items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inheritanceListAndOrBodyBody items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inheritanceListAndOrBodyClause items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inheritanceClausePrefixed items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inheritanceClausePlain items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inheritancePrefixOuter items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inheritancePrefixSelf items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inheritancePrefixSuper items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messageUnary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messageBinary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messageKeyword items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .mixinApplications items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classBody items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classHeader items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .instanceSide items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .nestedClass items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classSide items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .slotSectionSimultaneous items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .slotDefinitionWithModifier items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .slotDefinitionWithoutModifier items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .slotName items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .lazySlotAlone items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .lazySlotLazyFirst items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .lazySlotModifierFirst items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .methodWithModifier items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .methodWithoutModifier items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messagePattern items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .keywordPatternGeneric items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .keywordPatternPlain items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryPattern items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .unaryPattern items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .parameter items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .returnType items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .type items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeExpr items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeTerm items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeFactorPrimary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeFactorBlock items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeFactorTuple items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeFactorParenthesized items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typePrimary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeArguments items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .tupleType items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .blockType items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .nonEmptyBlockArgList items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .blockArgTypesKeyword items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .blockArgTypesTerm items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .keywordTermKeyword items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .keywordTermTerm items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .blockReturnType items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classTypeParametersAngled items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classTypeParametersBracketed items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeParameterDecl items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .typeParameter items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .selectorTypeParameters items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .whereClause items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .whereClauseEntrySetterBound items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .whereClauseEntryColons items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .whereClauseEntrySetterKeyword items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .setterBoundTerm items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .setterBoundOperator items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .setterTermKeyword items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .setterTermTerm items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inferenceExprMessage items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inferenceExprArgument items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inferenceExprReceiverType items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .inferenceExprReturnType items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .argInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .receiverTypeInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .returnTypeInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messageInferenceExpr items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messageSelectorKeywords items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messageSelectorBinary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messageSelectorUnary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .genericKeyword items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .genericKeywordMessage items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .genericKeywordPattern items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .keywordArgument items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .codeBody items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .statementsReturn items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .statementsExpression items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .statementsNone => rfl
-  | .expression items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .sendExpressionImplicit items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .sendExpressionPrimary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messagesUnary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messagesBinary items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .messagesKeyword items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .unaryMessage items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryMessage items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .keywordMessageGeneric items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .keywordMessagePlain items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryOperatorSelector items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryOperatorEquals items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryOperatorLessThan items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryOperatorGreaterThan items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryOperatorBar items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .binaryOperatorDoubleBar items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .doubleBarSelector items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .specialTokenSelector items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .specialTokenEquals items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .specialTokenLessThan items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .specialTokenGreaterThan items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .specialTokenBar items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .specialTokenDoubleBar items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .cascade items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .primaryName items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .primarySelf items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .primaryLiteral items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .primaryBlock items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .primaryParenthesized items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .primarySuper items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .primaryOuter items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .literalNumber items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .literalString items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .literalSymbol items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .literalTuple items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .literalPattern items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .literalWord items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .numberDecimal items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .numberRadix items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .numberNegative items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .outerSend items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .tuple items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .block items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .pattern items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternLiteralNumber items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternLiteralSymbol items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternLiteralString items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternLiteralTuple items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternValueWildcard items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternValueLiteral items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternValueBinding items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .patternValueNested items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .objectLiteral items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .classDeclarationWithoutFactory items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-  | .slotSectionSequential items .. => by
-    simpa only [DerivationTree.frontier] using
-      DerivesItems.profile items (by cases pair <;> decide)
-
-/-- The parts of an alternative have the profile their items give. -/
-theorem DerivesItems.profile {pair : BracketPair} {dialect : Dialect} {items : List Item}
-    {input rest : List GrammarToken} {children : DerivationForest}
-    (derivation : DerivesItems dialect items input rest children) {profile : Int × Int}
-    (equal : itemsProfile pair items = some profile) :
-    tokensProfile pair children.frontier = profile :=
-  match derivation with
-  | .done => by
-    simp only [itemsProfile, Option.some.injEq] at equal
-    subst equal
-    rfl
-  | .terminal matched later => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile, Option.some.injEq] at itemEqual
-    subst itemEqual
-    simp only [DerivationForest.frontier, DerivationTree.frontier, List.singleton_append,
-      tokensProfile, Matches.bracketStep matched, DerivesItems.profile later laterEqual]
-  | .symbol derives later => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile, Option.some.injEq] at itemEqual
-    subst itemEqual
-    simp only [DerivationForest.frontier, tokensProfile_append, Derives.balanced derives,
-      DerivesItems.profile later laterEqual]
-  | .optionalPresent present later => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile] at itemEqual
-    obtain ⟨innerEqual, rfl⟩ := balancedPart_eq_some itemEqual
-    simp only [DerivationForest.frontier_append, tokensProfile_append,
-      DerivesItems.profile present innerEqual, DerivesItems.profile later laterEqual]
-  | .optionalAbsent later => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile] at itemEqual
-    obtain ⟨-, rfl⟩ := balancedPart_eq_some itemEqual
-    rw [DerivesItems.profile later laterEqual,
-      combineProfiles_balanced_left (itemsProfile_lowest _ laterEqual)]
-  | .manyMore again => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile] at itemEqual
-    obtain ⟨innerEqual, rfl⟩ := balancedPart_eq_some itemEqual
-    rw [DerivesItems.profile again (itemsProfile_append _ innerEqual equal),
-      combineProfiles_balanced_twice]
-  | .manyDone later => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile] at itemEqual
-    obtain ⟨-, rfl⟩ := balancedPart_eq_some itemEqual
-    rw [DerivesItems.profile later laterEqual,
-      combineProfiles_balanced_left (itemsProfile_lowest _ laterEqual)]
-  | .choiceFirst chosen => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile] at itemEqual
-    obtain ⟨firstEqual, -⟩ := alternativesProfile_cons itemEqual
-    rw [alternativesProfile_balanced itemEqual]
-    exact DerivesItems.profile chosen (itemsProfile_append _ firstEqual laterEqual)
-  | .choiceLater chosen => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile] at itemEqual
-    obtain ⟨-, othersEqual⟩ := alternativesProfile_cons itemEqual
-    rw [alternativesProfile_balanced itemEqual]
-    exact DerivesItems.profile chosen (by simp only [itemsProfile, itemProfile, othersEqual,
-      laterEqual])
-  | .touching _ later => by
-    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
-    simp only [itemProfile] at itemEqual
-    exact DerivesItems.profile later (itemsProfile_append _ itemEqual laterEqual)
-
-end
+    tokensProfile pair tree.frontier = (0, 0) := by
+  induction derivation using Derives.rec (motive_2 := fun _ _ _ _ _ _ => True)
+  all_goals first
+    | exact True.intro
+    | exact DerivesItems.profile ‹DerivesItems _ _ _ _ _› (by cases pair <;> decide)
+    | rfl
 
 /-! ## The profile carried over to the input
 

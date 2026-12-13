@@ -12,8 +12,8 @@ written as data (`Item`), its optional parts, repetitions and inner
 choices read by `DerivesItems` as a context-free grammar reads them:
 an optional part present or absent, a repetition taken any number of
 times, any alternative of a group. It knows no order between
-alternatives and no labels: the book's PEG decides by its order and its
-labels which derivation it answers and which rule a refusal names
+alternatives and no labels: the book's PEG decides by its order which
+derivation it answers, and by its labels which rule a refusal names
 (`Peg.lean`, `PegTable.lean`).
 
 The relation reads a prefix of its input and leaves the rest
