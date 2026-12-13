@@ -573,8 +573,11 @@ entered at depth 0, the end of input, and a nonterminal standing in an
 alternative what the items after it derive from there, nesting within
 the limit from the alternative's depth, followed by what the
 alternative's own nonterminal may leave from that depth, the
-nonterminal entered where its placement puts it. The follow strong
-completeness is asked under (`CompletenessObligations`). -/
+nonterminal entered where its placement puts it, and what a derivation
+entered deeper may leave, a derivation entered shallower may leave too:
+nesting within the limit from a depth, it does from every shallower
+one. The follow strong completeness is asked under
+(`CompletenessObligations`). -/
 inductive Follows (dialect : Dialect) (start : Nonterminal) :
     Nonterminal → Nat → List GrammarToken → Prop where
   | atEnd {last : GrammarToken} (isEnd : last.kind = .endOfInput) :
@@ -598,6 +601,9 @@ inductive Follows (dialect : Dialect) (start : Nonterminal) :
       (shallow : ShallowAt ownerDepth children.toList)
       (follows : Follows dialect start owner ownerDepth rest)
       (allows : (pointPlacement owner).Allows ownerDepth depth) :
+      Follows dialect start called depth middle
+  | shallower {called : Nonterminal} {depth : Nat} {middle : List GrammarToken}
+      (deeper : Follows dialect start called (depth + 1) middle) :
       Follows dialect start called depth middle
 
 /-- What a derivation of each nonterminal may leave begins with one of
@@ -770,6 +776,21 @@ theorem follows_accounted {dialect : Dialect} {start : Nonterminal}
   | point listed occurs derived _ _ _ inductionHypothesis =>
     have closed := followClosed_point (dialect := dialect) listed occurs
     exact ShapeSet.has_of_within closed (lookaheadSet_has derived inductionHypothesis)
+  | shallower _ inductionHypothesis => exact inductionHypothesis
+
+/-- What a derivation entered at one depth may leave, it may leave
+entered at every shallower depth. -/
+theorem Follows.shallower_of_le {dialect : Dialect} {start called : Nonterminal}
+    {middle : List GrammarToken} {depth : Nat} :
+    (deeper : Nat) → depth ≤ deeper → Follows dialect start called deeper middle →
+      Follows dialect start called depth middle
+  | deeper, below, follows => by
+    induction deeper with
+    | zero => rw [Nat.le_zero.mp below]; exact follows
+    | succ deeper inductionHypothesis =>
+      rcases Nat.lt_or_eq_of_le below with lower | same
+      · exact inductionHypothesis (by omega) (.shallower follows)
+      · rw [same]; exact follows
 
 /-- Both start symbols' follow holds the end of input. -/
 theorem relationFollow_start_ends {start : Nonterminal}

@@ -1322,7 +1322,10 @@ the follow to be `Follows`, what a derivation of a nonterminal may leave
 each place a nonterminal stands in an alternative, entered where the
 place's placement puts it, what the items after it derive nesting
 within the limit from the alternative's depth, followed by what the
-alternative's own nonterminal may leave from there -- and
+alternative's own nonterminal may leave from there, and what a
+derivation entered deeper may leave, one entered shallower may leave
+too (`Follows.shallower`), which widens the follow and so weakens
+`CallsComplete`'s premise and strengthens every obligation -- and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
 what each nonterminal's derivations begin with, and `relationFollow`,
 what each may leave, both computed once and checked closed by the kernel
