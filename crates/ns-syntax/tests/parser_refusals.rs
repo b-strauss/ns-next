@@ -794,6 +794,27 @@ fn statements_are_refused_under_their_rule() {
     assert_eq!(diagnostics[0].rule, Some("syntax.code-body"));
 }
 
+// spec: syntax.super
+// spec: syntax.method
+#[test]
+fn super_takes_a_message_by_its_first_tokens() {
+    // `foo` begins a message, so `super` takes it; the unary message stops
+    // before the `:`, where no statement goes on.
+    assert_refused(
+        &in_method("super foo : 1"),
+        "expected `.` between statements",
+        "syntax.method",
+    );
+    // `foo` begins a message, so `super` takes it; the `<` after it opens
+    // no type arguments and has no operand after it, and no statement goes
+    // on there.
+    assert_refused(
+        &in_method("super foo< "),
+        "expected `.` between statements",
+        "syntax.method",
+    );
+}
+
 // spec: syntax.primary
 // spec: syntax.super
 // spec: syntax.outer.send

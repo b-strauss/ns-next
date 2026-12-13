@@ -43,9 +43,8 @@ one the run reached. `Evaluates.items_derive` carries the question
 down the run (`AtVisited`) as it carries the derivation up.
 
 **The induction.** `calls_derive` proves `CallsDerive` at every weight
-and size, by induction on the input's weight and then on the tree's: a
-child is a smaller tree on no heavier an input, and the message `super`
-looks ahead to stands on a lighter one. `evaluatesNode_derives` and
+and size, by induction on the tree's: a child is a smaller tree on no
+heavier an input. `evaluatesNode_derives` and
 `parse_derived` follow, and `parse_valid_of`, conditional on the
 question at what the run reaches (`ReachedPremises`), which is what
 remains of `parse_sound` (`formal-model.md`, "What `parse_sound` still
@@ -878,6 +877,18 @@ theorem EvaluatesChoice.cons_success {first : PegExpression} {later : List PegEx
   | failed firstFailed more => exact .inr ⟨firstFailed, succeeded ▸ more⟩
   | decided firstDecided _ => exact .inl (succeeded ▸ firstDecided)
 
+/-- A choice that does not fail answers what one of its alternatives
+answers. -/
+theorem EvaluatesChoice.decided_member :
+    {alternatives : List PegExpression} → {input : Position} → {depth : Nat} → {result : Result} →
+    EvaluatesChoice table tokens alternatives input depth result → result ≠ .failure →
+      ∃ alternative ∈ alternatives, Evaluates table tokens alternative input depth result
+  | _, _, _, _, .nil, notFailed => absurd rfl notFailed
+  | _, _, _, _, .failed _ more, notFailed => by
+    obtain ⟨alternative, member, evaluated⟩ := EvaluatesChoice.decided_member more notFailed
+    exact ⟨alternative, .tail _ member, evaluated⟩
+  | _, _, _, _, .decided first _, _ => ⟨_, .head _, first⟩
+
 theorem EvaluatesChoice.nil_success {result : Result}
     (evaluated : EvaluatesChoice table tokens [] input depth result)
     (succeeded : result = .success children rest newDepth) : False := by
@@ -1646,65 +1657,6 @@ theorem bridge_slotDefinition
         simpa [beginsWithAccessModifier, Terminal.accepts] using rejected
     · exact (EvaluatesChoice.nil_success none rfl).elim
 
-/-- What a success of a nonterminal standing on a lighter input must
-give: the lookahead after `super`, whose tree is no child. -/
-def LighterCallsDerive (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
-    (dialect : Dialect) (question : Nonterminal → Position → Nat → Prop)
-    (weight : Nat) : Prop :=
-  ∀ nonterminal input depth tree rest,
-    weightAt tokens input < weight →
-      EvaluatesNode table tokens nonterminal input depth (.success tree rest) →
-        AtVisited table tokens question (.nonterminal nonterminal) input depth →
-          Derives dialect nonterminal (input.input tokens) (rest.input tokens) tree
-
-/-- `super` and its type arguments, a message following
-(`r[syntax.super]`): the lookahead `&message` succeeded after `super`, on
-a lighter input. -/
-theorem bridge_primarySuper
-    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
-    (lighter : LighterCallsDerive (grammarTable dialect) tokens dialect question weight)
-    (found : (grammarTable dialect .primary).alternativesOf.1[5]? = some expression)
-    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
-      (.success children rest newDepth))
-    (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
-    (light : weightAt tokens input ≤ weight)
-    (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives dialect .primary (input.input tokens) (rest.input tokens)
-      (.node .primary 5 (.ofReversed children .nil)) := by
-  simp only [grammarTable, PegExpression.alternativesOf] at found
-  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
-  subst found
-  obtain ⟨superChildren, superRest, superDepth, superEvaluated, more⟩ :=
-    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
-  obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated, ended⟩ :=
-    EvaluatesSequence.cons_success more rfl
-  obtain ⟨childrenIs, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
-  have aheadInner := Evaluates.throwing_success aheadEvaluated rfl
-  obtain ⟨⟨_, _, _, messageEvaluated⟩, aheadEmpty, aheadAt⟩ :=
-    Evaluates.followedBy_success aheadInner rfl
-  rw [aheadEmpty, List.nil_append, List.append_nil] at childrenIs
-  rw [aheadAt] at restIs
-  rw [childrenIs] at small ⊢
-  rw [restIs]
-  obtain ⟨messageTree, messageNode, _⟩ := Evaluates.nonterminal_success messageEvaluated rfl
-  have strictly : weightAt tokens superRest < weightAt tokens input := by
-    obtain ⟨_, inner⟩ := Evaluates.level_success superEvaluated rfl
-    obtain ⟨_, wordRest, _, wordEvaluated, afterWord⟩ :=
-      EvaluatesSequence.cons_success (Evaluates.sequence_success inner) rfl
-    obtain ⟨_, wordRead, _⟩ := Evaluates.terminal_success wordEvaluated rfl
-    have afterLighter := EvaluatesSequence.lighter afterWord
-    simp only [Result.LighterThan] at afterLighter
-    have wordLighter := readAt_lighter wordRead
-    omega
-  have messageDerives := lighter .message superRest _ messageTree _
-    (Nat.lt_of_lt_of_le strictly light) messageNode
-    (fun _ _ _ visits => asked _ _ _ (.sequenceTail superEvaluated
-      (.sequenceHead aheadEvaluated (.throwing aheadInner (.followedBy messageEvaluated visits)))))
-  have derived := Evaluates.items_derive calls superEvaluated rfl
-    (fun _ _ _ visits => asked _ _ _ (.sequenceHead superEvaluated visits)) light small
-    (later := [.followedBy .message]) (.followedBy messageDerives .done)
-  exact .primarySuper (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived)
-
 /-- A nonterminal that fails as an expression fails as a node. -/
 theorem Evaluates.nonterminal_failure {nonterminal : Nonterminal} {result : Result}
     (evaluated : Evaluates (grammarTable dialect) tokens (.nonterminal nonterminal) input depth
@@ -1831,6 +1783,179 @@ theorem Evaluates.terminal_whole {terminal : Terminal} {innerChildren : List Der
       terminal.accepts token = true := by
   obtain ⟨token, read, _⟩ := Evaluates.terminal_success evaluated rfl
   exact ⟨token, readAt_some_whole unsplit read⟩
+
+/-- `~ specialToken` succeeding reads one special token joined to the
+token before it. -/
+theorem joinedSpecialToken_success_token {innerChildren : List DerivationTree}
+    {innerRest : Position} {innerDepth : Nat}
+    (evaluated : Evaluates (grammarTable dialect) tokens (.touching (.rule .specialToken)) input
+      depth (.success innerChildren innerRest innerDepth)) :
+    ∃ token, input.input tokens = token :: innerRest.input tokens ∧
+      (token.joined && TokenCondition.isSpecialToken token) = true := by
+  cases evaluated with
+  | touching joined inner =>
+    obtain ⟨_, node, _⟩ := Evaluates.nonterminal_success inner rfl
+    obtain ⟨alternative, expression, _, _, _, found, alternativeEvaluated, _, _⟩ :=
+      EvaluatesAlternatives.success_alternative node rfl
+    have joinedInput := beginsTouching_joined joined
+    simp only [grammarTable, PegExpression.alternativesOf] at found
+    rcases alternative with _ | _ | _ | _ | _ | _ | alternative <;>
+      simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq,
+        List.getElem?_nil, reduceCtorEq] at found <;>
+      subst found <;>
+      obtain ⟨token, inputIs, accepted⟩ :=
+        Evaluates.terminal_whole (by decide) alternativeEvaluated <;>
+      rw [inputIs] at joinedInput <;>
+      exact ⟨token, inputIs, by simp_all [beginsJoined, Terminal.accepts,
+        TokenCondition.isSpecialToken, TokenCondition.isSelectorButNotMinus]⟩
+
+/-- The repetition of joined special tokens ends where they do. -/
+theorem EvaluatesStar.joinedSpecialTokens_rest {inner : PegExpression} {input rest : Position}
+    {depth newDepth : Nat} {accumulated children : List DerivationTree} {result : Result}
+    (evaluated : EvaluatesStar (grammarTable dialect) tokens inner input depth accumulated result)
+    (isJoined : inner = .touching (.rule .specialToken))
+    (succeeded : result = .success children rest newDepth) :
+    rest.input tokens = afterJoinedSpecialTokens (input.input tokens) :=
+  match evaluated with
+  | .more first _ again =>
+    have later := EvaluatesStar.joinedSpecialTokens_rest again isJoined succeeded
+    by
+      subst isJoined
+      obtain ⟨token, inputIs, special⟩ := joinedSpecialToken_success_token first
+      rw [later, inputIs]
+      simp [afterJoinedSpecialTokens, special]
+  | .unconsumed first notConsumed => by
+    subst isJoined
+    exact absurd (joinedSpecialToken_success_reads first) notConsumed
+  | .fails first => by
+    subst isJoined
+    injection succeeded with _ restIs _
+    rw [← restIs]
+    cases inputIs : Position.input tokens _ with
+    | nil => simp [afterJoinedSpecialTokens]
+    | cons token after =>
+      have notSpecial := joinedSpecialToken_failure first inputIs
+      simp [afterJoinedSpecialTokens, notSpecial]
+  | .throws _ => by cases succeeded
+termination_by structural evaluated
+
+/-- An operand begins where `operandBegins` succeeds. -/
+theorem operandBegins_success {children : List DerivationTree} {rest : Position}
+    {newDepth : Nat}
+    (evaluated : Evaluates (grammarTable dialect) tokens operandBegins input depth
+      (.success children rest newDepth)) :
+    beginsWithOperand (input.input tokens) = true := by
+  obtain ⟨alternative, member, alternativeEvaluated⟩ :=
+    EvaluatesChoice.decided_member (Evaluates.choice_success evaluated rfl) nofun
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  case inr.inr.inr.inr.inr.inr.inr.inr.inr =>
+    obtain ⟨_, minusRest, _, minusEvaluated, more⟩ :=
+      EvaluatesSequence.cons_success (Evaluates.sequence_success alternativeEvaluated) rfl
+    obtain ⟨_, _, _, numberEvaluated, _⟩ := EvaluatesSequence.cons_success more rfl
+    obtain ⟨minus, inputIs, minusAccepted⟩ := Evaluates.terminal_whole (by decide) minusEvaluated
+    cases numberEvaluated with
+    | touching joined numberRead =>
+      obtain ⟨number, restIs, numberAccepted⟩ := Evaluates.terminal_whole (by decide) numberRead
+      have joinedInput := beginsTouching_joined joined
+      rw [restIs] at joinedInput
+      rw [inputIs, restIs]
+      simp_all [beginsWithOperand, beginsJoined, Terminal.accepts]
+  all_goals
+    obtain ⟨token, inputIs, accepted⟩ := Evaluates.terminal_whole (by decide) alternativeEvaluated
+    rw [inputIs]
+    simp_all [beginsWithOperand, Terminal.accepts]
+
+/-- A message begins where `messageBegins` succeeds. -/
+theorem messageBegins_success {children : List DerivationTree} {rest : Position}
+    {newDepth : Nat}
+    (evaluated : Evaluates (grammarTable dialect) tokens messageBegins input depth
+      (.success children rest newDepth)) :
+    beginsWithMessage (input.input tokens) = true := by
+  obtain ⟨_, operatorRest, _, operatorEvaluated, more⟩ :=
+    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+  obtain ⟨_, _, _, choiceEvaluated, _⟩ := EvaluatesSequence.cons_success more rfl
+  have afterOperator : beginsWithMessageAfterOperator (operatorRest.input tokens) = true := by
+    obtain ⟨alternative, member, alternativeEvaluated⟩ :=
+      EvaluatesChoice.decided_member (Evaluates.choice_success choiceEvaluated rfl) nofun
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl
+    · obtain ⟨token, inputIs, accepted⟩ :=
+        Evaluates.terminal_whole (by decide) alternativeEvaluated
+      rw [inputIs]
+      simp_all [beginsWithMessageAfterOperator, Terminal.accepts]
+    · obtain ⟨token, inputIs, accepted⟩ :=
+        Evaluates.terminal_whole (by decide) alternativeEvaluated
+      rw [inputIs]
+      simp_all [beginsWithMessageAfterOperator, Terminal.accepts]
+    · obtain ⟨_, _, _, selectorEvaluated, more⟩ :=
+        EvaluatesSequence.cons_success (Evaluates.sequence_success alternativeEvaluated) rfl
+      obtain ⟨_, _, _, operandEvaluated, _⟩ := EvaluatesSequence.cons_success more rfl
+      have operand := operandBegins_success operandEvaluated
+      obtain ⟨selector, selectorMember, selectorRead⟩ :=
+        EvaluatesChoice.decided_member (Evaluates.choice_success selectorEvaluated rfl) nofun
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at selectorMember
+      rcases selectorMember with rfl | rfl | rfl | rfl | rfl <;>
+        obtain ⟨token, inputIs, accepted⟩ := Evaluates.terminal_whole (by decide) selectorRead <;>
+        rw [inputIs] <;>
+        simp_all [beginsWithMessageAfterOperator, Terminal.accepts]
+    · obtain ⟨_, _, _, barEvaluated, more⟩ :=
+        EvaluatesSequence.cons_success (Evaluates.sequence_success alternativeEvaluated) rfl
+      obtain ⟨_, _, _, starEvaluated, more⟩ := EvaluatesSequence.cons_success more rfl
+      obtain ⟨_, _, _, operandEvaluated, _⟩ := EvaluatesSequence.cons_success more rfl
+      have operand := operandBegins_success operandEvaluated
+      obtain ⟨token, inputIs, accepted⟩ := Evaluates.terminal_whole (by decide) barEvaluated
+      cases starEvaluated with
+      | star starred =>
+        rw [EvaluatesStar.joinedSpecialTokens_rest starred rfl rfl] at operand
+        rw [inputIs]
+        simp_all [beginsWithMessageAfterOperator, Terminal.accepts]
+  rcases Evaluates.optional_success operatorEvaluated rfl with read | ⟨failed, _, rfl, _⟩
+  · obtain ⟨token, inputIs, accepted⟩ := Evaluates.terminal_whole (by decide) read
+    rw [inputIs]
+    simp_all [beginsWithMessage, Terminal.accepts]
+  · cases inputIs : operatorRest.input tokens with
+    | nil =>
+      rw [inputIs] at afterOperator
+      simp [beginsWithMessageAfterOperator] at afterOperator
+    | cons token after =>
+      have notOperator := readAt_none_rejects (Evaluates.terminal_failure failed) inputIs
+      rw [inputIs] at afterOperator
+      simp_all [beginsWithMessage, Terminal.accepts]
+
+/-- `super` and its type arguments, a message's first tokens following
+(`r[syntax.super]`): the lookahead `&messageBegins` succeeded after
+them. -/
+theorem bridge_primarySuper
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
+    (found : (grammarTable dialect .primary).alternativesOf.1[5]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+      (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
+    (light : weightAt tokens input ≤ weight)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives dialect .primary (input.input tokens) (rest.input tokens)
+      (.node .primary 5 (.ofReversed children .nil)) := by
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+  subst found
+  obtain ⟨superChildren, superRest, superDepth, superEvaluated, more⟩ :=
+    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+  obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated, ended⟩ :=
+    EvaluatesSequence.cons_success more rfl
+  obtain ⟨childrenIs, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
+  have aheadInner := Evaluates.throwing_success aheadEvaluated rfl
+  obtain ⟨⟨_, _, _, beginsEvaluated⟩, aheadEmpty, aheadAt⟩ :=
+    Evaluates.followedBy_success aheadInner rfl
+  rw [aheadEmpty, List.nil_append, List.append_nil] at childrenIs
+  rw [aheadAt] at restIs
+  rw [childrenIs] at small ⊢
+  rw [restIs]
+  have derived := Evaluates.items_derive calls superEvaluated rfl
+    (fun _ _ _ visits => asked _ _ _ (.sequenceHead superEvaluated visits)) light small
+    (later := []) .done
+  exact .primarySuper (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived)
+    (messageBegins_success beginsEvaluated)
 
 /-- `&(classCategory | [accessModifier] "class" name)` succeeding:
 `languageIdFollows` holds. -/
@@ -2619,7 +2744,6 @@ set_option maxHeartbeats 4000000 in
 its erased items, or through the bridge at its PEG point. -/
 theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
     (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
-    (lighter : LighterCallsDerive (grammarTable dialect) tokens dialect question weight)
     (found : (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
@@ -2656,42 +2780,33 @@ theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
     case lazySlot.zero => exact bridge_lazySlot calls found evaluated asked light small
     case method.zero => exact bridge_method calls found evaluated asked light small
     case primary.succ.succ.succ.succ.succ.zero =>
-      exact bridge_primarySuper calls lighter found evaluated asked light small
+      exact bridge_primarySuper calls found evaluated asked light small
     case doubleBarSelector.zero =>
       exact bridge_doubleBarSelector calls found evaluated asked light small
 
 /-- Every success of a nonterminal derives its tree: by induction on the
-weight of the input, then on the tree's. The question the run's
+tree's weight. The question the run's
 evaluations are asked is any; a derivation needs none, the negative
 premises being the placement's (`Placed`). -/
 -- spec: syntax.peg
 theorem calls_derive :
     ∀ weight size, CallsDerive (grammarTable dialect) tokens dialect question weight size := by
-  intro weight
-  induction weight using Nat.strongRecOn with
-  | _ weight lighterHypothesis =>
-    intro size
-    induction size with
-    | zero => intro _ _ _ _ _ _ small _ _; omega
-    | succ size sizeHypothesis =>
-      intro nonterminal input depth tree rest light small node nodeAsked
-      obtain ⟨alternative, expression, alternativeChildren, alternativeDepth, _, found,
-        alternativeEvaluated, rfl, _⟩ :=
-        EvaluatesAlternatives.success_alternative node rfl
-      have childrenSmall : ∀ child ∈ alternativeChildren, child.walkWeight < size := by
-        intro child member
-        have below := DerivationForest.walkWeight_ofReversed_lt alternativeChildren .nil member
-        simp only [DerivationTree.walkWeight] at small
-        omega
-      have lighter : LighterCallsDerive (grammarTable dialect) tokens dialect question weight := by
-        intro lighterNonterminal lighterInput lighterDepth lighterTree lighterRest isLighter
-          lighterNode lighterAsked
-        exact lighterHypothesis (weightAt tokens lighterInput) isLighter
-          (lighterTree.walkWeight + 1) lighterNonterminal lighterInput lighterDepth lighterTree
-          lighterRest (Nat.le_refl _) (Nat.lt_succ_self _) lighterNode lighterAsked
-      exact alternative_derives sizeHypothesis lighter found alternativeEvaluated
-        (fun _ _ _ visits => nodeAsked _ _ _ (.inside node found alternativeEvaluated visits))
-        light childrenSmall
+  intro weight size
+  induction size with
+  | zero => intro _ _ _ _ _ _ small _ _; omega
+  | succ size sizeHypothesis =>
+    intro nonterminal input depth tree rest light small node nodeAsked
+    obtain ⟨alternative, expression, alternativeChildren, alternativeDepth, _, found,
+      alternativeEvaluated, rfl, _⟩ :=
+      EvaluatesAlternatives.success_alternative node rfl
+    have childrenSmall : ∀ child ∈ alternativeChildren, child.walkWeight < size := by
+      intro child member
+      have below := DerivationForest.walkWeight_ofReversed_lt alternativeChildren .nil member
+      simp only [DerivationTree.walkWeight] at small
+      omega
+    exact alternative_derives sizeHypothesis found alternativeEvaluated
+      (fun _ _ _ visits => nodeAsked _ _ _ (.inside node found alternativeEvaluated visits))
+      light childrenSmall
 
 /-- A nonterminal's success derives its tree (`calls_derive`). -/
 -- spec: syntax.peg

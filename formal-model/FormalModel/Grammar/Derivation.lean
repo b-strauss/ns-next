@@ -507,6 +507,53 @@ def beginsJoined : List GrammarToken → Bool
   | token :: _ => token.joined
   | [] => false
 
+/-- The tokens after the special tokens joined at their start, which a
+`||` selector reads as its own (`r[syntax.double-bar-selector]`). -/
+-- spec: syntax.double-bar-selector
+def afterJoinedSpecialTokens : List GrammarToken → List GrammarToken
+  | first :: later =>
+    if first.joined && TokenCondition.isSpecialToken first then afterJoinedSpecialTokens later
+    else first :: later
+  | [] => []
+
+/-- `operandBegins → name | number | string | symbol | "(" | "[" | "{" |
+"<"`: whether a primary's first token begins the tokens, a number's
+sign a `-` with the number joined to it (`r[syntax.super]`). -/
+-- spec: syntax.super
+def beginsWithOperand : List GrammarToken → Bool
+  | first :: later =>
+    TokenCondition.isName first || TokenCondition.isString first ||
+      first.kind == .decimalNumber || first.kind == .radixNumber || first.kind == .symbol ||
+      first.kind == .leftParenthesis || first.kind == .leftBracket ||
+      first.kind == .leftBrace || first.kind == .lessThan ||
+      (first.kind == .binarySelector && first.text == "-" &&
+        match later with
+        | number :: _ => number.joined && number.kind == .decimalNumber
+        | [] => false)
+  | [] => false
+
+/-- `(name | keyword | operatorBegins)`: whether a unary, keyword or
+binary message's first tokens begin the tokens, a binary operator only
+with an operand's first token after it (`r[syntax.super]`). -/
+-- spec: syntax.super
+def beginsWithMessageAfterOperator : List GrammarToken → Bool
+  | first :: later =>
+    TokenCondition.isName first || first.kind == .keyword ||
+      ((first.kind == .binarySelector || first.kind == .equals || first.kind == .lessThan ||
+          first.kind == .greaterThan || first.kind == .bar) && beginsWithOperand later) ||
+      (first.kind == .doubleBar && beginsWithOperand (afterJoinedSpecialTokens later))
+  | [] => false
+
+/-- `messageBegins → ["<-:"] (name | keyword | operatorBegins)`: whether
+a message's first tokens begin the tokens, after a `<-:` or not -- what
+follows `super` (`r[syntax.super]`). -/
+-- spec: syntax.super
+def beginsWithMessage : List GrammarToken → Bool
+  | first :: later =>
+    if first.kind == .eventualSendOperator then beginsWithMessageAfterOperator later
+    else beginsWithMessageAfterOperator (first :: later)
+  | [] => false
+
 /-- The dialect a language id selects for the module's class
 (`r[syntax.dialect]`): the identifier `NewspeakNext` the dialect
 NewspeakNext, every other id Newspeak3 -- an unknown one derived so and
@@ -564,17 +611,17 @@ language, the constructor carries it as a premise:
 - a nested class's commitment: a member of an instance side that begins
   `[accessModifier] "class" name` is a nested class
   (`&([accessModifier] "class" name)`, `membersCommitted`);
-- a `||` selector's greedy join.
+- a `||` selector's greedy join;
+- a message's first tokens after `super`, a name, a keyword or a binary
+  operator with an operand's first token after it (`&messageBegins`,
+  `beginsWithMessage`), the message left to the messages after the
+  primary, its cascade included.
 
 The class declaration's reading without a message pattern
 (`classDeclarationWithoutFactory`, decision 25) and the sequential slot
 section (`slotSectionSequential`) carry no premise here: that no
 reading through the first alternative nests within the limit from
 where the node stands is checked by `Valid` (`Placed`, decision 39).
-
-`super` is followed by a message, which the primary does not read: the
-messages after it are any primary's, its cascade included
-(`primarySuper`'s lookahead, `&message`).
 -/
 -- spec: syntax.peg
 -- spec: syntax.dialect
@@ -1404,14 +1451,14 @@ inductive Derives :
         [.token .leftParenthesis, .rule .expression, .token .rightParenthesis]
         input rest children) :
       Derives dialect .primary input rest (.node .primary 4 children)
-  /-- `primary → "super" [typeArguments] &message`: a message follows,
-  which the primary leaves to the messages after it, as after any
-  primary (`r[syntax.super]`). -/
+  /-- `primary → "super" [typeArguments] &messageBegins`: a message's
+  first tokens follow, the message left to the messages after the
+  primary, as after any primary (`r[syntax.super]`). -/
   | primarySuper {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
-        [.word "super", .optional [.rule .typeArguments], .followedBy .message]
-        input rest children) :
+      (items : DerivesItems dialect [.word "super", .optional [.rule .typeArguments]]
+        input rest children)
+      (begins : beginsWithMessage rest = true) :
       Derives dialect .primary input rest (.node .primary 5 children)
   /-- `primary → outerSend`. -/
   | primaryOuter {dialect : Dialect} {input rest : List GrammarToken}

@@ -554,7 +554,7 @@ def pointItems : Nonterminal → List (List Item)
         .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis],
       [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
         .token .rightParenthesis]]
-  | .primary => [[.word "super", .optional [.rule .typeArguments], .followedBy .message]]
+  | .primary => [[.word "super", .optional [.rule .typeArguments]]]
   | .doubleBarSelector => [[.token .doubleBar, .many [.touching [.rule .specialToken]]]]
   | _ => []
 

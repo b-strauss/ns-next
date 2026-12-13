@@ -880,7 +880,7 @@ primary → (name but not reservedWord) [typeArguments]
         | literal
         | block
         | "(" expression^syntax.primary ")"^syntax.primary
-        | "super" [typeArguments] &message^syntax.super
+        | "super" [typeArguments] &messageBegins^syntax.super
         | outerSend
 literal → number | string | symbol | tuple | pattern | ("true" | "false" | "nil") [typeArguments]
 ```
@@ -897,6 +897,28 @@ canonical grammar reads `super` (`NewspeakGrammar.ns`, `primary`,
 `cascadedMessageExpression`): `super foo bar` sends `bar` to what
 `super foo` answers, `super foo; bar` sends `bar` to `super` too, and
 `a + super + 1` is `(a + super) + 1`.
+
+`super` takes its message by the message's first tokens, as Bracha's
+canonical grammar reads `super` as a name and the messages after it as
+any primary's: after `super` and its type arguments, a `<-:` or not, and
+then a name, a keyword, or a binary operator with an operand's first
+token after it -- a `||` with the special tokens joined to it
+([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)), and a
+number token that begins with `-` the operator `-` and its operand
+([`syntax.literal.number`](#r-syntax.literal.number)). An operand's
+first token is a primary's: a name, a number, a string, a symbol, `(`,
+`[`, `{` or `<`. `super + ` and `super <-: 3` are refused under this
+rule. A message that begins but does not complete is refused where its
+reading stops, under the rule of the place: `super foo : 1` and
+`super foo<` in a method's body under
+[`syntax.method`](#r-syntax.method), where no statement goes on after
+`super foo`.
+
+```text
+messageBegins → ["<-:"] (name | keyword | operatorBegins)
+operatorBegins → (binarySelector | "=" | "<" | ">" | "|" | doubleBarSelector) operandBegins
+operandBegins → name | number | string | symbol | "(" | "[" | "{" | "<"
+```
 
 r[syntax.outer.send]
 An outer send is `outer` and the name of a lexically enclosing class,

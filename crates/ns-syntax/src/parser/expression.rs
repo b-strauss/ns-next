@@ -881,7 +881,7 @@ impl<'a> Parser<'a> {
         None
     }
 
-    /// Whether a message begins here (`&message`, `r[syntax.primary]`): a
+    /// Whether a message begins here (`&messageBegins`, `r[syntax.super]`): a
     /// unary, binary or keyword message, after a `<-:` or not. A `<-:` no
     /// message follows begins none, so that `super <-:` is refused as a
     /// `super` without its message, under the rule of the place the

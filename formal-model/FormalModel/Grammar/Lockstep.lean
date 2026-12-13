@@ -1275,18 +1275,6 @@ theorem EvaluatesAlternatives.outcome {nonterminal : Nonterminal}
       cases notRead
       exact .inr ⟨_, _, _, found, evaluated⟩
 
-/-- A choice that does not fail answers what one of its alternatives
-answers. -/
-theorem EvaluatesChoice.decided_member :
-    {alternatives : List PegExpression} → {input : Position} → {depth : Nat} → {result : Result} →
-    EvaluatesChoice table tokens alternatives input depth result → result ≠ .failure →
-      ∃ alternative ∈ alternatives, Evaluates table tokens alternative input depth result
-  | _, _, _, _, .nil, notFailed => absurd rfl notFailed
-  | _, _, _, _, .failed _ more, notFailed => by
-    obtain ⟨alternative, member, evaluated⟩ := EvaluatesChoice.decided_member more notFailed
-    exact ⟨alternative, .tail _ member, evaluated⟩
-  | _, _, _, _, .decided first _, _ => ⟨_, .head _, first⟩
-
 
 theorem Evaluates.optional_inverse {inner : PegExpression} {input : Position} {depth : Nat}
     {result : Result} (evaluated : Evaluates table tokens (.optional inner) input depth result) :

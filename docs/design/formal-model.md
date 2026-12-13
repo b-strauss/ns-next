@@ -316,6 +316,26 @@ equivalence is an optional theorem, no longer a prerequisite. It
 replaces the former half of the premise beyond the limit, which
 `parse_sound` would have had to prove for every accepted run.
 
+**`super` takes a message by its first tokens** (decision 40, the
+user's decision of 2026-12-13, `r[syntax.super]`). After `super` and
+its type arguments the book, the table and the relation ask only that a
+message's first tokens follow, after a `<-:` or not -- a name, a
+keyword, or a binary operator with an operand's first token after it
+(`messageBegins`, `operandBegins`, `beginsWithMessage`) -- and leave
+the message to the messages after the primary, as after any primary.
+§5.10 asks only that a message follow `super`. Neither Bracha's
+canonical grammar, whose `primary` reads `super` as a `slotName`
+(`NewspeakGrammar.ns`), nor SOMns, which reads it as a name
+(`MethodBuilder.getImplicitReceiverSend`), reads a message ahead.
+`ns-syntax` already decides by the first tokens (`Parser::at_message`).
+And the one lookahead whose reading the derived tree does not hold
+goes: every reading the relation consults is a subtree of the derived
+tree, which `Placed` places. A message that begins but does not
+complete is refused where its reading stops, under the rule of the
+place, as `ns-syntax` refuses it: `super foo : 1` and `super foo<` in a
+method's body under `r[syntax.method]`, which
+`crates/ns-syntax/tests/parser_refusals.rs` pins.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
@@ -840,10 +860,14 @@ each a premise of the constructor that implements it:
   (`!([accessModifier] "class" name)` before the other members,
   `membersCommitted`), a premise over the terminals each other member
   read, its frontier;
-- a `||` selector takes every special token joined after it.
+- a `||` selector takes every special token joined after it;
+- `super` (decision 40): a message's first tokens follow it, after a
+  `<-:` or not -- a name, a keyword, or a binary operator with an
+  operand's first token after it (`&messageBegins`,
+  `beginsWithMessage`).
 
 `super` and an outer send read no message: `super` is a primary a
-message follows (`&message`), and `outer N` a primary, so that the
+message's first tokens follow, and `outer N` a primary, so that the
 messages and the cascade after them are any primary's -- `super foo;
 bar` and `outer A foo; bar` cascade to `super` and `outer A`, and `a +
 super + 1` is `(a + super) + 1`, as Bracha's canonical grammar and
@@ -1112,7 +1136,7 @@ unit's guard and the language id it did or did not find
 (`bridge_compilationUnit`, `languageId_failure_not_begins`), the
 language id's two forms, the inheritance clause without a prefix, the
 access modifier a method, a lazy slot or a slot definition did not take,
-the lookahead after `super`, whose message stands on a lighter input,
+the first tokens of the message after `super` (`messageBegins_success`),
 the end of a `||` selector's joined special tokens, and an instance
 side's members, each a nested class or read behind `!([accessModifier]
 "class" name)` -- where no class head begins the input, so from
@@ -1495,8 +1519,7 @@ alternative succeeds entered within the limit, its tree is a reading
 `validReadings` holds and nests within the limit.
 `parse_complete_of_super_send` states strong completeness under
 `FirstAlternativesSound` and completeness at the one point still
-open, `super`'s send (below, "The lookahead's reading is not
-placed").
+open, `super`'s send.
 
 **The placement in completeness** (decision 39). `CallsComplete`
 asks of a derivation, beside the nesting bound, that it stand where it
@@ -1532,31 +1555,6 @@ no standing at all, since what follows runs at depths the item list
 does not fix. The lockstep clause needs none: the types it calls by
 the induction's hypothesis stand wherever they derive
 (`Derives.stands`).
-
-**The lookahead's reading is not placed** (decision 39). `Placed`
-walks the derived tree's children only; the reading behind a lookahead
-`&x` is no child, so a negative premise inside it is not checked, and
-the relation's `&message` after `super` (`primarySuper`) admits a
-reading the PEG's `&message`, which runs with its ordered choices,
-would not take -- a message may hold a slot section, as in a block
-argument, `super foo: [ | | x | | ... ]`. This leaves `Valid` as it
-would be with a placed lookahead: `super`'s level ends before the
-`&message`, and whatever message it reads -- a unary message, a binary
-operator and its operand, a keyword message's parts, an enclosing
-keyword message's next part in `a foo: super bar: [...]` -- the derived
-tree reads too, by subtrees standing at the same depth, since
-`message`, `keywordMessage` and `binaryMessage` open no level, and on
-the same input. Those subtrees are placed wherever the tree is `Valid`,
-so a placed reading of the message stands there. The argument holds
-because `message` is the only nonterminal behind a lookahead; a
-lookahead before a nonterminal the derived tree does not read again
-would need its reading placed, by a placement premise on the
-`followedBy` item. Completeness at `super`'s point cannot take the
-PEG's `&message` from it as the point is stated: `PointComplete` is
-handed the node and its follow, and `Follows` derives what follows
-the node without placing it, so no standing reading of the message
-reaches the point, and the induction's hypothesis asks one. The point
-is open.
 
 **The literal tables.** The kernel checks the three tables the analyses
 read -- `relationLookahead`, `relationFollow` and `grammarStarts` -- as

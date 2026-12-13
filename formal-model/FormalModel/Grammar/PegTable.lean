@@ -58,6 +58,25 @@ def elementBegins : PegExpression :=
   .notFollowedBy (.choice [.token .rightBrace, .token .rightBracket, .token .rightParenthesis,
     .token .endOfInput])
 
+/-- `name | number | string | symbol | "(" | "[" | "{" | "<"`: where an
+operand begins, a primary's first token, a number's sign a `-` with the
+number joined to it. -/
+def operandBegins : PegExpression :=
+  .choice [.terminal .name, .terminal .string, .token .decimalNumber, .token .radixNumber,
+    .token .symbol, .token .leftParenthesis, .token .leftBracket, .token .leftBrace,
+    .token .lessThan, .sequence [.selector "-", .touching (.token .decimalNumber)]]
+
+/-- `["<-:"] (name | keyword | operatorBegins)`: where a message begins,
+by its first tokens, a binary operator only with an operand's first
+token after it, a `||` with the special tokens joined to it
+(`r[syntax.super]`). -/
+def messageBegins : PegExpression :=
+  .sequence [.optional (.token .eventualSendOperator),
+    .choice [.terminal .name, .token .keyword,
+      .sequence [.choice [.token .binarySelector, .token .equals, .token .lessThan,
+        .token .greaterThan, .token .bar], operandBegins],
+      .sequence [.token .doubleBar, .star (.touching (.rule .specialToken)), operandBegins]]]
+
 /-- The book's PEG in `dialect` (`r[syntax.peg]`), production by
 production. -/
 -- spec: syntax.peg
@@ -382,7 +401,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .level (.sequence [.token .leftParenthesis, .throwing (.rule .expression) .primary,
         .throwing (.token .rightParenthesis) .primary]),
       .sequence [.level (.sequence [.word "super", .optional (.rule .typeArguments)]),
-        .throwing (.followedBy (.rule .message)) .super],
+        .throwing (.followedBy messageBegins) .super],
       .rule .outerSend]
   | .literal =>
     .choice [.rule .number, .terminal .string, .token .symbol, .rule .tuple, .rule .pattern,
