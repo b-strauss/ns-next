@@ -1325,10 +1325,13 @@ place's placement puts it, what the items after it derive nesting
 within the limit from the alternative's depth, followed by what the
 alternative's own nonterminal may leave from there, and what a
 derivation entered deeper may leave, one entered shallower may leave
-too (`Follows.shallower`), which widens the follow: every obligation
-grows stronger, and `CallsComplete`'s premise easier to meet, a side
-the lockstep clause relies on, so that completeness is to be proved
-over the wider follow -- and
+too (`Follows.shallower`), which widens the follow. Both sides of an
+obligation widen with it: what it asks of the PEG is asked at more
+depths, and the `CallsComplete` it assumes covers more contexts, a
+side the lockstep clause relies on. Completeness is therefore to be
+proved over the wider follow, a burden that now falls on the
+`PointComplete` of the points still open and on the joint induction
+(`Follows.shallower`'s case in "Not proved either") -- and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
 what each nonterminal's derivations begin with, and `relationFollow`,
 what each may leave, both computed once and checked closed by the kernel
@@ -1550,7 +1553,12 @@ leave a `Valid` tree the parse refuses.
 Not proved either: the soundness of refusals (`parse_refusal_sound`,
 decision 37), `valid_unique`, which follows from `parse_complete`, and
 `parseText_spec`, which composes `lex_sound` and `lex_complete` with
-`parse_sound` and `parse_complete`.
+`parse_sound` and `parse_complete`. Nor is completeness over the
+follow `Follows.shallower` widens: a point's `PointComplete` and the
+joint induction must hold at every depth the follow reaches, and one
+case can make that false -- a labeled choice that catches the nesting
+throw, whose earlier alternative throws at `d + 1` but may succeed at
+a shallower depth `d` that only `Follows.shallower` reaches.
 
 ## Trust
 
