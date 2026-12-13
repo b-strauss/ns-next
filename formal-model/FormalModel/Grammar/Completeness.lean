@@ -1875,10 +1875,14 @@ def NodeSites (dialect : Dialect) (tokens : Array GrammarToken) (follow : Follow
 
 /-- Completeness at a PEG point, where the relation states the PEG's
 decision as a premise of its own: the node reads what the relation
-derives through the alternative, given completeness below it. -/
+derives through the alternative, given completeness below it -- on an
+input no heavier than the tokens, the inputs their parse reaches,
+where the readings the negative premises consult are bounded
+(`validReadings`). -/
 def PointComplete (dialect : Dialect) (tokens : Array GrammarToken)
     (follow : Follow) (nonterminal : Nonterminal) (alternative : Nat) : Prop :=
-  ∀ weight size, CallsComplete (grammarTable dialect) tokens dialect follow weight size →
+  ∀ weight size, weight ≤ inputWeight tokens.toList →
+    CallsComplete (grammarTable dialect) tokens dialect follow weight size →
     ∀ input rest children position depth, inputWeight input ≤ weight →
       (DerivationTree.node nonterminal alternative children).walkWeight ≤ size →
         Derives dialect nonterminal input rest (.node nonterminal alternative children) →
@@ -2003,28 +2007,29 @@ theorem node_complete {size depth : Nat}
 derives a nonterminal, leaving an input its follow allows, nesting
 within the limit from where it is entered and standing there
 (`Stands`), the PEG reads the same tree
-and leaves the same input -- by induction on the input's weight, and
-within one weight on the tree's. -/
+and leaves the same input -- by induction on the input's weight, up to
+the tokens' own, and within one weight on the tree's. -/
 -- spec: syntax.peg
 -- spec: syntax.nesting-limit
 theorem calls_complete (obligations : CompletenessObligations dialect tokens follow) :
-    ∀ weight size, CallsComplete (grammarTable dialect) tokens dialect follow weight size := by
+    ∀ weight, weight ≤ inputWeight tokens.toList →
+      ∀ size, CallsComplete (grammarTable dialect) tokens dialect follow weight size := by
   intro weight
   induction weight using Nat.strongRecOn with
   | _ weight lighterHypothesis =>
-    intro size
+    intro bounded size
     induction size with
     | zero =>
       intro nonterminal input rest tree position depth below derived follows bound standing placed
       rcases below with lighter | ⟨_, small⟩
-      · exact lighterHypothesis _ lighter (tree.walkWeight + 1) nonterminal input rest tree
+      · exact lighterHypothesis _ lighter (by omega) (tree.walkWeight + 1) nonterminal input rest tree
           position depth (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived follows bound
           standing placed
       · omega
     | succ size inductionHypothesis =>
       intro nonterminal input rest tree position depth below derived follows bound standing placed
       rcases below with lighter | ⟨heavy, small⟩
-      · exact lighterHypothesis _ lighter (tree.walkWeight + 1) nonterminal input rest tree
+      · exact lighterHypothesis _ lighter (by omega) (tree.walkWeight + 1) nonterminal input rest tree
           position depth (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived follows bound
           standing placed
       obtain ⟨alternative, children, rfl⟩ := derived.node_shape
@@ -2032,7 +2037,8 @@ theorem calls_complete (obligations : CompletenessObligations dialect tokens fol
         omega
       cases point : pegPoint nonterminal alternative with
       | true =>
-        exact obligations.points nonterminal alternative point weight size inductionHypothesis
+        exact obligations.points nonterminal alternative point weight size bounded
+          inductionHypothesis
           input rest children position depth heavy light derived follows bound standing placed
       | false =>
         exact node_complete inductionHypothesis (obligations.sites nonterminal) point derived
@@ -2145,7 +2151,8 @@ theorem parse_complete_of {dialect : Dialect} {start : Nonterminal} {tokens : Li
     cases wellFormed with
     | intro unrefused => exact DerivationTree.unrefusedNodes_of_unrefused tree unrefused
   obtain ⟨restPosition, node, restPlaced⟩ :=
-    calls_complete obligations (inputWeight tokens) (tree.walkWeight + 1) start tokens [last] tree
+    calls_complete obligations (inputWeight tokens) (by simp) (tree.walkWeight + 1) start tokens
+      [last] tree
       ⟨[], 0⟩ 0 (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived (ends last isEnd)
       (by omega) standing (by simp [Position.input])
   have stepped := evaluatesNode_eq_step node

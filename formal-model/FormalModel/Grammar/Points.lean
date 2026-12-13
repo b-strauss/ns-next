@@ -137,7 +137,8 @@ joined. -/
 -- spec: syntax.double-bar-selector
 theorem doubleBarSelector_pointComplete :
     PointComplete dialect tokens (Follows dialect start) .doubleBarSelector 0 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -341,7 +342,8 @@ the word and the `&` the constructor's `languageIdFollows` passes. -/
 -- spec: syntax.language-id
 theorem languageId_word_pointComplete :
     PointComplete dialect tokens (Follows dialect start) .languageId 0 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -381,7 +383,8 @@ fails there. -/
 -- spec: syntax.language-id
 theorem languageId_name_pointComplete :
     PointComplete dialect tokens (Follows dialect start) .languageId 1 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -468,7 +471,8 @@ constructor reads, and none where it says none stands first. -/
 -- spec: syntax.method
 theorem method_pointComplete :
     PointComplete dialect tokens (Follows dialect start) .method 0 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -631,7 +635,8 @@ constructor says none follows `lazy`. -/
 -- spec: syntax.lazy-slot
 theorem lazySlot_pointComplete :
     PointComplete dialect tokens (Follows dialect start) .lazySlot 0 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -849,7 +854,8 @@ where the second reads the slot's name. -/
 -- spec: syntax.slot-definition
 theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .slotDefinition 0 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -1086,7 +1092,8 @@ alternative fails, since no prefix word begins it. -/
 -- spec: syntax.inheritance-clause
 theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .inheritanceClause 1 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -1428,7 +1435,8 @@ the `)` that follows, given the lazy slot's exclusion by the method. -/
 theorem instanceSide_pointComplete (startEnds : (relationFollow start).has 53 = true)
     (exclusion : instanceSideExclusion.Holds dialect tokens start .instanceSide) :
     PointComplete dialect tokens (Follows dialect start) .instanceSide 0 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -1756,7 +1764,8 @@ at `super`, which none of them begins with. -/
 -- spec: syntax.super
 theorem primary_super_pointComplete (startEnds : (relationFollow start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .primary 5 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   cases derived with
@@ -1995,7 +2004,8 @@ read on. -/
 -- spec: syntax.language-id
 theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .compilationUnit 0 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -2111,11 +2121,17 @@ a reading `Valid`'s premises consult (`validReadings`), placed where it
 is entered, and nests within the limit. What the joint induction proves
 from soundness and completeness at lighter inputs; completeness at a
 second alternative rests on it, since its node's negative premise says
-no such reading nests within the limit. -/
+no such reading nests within the limit.
+
+It is asked only where the input is no heavier than the tokens, the
+inputs the parse of the tokens reaches: the readings are taken one
+level above the tokens' weight (`validReadings`), which bounds the
+consultations below a reading only on such an input. -/
 def FirstAlternativesSound (dialect : Dialect) (tokens : Array GrammarToken) : Prop :=
   ∀ nonterminal first position depth children rest newDepth,
     hasNegativePremise nonterminal 1 = true →
     (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first →
+    inputWeight (position.input tokens) ≤ inputWeight tokens.toList →
     depth ≤ nestingLimit →
     Evaluates (grammarTable dialect) tokens first position depth
       (.success children rest newDepth) →
@@ -2143,7 +2159,8 @@ theorem secondAlternative_pointComplete (sound : FirstAlternativesSound dialect 
         DerivesItems dialect second.items input rest children)
     (opensNone : ∀ children, nestingWeight nonterminal 1 children = 0) :
     PointComplete dialect tokens (Follows dialect start) nonterminal 1 := by
-  intro weight size calls input rest children position depth heavy light derived follows bound
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
@@ -2174,7 +2191,7 @@ theorem secondAlternative_pointComplete (sound : FirstAlternativesSound dialect 
       | success firstChildren firstRest firstDepth =>
         exfalso
         obtain ⟨reading, shallow⟩ := sound nonterminal first position depth firstChildren
-          firstRest firstDepth negative firstFound within evaluated
+          firstRest firstDepth negative firstFound (by rw [placed]; omega) within evaluated
         rw [placed] at reading
         have deep := tooDeep _ _ reading
         omega)
@@ -2258,10 +2275,10 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
         alternative = chosen)
     (complete : PointComplete dialect tokens follow nonterminal chosen) (alternative : Nat) :
     PointComplete dialect tokens follow nonterminal alternative := by
-  intro weight size calls input rest children position depth heavy light derived
+  intro weight size bounded calls input rest children position depth heavy light derived
   have same := only _ _ _ _ derived
   subst same
-  exact complete weight size calls input rest children position depth heavy light derived
+  exact complete weight size bounded calls input rest children position depth heavy light derived
 
 /-- Strong completeness from a start symbol of the book's, given the
 soundness of the first alternatives the negative premises consult
@@ -2294,7 +2311,7 @@ theorem parse_complete_of_first_alternatives_sound {dialect : Dialect} {start : 
     rcases alternative with _ | _ | alternative
     · exact languageId_word_pointComplete
     · exact languageId_name_pointComplete
-    · intro _ _ _ _ _ _ _ _ _ _ derived
+    · intro _ _ _ _ _ _ _ _ _ _ _ derived
       cases derived
   case classDeclaration =>
     obtain rfl : alternative = 1 := by

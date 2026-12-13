@@ -1522,8 +1522,17 @@ second reads what the relation derives
 `slotSection_second_pointComplete`). That the first alternative's
 success would be such a reading is the PEG's soundness at its run, a
 premise here (`FirstAlternativesSound`): wherever the PEG's first
-alternative succeeds entered within the limit, its tree is a reading
-`validReadings` holds and nests within the limit.
+alternative succeeds entered within the limit, on an input no heavier
+than the tokens, its tree is a reading `validReadings` holds and nests
+within the limit. The weight bound ties the premise to the inputs the
+parse of the tokens reaches: the readings are taken one level above
+the tokens' weight, and each consultation below a reading lies on a
+lighter input, so the levels suffice only on such an input -- on a
+heavier one a chain of consultations may reach the bottom level, where
+every derivation is a reading, and the premise could be false.
+`PointComplete` carries the same bound, asked at weights no heavier
+than the tokens', and `calls_complete` inducts on the weight up to
+the tokens' own.
 `parse_complete_of_first_alternatives_sound` states strong
 completeness under `FirstAlternativesSound` alone, every point
 proved.
@@ -1585,7 +1594,22 @@ decision 37), `valid_unique`, which follows from `parse_complete`, and
 `parse_sound` and `parse_complete`. Nor is the premise of
 `parse_complete_of_first_alternatives_sound`, `FirstAlternativesSound`,
 which the joint induction is to prove from soundness and completeness
-at lighter inputs. It carries the one case of the follow
+at lighter inputs, at every weight up to the tokens' own, which bounds
+the premise's inputs. Two things stand in its way. The soundness of
+the first alternative's run gives a placed reading within the limit
+only through `calls_kept`, and so `calls_shallow` and `calls_placed`,
+which ask the tree to break no condition by a node of its own, since
+`insideCount` counts an outer send's children by the word `outer`: a
+refused `outer outer[T]` counts its type arguments inside the level,
+where the PEG reads them outside it, and a first alternative's success
+may hold refused nodes. The cause's fix is to count by structure --
+`outer`, then the node children before the first leaf after it, the
+PEG's `level ("outer" [typeArguments])` -- which agrees with today's
+count on every tree that breaks no condition, since the class name is
+then no reserved word; `outer_name_stops` and the unrefused half of
+`Stands` then become removable within completeness. And the induction
+must reach the premise only on inputs no heavier than the tokens, as
+the premise now asks. The premise carries the one case of the follow
 `Follows.shallower` widens that the points' proofs do not settle by
 themselves: a labeled choice that catches the nesting throw, whose
 first alternative throws at `d + 1` but may succeed at a shallower
