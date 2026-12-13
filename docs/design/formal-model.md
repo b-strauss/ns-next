@@ -1329,7 +1329,17 @@ obstacles stand in the way of the proof:
   may catch the nesting limit's throw at the deeper depth and take its
   second alternative where at the shallower depth its first succeeds,
   so the PEG's determinism does not tie the two runs together near the
-  limit.
+  limit. Where no labeled choice is reachable it does
+  (`Grammar/Deeper.lean`, `Evaluates.deeper`): a throw passes out of
+  every ordered choice, repetition, optional part and predicate
+  unchanged, so one level deeper such an expression answers what it
+  answers at its depth, a success one level deeper too, or the nesting
+  limit's throw. The type grammar reaches no labeled choice
+  (`typeGrammar_closed`), so the type arguments the second
+  alternative's primary reads one level deeper than the first
+  alternative's inheritance clause are the same; where the primary is
+  a parenthesized expression over the class header, the brackets tie
+  the two runs instead.
 
 An `#eval` search found no evaluation where the premise fails, over
 about 260,000 slot sections and 1.1 million class declarations of up to
