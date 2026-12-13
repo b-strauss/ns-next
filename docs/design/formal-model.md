@@ -2339,7 +2339,7 @@ lexical model's determinism and the reference parser's proofs to
 `Composition.lean`, each module of which waits for the one before; the
 longest modules off that chain, the lexical model's generated-text
 steps (`GenerateSteps.lean`), the grammar's examples and the abstract
-syntax's totality (`AbstractTotal.lean`, about 80 seconds, most of it
+syntax's totality (`AbstractTotal.lean`, about 60 seconds, most of it
 `Derives.fits`), finish while it runs. A change to one proof module
 rebuilds it and what imports it in seconds, but for
 `AbstractTotal.lean`, and `check-axioms` takes

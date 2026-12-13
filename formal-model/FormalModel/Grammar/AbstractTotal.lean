@@ -768,7 +768,7 @@ macro "close_node" : tactic => `(tactic| (invert_fragments
     | (constructor <;> first | rfl | simp_all)
     | (split <;> constructor)))
 
-set_option maxHeartbeats 10000000 in
+set_option maxHeartbeats 2000000 in
 /-- What a derived node means has its nonterminal's shape. -/
 theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     {input rest : List GrammarToken} {tree : DerivationTree}
@@ -827,6 +827,9 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
   case statementsNone => exact .statements []
   all_goals
     refine fits_of_build ?_ (by assumption)
+    -- The children's match was used by `fits_of_build`; left in the
+    -- context, every round of the inversion would try to split it.
+    clear ‹FragmentsMatch _ _›
     intro _ matched
     close_node
 
