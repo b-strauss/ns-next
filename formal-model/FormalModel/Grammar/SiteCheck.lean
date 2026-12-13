@@ -245,7 +245,7 @@ theorem failsBefore_of_checked (startEnds : (relationFollow start).has 53 = true
     (checked : failsChecked dialect owner expression later = true) :
     FailsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
       placement expression later := by
-  intro middle position _ depth _ _ continued placed
+  intro _ _ _ middle position _ depth _ _ _ continued placed
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
   have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
@@ -261,7 +261,7 @@ theorem succeedsBefore_of_checked (startEnds : (relationFollow start).has 53 = t
     (checked : succeedsChecked owner expression later = true) :
     SucceedsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
       placement expression later := by
-  intro middle position _ depth _ _ continued placed
+  intro _ _ _ middle position _ depth _ _ _ continued placed
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
   have member := Continued.lookaheadSet startEnds continued
@@ -277,7 +277,8 @@ theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
     (checked : failsChecked dialect owner earlier (chosen.items ++ later) = true) :
     Excludes (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
       placement labeled earlier chosen later := by
-  intro input middle children position _ depth rest newDepth _ _ derived _ continued placed _ _
+  intro _ _ _ input middle children position _ depth rest newDepth _ _ _ derived _ _ continued placed
+    _ _
   obtain ⟨final, finalChildren, derivedLater, -, follows⟩ := continued
   have member := lookaheadSet_has (derived.append derivedLater) (follows_accounted startEnds follows)
   rw [← placed] at member

@@ -1195,10 +1195,16 @@ and proves the rest. `parse_complete_of`: where the tokens have a
 `CompletenessObligations` of a follow (`Follow`, the inputs each
 nonterminal may leave, by the depth it is entered at) that allows the
 end-of-input token after the start symbol entered at depth 0.
-`calls_complete` is the induction, on the tree's weight: a nonterminal
-the relation derives, leaving an input its follow allows and nesting
-within the limit from the depth it is entered at, is read by the PEG
-with the same tree, leaving the same input. At every
+`calls_complete` is the induction, on the input's weight and, within
+one weight, on the tree's (`CallsComplete`): a nonterminal the relation
+derives, leaving an input its follow allows and nesting within the
+limit from the depth it is entered at, is read by the PEG with the same
+tree, leaving the same input. A node's children lie below its measure,
+and so does every derivation from an input after the node's start,
+what follows the node among them; each obligation below is asked under
+that hypothesis, so that it may read past a place by completeness --
+the whole type argument list a unary message reads before a generic
+keyword's colon stops it. At every
 alternative that is no PEG point the depth needs no obligation: the
 shapes the kernel checked (`grammarTable_nestingShapes`) carry the
 bound into every part -- a flat alternative at the node's depth, a
