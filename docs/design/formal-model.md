@@ -329,8 +329,8 @@ canonical grammar, whose `primary` reads `super` as a `slotName`
 (`MethodBuilder.getImplicitReceiverSend`), reads a message ahead.
 `ns-syntax` already decides by the first tokens (`Parser::at_message`).
 And the one lookahead whose reading the derived tree does not hold
-goes: every reading the relation consults is a subtree of the derived
-tree, which `Placed` places. A message that begins but does not
+goes: every reading a constructor of the relation holds is a subtree
+of the derived tree, which `Placed` places. A message that begins but does not
 complete is refused where its reading stops, under the rule of the
 place, as `ns-syntax` refuses it: `super foo : 1` and `super foo<` in a
 method's body under `r[syntax.method]`, which
@@ -1151,8 +1151,8 @@ the alternative a choice took, the iterations a repetition kept, a
 lookahead's inside, and a nonterminal's own evaluation, entered only
 through the alternative it took -- so that a position the question is
 asked at holds only the pieces of a split the run made, and a depth only
-one the run reached. `calls_derive` closes the induction, on the input's
-weight and then on the tree's, and `evaluatesNode_derives` and
+one the run reached. `calls_derive` closes the induction, on the
+tree's weight, and `evaluatesNode_derives` and
 `parse_derived` follow: a nonterminal's success, and what `parse`
 accepts, derive, and `parse_valid_of` makes the tree `Valid`, the walk
 that finds no condition proving that no node breaks one
