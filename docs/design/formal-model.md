@@ -1068,8 +1068,9 @@ below the caller, a call the ranks forbid failing, which admissibility
 proves never happens -- then the expression's size; the carried weight
 is the input's own weight at every call, the invariant the reference
 parser's theorem rests on, proved in `Grammar/Weight.lean`
-(`evaluate_weighed`, `step_weighed`, by mutual theorems that mirror the
-interpreter's definitions and their termination measure). A repetition,
+(`interpreter_weighed`, by one induction over the interpreter's eight
+functions, the principle Lean derives from their definitions and their
+termination measure, `evaluate.mutual_induct`). A repetition,
 a sequence and a choice are loops over their parts, and a nonterminal's
 own call last in an alternative -- `statements`, `typeExpr`,
 `setterBound`, `blockArgTypes` -- runs in a loop over a stack of frames
@@ -1099,8 +1100,9 @@ position, weight and depth it was entered at; every nested part is
 read inside such a nonterminal, so each is read once for each way into
 it the grammar has. The rank bound is no part of the key: it decides
 only whether the nonterminal is entered, before the table is
-consulted. `stepMemo_agrees` proves, by the same well-founded
-recursion, that the memoized interpreter answers what `step` answers
+consulted. `interpreterMemo_agrees` proves, by one induction over the
+memoized interpreter's functions (`evaluateMemo.mutual_induct`), that
+the memoized interpreter answers what the interpreter answers
 and leaves a table every entry of which is what its nonterminal
 answers where it was entered, and `step_eq_stepCached` makes it
 `step`'s compiled code (`@[csimp]`), so that `parse` runs it while the
@@ -1145,13 +1147,14 @@ the fixpoint closed).
 production's own position ranking below it, every rank below the top,
 every production with an alternative, which `grammarTable_admits`
 derives from `grammarTable_admissible` and a `decide +kernel` check of
-both dialects -- `evaluate_sound` proves that what `evaluate` answers
-for an expression entered with its input's weight, every call it makes
-at its position ranking below the bound, is what `Evaluates` says, and
-`step_sound` the same of the frame loop, by mutual theorems with the
-interpreter's measures. A waiting frame is read as what its alternative
-answers once the tail call has answered (`FrameSound`), the descent into
-an alternative proves it (`descend_sound`), a level's success or failure
+both dialects -- `interpreter_sound` proves that what `evaluate`
+answers for an expression entered with its input's weight, every call
+it makes at its position ranking below the bound, is what `Evaluates`
+says, and the same of the frame loop, by one induction over the
+interpreter's eight functions (`evaluate.mutual_induct`). A waiting
+frame is read as what its alternative answers once the tail call has
+answered (`FrameSound`), the descent into an alternative proves it, a
+level's success or failure
 carries through the waiting frames to the outermost level's node
 (`propagate_success`, `propagate_unwind`), and a tail call that read
 nothing would be a call the ranks forbid, so the frame loop's refusal of
@@ -2134,24 +2137,28 @@ the 14 minutes its first run took. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.
 
-The model is about 38,250 lines of Lean: 7,700 in the lexical
-model's 11 modules, 29,900 in the grammar's 31 -- a fifth of them
+The model is about 37,550 lines of Lean: 7,650 in the lexical
+model's 11 modules, 29,200 in the grammar's 31 -- a fifth of them
 the alphabet, the abstract syntax, the relation, the PEG table and the
 examples, the rest the reference parser's proofs -- and the
-executables'. It declares 10,916 constants, 5,384 of them theorems.
+executables'. It declares 11,007 constants, 5,449 of them theorems,
+the equation lemmas and induction principles Lean derives among them.
 On the development machine `lake build` from a clean library takes
-about two minutes, the length of the chain of imports from the
-lexical model's determinism through the reference parser's proofs to
-`Composition.lean`, each module of which waits for the one before; the
-longest modules off that chain, the lexical model's generated-text
-steps (`GenerateSteps.lean`) and the grammar's examples, finish while
-it runs. A change to one proof module rebuilds it and what imports it
-in seconds, and `check-axioms` takes seconds, reading the library's
-environment and compiling none of its modules to native code. A
-proof by induction over every
-alternative of the relation is one induction over its mutual recursor
-(`Derives.consumes`, `DerivesItems.profile`), and the arms of a case
-analysis that end alike share one body.
+about two minutes, the length of the chain of imports from
+`Characters.lean` through the lexical model's determinism and the
+reference parser's proofs to `Composition.lean`, each module of which
+waits for the one before; the longest modules off that chain, the
+lexical model's generated-text steps (`GenerateSteps.lean`) and the
+grammar's examples, finish while it runs. A change to one proof module
+rebuilds it and what imports it in seconds, and `check-axioms` takes
+seconds, reading the library's environment and compiling none of its
+modules to native code. A proof by induction over every alternative of
+the relation is one induction over its mutual recursor
+(`Derives.consumes`, `DerivesItems.profile`), a proof about the
+interpreter one induction over the principle Lean derives for its
+eight functions (`interpreter_weighed`, `interpreter_sound`,
+`interpreterMemo_agrees`), and the arms of a case analysis that end
+alike share one body, or one tactic closes them all.
 
 
 ## Prior art
