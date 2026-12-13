@@ -18,7 +18,7 @@ open FormalModel.Lexical
 
 section Repetition
 
-variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken} {lower : Lower}
+variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
   {dialect : Dialect} {follow : Follow} {owner : Nonterminal}
 
 /-- A repetition reads every iteration the relation derives, each
@@ -30,8 +30,8 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
     (readsSomething : inner.nullableWith (nullableNonterminals table) = false)
     {later : List Item} {ownerDepth weight size : Nat} {middle : List GrammarToken}
     (innerComplete : ∀ input after children position, inputWeight input ≤ weight →
-      DerivesItems lower dialect inner.items input after children →
-        Continued lower dialect follow owner (.many inner.items :: later) after ownerDepth →
+      DerivesItems dialect inner.items input after children →
+        Continued dialect follow owner (.many inner.items :: later) after ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
             ShallowAt depth children.toList → position.input tokens = input →
               ∃ rest, Evaluates table tokens inner position depth
@@ -40,8 +40,8 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
       Evaluates table tokens inner position depth .failure) :
     ∀ measure input children position accumulated, inputWeight input ≤ measure →
       inputWeight input ≤ weight →
-      DerivesItems lower dialect [.many inner.items] input middle children →
-        Continued lower dialect follow owner later middle ownerDepth →
+      DerivesItems dialect [.many inner.items] input middle children →
+        Continued dialect follow owner later middle ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
             ShallowAt depth children.toList → ShallowAt ownerDepth children.toList →
               position.input tokens = input →
@@ -87,7 +87,7 @@ end Repetition
 
 section DoubleBar
 
-variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {start : Nonterminal}
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
 /-- `~ specialToken` fails where no special token stands joined: the
 stop `doubleBarSelector`'s constructor states. -/
@@ -126,7 +126,7 @@ relation derives and stops where its constructor says none stands
 joined. -/
 -- spec: syntax.double-bar-selector
 theorem doubleBarSelector_pointComplete :
-    PointComplete dialect tokens lower (Follows lower dialect start) .doubleBarSelector 0 := by
+    PointComplete dialect tokens (Follows dialect start) .doubleBarSelector 0 := by
   intro weight size calls input rest children position depth heavy light derived follows bound
     placed
   have closed := (grammarTable_admits dialect).closed
@@ -138,7 +138,7 @@ theorem doubleBarSelector_pointComplete :
     have small := small_of_node light
     have shallow := shallow_of_flat_node bound
     rw [DerivationForest.toList_append] at small shallow
-    have starContinued : Continued lower dialect (Follows lower dialect start) .doubleBarSelector
+    have starContinued : Continued dialect (Follows dialect start) .doubleBarSelector
         [.many [.touching [.rule .specialToken]]] afterBar depth :=
       ⟨rest, starChildren, starPart,
         fun child member => shallow child (List.mem_append_right _ member), follows⟩
@@ -188,7 +188,7 @@ end DoubleBar
 
 section LanguageId
 
-variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {start : Nonterminal}
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
 /-- A choice that never throws succeeds where one of its alternatives
 does: it cannot fail, since each alternative would. -/
@@ -307,7 +307,7 @@ theorem languageIdFollows_succeeds {position : Position} {depth : Nat}
 `("class" | accessModifier)`. -/
 theorem classWord_excluded {follow : Follow} {owner : Nonterminal} {placement : Placement}
     {later : List Item} :
-    Excludes (grammarTable dialect) tokens lower dialect follow owner placement false
+    Excludes (grammarTable dialect) tokens dialect follow owner placement false
       (.token .classWord) (.terminal .accessModifier) later := by
   intro _ _ _ input middle children position _ _ _ _ _ _ _ derived _ _ _ placed _ _
   cases derived with
@@ -325,14 +325,14 @@ theorem classWord_excluded {follow : Follow} {owner : Nonterminal} {placement : 
 the word and the `&` the constructor's `languageIdFollows` passes. -/
 -- spec: syntax.language-id
 theorem languageId_word_pointComplete :
-    PointComplete dialect tokens lower (Follows lower dialect start) .languageId 0 := by
+    PointComplete dialect tokens (Follows dialect start) .languageId 0 := by
   intro weight size calls input rest children position depth heavy light derived follows bound
     placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
   cases derived with
   | languageIdWord items wordFollows =>
-    have wordSites : Sites (grammarTable dialect) tokens lower dialect (Follows lower dialect start)
+    have wordSites : Sites (grammarTable dialect) tokens dialect (Follows dialect start)
         .languageId Placement.entry (.choice [.token .classWord, .terminal .accessModifier]) [] := by
       refine ⟨trivial, by simp, trivial, ?_, trivial⟩
       intro previous member
@@ -365,7 +365,7 @@ theorem languageId_word_pointComplete :
 fails there. -/
 -- spec: syntax.language-id
 theorem languageId_name_pointComplete :
-    PointComplete dialect tokens lower (Follows lower dialect start) .languageId 1 := by
+    PointComplete dialect tokens (Follows dialect start) .languageId 1 := by
   intro weight size calls input rest children position depth heavy light derived follows bound
     placed
   have closed := (grammarTable_admits dialect).closed
@@ -402,12 +402,12 @@ end LanguageId
 
 section SlotsAndMethods
 
-variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {start : Nonterminal}
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
 /-- The obligations of a method's parts after its access modifier: its
 two nonterminals stand where `pointItems` lists them. -/
 theorem method_body_sites :
-    SitesSequence (grammarTable dialect) tokens lower dialect (Follows lower dialect start) .method
+    SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start) .method
       Placement.entry
       [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
         .throwing (.token .rightParenthesis) .method] [] := by
@@ -451,7 +451,7 @@ theorem accessModifier_fails {position : Position} {depth : Nat}
 constructor reads, and none where it says none stands first. -/
 -- spec: syntax.method
 theorem method_pointComplete :
-    PointComplete dialect tokens lower (Follows lower dialect start) .method 0 := by
+    PointComplete dialect tokens (Follows dialect start) .method 0 := by
   intro weight size calls input rest children position depth heavy light derived follows bound
     placed
   have closed := (grammarTable_admits dialect).closed
@@ -460,7 +460,7 @@ theorem method_pointComplete :
   have shallow := shallow_of_flat_node bound
   have body := fun {bodyInput : List GrammarToken} {bodyChildren : DerivationForest}
       {bodyPosition : Position} {accumulated : List DerivationTree}
-      (bodyDerived : DerivesItems lower dialect [.rule .messagePattern, .token .equals,
+      (bodyDerived : DerivesItems dialect [.rule .messagePattern, .token .equals,
         .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis] bodyInput rest
         bodyChildren)
       (bodyHeavy : inputWeight bodyInput ≤ weight)
@@ -533,7 +533,7 @@ theorem terminal_excluded {follow : Follow} {owner : Nonterminal} {placement : P
     (earlierWhole : ∀ token, earlier.split token = none)
     (chosenWhole : chosen ≠ .closingAngle ∧ chosen ≠ .expectedBar)
     (disjoint : ∀ token, chosen.accepts token = true → earlier.accepts token = false) :
-    Excludes (grammarTable dialect) tokens lower dialect follow owner placement false
+    Excludes (grammarTable dialect) tokens dialect follow owner placement false
       (.terminal earlier) (.terminal chosen) later := by
   intro _ _ _ input middle children position _ _ _ _ _ _ _ derived _ _ _ placed _ _
   cases derived with
@@ -549,7 +549,7 @@ theorem terminal_excluded {follow : Follow} {owner : Nonterminal} {placement : P
 /-- The obligations of `("=" | "::=")`: `=` fails where `::=` stands. -/
 theorem initializerOperator_sites {follow : Follow} {owner : Nonterminal} {placement : Placement}
     {later : List Item} :
-    Sites (grammarTable dialect) tokens lower dialect follow owner placement initializerOperator
+    Sites (grammarTable dialect) tokens dialect follow owner placement initializerOperator
       later := by
   refine ⟨trivial, by simp, trivial, ?_, trivial⟩
   intro previous member
@@ -560,7 +560,7 @@ theorem initializerOperator_sites {follow : Follow} {owner : Nonterminal} {place
 
 /-- The obligations of a lazy slot's parts after its words. -/
 theorem lazySlot_body_sites :
-    SitesSequence (grammarTable dialect) tokens lower dialect (Follows lower dialect start)
+    SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start)
       .lazySlot Placement.entry
       [.rule .slotName, .throwing initializerOperator .lazySlot,
         .throwing (.rule .expression) .lazySlot, .throwing (.token .dot) .lazySlot] [] := by
@@ -588,7 +588,7 @@ theorem lazySlot_body_sites :
 theorem terminal_of_derived {terminal : Terminal} {input after : List GrammarToken}
     {children : DerivationForest} {position : Position} {depth : Nat}
     (whole : terminal ≠ .closingAngle ∧ terminal ≠ .expectedBar)
-    (derived : DerivesItems lower dialect [.terminal terminal] input after children)
+    (derived : DerivesItems dialect [.terminal terminal] input after children)
     (placed : position.input tokens = input) :
     ∃ token rest, children = .cons (.leaf token) .nil ∧
       Evaluates (grammarTable dialect) tokens (.terminal terminal) position depth
@@ -610,7 +610,7 @@ constructor reads, its optional access modifier none where the
 constructor says none follows `lazy`. -/
 -- spec: syntax.lazy-slot
 theorem lazySlot_pointComplete :
-    PointComplete dialect tokens lower (Follows lower dialect start) .lazySlot 0 := by
+    PointComplete dialect tokens (Follows dialect start) .lazySlot 0 := by
   intro weight size calls input rest children position depth heavy light derived follows bound
     placed
   have closed := (grammarTable_admits dialect).closed
@@ -619,7 +619,7 @@ theorem lazySlot_pointComplete :
   have shallow := shallow_of_flat_node bound
   have body := fun {bodyInput : List GrammarToken} {bodyChildren : DerivationForest}
       {bodyPosition : Position} {accumulated : List DerivationTree}
-      (bodyDerived : DerivesItems lower dialect [.rule .slotName,
+      (bodyDerived : DerivesItems dialect [.rule .slotName,
         .choice [[.token .equals], [.token .colonColonEquals]], .rule .expression, .token .dot]
         bodyInput rest bodyChildren)
       (bodyHeavy : inputWeight bodyInput ≤ weight)
@@ -786,7 +786,7 @@ theorem placesFollowed_of_point {owner : Nonterminal} {root : PegExpression} {it
     (listed : items ∈ pointItems owner) (entry : pointPlacement owner = Placement.entry)
     (flat : root.flat = true)
     (covered : ∀ place ∈ occurrencesIn root [], place ∈ occurrencesInItems items []) :
-    PlacesFollowed lower dialect start owner root := by
+    PlacesFollowed dialect start owner root := by
   intro called after placed occurs middle rest children ownerDepth depth derived shallow follows
     allows
   have same := OccursIn.placed_of_flat occurs flat
@@ -801,7 +801,7 @@ abbrev slotInitializerExpression : PegExpression :=
 /-- The obligations of a slot definition's initializer, which the first
 token settles. -/
 theorem slotInitializer_sites (startEnds : (relationFollow start).has 53 = true) :
-    Sites (grammarTable dialect) tokens lower dialect (Follows lower dialect start)
+    Sites (grammarTable dialect) tokens dialect (Follows dialect start)
       .slotDefinition Placement.entry slotInitializerExpression [] :=
   sites_of_residue startEnds
     (placesFollowed_of_point (items := [.rule .slotName, .slotInitializer]) (by simp [pointItems])
@@ -822,7 +822,7 @@ modifier the constructor reads, and fails where it says none stands,
 where the second reads the slot's name. -/
 -- spec: syntax.slot-definition
 theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 = true) :
-    PointComplete dialect tokens lower (Follows lower dialect start) .slotDefinition 0 := by
+    PointComplete dialect tokens (Follows dialect start) .slotDefinition 0 := by
   intro weight size calls input rest children position depth heavy light derived follows bound
     placed
   have closed := (grammarTable_admits dialect).closed
@@ -830,7 +830,7 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
   have small := small_of_node light
   have shallow := shallow_of_flat_node bound
   have nameSite : ∀ {later : List Item}, (later = [.slotInitializer]) →
-      Sites (grammarTable dialect) tokens lower dialect (Follows lower dialect start)
+      Sites (grammarTable dialect) tokens dialect (Follows dialect start)
         .slotDefinition Placement.entry (.rule .slotName) later := by
     intro later isLater middle ownerDepth calledDepth allows ⟨placeRest, placeChildren,
       placeDerived, placeShallow, placeFollows⟩
@@ -863,7 +863,7 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
       Terminal.accessModifier ≠ .expectedBar := by decide
   have tailFor := fun {tailInput : List GrammarToken} {tailChildren : DerivationForest}
       {tailPosition : Position}
-      (tailDerived : DerivesItems lower dialect [.slotInitializer] tailInput rest tailChildren)
+      (tailDerived : DerivesItems dialect [.slotInitializer] tailInput rest tailChildren)
       (tailHeavy : inputWeight tailInput ≤ weight)
       (tailSmall : ∀ child ∈ tailChildren.toList, child.walkWeight < size)
       (tailShallow : ShallowAt depth tailChildren.toList)
@@ -878,7 +878,7 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
     obtain ⟨afterHead, headChildren, tailChildren, headPart, tailPart, rfl⟩ :=
       DerivesItems.split items [.terminal .accessModifier, .rule .slotName] [.slotInitializer] rfl
     rw [DerivationForest.toList_append] at small shallow
-    have tailContinued : Continued lower dialect (Follows lower dialect start) .slotDefinition
+    have tailContinued : Continued dialect (Follows dialect start) .slotDefinition
         [.slotInitializer] afterHead depth :=
       ⟨rest, tailChildren, tailPart,
         fun child member => shallow child (List.mem_append_right _ member), follows⟩
@@ -900,7 +900,7 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
     obtain ⟨afterHead, headChildren, tailChildren, headPart, tailPart, rfl⟩ :=
       DerivesItems.split items [.rule .slotName] [.slotInitializer] rfl
     rw [DerivationForest.toList_append] at small shallow
-    have tailContinued : Continued lower dialect (Follows lower dialect start) .slotDefinition
+    have tailContinued : Continued dialect (Follows dialect start) .slotDefinition
         [.slotInitializer] afterHead depth :=
       ⟨rest, tailChildren, tailPart,
         fun child member => shallow child (List.mem_append_right _ member), follows⟩
@@ -931,7 +931,7 @@ end SlotsAndMethods
 
 section Inheritance
 
-variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {start : Nonterminal}
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
 /-- A word's terminal reads only its word. -/
 theorem word_read_begins {text : String} {position rest : Position} {depth newDepth : Nat}
@@ -1032,7 +1032,7 @@ abbrev plainClauseTail : PegExpression :=
 /-- The obligations of a superclass clause's name, type arguments and
 message, which the first token settles. -/
 theorem plainClauseTail_sites (startEnds : (relationFollow start).has 53 = true) :
-    Sites (grammarTable dialect) tokens lower dialect (Follows lower dialect start)
+    Sites (grammarTable dialect) tokens dialect (Follows dialect start)
       .inheritanceClause Placement.entry plainClauseTail [] :=
   sites_of_residue startEnds
     (placesFollowed_of_point (items := [.terminal .name, .optional [.rule .typeArguments],
@@ -1052,7 +1052,7 @@ theorem plainClauseTail_sites (startEnds : (relationFollow start).has 53 = true)
 alternative fails, since no prefix word begins it. -/
 -- spec: syntax.inheritance-clause
 theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow start).has 53 = true) :
-    PointComplete dialect tokens lower (Follows lower dialect start) .inheritanceClause 1 := by
+    PointComplete dialect tokens (Follows dialect start) .inheritanceClause 1 := by
   intro weight size calls input rest children position depth heavy light derived follows bound
     placed
   have closed := (grammarTable_admits dialect).closed
@@ -1099,16 +1099,16 @@ end Inheritance
 
 section Remaining
 
-variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {follow : Follow}
+variable {dialect : Dialect} {tokens : Array GrammarToken} {follow : Follow}
 
 /-- Completeness at one alternative is completeness at every alternative
 a derivation of the nonterminal can take, where it takes only that one. -/
 theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
     (only : ∀ input rest alternative children,
-      Derives lower dialect nonterminal input rest (.node nonterminal alternative children) →
+      Derives dialect nonterminal input rest (.node nonterminal alternative children) →
         alternative = chosen)
-    (complete : PointComplete dialect tokens lower follow nonterminal chosen) (alternative : Nat) :
-    PointComplete dialect tokens lower follow nonterminal alternative := by
+    (complete : PointComplete dialect tokens follow nonterminal chosen) (alternative : Nat) :
+    PointComplete dialect tokens follow nonterminal alternative := by
   intro weight size calls input rest children position depth heavy light derived
   have same := only _ _ _ _ derived
   subst same
@@ -1118,24 +1118,33 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
 residue's obligations and completeness at the five PEG points not yet
 proved: the compilation unit, the class declaration and the slot
 section without their first alternatives, the instance side, and
-`super`'s send. -/
+`super`'s send.
+
+The completeness `parse_complete_of` derives from these is over the
+relation alone and does not yet use the placement `Valid` gives
+(decision 39): `declaration` and `slots`, completeness at the second
+alternatives over every derivation, fail for tokens at which a reading
+through the first alternative also derives within the limit, where the
+PEG reads the first. Until the placement is handed to `CallsComplete`
+and through it to these two points (open, `formal-model.md`, "What
+`parse_complete` still needs"), the theorem covers only the tokens at
+which they hold. -/
 -- spec: syntax.peg
 theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
     (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens.toArray (derivesBelow (inputWeight tokens + 1)) start owner)
+      obligation.Holds dialect tokens.toArray start owner)
     (unit : ∀ alternative, PointComplete dialect tokens.toArray
-      (derivesBelow (inputWeight tokens + 1))
-      (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .compilationUnit alternative)
-    (declaration : PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
-      (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .classDeclaration 1)
-    (slots : PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
-      (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .slotSection 1)
-    (members : PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
-      (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .instanceSide 0)
-    (superSend : PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
-      (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .primary 5)
+      (Follows dialect start) .compilationUnit alternative)
+    (declaration : PointComplete dialect tokens.toArray
+      (Follows dialect start) .classDeclaration 1)
+    (slots : PointComplete dialect tokens.toArray
+      (Follows dialect start) .slotSection 1)
+    (members : PointComplete dialect tokens.toArray
+      (Follows dialect start) .instanceSide 0)
+    (superSend : PointComplete dialect tokens.toArray
+      (Follows dialect start) .primary 5)
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] := by
   have startEnds := relationFollow_start_ends isStart

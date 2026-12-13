@@ -128,16 +128,16 @@ inductive Obligation where
 
 /-- What an obligation states, at an alternative of `owner`, under the
 follow `Follows`. -/
-def Obligation.Holds (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
+def Obligation.Holds (dialect : Dialect) (tokens : Array GrammarToken)
     (start owner : Nonterminal) : Obligation → Prop
   | .fails placement expression later =>
-    FailsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+    FailsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement expression later
   | .succeeds placement expression later =>
-    SucceedsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+    SucceedsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement expression later
   | .excludes placement labeled earlier chosen later =>
-    Excludes (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+    Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement labeled earlier chosen later
 
 /-- Whether `expression` surely fails wherever the rest of an
@@ -237,13 +237,13 @@ def nodeResidue (dialect : Dialect) (owner : Nonterminal) : List Obligation :=
 
 section Checks
 
-variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {start owner : Nonterminal}
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start owner : Nonterminal}
 
 /-- The checked failure is a failure the PEG reads. -/
 theorem failsBefore_of_checked (startEnds : (relationFollow start).has 53 = true)
     {placement : Placement} {expression : PegExpression} {later : List Item}
     (checked : failsChecked dialect owner expression later = true) :
-    FailsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+    FailsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement expression later := by
   intro _ _ _ middle position _ depth _ _ _ continued placed
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
@@ -259,7 +259,7 @@ theorem failsBefore_of_checked (startEnds : (relationFollow start).has 53 = true
 theorem succeedsBefore_of_checked (startEnds : (relationFollow start).has 53 = true)
     {placement : Placement} {expression : PegExpression} {later : List Item}
     (checked : succeedsChecked owner expression later = true) :
-    SucceedsBefore (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+    SucceedsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement expression later := by
   intro _ _ _ middle position _ depth _ _ _ continued placed
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
@@ -275,7 +275,7 @@ the chosen one derives and the rest goes on. -/
 theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
     {placement : Placement} {labeled : Bool} {earlier chosen : PegExpression} {later : List Item}
     (checked : failsChecked dialect owner earlier (chosen.items ++ later) = true) :
-    Excludes (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+    Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement labeled earlier chosen later := by
   intro _ _ _ input middle children position _ depth rest newDepth _ _ _ derived _ _ continued placed
     _ _
@@ -296,10 +296,10 @@ theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
 /-- An obligation the check leaves holds where the check settles it, and
 otherwise where it is given. -/
 theorem holds_of_unlessChecked {checked : Bool} {obligation : Obligation}
-    (settled : checked = true → obligation.Holds dialect tokens lower start owner)
+    (settled : checked = true → obligation.Holds dialect tokens start owner)
     (given : ∀ listed ∈ unlessChecked checked obligation,
-      listed.Holds dialect tokens lower start owner) :
-    obligation.Holds dialect tokens lower start owner := by
+      listed.Holds dialect tokens start owner) :
+    obligation.Holds dialect tokens start owner := by
   cases checked
   · exact given obligation (by simp [unlessChecked])
   · exact settled rfl
@@ -309,19 +309,19 @@ variable {root : PegExpression}
 /-- Every place a nonterminal stands in `root`, an alternative of
 `owner`, is a place `Follows` follows: what the items after it derive,
 followed by what `owner` may leave. -/
-def PlacesFollowed (lower : Lower) (dialect : Dialect) (start owner : Nonterminal)
+def PlacesFollowed (dialect : Dialect) (start owner : Nonterminal)
     (root : PegExpression) : Prop :=
   ∀ called after placed, OccursIn root [] Placement.entry called after placed →
-    ∀ middle rest children ownerDepth depth, DerivesItems lower dialect after middle rest children →
-      ShallowAt ownerDepth children.toList → Follows lower dialect start owner ownerDepth rest →
-        placed.Allows ownerDepth depth → Follows lower dialect start called depth middle
+    ∀ middle rest children ownerDepth depth, DerivesItems dialect after middle rest children →
+      ShallowAt ownerDepth children.toList → Follows dialect start owner ownerDepth rest →
+        placed.Allows ownerDepth depth → Follows dialect start called depth middle
 
 /-- At an alternative that is no PEG point, `Follows` follows every
 place. -/
 theorem placesFollowed_of_plain {alternative : Nat}
     (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
     (notPoint : pegPoint owner alternative = false) :
-    PlacesFollowed lower dialect start owner root :=
+    PlacesFollowed dialect start owner root :=
   fun _ _ _ occurs _ _ _ _ _ derived shallow follows allows =>
     .plain found notPoint occurs derived shallow follows allows
 
@@ -331,13 +331,13 @@ mutual
 holds: `wrap` places it in an alternative whose places `Follows`
 follows. -/
 theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
-    (places : PlacesFollowed lower dialect start owner root) (placement : Placement) :
+    (places : PlacesFollowed dialect start owner root) (placement : Placement) :
     (expression : PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn expression later placement called after placed →
         OccursIn root [] Placement.entry called after placed) →
       (∀ obligation ∈ residue dialect owner placement expression later,
-        obligation.Holds dialect tokens lower start owner) →
-      Sites (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+        obligation.Holds dialect tokens start owner) →
+      Sites (grammarTable dialect) tokens dialect (Follows dialect start) owner
         placement expression later
   | .terminal _, _, _, _ => trivial
   | .nonterminal _, _, wrap, _ => fun _ _ _ allows ⟨_, _, derived, shallow, follows⟩ =>
@@ -397,13 +397,13 @@ theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
 /-- A sequence's parts' obligations, where everything the check leaves
 holds. -/
 theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = true)
-    (places : PlacesFollowed lower dialect start owner root) (placement : Placement) :
+    (places : PlacesFollowed dialect start owner root) (placement : Placement) :
     (parts : List PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn (.sequence parts) later placement called after placed →
         OccursIn root [] Placement.entry called after placed) →
       (∀ obligation ∈ residueSequence dialect owner placement parts later,
-        obligation.Holds dialect tokens lower start owner) →
-      SitesSequence (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+        obligation.Holds dialect tokens start owner) →
+      SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start) owner
         placement parts later
   | [], _, _, _ => trivial
   | part :: parts, later, wrap, given => by
@@ -418,15 +418,15 @@ theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = tr
 /-- A choice's alternatives' obligations, where everything the check
 leaves holds. -/
 theorem sitesChoice_of_residue (startEnds : (relationFollow start).has 53 = true)
-    (places : PlacesFollowed lower dialect start owner root) (placement : Placement)
+    (places : PlacesFollowed dialect start owner root) (placement : Placement)
     (labeled : Bool) :
     (earlier alternatives : List PegExpression) → (later : List Item) →
       (∀ called after placed chosen, chosen ∈ alternatives →
         OccursIn chosen later placement called after placed →
           OccursIn root [] Placement.entry called after placed) →
       (∀ obligation ∈ residueChoice dialect owner placement labeled earlier alternatives later,
-        obligation.Holds dialect tokens lower start owner) →
-      SitesChoice (grammarTable dialect) tokens lower dialect (Follows lower dialect start) owner
+        obligation.Holds dialect tokens start owner) →
+      SitesChoice (grammarTable dialect) tokens dialect (Follows dialect start) owner
         placement labeled earlier alternatives later
   | _, [], _, _, _ => trivial
   | earlier, chosen :: alternatives, later, wrap, given => by
@@ -448,11 +448,11 @@ end Checks
 
 /-- A nonterminal's obligations at its alternatives that are no PEG
 point, where everything the check leaves of them holds. -/
-theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower}
+theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
     {start owner : Nonterminal} (startEnds : (relationFollow start).has 53 = true)
     (given : ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens lower start owner) :
-    NodeSites dialect tokens lower (Follows lower dialect start) owner := by
+      obligation.Holds dialect tokens start owner) :
+    NodeSites dialect tokens (Follows dialect start) owner := by
   intro alternative expression found notPoint
   have inside := (List.getElem?_eq_some_iff.mp found).1
   have atIndex : ∀ obligation, obligation ∈ residue dialect owner Placement.entry expression [] ++
@@ -463,7 +463,7 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken} {
             (.excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
               earlierExpression
               expression [])
-        | none => []) → obligation.Holds dialect tokens lower start owner := by
+        | none => []) → obligation.Holds dialect tokens start owner := by
     intro obligation member
     apply given
     unfold nodeResidue
@@ -511,12 +511,12 @@ theorem nodeResidue_outside {dialect : Dialect} {owner : Nonterminal}
 the residue of every nonterminal and completeness at every PEG
 point. -/
 theorem completenessObligations_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
-    {lower : Lower} {start : Nonterminal} (startEnds : (relationFollow start).has 53 = true)
+    {start : Nonterminal} (startEnds : (relationFollow start).has 53 = true)
     (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens lower start owner)
+      obligation.Holds dialect tokens start owner)
     (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
-      PointComplete dialect tokens lower (Follows lower dialect start) nonterminal alternative) :
-    CompletenessObligations dialect tokens lower (Follows lower dialect start) :=
+      PointComplete dialect tokens (Follows dialect start) nonterminal alternative) :
+    CompletenessObligations dialect tokens (Follows dialect start) :=
   ⟨fun owner => nodeSites_of_residue startEnds (residues owner), points⟩
 
 /-- Strong completeness from a start symbol of the book's, given the
@@ -527,10 +527,10 @@ theorem parse_complete_of_residue {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
     (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens.toArray (derivesBelow (inputWeight tokens + 1)) start owner)
+      obligation.Holds dialect tokens.toArray start owner)
     (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
-      PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
-        (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) nonterminal alternative)
+      PointComplete dialect tokens.toArray
+        (Follows dialect start) nonterminal alternative)
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] :=
   parse_complete_of

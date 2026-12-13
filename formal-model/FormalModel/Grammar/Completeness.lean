@@ -44,7 +44,7 @@ open FormalModel.Lexical
 
 section Items
 
-variable {lower : Lower} {dialect : Dialect}
+variable {dialect : Dialect}
 
 theorem DerivationForest.append_assoc :
     (first second third : DerivationForest) →
@@ -57,9 +57,9 @@ theorem DerivationForest.append_assoc :
 lists one after the other. -/
 theorem DerivesItems.append {first second : List Item} {input middle rest : List GrammarToken}
     {firstChildren secondChildren : DerivationForest}
-    (initial : DerivesItems lower dialect first input middle firstChildren)
-    (final : DerivesItems lower dialect second middle rest secondChildren) :
-    DerivesItems lower dialect (first ++ second) input rest
+    (initial : DerivesItems dialect first input middle firstChildren)
+    (final : DerivesItems dialect second middle rest secondChildren) :
+    DerivesItems dialect (first ++ second) input rest
       (firstChildren.append secondChildren) :=
   match initial with
   | .done => final
@@ -90,11 +90,11 @@ termination_by structural initial
 first ends: a derivation of each, the children the two forests one
 after the other. -/
 theorem DerivesItems.split : {items : List Item} → {input rest : List GrammarToken} →
-    {children : DerivationForest} → DerivesItems lower dialect items input rest children →
+    {children : DerivationForest} → DerivesItems dialect items input rest children →
       ∀ (first second : List Item), items = first ++ second →
         ∃ middle firstChildren secondChildren,
-          DerivesItems lower dialect first input middle firstChildren ∧
-            DerivesItems lower dialect second middle rest secondChildren ∧
+          DerivesItems dialect first input middle firstChildren ∧
+            DerivesItems dialect second middle rest secondChildren ∧
               children = firstChildren.append secondChildren
   | _, input, _, children, derivation, [], _, shape => by
     subst shape
@@ -219,13 +219,13 @@ set_option maxHeartbeats 4000000 in
 /-- The converse of `derives_of_items`: a derivation through an
 alternative that is no PEG point derives that alternative's erased
 items, with the node's children. -/
-theorem items_of_derives {lower : Lower} {dialect : Dialect} {nonterminal : Nonterminal}
+theorem items_of_derives {dialect : Dialect} {nonterminal : Nonterminal}
     {alternative : Nat} {input rest : List GrammarToken} {children : DerivationForest}
-    (derived : Derives lower dialect nonterminal input rest (.node nonterminal alternative children))
+    (derived : Derives dialect nonterminal input rest (.node nonterminal alternative children))
     (plain : pegPoint nonterminal alternative = false) :
     ∃ expression,
       (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression ∧
-        DerivesItems lower dialect expression.items input rest children := by
+        DerivesItems dialect expression.items input rest children := by
   cases derived <;> simp only [pegPoint, Bool.true_eq_false] at plain <;>
     first
       | exact ⟨_, rfl, by assumption⟩
@@ -391,10 +391,10 @@ completeness from inputs strictly lighter than its place's -- what
 follows the place's first token, never what begins at the place
 itself -- and, for an exclusion, the chosen derivation's children. -/
 def CallsComplete (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
-    (lower : Lower) (dialect : Dialect) (follow : Follow) (weight size : Nat) : Prop :=
+    (dialect : Dialect) (follow : Follow) (weight size : Nat) : Prop :=
   ∀ nonterminal input rest tree position depth,
     (inputWeight input < weight ∨ inputWeight input ≤ weight ∧ tree.walkWeight < size) →
-      Derives lower dialect nonterminal input rest tree →
+      Derives dialect nonterminal input rest tree →
         follow nonterminal depth rest → depth + nestingDepth tree ≤ nestingLimit →
           position.input tokens = input →
             ∃ restPosition, EvaluatesNode table tokens nonterminal position depth
@@ -402,7 +402,7 @@ def CallsComplete (table : Nonterminal → PegExpression) (tokens : Array Gramma
 
 section Obligations
 
-variable (table : Nonterminal → PegExpression) (tokens : Array GrammarToken) (lower : Lower)
+variable (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
   (dialect : Dialect) (follow : Follow) (owner : Nonterminal)
 
 /-- The rest of an alternative of `owner`, entered at `ownerDepth`,
@@ -412,7 +412,7 @@ are asked to nest within the limit from the alternative's own depth,
 the shallowest any of them runs at, which is all a reading has of every
 part after a place. -/
 def Continued (later : List Item) (middle : List GrammarToken) (ownerDepth : Nat) : Prop :=
-  ∃ rest children, DerivesItems lower dialect later middle rest children ∧
+  ∃ rest children, DerivesItems dialect later middle rest children ∧
     ShallowAt ownerDepth children.toList ∧ follow owner ownerDepth rest
 
 /-- `expression`, placed by `placement`, fails where the rest of the
@@ -423,20 +423,20 @@ hypothesis at every measure its input is no heavier than
 strictly lighter than its place's -- a whole type argument list a
 unary message reads after its name before it fails. -/
 def FailsBefore (placement : Placement) (expression : PegExpression) (later : List Item) : Prop :=
-  ∀ weight size, CallsComplete table tokens lower dialect follow weight size →
+  ∀ weight size, CallsComplete table tokens dialect follow weight size →
   ∀ middle position ownerDepth depth, inputWeight middle ≤ weight →
     placement.Allows ownerDepth depth → depth ≤ nestingLimit →
-    Continued lower dialect follow owner later middle ownerDepth →
+    Continued dialect follow owner later middle ownerDepth →
       position.input tokens = middle → Evaluates table tokens expression position depth .failure
 
 /-- `expression`, placed by `placement`, succeeds where the rest of the
 alternative goes on: a `&` passes. -/
 def SucceedsBefore (placement : Placement) (expression : PegExpression) (later : List Item) :
     Prop :=
-  ∀ weight size, CallsComplete table tokens lower dialect follow weight size →
+  ∀ weight size, CallsComplete table tokens dialect follow weight size →
   ∀ middle position ownerDepth depth, inputWeight middle ≤ weight →
     placement.Allows ownerDepth depth → depth ≤ nestingLimit →
-    Continued lower dialect follow owner later middle ownerDepth →
+    Continued dialect follow owner later middle ownerDepth →
       position.input tokens = middle →
         ∃ children rest newDepth,
           Evaluates table tokens expression position depth (.success children rest newDepth)
@@ -447,13 +447,13 @@ where it runs, and the PEG reads it so; the chosen derivation's
 children are below the hypothesis's measure. -/
 def Excludes (placement : Placement) (labeled : Bool) (earlier chosen : PegExpression)
     (later : List Item) : Prop :=
-  ∀ weight size, CallsComplete table tokens lower dialect follow weight size →
+  ∀ weight size, CallsComplete table tokens dialect follow weight size →
   ∀ input middle children position ownerDepth depth rest newDepth, inputWeight input ≤ weight →
     placement.Allows ownerDepth depth → depth ≤ nestingLimit →
-      DerivesItems lower dialect chosen.items input middle children →
+      DerivesItems dialect chosen.items input middle children →
         (∀ child ∈ children.toList, child.walkWeight < size) →
         ShallowAt depth children.toList →
-          Continued lower dialect follow owner later middle ownerDepth →
+          Continued dialect follow owner later middle ownerDepth →
             position.input tokens = input →
               Evaluates table tokens chosen position depth
                 (.success children.toList.reverse rest newDepth) →
@@ -469,23 +469,23 @@ def Sites (placement : Placement) : PegExpression → List Item → Prop
   | .terminal _, _ => True
   | .nonterminal called, later =>
     ∀ middle ownerDepth depth, placement.Allows ownerDepth depth →
-      Continued lower dialect follow owner later middle ownerDepth → follow called depth middle
+      Continued dialect follow owner later middle ownerDepth → follow called depth middle
   | .sequence parts, later => SitesSequence placement parts later
   | .choice alternatives, later => SitesChoice placement false [] alternatives later
   | .labeledChoice alternatives, later => SitesChoice placement true [] alternatives later
   | .star inner, later =>
     Sites (placement.after inner) inner (.many inner.items :: later) ∧
-      FailsBefore table tokens lower dialect follow owner (placement.after inner) inner later
+      FailsBefore table tokens dialect follow owner (placement.after inner) inner later
   | .plus inner, later =>
     Sites (placement.after inner) inner (.many inner.items :: later) ∧
-      FailsBefore table tokens lower dialect follow owner (placement.after inner) inner later
+      FailsBefore table tokens dialect follow owner (placement.after inner) inner later
   | .optional inner, later =>
     Sites placement inner later ∧
-      FailsBefore table tokens lower dialect follow owner placement inner later
+      FailsBefore table tokens dialect follow owner placement inner later
   | .notFollowedBy inner, later =>
-    FailsBefore table tokens lower dialect follow owner placement inner later
+    FailsBefore table tokens dialect follow owner placement inner later
   | .followedBy inner, later =>
-    SucceedsBefore table tokens lower dialect follow owner placement inner later
+    SucceedsBefore table tokens dialect follow owner placement inner later
   | .throwing inner _, later => Sites placement inner later
   | .touching inner, later => Sites placement inner later
   | .level inner, later => Sites placement.deeper inner later
@@ -507,7 +507,7 @@ def SitesChoice (placement : Placement) (labeled : Bool) :
   | earlier, alternative :: alternatives, later =>
     Sites placement alternative later ∧
       (∀ previous ∈ earlier,
-        Excludes table tokens lower dialect follow owner placement labeled previous alternative
+        Excludes table tokens dialect follow owner placement labeled previous alternative
           later) ∧
       SitesChoice placement labeled (earlier ++ [alternative]) alternatives later
 
@@ -519,7 +519,7 @@ end Obligations
 
 section Flat
 
-variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken} {lower : Lower}
+variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
   {dialect : Dialect} {follow : Follow} {owner : Nonterminal}
 
 theorem DerivationForest.toList_append :
@@ -530,10 +530,10 @@ theorem DerivationForest.toList_append :
 
 theorem Continued.append {later : List Item} {middle after : List GrammarToken}
     {first : List Item} {children : DerivationForest} {ownerDepth : Nat}
-    (initial : DerivesItems lower dialect first middle after children)
+    (initial : DerivesItems dialect first middle after children)
     (shallow : ShallowAt ownerDepth children.toList)
-    (continued : Continued lower dialect follow owner later after ownerDepth) :
-    Continued lower dialect follow owner (first ++ later) middle ownerDepth := by
+    (continued : Continued dialect follow owner later after ownerDepth) :
+    Continued dialect follow owner (first ++ later) middle ownerDepth := by
   obtain ⟨rest, laterChildren, final, laterShallow, allowed⟩ := continued
   refine ⟨rest, _, DerivesItems.append initial final, ?_, allowed⟩
   rw [DerivationForest.toList_append]
@@ -542,7 +542,7 @@ theorem Continued.append {later : List Item} {middle after : List GrammarToken}
 /-- Nothing more of the alternative: its node's own follow. -/
 theorem Continued.ofFollow {rest : List GrammarToken} {ownerDepth : Nat}
     (follows : follow owner ownerDepth rest) :
-    Continued lower dialect follow owner [] rest ownerDepth :=
+    Continued dialect follow owner [] rest ownerDepth :=
   ⟨rest, .nil, .done, by intro child member; simp [DerivationForest.toList] at member, follows⟩
 
 /-- A repetition reads every iteration the relation derives, each
@@ -554,19 +554,19 @@ theorem EvaluatesStar.complete (closed : NullableClosed table (nullableNontermin
     (within : depth ≤ nestingLimit) {inner : PegExpression} (readsSomething : inner.nullableWith
       (nullableNonterminals table) = false)
     {later : List Item} {weight size : Nat}
-    (calls : CallsComplete table tokens lower dialect follow weight size)
+    (calls : CallsComplete table tokens dialect follow weight size)
     (innerComplete : ∀ input middle children position, inputWeight input ≤ weight →
-      DerivesItems lower dialect inner.items input middle children →
-        Continued lower dialect follow owner (.many inner.items :: later) middle ownerDepth →
+      DerivesItems dialect inner.items input middle children →
+        Continued dialect follow owner (.many inner.items :: later) middle ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
             ShallowAt depth children.toList → position.input tokens = input →
               ∃ rest, Evaluates table tokens inner position depth
                 (.success children.toList.reverse rest depth) ∧ rest.input tokens = middle)
-    (stops : FailsBefore table tokens lower dialect follow owner placement inner later) :
+    (stops : FailsBefore table tokens dialect follow owner placement inner later) :
     ∀ measure input middle children position accumulated, inputWeight input ≤ measure →
       inputWeight input ≤ weight →
-      DerivesItems lower dialect [.many inner.items] input middle children →
-        Continued lower dialect follow owner later middle ownerDepth →
+      DerivesItems dialect [.many inner.items] input middle children →
+        Continued dialect follow owner later middle ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
             ShallowAt depth children.toList → position.input tokens = input →
               ∃ rest, EvaluatesStar table tokens inner position depth accumulated
@@ -634,18 +634,18 @@ mutual
 /-- A flat expression reads what its erased items derive, where every
 obligation of it holds: the same children, at the depth it was entered
 at, leaving the same input. -/
-theorem Evaluates.complete_flat (calls : CallsComplete table tokens lower dialect follow weight size)
+theorem Evaluates.complete_flat (calls : CallsComplete table tokens dialect follow weight size)
     (closed : NullableClosed table (nullableNonterminals table)) (within : depth ≤ nestingLimit)
     {ownerDepth : Nat} {placement : Placement} (allows : placement.Allows ownerDepth depth)
       {expression : PegExpression}
     (flat : expression.flat = true)
     (repetitions : expression.repetitionsRead (nullableNonterminals table) = true)
-    {later : List Item} (sites : Sites table tokens lower dialect follow owner placement expression
+    {later : List Item} (sites : Sites table tokens dialect follow owner placement expression
       later)
     {input middle : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect expression.items input middle children)
+    (derived : DerivesItems dialect expression.items input middle children)
     (heavy : inputWeight input ≤ weight)
-    (continued : Continued lower dialect follow owner later middle ownerDepth)
+    (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
     (shallow : ShallowAt depth children.toList) {position : Position}
     (placed : position.input tokens = input) :
@@ -772,18 +772,18 @@ termination_by structural expression
 
 /-- A flat sequence reads what its parts' items derive, part after
 part. -/
-theorem EvaluatesSequence.complete_flat (calls : CallsComplete table tokens lower dialect follow weight size)
+theorem EvaluatesSequence.complete_flat (calls : CallsComplete table tokens dialect follow weight size)
     (closed : NullableClosed table (nullableNonterminals table)) (within : depth ≤ nestingLimit)
     {ownerDepth : Nat} {placement : Placement} (allows : placement.Allows ownerDepth depth) {parts
       : List PegExpression}
     (flat : PegExpression.flatAll parts = true)
     (repetitions : PegExpression.allRepetitionsRead (nullableNonterminals table) parts = true)
-    {later : List Item} (sites : SitesSequence table tokens lower dialect follow owner placement
+    {later : List Item} (sites : SitesSequence table tokens dialect follow owner placement
       parts later)
     {input middle : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect (PegExpression.itemsOfSequence parts) input middle children)
+    (derived : DerivesItems dialect (PegExpression.itemsOfSequence parts) input middle children)
     (heavy : inputWeight input ≤ weight)
-    (continued : Continued lower dialect follow owner later middle ownerDepth)
+    (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
     (shallow : ShallowAt depth children.toList) {position : Position}
     (placed : position.input tokens = input) {accumulated : List DerivationTree} :
@@ -820,19 +820,19 @@ termination_by structural parts
 /-- A flat plain choice reads the alternative its items derive through,
 every alternative before it failing, and every alternative before the
 choice declines where it does. -/
-theorem EvaluatesChoice.complete_flat (calls : CallsComplete table tokens lower dialect follow weight size)
+theorem EvaluatesChoice.complete_flat (calls : CallsComplete table tokens dialect follow weight size)
     (closed : NullableClosed table (nullableNonterminals table)) (within : depth ≤ nestingLimit)
     {ownerDepth : Nat} {placement : Placement} (allows : placement.Allows ownerDepth depth)
     {alternatives earlier : List PegExpression} (flat : PegExpression.flatAll alternatives = true)
     (repetitions : PegExpression.allRepetitionsRead (nullableNonterminals table) alternatives = true)
     {later : List Item}
-    (sites : SitesChoice table tokens lower dialect follow owner placement false earlier
+    (sites : SitesChoice table tokens dialect follow owner placement false earlier
       alternatives later)
     {input middle : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect [.choice (PegExpression.itemsOfAlternatives alternatives)]
+    (derived : DerivesItems dialect [.choice (PegExpression.itemsOfAlternatives alternatives)]
       input middle children)
     (heavy : inputWeight input ≤ weight)
-    (continued : Continued lower dialect follow owner later middle ownerDepth)
+    (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
     (shallow : ShallowAt depth children.toList) {position : Position}
     (placed : position.input tokens = input) :
@@ -874,19 +874,19 @@ termination_by structural alternatives
 /-- A flat labeled choice reads the alternative its items derive
 through, every alternative before it failing or throwing, whatever
 label it holds. -/
-theorem EvaluatesLabeled.complete_flat (calls : CallsComplete table tokens lower dialect follow weight size)
+theorem EvaluatesLabeled.complete_flat (calls : CallsComplete table tokens dialect follow weight size)
     (closed : NullableClosed table (nullableNonterminals table)) (within : depth ≤ nestingLimit)
     {ownerDepth : Nat} {placement : Placement} (allows : placement.Allows ownerDepth depth)
     {alternatives earlier : List PegExpression} (flat : PegExpression.flatAll alternatives = true)
     (repetitions : PegExpression.allRepetitionsRead (nullableNonterminals table) alternatives = true)
     {later : List Item}
-    (sites : SitesChoice table tokens lower dialect follow owner placement true earlier
+    (sites : SitesChoice table tokens dialect follow owner placement true earlier
       alternatives later)
     {input middle : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect [.choice (PegExpression.itemsOfAlternatives alternatives)]
+    (derived : DerivesItems dialect [.choice (PegExpression.itemsOfAlternatives alternatives)]
       input middle children)
     (heavy : inputWeight input ≤ weight)
-    (continued : Continued lower dialect follow owner later middle ownerDepth)
+    (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
     (shallow : ShallowAt depth children.toList) {position : Position}
     (placed : position.input tokens = input) :
@@ -1070,7 +1070,7 @@ end Shapes
 
 section Node
 
-variable {tokens : Array GrammarToken} {lower : Lower} {dialect : Dialect} {follow : Follow}
+variable {tokens : Array GrammarToken} {dialect : Dialect} {follow : Follow}
   {weight size depth : Nat}
 
 theorem DerivationForest.walkWeight_lt_of_mem {child : DerivationTree} :
@@ -1088,14 +1088,14 @@ theorem DerivationForest.walkWeight_lt_of_mem {child : DerivationTree} :
 /-- Every tree the relation derives for a nonterminal is a node of
 it. -/
 theorem Derives.node_shape {nonterminal : Nonterminal} {input rest : List GrammarToken}
-    {tree : DerivationTree} (derived : Derives lower dialect nonterminal input rest tree) :
+    {tree : DerivationTree} (derived : Derives dialect nonterminal input rest tree) :
     ∃ alternative children, tree = .node nonterminal alternative children := by
   cases derived <;> exact ⟨_, _, rfl⟩
 
 /-- A setter keywords' repetition keeps only setter keywords. -/
 theorem setters_counted : ∀ (count : Nat) (input middle : List GrammarToken)
     (children : DerivationForest), children.toList.length = count →
-      DerivesItems lower dialect [.many [.token .setterKeyword]] input middle children →
+      DerivesItems dialect [.many [.token .setterKeyword]] input middle children →
         ((children.toList.filterMap DerivationTree.leafToken).filter
           (fun token => token.kind == .setterKeyword)).length = count
   := by
@@ -1132,7 +1132,7 @@ theorem EvaluatesStar.complete_setters {middle : List GrammarToken} {start : Nat
         Evaluates (grammarTable dialect) tokens (.opensLevel (.token .setterKeyword)) position depth
           .failure) :
     ∀ weight input children position depth accumulated, inputWeight input ≤ weight →
-      DerivesItems lower dialect [.many [.token .setterKeyword]] input middle children →
+      DerivesItems dialect [.many [.token .setterKeyword]] input middle children →
         start ≤ depth → depth + children.toList.length ≤ nestingLimit →
           position.input tokens = input →
           ∃ rest, EvaluatesStar (grammarTable dialect) tokens (.opensLevel (.token .setterKeyword))
@@ -1187,13 +1187,13 @@ theorem small_of_node {nonterminal : Nonterminal} {alternative : Nat} {children 
 /-- An expression's alternative reads what the relation derives: its
 setter keywords, each opening a level, then the send at the depth they
 leave, the predicates after it passing. -/
-theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens lower dialect follow weight size)
+theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens dialect follow weight size)
     {expression : PegExpression}
     (found : (grammarTable dialect .expression).alternativesOf.1[0]? = some expression)
-    (sites : Sites (grammarTable dialect) tokens lower dialect follow .expression Placement.entry
+    (sites : Sites (grammarTable dialect) tokens dialect follow .expression Placement.entry
       expression [])
     {input rest : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect expression.items input rest children)
+    (derived : DerivesItems dialect expression.items input rest children)
     (heavy : inputWeight input ≤ weight)
     (follows : follow .expression depth rest)
     (light : (DerivationTree.node .expression 0 children).walkWeight ≤ size)
@@ -1213,7 +1213,7 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
     rename_i tree
     simp only [Sites, SitesSequence] at sites
     obtain ⟨⟨_, settersStop⟩, sendFollows, setterAfter, eventualAfter, -⟩ := sites
-    have afterContinued : Continued lower dialect follow .expression [] rest depth :=
+    have afterContinued : Continued dialect follow .expression [] rest depth :=
       Continued.ofFollow follows
     obtain ⟨treeAlternative, treeChildren, rfl⟩ := Derives.node_shape derives
     have levelsOpened : nestingWeight .expression 0 (setterChildren.append (.cons
@@ -1233,14 +1233,14 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
     have treeInside := nestingDepth_inside_le (nonterminal := .expression) (alternative := 0)
       (by rw [insideCount_of_ne_outerSend _ _ (by decide), List.take_length]; exact treeMember)
     rw [levelsOpened] at treeInside
-    have sendContinued : Continued lower dialect follow .expression [.rule .sendExpression]
+    have sendContinued : Continued dialect follow .expression [.rule .sendExpression]
         afterSetters depth :=
       ⟨rest, _, .symbol derives .done, fun child member => by
         simp only [DerivationForest.toList, List.mem_singleton] at member
         subst member
         omega, follows⟩
     obtain ⟨settersRest, settersEvaluated, settersPlaced⟩ :=
-      EvaluatesStar.complete_setters (lower := lower) (start := depth)
+      EvaluatesStar.complete_setters (start := depth)
         (fun settersPosition settersDepth settersStarted settersWithin settersAt =>
           settersStop weight size calls _ settersPosition depth settersDepth
             (Nat.le_trans (DerivesItems.lighter setters) heavy)
@@ -1278,7 +1278,7 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
 /-- The children an outer send's level holds are inside its levels: the
 word `outer`, and the type arguments after it. -/
 theorem outer_children_inside {input middle : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect [.word "outer", .optional [.rule .typeArguments]] input
+    (derived : DerivesItems dialect [.word "outer", .optional [.rule .typeArguments]] input
       middle children) :
     ∀ child ∈ children.toList,
       (!(child.leafToken.any fun token => !TokenCondition.isWord "outer" token)) = true := by
@@ -1331,13 +1331,13 @@ theorem mem_take_append {element : DerivationTree} :
 /-- An outer send's alternative reads what the relation derives: one
 level around `outer` and its type arguments, the class name and its type
 arguments beside it. -/
-theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens lower dialect follow weight size)
+theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens dialect follow weight size)
     {expression : PegExpression}
     (found : (grammarTable dialect .outerSend).alternativesOf.1[0]? = some expression)
-    (sites : Sites (grammarTable dialect) tokens lower dialect follow .outerSend Placement.entry
+    (sites : Sites (grammarTable dialect) tokens dialect follow .outerSend Placement.entry
       expression [])
     {input rest : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect expression.items input rest children)
+    (derived : DerivesItems dialect expression.items input rest children)
     (heavy : inputWeight input ≤ weight)
     (follows : follow .outerSend depth rest)
     (light : (DerivationTree.node .outerSend 0 children).walkWeight ≤ size)
@@ -1383,7 +1383,7 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
       (by rw [DerivationForest.toList_append]; exact List.mem_append_right _ member)
     omega
   rw [DerivationForest.toList_append] at laterShallow
-  have typeContinued : Continued lower dialect follow .outerSend [] rest depth :=
+  have typeContinued : Continued dialect follow .outerSend [] rest depth :=
     Continued.ofFollow follows
   have nameContinued := Continued.append typePart
     (fun child member => laterShallow child (List.mem_append_right _ member)) typeContinued
@@ -1421,13 +1421,13 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
 /-- An alternative that is no PEG point reads what its erased items
 derive, by its shape: flat at the node's depth, one level around a flat
 expression, or the expression's and the outer send's own. -/
-theorem alternative_complete (calls : CallsComplete (grammarTable dialect) tokens lower dialect follow weight size)
+theorem alternative_complete (calls : CallsComplete (grammarTable dialect) tokens dialect follow weight size)
     {nonterminal : Nonterminal} {alternative : Nat} {expression : PegExpression}
     (found : (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression)
-    (sites : Sites (grammarTable dialect) tokens lower dialect follow nonterminal Placement.entry
+    (sites : Sites (grammarTable dialect) tokens dialect follow nonterminal Placement.entry
       expression [])
     {input rest : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect expression.items input rest children)
+    (derived : DerivesItems dialect expression.items input rest children)
     (heavy : inputWeight input ≤ weight)
     (follows : follow nonterminal depth rest)
     (light : (DerivationTree.node nonterminal alternative children).walkWeight ≤ size)
@@ -1438,7 +1438,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
       restPosition.input tokens = rest := by
   have closed := (grammarTable_admits dialect).closed
   have repetitions := alternative_repetitionsRead found
-  have continued : Continued lower dialect follow nonterminal [] rest depth :=
+  have continued : Continued dialect follow nonterminal [] rest depth :=
     Continued.ofFollow follows
   have small := small_of_node light
   by_cases isExpression : nonterminal = .expression
@@ -1483,7 +1483,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
         restPlaced⟩
     · simp only [Sites, SitesSequence] at sites
       obtain ⟨aheadSucceeds, innerSites, -⟩ := sites
-      have innerDerived : DerivesItems lower dialect inner.items input rest children := by
+      have innerDerived : DerivesItems dialect inner.items input rest children := by
         simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
       obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated⟩ :=
         aheadSucceeds weight size calls input position depth depth heavy
@@ -1505,7 +1505,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
       simpa [followedByResult, levelResult] using whole
     · simp only [Sites, SitesSequence] at sites
       obtain ⟨innerSites, aheadSucceeds, -⟩ := sites
-      have innerDerived : DerivesItems lower dialect inner.items input rest children := by
+      have innerDerived : DerivesItems dialect inner.items input rest children := by
         simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
       simp only [PegExpression.repetitionsRead, PegExpression.allRepetitionsRead,
         Bool.and_eq_true, Bool.and_true] at repetitions
@@ -1530,33 +1530,33 @@ end Node
 
 section Calls
 
-variable {tokens : Array GrammarToken} {lower : Lower} {dialect : Dialect} {follow : Follow}
+variable {tokens : Array GrammarToken} {dialect : Dialect} {follow : Follow}
 
 /-- The obligations at a nonterminal's alternatives that are no PEG
 point: each alternative's own, and its exclusion by every alternative
 before it. -/
-def NodeSites (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower) (follow : Follow)
+def NodeSites (dialect : Dialect) (tokens : Array GrammarToken) (follow : Follow)
     (nonterminal : Nonterminal) : Prop :=
   ∀ alternative expression,
     (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression →
       pegPoint nonterminal alternative = false →
-        Sites (grammarTable dialect) tokens lower dialect follow nonterminal Placement.entry
+        Sites (grammarTable dialect) tokens dialect follow nonterminal Placement.entry
             expression [] ∧
           ∀ earlier earlierExpression, earlier < alternative →
             (grammarTable dialect nonterminal).alternativesOf.1[earlier]? = some earlierExpression →
-              Excludes (grammarTable dialect) tokens lower dialect follow nonterminal
+              Excludes (grammarTable dialect) tokens dialect follow nonterminal
                 Placement.entry
                 (grammarTable dialect nonterminal).alternativesOf.2 earlierExpression expression []
 
 /-- Completeness at a PEG point, where the relation states the PEG's
 decision as a premise of its own: the node reads what the relation
 derives through the alternative, given completeness below it. -/
-def PointComplete (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
+def PointComplete (dialect : Dialect) (tokens : Array GrammarToken)
     (follow : Follow) (nonterminal : Nonterminal) (alternative : Nat) : Prop :=
-  ∀ weight size, CallsComplete (grammarTable dialect) tokens lower dialect follow weight size →
+  ∀ weight size, CallsComplete (grammarTable dialect) tokens dialect follow weight size →
     ∀ input rest children position depth, inputWeight input ≤ weight →
       (DerivationTree.node nonterminal alternative children).walkWeight ≤ size →
-        Derives lower dialect nonterminal input rest (.node nonterminal alternative children) →
+        Derives dialect nonterminal input rest (.node nonterminal alternative children) →
           follow nonterminal depth rest →
             depth + nestingDepth (.node nonterminal alternative children) ≤ nestingLimit →
               position.input tokens = input →
@@ -1567,10 +1567,10 @@ def PointComplete (dialect : Dialect) (tokens : Array GrammarToken) (lower : Low
 /-- What strong completeness still needs: the obligations at every
 alternative that is no PEG point, and completeness at every PEG point. -/
 structure CompletenessObligations (dialect : Dialect) (tokens : Array GrammarToken)
-    (lower : Lower) (follow : Follow) : Prop where
-  sites : ∀ nonterminal, NodeSites dialect tokens lower follow nonterminal
+    (follow : Follow) : Prop where
+  sites : ∀ nonterminal, NodeSites dialect tokens follow nonterminal
   points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
-    PointComplete dialect tokens lower follow nonterminal alternative
+    PointComplete dialect tokens follow nonterminal alternative
 
 /-- A nonterminal's production reaches the alternative a derivation
 takes: every alternative before it declines, as a plain or a labeled
@@ -1627,11 +1627,11 @@ theorem EvaluatesAlternatives.reach {table : Nonterminal → PegExpression}
 /-- A node through an alternative that is no PEG point reads what the
 relation derives. -/
 theorem node_complete {size depth : Nat}
-    (calls : CallsComplete (grammarTable dialect) tokens lower dialect follow weight size)
-    {nonterminal : Nonterminal} (sites : NodeSites dialect tokens lower follow nonterminal)
+    (calls : CallsComplete (grammarTable dialect) tokens dialect follow weight size)
+    {nonterminal : Nonterminal} (sites : NodeSites dialect tokens follow nonterminal)
     {alternative : Nat} {children : DerivationForest} {input rest : List GrammarToken}
     {position : Position} (plain : pegPoint nonterminal alternative = false)
-    (derived : Derives lower dialect nonterminal input rest (.node nonterminal alternative children))
+    (derived : Derives dialect nonterminal input rest (.node nonterminal alternative children))
     (heavy : inputWeight input ≤ weight)
     (follows : follow nonterminal depth rest)
     (light : (DerivationTree.node nonterminal alternative children).walkWeight ≤ size)
@@ -1660,8 +1660,8 @@ and leaves the same input -- by induction on the input's weight, and
 within one weight on the tree's. -/
 -- spec: syntax.peg
 -- spec: syntax.nesting-limit
-theorem calls_complete (obligations : CompletenessObligations dialect tokens lower follow) :
-    ∀ weight size, CallsComplete (grammarTable dialect) tokens lower dialect follow weight size := by
+theorem calls_complete (obligations : CompletenessObligations dialect tokens follow) :
+    ∀ weight size, CallsComplete (grammarTable dialect) tokens dialect follow weight size := by
   intro weight
   induction weight using Nat.strongRecOn with
   | _ weight lighterHypothesis =>
@@ -1775,18 +1775,20 @@ theorem WellFormed.firstCondition_none {tree : DerivationTree} (wellFormed : Wel
 
 /-- Strong completeness of the reference parser, from the obligations:
 where the tokens have a valid tree, `parse` accepts them with it. The
-obligations are asked of the relation one level above the tokens'
-weight, the level `Valid` derives at, and of a follow that allows the
-end-of-input token after the start symbol. -/
+obligations are asked of a follow that allows the end-of-input token
+after the start symbol. They are stated over every derivation and use
+none of the placement `Valid` gives (decision 39, open): handing it to
+`CallsComplete` is what lets the class declaration's and the slot
+section's second alternatives be complete. -/
 -- spec: syntax.peg
 theorem parse_complete_of {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {follow : Follow}
     (obligations : CompletenessObligations dialect tokens.toArray
-      (derivesBelow (inputWeight tokens + 1)) follow)
+      follow)
     (ends : ∀ last : GrammarToken, last.kind = .endOfInput → follow start 0 [last])
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] := by
-  obtain ⟨_, last, isEnd, derived, wellFormed⟩ := valid
+  obtain ⟨_, last, isEnd, derived, _, wellFormed⟩ := valid
   obtain ⟨noCondition, shallow⟩ := wellFormed.firstCondition_none
   obtain ⟨restPosition, node, restPlaced⟩ :=
     calls_complete obligations (inputWeight tokens) (tree.walkWeight + 1) start tokens [last] tree

@@ -26,15 +26,15 @@ by a predicate, a greedy commitment or the order of its alternatives,
 which the relation states as a premise (`formal-model.md`, "Every PEG
 point stated declaratively"). A success of the PEG at such a point
 gives the premise: the predicate's failure is the Boolean lookahead's
-`false`, the greedy repetition's end is the lookahead's end. The two
-negative premises are taken from `NegativePremises`, asked where the
-PEG took the second alternative of the class declaration or the slot
-section, the first having failed or thrown any label: no reading
-through the first derives, `FirstAlternativeExcluded` for one that
-nests within the limit, `DeepFirstAlternativeExcluded` for one that
-nests beyond it.
+`false`, the greedy repetition's end is the lookahead's end. The class
+declaration's and the slot section's second alternatives carry no
+premise in the relation: their negative premise is the placement's
+(`Placed`, decision 39), and the question that gives it,
+`FirstAlternativeExcluded`, is asked where the PEG took the second
+alternative, the first having failed or thrown any label: no reading
+through the first nests within the limit from there.
 
-**The run.** The premises are asked only at the evaluations the run
+**The run.** That question is asked only at the evaluations the run
 reaches (`Visits`): a success's parts, the alternatives a choice took,
 a lookahead's inside, and a nonterminal's own evaluation, so that a
 position holds only the pieces of a split the run made and a depth only
@@ -44,9 +44,10 @@ down the run (`AtVisited`) as it carries the derivation up.
 **The induction.** `calls_derive` proves `CallsDerive` at every weight
 and size, by induction on the input's weight and then on the tree's: a
 child is a smaller tree on no heavier an input, and the message `super`
-looks ahead to stands on a lighter one. `evaluatesNode_derives`,
-`parse_derived` and `parse_valid_of` follow, conditional on the
-negative premises at what the run reaches (`ReachedPremises`), which
+looks ahead to stands on a lighter one. `evaluatesNode_derives` and
+`parse_derived` follow, and `parse_valid_of`, conditional on the
+question at what the run reaches (`ReachedPremises`) and on the
+placement of the accepted tree it gives (`PlacementOfAccepted`), which
 are what remains of `parse_sound` (`formal-model.md`, "What
 `parse_sound` still needs").
 
@@ -348,10 +349,10 @@ sequence, the alternative a choice took, the iterations a repetition
 kept, the inside of an optional part, a lookahead `&x`, a throw, a join
 and a level -- and into a nonterminal only through the alternative it
 took. A nonterminal's own evaluation is reached whatever it answers.
-The negative premises are asked only at what the accepted run reaches
-(`FirstAlternativeExcluded`, `DeepFirstAlternativeExcluded`): a
-position the run reached holds the pieces of a split the run made, and
-a depth the run reached. -/
+The question the placement needs is asked only at what the accepted
+run reaches (`FirstAlternativeExcluded`): a position the run reached
+holds the pieces of a split the run made, and a depth the run
+reached. -/
 inductive Visits (table : Nonterminal → PegExpression) (tokens : Array GrammarToken) :
     PegExpression → Position → Nat → Nonterminal → Position → Nat → Prop where
   | node {nonterminal : Nonterminal} {input : Position} {depth : Nat} :
@@ -483,7 +484,7 @@ def AtVisited (table : Nonterminal → PegExpression) (tokens : Array GrammarTok
 
 section Erased
 
-variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken} {lower : Lower}
+variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
   {dialect : Dialect} {question : Nonterminal → Position → Nat → Prop}
 
 /-- What a success of a nonterminal standing in a reading must give: a
@@ -491,13 +492,13 @@ derivation of the relation, for every call at a position no heavier
 than `weight` whose tree weighs less than `size`, wherever `question`
 holds at every evaluation its run reaches. -/
 def CallsDerive (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
-    (lower : Lower) (dialect : Dialect) (question : Nonterminal → Position → Nat → Prop)
+    (dialect : Dialect) (question : Nonterminal → Position → Nat → Prop)
     (weight size : Nat) : Prop :=
   ∀ nonterminal input depth tree rest,
     weightAt tokens input ≤ weight → tree.walkWeight < size →
       EvaluatesNode table tokens nonterminal input depth (.success tree rest) →
         AtVisited table tokens question (.nonterminal nonterminal) input depth →
-          Derives lower dialect nonterminal (input.input tokens) (rest.input tokens) tree
+          Derives dialect nonterminal (input.input tokens) (rest.input tokens) tree
 
 variable {weight size : Nat}
 
@@ -506,7 +507,7 @@ mutual
 /-- A success of an expression derives its erased items, its children
 given last first the derivation's children, whatever items follow. -/
 theorem Evaluates.items_derive
-    (calls : CallsDerive table tokens lower dialect question weight size)
+    (calls : CallsDerive table tokens dialect question weight size)
     {expression : PegExpression} {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree} {result : Result}
     (evaluated : Evaluates table tokens expression input depth result)
@@ -515,8 +516,8 @@ theorem Evaluates.items_derive
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size)
     {later : List Item} {final : List GrammarToken} {tail : DerivationForest}
-    (after : DerivesItems lower dialect later (rest.input tokens) final tail) :
-    DerivesItems lower dialect (expression.items ++ later) (input.input tokens) final
+    (after : DerivesItems dialect later (rest.input tokens) final tail) :
+    DerivesItems dialect (expression.items ++ later) (input.input tokens) final
       (.ofReversed children tail) :=
   match evaluated with
   | .terminal read => by
@@ -611,7 +612,7 @@ termination_by structural evaluated
 
 /-- A sequence's success derives its parts' items one after another. -/
 theorem EvaluatesSequence.items_derive
-    (calls : CallsDerive table tokens lower dialect question weight size)
+    (calls : CallsDerive table tokens dialect question weight size)
     {parts : List PegExpression} {input rest : Position} {depth newDepth : Nat}
     {accumulated children : List DerivationTree} {result : Result}
     (evaluated : EvaluatesSequence table tokens parts input depth accumulated result)
@@ -620,9 +621,9 @@ theorem EvaluatesSequence.items_derive
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size)
     {later : List Item} {final : List GrammarToken} {tail : DerivationForest}
-    (after : DerivesItems lower dialect later (rest.input tokens) final tail) :
+    (after : DerivesItems dialect later (rest.input tokens) final tail) :
     ∃ found, children = found ++ accumulated ∧
-      DerivesItems lower dialect (PegExpression.itemsOfSequence parts ++ later)
+      DerivesItems dialect (PegExpression.itemsOfSequence parts ++ later)
         (input.input tokens) final (.ofReversed found tail) :=
   match evaluated with
   | .nil => by
@@ -649,7 +650,7 @@ termination_by structural evaluated
 
 /-- An ordered choice's success derives one of its alternatives' items. -/
 theorem EvaluatesChoice.items_derive
-    (calls : CallsDerive table tokens lower dialect question weight size)
+    (calls : CallsDerive table tokens dialect question weight size)
     {alternatives : List PegExpression} {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree} {result : Result}
     (evaluated : EvaluatesChoice table tokens alternatives input depth result)
@@ -658,8 +659,8 @@ theorem EvaluatesChoice.items_derive
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size)
     {later : List Item} {final : List GrammarToken} {tail : DerivationForest}
-    (after : DerivesItems lower dialect later (rest.input tokens) final tail) :
-    DerivesItems lower dialect
+    (after : DerivesItems dialect later (rest.input tokens) final tail) :
+    DerivesItems dialect
       (.choice (PegExpression.itemsOfAlternatives alternatives) :: later)
       (input.input tokens) final (.ofReversed children tail) :=
   match evaluated with
@@ -675,7 +676,7 @@ termination_by structural evaluated
 
 /-- A labeled choice's success derives one of its alternatives' items. -/
 theorem EvaluatesLabeled.items_derive
-    (calls : CallsDerive table tokens lower dialect question weight size)
+    (calls : CallsDerive table tokens dialect question weight size)
     {alternatives : List PegExpression} {input rest : Position} {depth newDepth : Nat}
     {pending : Option RefusalRule} {children : List DerivationTree} {result : Result}
     (evaluated : EvaluatesLabeled table tokens alternatives input depth pending result)
@@ -684,8 +685,8 @@ theorem EvaluatesLabeled.items_derive
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size)
     {later : List Item} {final : List GrammarToken} {tail : DerivationForest}
-    (after : DerivesItems lower dialect later (rest.input tokens) final tail) :
-    DerivesItems lower dialect
+    (after : DerivesItems dialect later (rest.input tokens) final tail) :
+    DerivesItems dialect
       (.choice (PegExpression.itemsOfAlternatives alternatives) :: later)
       (input.input tokens) final (.ofReversed children tail) :=
   match evaluated with
@@ -706,7 +707,7 @@ termination_by structural evaluated
 /-- A repetition's success derives its expression's items any number of
 times. -/
 theorem EvaluatesStar.items_derive
-    (calls : CallsDerive table tokens lower dialect question weight size)
+    (calls : CallsDerive table tokens dialect question weight size)
     {inner : PegExpression} {input rest : Position} {depth newDepth : Nat}
     {accumulated children : List DerivationTree} {result : Result}
     (evaluated : EvaluatesStar table tokens inner input depth accumulated result)
@@ -715,9 +716,9 @@ theorem EvaluatesStar.items_derive
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size)
     {later : List Item} {final : List GrammarToken} {tail : DerivationForest}
-    (after : DerivesItems lower dialect later (rest.input tokens) final tail) :
+    (after : DerivesItems dialect later (rest.input tokens) final tail) :
     ∃ found, children = found ++ accumulated ∧
-      DerivesItems lower dialect (.many inner.items :: later) (input.input tokens) final
+      DerivesItems dialect (.many inner.items :: later) (input.input tokens) final
         (.ofReversed found tail) :=
   match evaluated with
   | .more (children := firstChildren) first consumed again => by
@@ -1023,14 +1024,14 @@ end Facts
 
 section Split
 
-variable {tokens : Array GrammarToken} {lower : Lower} {dialect : Dialect}
+variable {tokens : Array GrammarToken} {dialect : Dialect}
   {question : Nonterminal → Position → Nat → Prop} {table : Nonterminal → PegExpression}
   {weight size : Nat}
 
 /-- A sequence's success, its first part apart: the first part's
 success, and the erased items of the parts after it derived from where
 it stopped. -/
-theorem EvaluatesSequence.split_first (calls : CallsDerive table tokens lower dialect question weight size)
+theorem EvaluatesSequence.split_first (calls : CallsDerive table tokens dialect question weight size)
     {part : PegExpression} {later : List PegExpression} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
     (evaluated : EvaluatesSequence table tokens (part :: later) input depth []
@@ -1040,7 +1041,7 @@ theorem EvaluatesSequence.split_first (calls : CallsDerive table tokens lower di
     (small : ∀ child ∈ children, child.walkWeight < size) :
     ∃ partChildren partRest partDepth laterForest,
       Evaluates table tokens part input depth (.success partChildren partRest partDepth) ∧
-      DerivesItems lower dialect (PegExpression.itemsOfSequence later)
+      DerivesItems dialect (PegExpression.itemsOfSequence later)
         (partRest.input tokens) (rest.input tokens) laterForest ∧
       DerivationForest.ofReversed children .nil =
         DerivationForest.ofReversed partChildren laterForest ∧
@@ -1386,7 +1387,7 @@ end FailureInversion
 
 /-! ## The PEG points -/
 
-/-- The negative premises' hypotheses at one evaluation of
+/-- The negative premise's hypotheses at one evaluation of
 `nonterminal`, at `input`, `depth` levels deep: its first alternative
 did not succeed there -- it failed, or threw any label, the nesting
 limit's among them -- and its second succeeded. -/
@@ -1400,146 +1401,64 @@ def SecondTaken (dialect : Dialect) (tokens : Array GrammarToken)
     Evaluates (grammarTable dialect) tokens second input depth
       (.success secondChildren secondRest secondDepth)
 
-/-- A reading of a prefix of the input at `input` through the first
-alternative of `nonterminal`, as `lower` derives it, its node's children
-`children`. -/
-def FirstReading (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
-    (nonterminal : Nonterminal) (input : Position) (children : DerivationForest) : Prop :=
-  ∃ after, lower dialect nonterminal (input.input tokens) after (.node nonterminal 0 children)
-
-/-- The negative premise's half within the limit, at one evaluation of
-`nonterminal`: where the PEG took the second alternative there
-(`SecondTaken`), no reading through the first nests within the limit
-from `depth` (`formal-model.md`, "What `parse_sound` still needs").
-Asked only where the second alternative succeeds: where the first
-throws at a greedy tail -- `class A = x = (y) () : z` throws under the
-class side although a factory's prefix derives -- the second throws
-too, and the PEG takes neither. Discharging it is completeness at a
-lower weight, and asks nothing of the run around the evaluation. -/
-def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
-    (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
-  SecondTaken dialect tokens nonterminal input depth →
-    ∀ children, FirstReading dialect tokens lower nonterminal input children →
-      nestingLimit < depth + nestingDepth (.node nonterminal 0 children)
-
-/-- The negative premise's half beyond the limit, part of obligation
-(d), at one evaluation of `nonterminal`: where the PEG took the second
-alternative there, no reading through the first nests beyond the limit
-from `depth`. The relation has no depth, so such a reading derives
-wherever its tokens allow: `| | x = 1. | |` 128 blocks deep is read
-through the first alternative, whose run throws at the level of the
-`1`, while the second reads the empty section `| |`. It holds only where
-an accepted run reaches: the run that goes on after the second
-alternative reads the same tokens no shallower, and so throws. It
-covers both ways the depth ends the first alternative -- its own throw
-of the nesting limit, and a labeled choice inside it that catches the
-throw, so that the first alternative fails or throws another label: in
-`| | a = [ | | x <[:A[…]|B]> | | ]. | |`, with the inner section's slot
-type at the limit, the outer first alternative throws under
-`syntax.block`. -/
-def DeepFirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken)
-    (lower : Lower) (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
-  SecondTaken dialect tokens nonterminal input depth →
-    ∀ children, FirstReading dialect tokens lower nonterminal input children →
-      depth + nestingDepth (.node nonterminal 0 children) ≤ nestingLimit
-
-/-- The negative premises' two halves, asked of the class declaration
-and the slot section, the nonterminals whose second alternative the
-relation reaches only where no reading through the first derives. -/
-def NegativePremises (dialect : Dialect) (tokens : Array GrammarToken) (lower : Lower)
-    (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
-  (nonterminal = .classDeclaration ∨ nonterminal = .slotSection) →
-    FirstAlternativeExcluded dialect tokens lower nonterminal input depth ∧
-      DeepFirstAlternativeExcluded dialect tokens lower nonterminal input depth
-
-/-- Where the first alternative did not succeed and the second did, no
-reading through the first derives: one within the limit by
-`FirstAlternativeExcluded`, one beyond it by
-`DeepFirstAlternativeExcluded`. -/
-theorem NegativePremises.excluded {dialect : Dialect} {tokens : Array GrammarToken}
-    {lower : Lower} {nonterminal : Nonterminal} {input : Position} {depth : Nat}
-    {first second : PegExpression} {result : Result} {secondChildren : List DerivationTree}
-    {secondRest : Position} {secondDepth : Nat}
-    (premises : NegativePremises dialect tokens lower nonterminal input depth)
-    (which : nonterminal = .classDeclaration ∨ nonterminal = .slotSection)
-    (firstFound : (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first)
-    (firstEvaluated : Evaluates (grammarTable dialect) tokens first input depth result)
-    (firstFailed : result.failed ≠ none)
-    (secondFound : (grammarTable dialect nonterminal).alternativesOf.1[1]? = some second)
-    (secondEvaluated : Evaluates (grammarTable dialect) tokens second input depth
-      (.success secondChildren secondRest secondDepth)) :
-    ¬ ∃ after children,
-      lower dialect nonterminal (input.input tokens) after (.node nonterminal 0 children) := by
-  rintro ⟨after, children, derived⟩
-  obtain ⟨within, deep⟩ := premises which
-  have taken : SecondTaken dialect tokens nonterminal input depth :=
-    ⟨first, second, result, secondChildren, secondRest, secondDepth, firstFound,
-      firstEvaluated, firstFailed, secondFound, secondEvaluated⟩
-  have beyond := within taken children ⟨after, derived⟩
-  have inside := deep taken children ⟨after, derived⟩
-  omega
+/-- The question asked at every evaluation of the class declaration and
+the slot section an accepted run reaches (decision 39): where the PEG
+took the second alternative there (`SecondTaken`), no reading through
+the first nests within the limit from `depth` -- every one `readings`
+has from there nests beyond it, the negative premise `Placed` asks of
+the node (`FirstAlternativeTooDeep`). Asked only where the second
+alternative succeeds: where the first throws at a greedy tail -- `class
+A = x = (y) () : z` throws under the class side although a factory's
+prefix derives -- the second throws too, and the PEG takes neither.
+Discharging it is completeness at a lower weight, and asks nothing of
+the run around the evaluation; a reading beyond the limit it need not
+exclude, since the premise does not ask that of the node. -/
+def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken)
+    (readings : Readings) (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
+  hasNegativePremise nonterminal 1 = true →
+    SecondTaken dialect tokens nonterminal input depth →
+      FirstAlternativeTooDeep readings dialect nonterminal depth (input.input tokens)
 
 section Points
 
-variable {tokens : Array GrammarToken} {lower : Lower} {dialect : Dialect} {weight size : Nat}
+variable {tokens : Array GrammarToken} {dialect : Dialect} {weight size : Nat}
   {question : Nonterminal → Position → Nat → Prop}
   {input rest : Position} {depth newDepth : Nat} {children : List DerivationTree}
   {expression : PegExpression}
 
-/-- The earlier alternatives' failures, as the inversion of a success
-gives them. -/
-def EarlierFailed (dialect : Dialect) (tokens : Array GrammarToken) (nonterminal : Nonterminal)
-    (input : Position) (depth alternative : Nat) : Prop :=
-  ∀ earlier, earlier < alternative →
-    ∃ earlierExpression earlierResult,
-      (grammarTable dialect nonterminal).alternativesOf.1[earlier]? = some earlierExpression ∧
-      Evaluates (grammarTable dialect) tokens earlierExpression input depth earlierResult ∧
-      earlierResult.failed ≠ none
-
-/-- The class declaration without a message pattern: the PEG reached it
-only where the first alternative did not succeed, so that, the
-negative premise's question answered, no reading with one derives. -/
+/-- The class declaration without a message pattern: its items, the
+negative premise being `Valid`'s (`Placed`). -/
 theorem bridge_classDeclaration
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
-    (premises : NegativePremises dialect tokens lower .classDeclaration input depth)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .classDeclaration).alternativesOf.1[1]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
-    (earlierFailed : EarlierFailed dialect tokens .classDeclaration input depth 1)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .classDeclaration (input.input tokens) (rest.input tokens)
+    Derives dialect .classDeclaration (input.input tokens) (rest.input tokens)
       (.node .classDeclaration 1 (.ofReversed children .nil)) := by
   have derived := Evaluates.items_derive calls evaluated rfl asked light small (later := []) .done
-  obtain ⟨first, firstResult, firstFound, firstEvaluated, firstFailed⟩ :=
-    earlierFailed 0 Nat.one_pos
   refine .classDeclarationWithoutFactory ?_
-    (premises.excluded (by simp) firstFound firstEvaluated firstFailed found evaluated)
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
   subst found
   simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
 
-/-- The sequential slot section: the PEG reached it only where the
-simultaneous form did not succeed. -/
+/-- The sequential slot section: its items, the negative premise being
+`Valid`'s (`Placed`). -/
 theorem bridge_slotSection
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
-    (premises : NegativePremises dialect tokens lower .slotSection input depth)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .slotSection).alternativesOf.1[1]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
-    (earlierFailed : EarlierFailed dialect tokens .slotSection input depth 1)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .slotSection (input.input tokens) (rest.input tokens)
+    Derives dialect .slotSection (input.input tokens) (rest.input tokens)
       (.node .slotSection 1 (.ofReversed children .nil)) := by
   have derived := Evaluates.items_derive calls evaluated rfl asked light small (later := []) .done
-  obtain ⟨first, firstResult, firstFound, firstEvaluated, firstFailed⟩ :=
-    earlierFailed 0 Nat.one_pos
   refine .slotSectionSequential ?_
-    (premises.excluded (by simp) firstFound firstEvaluated firstFailed found evaluated)
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
   subst found
@@ -1549,14 +1468,14 @@ theorem bridge_slotSection
 "super")` succeeded, so none of the three words begins it
 (`beginsWithInheritancePrefix`). -/
 theorem bridge_inheritanceClause
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .inheritanceClause).alternativesOf.1[1]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .inheritanceClause (input.input tokens) (rest.input tokens)
+    Derives dialect .inheritanceClause (input.input tokens) (rest.input tokens)
       (.node .inheritanceClause 1 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
@@ -1579,14 +1498,14 @@ theorem bridge_inheritanceClause
 /-- A method: `[accessModifier]` takes an access modifier wherever one
 stands first, so a method that took none begins with none. -/
 theorem bridge_method
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .method).alternativesOf.1[0]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .method (input.input tokens) (rest.input tokens)
+    Derives dialect .method (input.input tokens) (rest.input tokens)
       (.node .method 0 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -1612,14 +1531,14 @@ theorem bridge_method
 `lazy` wherever one stands, so a lazy slot that took none after `lazy`
 has none there. -/
 theorem bridge_lazySlot
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .lazySlot).alternativesOf.1[0]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .lazySlot (input.input tokens) (rest.input tokens)
+    Derives dialect .lazySlot (input.input tokens) (rest.input tokens)
       (.node .lazySlot 0 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -1667,14 +1586,14 @@ theorem bridge_lazySlot
 /-- A slot definition: one that does not take an access modifier as its
 own begins with none (`!accessModifier`). -/
 theorem bridge_slotDefinition
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .slotDefinition).alternativesOf.1[0]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .slotDefinition (input.input tokens) (rest.input tokens)
+    Derives dialect .slotDefinition (input.input tokens) (rest.input tokens)
       (.node .slotDefinition 0 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -1712,27 +1631,27 @@ theorem bridge_slotDefinition
 /-- What a success of a nonterminal standing on a lighter input must
 give: the lookahead after `super`, whose tree is no child. -/
 def LighterCallsDerive (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
-    (lower : Lower) (dialect : Dialect) (question : Nonterminal → Position → Nat → Prop)
+    (dialect : Dialect) (question : Nonterminal → Position → Nat → Prop)
     (weight : Nat) : Prop :=
   ∀ nonterminal input depth tree rest,
     weightAt tokens input < weight →
       EvaluatesNode table tokens nonterminal input depth (.success tree rest) →
         AtVisited table tokens question (.nonterminal nonterminal) input depth →
-          Derives lower dialect nonterminal (input.input tokens) (rest.input tokens) tree
+          Derives dialect nonterminal (input.input tokens) (rest.input tokens) tree
 
 /-- `super` and its type arguments, a message following
 (`r[syntax.super]`): the lookahead `&message` succeeded after `super`, on
 a lighter input. -/
 theorem bridge_primarySuper
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
-    (lighter : LighterCallsDerive (grammarTable dialect) tokens lower dialect question weight)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
+    (lighter : LighterCallsDerive (grammarTable dialect) tokens dialect question weight)
     (found : (grammarTable dialect .primary).alternativesOf.1[5]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .primary (input.input tokens) (rest.input tokens)
+    Derives dialect .primary (input.input tokens) (rest.input tokens)
       (.node .primary 5 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
@@ -1854,14 +1773,14 @@ theorem joinedSpecialToken_success_reads {innerChildren : List DerivationTree}
 /-- A `||` selector: the repetition of joined special tokens stopped
 where none stands joined. -/
 theorem bridge_doubleBarSelector
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .doubleBarSelector).alternativesOf.1[0]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .doubleBarSelector (input.input tokens) (rest.input tokens)
+    Derives dialect .doubleBarSelector (input.input tokens) (rest.input tokens)
       (.node .doubleBarSelector 0 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -1944,14 +1863,14 @@ theorem languageIdFollows_of_success {innerChildren : List DerivationTree}
 /-- A language id spelled `class` or an access modifier: what follows
 it is a class category or a class declaration. -/
 theorem bridge_languageIdWord
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .languageId).alternativesOf.1[0]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .languageId (input.input tokens) (rest.input tokens)
+    Derives dialect .languageId (input.input tokens) (rest.input tokens)
       (.node .languageId 0 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -1971,14 +1890,14 @@ theorem bridge_languageIdWord
 /-- A language id that is a name: neither `class` nor an access
 modifier begins it. -/
 theorem bridge_languageIdName
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .languageId).alternativesOf.1[1]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .languageId (input.input tokens) (rest.input tokens)
+    Derives dialect .languageId (input.input tokens) (rest.input tokens)
       (.node .languageId 1 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
@@ -2188,14 +2107,14 @@ theorem languageId_success_reads {tree : DerivationTree}
 language id selects, and a language id the PEG does not find begins
 no reading of the input. -/
 theorem bridge_compilationUnit
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .compilationUnit).alternativesOf.1[0]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .compilationUnit (input.input tokens) (rest.input tokens)
+    Derives dialect .compilationUnit (input.input tokens) (rest.input tokens)
       (.node .compilationUnit 0 (.ofReversed children .nil)) := by
   have guardAndRest : ∃ guard, expression =
       .sequence [guard, .optional (.rule .languageId), .optional (.rule .classCategory),
@@ -2470,7 +2389,7 @@ abbrev instanceMember : PegExpression :=
 /-- A labeled choice of nonterminals that succeeded: one of them took
 its one child, a derivation from the input. -/
 theorem EvaluatesLabeled.rule_derives
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     {alternatives : List PegExpression} {position memberRest : Position}
     {depth memberDepth : Nat} {pending : Option RefusalRule}
     {memberChildren : List DerivationTree} {result : Result}
@@ -2483,7 +2402,7 @@ theorem EvaluatesLabeled.rule_derives
     (light : weightAt tokens position ≤ weight)
     (small : ∀ child ∈ memberChildren, child.walkWeight < size) :
     ∃ nonterminal tree, memberChildren = [tree] ∧
-      Derives lower dialect nonterminal (position.input tokens) (memberRest.input tokens) tree :=
+      Derives dialect nonterminal (position.input tokens) (memberRest.input tokens) tree :=
   match evaluated with
   | .nil => (labeledEnd_not_success succeeded).elim
   | .failed firstFailed more =>
@@ -2509,7 +2428,7 @@ nested class, or a lazy slot or a method read where `nestedClass` failed
 plainly, so where no class head begins the input, and so read from
 terminals that do not begin as one. -/
 theorem instanceMember_committed
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     {position memberRest : Position} {depth memberDepth : Nat}
     {memberChildren : List DerivationTree}
     (evaluated : Evaluates (grammarTable dialect) tokens instanceMember position depth
@@ -2552,7 +2471,7 @@ theorem instanceMember_committed
 /-- Every member a repetition of instance-side members read is
 committed. -/
 theorem EvaluatesStar.members_committed
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     {position memberRest : Position} {depth memberDepth : Nat}
     {accumulated memberChildren : List DerivationTree} {result : Result}
     {inner : PegExpression}
@@ -2596,14 +2515,14 @@ termination_by structural evaluated
 /-- An instance side: every member is committed, since `nestedClass` is
 tried first at each. -/
 theorem bridge_instanceSide
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect question weight size)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     (found : (grammarTable dialect .instanceSide).alternativesOf.1[0]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
     (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect .instanceSide (input.input tokens) (rest.input tokens)
+    Derives dialect .instanceSide (input.input tokens) (rest.input tokens)
       (.node .instanceSide 0 (.ofReversed children .nil)) := by
   simp only [grammarTable, PegExpression.alternativesOf] at found
   simp only [List.getElem?_cons_zero, Option.some.injEq] at found
@@ -2646,13 +2565,13 @@ def pegPoint : Nonterminal → Nat → Bool
 set_option maxHeartbeats 4000000 in
 /-- Every other alternative's erased items are its constructor's: a
 derivation of them is a derivation of the nonterminal. -/
-theorem derives_of_items {lower : Lower} {dialect : Dialect} {nonterminal : Nonterminal}
+theorem derives_of_items {dialect : Dialect} {nonterminal : Nonterminal}
     {alternative : Nat} {expression : PegExpression} {input rest : List GrammarToken}
     {children : DerivationForest}
     (found : (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression)
     (plain : pegPoint nonterminal alternative = false)
-    (derived : DerivesItems lower dialect expression.items input rest children) :
-    Derives lower dialect nonterminal input rest (.node nonterminal alternative children) := by
+    (derived : DerivesItems dialect expression.items input rest children) :
+    Derives dialect nonterminal input rest (.node nonterminal alternative children) := by
   cases nonterminal <;> simp only [pegPoint] at plain <;>
     simp only [grammarTable, PegExpression.alternativesOf] at found <;>
     (rcases alternative with _ | _ | _ | _ | _ | _ | _ | alternative) <;>
@@ -2681,7 +2600,8 @@ theorem derives_of_items {lower : Lower} {dialect : Dialect} {nonterminal : Nont
 
 section Success
 
-variable {tokens : Array GrammarToken} {lower : Lower} {dialect : Dialect} {weight size : Nat}
+variable {tokens : Array GrammarToken} {dialect : Dialect} {weight size : Nat}
+  {question : Nonterminal → Position → Nat → Prop}
   {input rest : Position} {depth newDepth : Nat} {children : List DerivationTree}
   {expression : PegExpression}
 
@@ -2689,20 +2609,15 @@ set_option maxHeartbeats 4000000 in
 /-- The alternative a nonterminal took derives the nonterminal: through
 its erased items, or through the bridge at its PEG point. -/
 theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
-    (calls : CallsDerive (grammarTable dialect) tokens lower dialect
-      (NegativePremises dialect tokens lower) weight size)
-    (lighter : LighterCallsDerive (grammarTable dialect) tokens lower dialect
-      (NegativePremises dialect tokens lower) weight)
-    (premises : NegativePremises dialect tokens lower nonterminal input depth)
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
+    (lighter : LighterCallsDerive (grammarTable dialect) tokens dialect question weight)
     (found : (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression)
     (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
       (.success children rest newDepth))
-    (asked : AtVisited (grammarTable dialect) tokens (NegativePremises dialect tokens lower)
-      expression input depth)
-    (earlierFailed : EarlierFailed dialect tokens nonterminal input depth alternative)
+    (asked : AtVisited (grammarTable dialect) tokens question expression input depth)
     (light : weightAt tokens input ≤ weight)
     (small : ∀ child ∈ children, child.walkWeight < size) :
-    Derives lower dialect nonterminal (input.input tokens) (rest.input tokens)
+    Derives dialect nonterminal (input.input tokens) (rest.input tokens)
       (.node nonterminal alternative (.ofReversed children .nil)) := by
   cases plainIs : pegPoint nonterminal alternative with
   | false =>
@@ -2720,11 +2635,11 @@ theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
     case languageId.succ.zero =>
       exact bridge_languageIdName calls found evaluated asked light small
     case classDeclaration.succ.zero =>
-      exact bridge_classDeclaration calls premises found evaluated asked earlierFailed light small
+      exact bridge_classDeclaration calls found evaluated asked light small
     case inheritanceClause.succ.zero =>
       exact bridge_inheritanceClause calls found evaluated asked light small
     case slotSection.succ.zero =>
-      exact bridge_slotSection calls premises found evaluated asked earlierFailed light small
+      exact bridge_slotSection calls found evaluated asked light small
     case slotDefinition.zero =>
       exact bridge_slotDefinition calls found evaluated asked light small
     case instanceSide.zero =>
@@ -2736,14 +2651,13 @@ theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
     case doubleBarSelector.zero =>
       exact bridge_doubleBarSelector calls found evaluated asked light small
 
-/-- Every success of a nonterminal derives its tree, wherever the
-negative premises hold at every evaluation of the class declaration and
-the slot section its run reaches (`NegativePremises`): by induction on
-the weight of the input, then on the tree's. -/
+/-- Every success of a nonterminal derives its tree: by induction on the
+weight of the input, then on the tree's. The question the run's
+evaluations are asked is any; a derivation needs none, the negative
+premises being the placement's (`Placed`). -/
 -- spec: syntax.peg
 theorem calls_derive :
-    ∀ weight size, CallsDerive (grammarTable dialect) tokens lower dialect
-      (NegativePremises dialect tokens lower) weight size := by
+    ∀ weight size, CallsDerive (grammarTable dialect) tokens dialect question weight size := by
   intro weight
   induction weight using Nat.strongRecOn with
   | _ weight lighterHypothesis =>
@@ -2753,65 +2667,73 @@ theorem calls_derive :
     | succ size sizeHypothesis =>
       intro nonterminal input depth tree rest light small node nodeAsked
       obtain ⟨alternative, expression, alternativeChildren, alternativeDepth, _, found,
-        alternativeEvaluated, rfl, earlierFailed⟩ :=
+        alternativeEvaluated, rfl, _⟩ :=
         EvaluatesAlternatives.success_alternative node rfl
       have childrenSmall : ∀ child ∈ alternativeChildren, child.walkWeight < size := by
         intro child member
         have below := DerivationForest.walkWeight_ofReversed_lt alternativeChildren .nil member
         simp only [DerivationTree.walkWeight] at small
         omega
-      have lighter : LighterCallsDerive (grammarTable dialect) tokens lower dialect
-          (NegativePremises dialect tokens lower) weight := by
+      have lighter : LighterCallsDerive (grammarTable dialect) tokens dialect question weight := by
         intro lighterNonterminal lighterInput lighterDepth lighterTree lighterRest isLighter
           lighterNode lighterAsked
         exact lighterHypothesis (weightAt tokens lighterInput) isLighter
           (lighterTree.walkWeight + 1) lighterNonterminal lighterInput lighterDepth lighterTree
           lighterRest (Nat.le_refl _) (Nat.lt_succ_self _) lighterNode lighterAsked
-      exact alternative_derives sizeHypothesis lighter (nodeAsked _ _ _ .node) found
-        alternativeEvaluated
+      exact alternative_derives sizeHypothesis lighter found alternativeEvaluated
         (fun _ _ _ visits => nodeAsked _ _ _ (.inside node found alternativeEvaluated visits))
-        (fun earlier below => earlierFailed earlier (Nat.zero_le _) below) light childrenSmall
+        light childrenSmall
 
-/-- A nonterminal's success derives its tree, wherever the negative
-premises hold at what its run reaches (`calls_derive`). -/
+/-- A nonterminal's success derives its tree (`calls_derive`). -/
 -- spec: syntax.peg
 theorem evaluatesNode_derives {nonterminal : Nonterminal} {tree : DerivationTree}
     (evaluated : EvaluatesNode (grammarTable dialect) tokens nonterminal input depth
-      (.success tree rest))
-    (asked : AtVisited (grammarTable dialect) tokens (NegativePremises dialect tokens lower)
-      (.nonterminal nonterminal) input depth) :
-    Derives lower dialect nonterminal (input.input tokens) (rest.input tokens) tree :=
-  calls_derive (weightAt tokens input) (tree.walkWeight + 1) nonterminal input depth tree rest
-    (Nat.le_refl _) (Nat.lt_succ_self _) evaluated asked
+      (.success tree rest)) :
+    Derives dialect nonterminal (input.input tokens) (rest.input tokens) tree :=
+  calls_derive (question := fun _ _ _ => True) (weightAt tokens input) (tree.walkWeight + 1)
+    nonterminal input depth tree rest (Nat.le_refl _) (Nat.lt_succ_self _) evaluated
+    fun _ _ _ _ => trivial
 
 end Success
 
 
 /-! ## The parser's acceptance derives -/
 
-/-- The negative premises at every evaluation the run of `start` from
-the tokens' start reaches, at the level `Derived` takes: what remains
-of `parse_sound` (`formal-model.md`, "What `parse_sound` still
-needs"). -/
+/-- `FirstAlternativeExcluded` at every evaluation the run of `start`
+from the tokens' start reaches, over the readings `Valid` places the
+tree with: one of the two things that remain of `parse_sound`, which
+completeness at a lower weight discharges (`formal-model.md`, "What
+`parse_sound` still needs"). -/
 def ReachedPremises (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken) :
     Prop :=
   AtVisited (grammarTable dialect) tokens.toArray
-    (NegativePremises dialect tokens.toArray (derivesBelow (inputWeight tokens + 1)))
+    (FirstAlternativeExcluded dialect tokens.toArray (readingsBelow (inputWeight tokens + 1)))
     (.nonterminal start) ⟨[], 0⟩ 0
 
+/-- The other thing that remains of `parse_sound` (decision 39): where
+the reached evaluations exclude the first alternative within the limit
+(`ReachedPremises`), the tree `parse` accepts is placed, every node with
+a negative premise standing at the depth and on the input the PEG
+evaluated it at, so that the question asked there is the premise the
+walk asks (`Placed`). Open: to be proved by an induction over the run
+beside `calls_shallow`'s. -/
+def PlacementOfAccepted (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken) :
+    Prop :=
+  ∀ tree rest, ReachedPremises dialect start tokens →
+    parse dialect start tokens = .success tree rest →
+      Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree
+
 /-- What `parse` accepts derives, its tree with no condition broken
-(`parse_evaluates`), wherever the negative premises hold at what its run
-reaches. -/
+(`parse_evaluates`). -/
 -- spec: syntax.peg
 theorem parse_derived {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {rest : List GrammarToken}
-    (premises : ReachedPremises dialect start tokens)
     (accepted : parse dialect start tokens = .success tree rest) :
     ∃ last, rest = [last] ∧ last.kind = .endOfInput ∧ firstCondition tree = none ∧
-      Derived dialect start tokens [last] tree := by
+      Derives dialect start tokens [last] tree := by
   obtain ⟨last, restPosition, restIs, isEnd, restInput, noCondition, evaluated⟩ :=
     parse_evaluates accepted
-  have derived := evaluatesNode_derives evaluated premises
+  have derived := evaluatesNode_derives evaluated
   have startInput : (⟨[], 0⟩ : Position).input tokens.toArray = tokens := by
     simp [Position.input]
   rw [startInput, restInput] at derived
@@ -3815,19 +3737,22 @@ theorem parse_shallow {dialect : Dialect} {start : Nonterminal} {tokens : List G
     (Nat.zero_le _) (Nat.lt_succ_self _) (firstCondition_none_unrefused noCondition) evaluated
   simpa using shallow
 
-/-- What `parse` accepts is valid, wherever the negative premises hold
-at what its run reaches (`parse_derived`); it nests no deeper than the
-limit (`parse_shallow`). -/
+/-- What `parse` accepts is valid, wherever the first alternative is
+excluded within the limit at what its run reaches (`ReachedPremises`)
+and that places its tree (`PlacementOfAccepted`): it derives
+(`parse_derived`) and nests no deeper than the limit
+(`parse_shallow`). -/
 -- spec: syntax.peg
 -- spec: syntax.nesting-limit
 theorem parse_valid_of {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {rest : List GrammarToken}
     (startSymbol : isStartSymbol start = true)
     (premises : ReachedPremises dialect start tokens)
+    (placement : PlacementOfAccepted dialect start tokens)
     (accepted : parse dialect start tokens = .success tree rest) :
     ∃ last, rest = [last] ∧ Valid dialect start tokens tree := by
-  obtain ⟨last, restIs, isEnd, noCondition, derived⟩ := parse_derived premises accepted
-  exact ⟨last, restIs, startSymbol, last, isEnd, derived,
+  obtain ⟨last, restIs, isEnd, noCondition, derived⟩ := parse_derived accepted
+  exact ⟨last, restIs, startSymbol, last, isEnd, derived, placement tree rest premises accepted,
     WellFormed.of_check (firstCondition_none_unrefused noCondition) (parse_shallow accepted)⟩
 
 end FormalModel.Grammar

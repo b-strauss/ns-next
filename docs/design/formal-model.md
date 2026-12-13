@@ -34,17 +34,18 @@ abstract syntax"), the grammar over tokens with its side conditions
 ("The grammar as a declarative relation"), and the book's PEG as data
 with its interpreter, the reference parser ("The reference parser").
 Built of the reference parser's theorem are the interpreter's weight
-invariant (`Weight.lean`), the levels' stabilization and prefix-level
-completeness (`Levels.lean`), the PEG's big-step meaning, proved
+invariant (`Weight.lean`), a derivation's reading of its frontier
+(`Levels.lean`), the PEG's big-step meaning, proved
 deterministic (`Semantics.lean`), the interpreter's frame loop proved to
 compute it (`FrameLoop.lean`), `parseText`, the lexer composed with the
 parser, proved to accept only a text whose start symbol succeeds in that
 meaning (`Composition.lean`), and the meaning's successes proved to
-derive, what `parse` accepts `Valid` where the negative premises'
-question is answered and the tree nests within the limit
-(`Soundness.lean`). Not built yet are its soundness (`parse_sound`),
-the negative premises discharged, its strong completeness
-(`parse_complete`), the soundness of its refusals
+derive, and what `parse` accepts `Valid` where the question of the
+first alternative is answered at what its run reaches and its tree is
+placed (`Soundness.lean`). Not built yet are its soundness
+(`parse_sound`), the question discharged and the accepted tree's
+placement proved, its strong completeness (`parse_complete`), the
+placement handed to it among its premises, the soundness of its refusals
 (`parse_refusal_sound`), the grammar's unambiguity (`valid_unique`), the
 obligation that every throw stands only where nothing around it derives,
 the obligation that the nesting limit's throw changes no derivation of a
@@ -283,6 +284,31 @@ class side, which declares no nested class, reads the same text as a
 method; `class = ( ^1 )` and `class: x = ( ^1 )`, where no name
 follows, stay methods on both sides.
 
+**The second alternative is barred only within the limit** (decision
+39, the user's decision of 2026-12-13, `r[syntax.class-declaration]`,
+`r[syntax.slot-section]`). The class declaration's reading without a
+message pattern and the sequential slot section are taken only where
+no reading through the first alternative nests within the limit from
+where the node stands -- not where none derives at all. A reading
+beyond the limit is refused anyway and must not block the second
+reading, which may be valid; the PEG behaves so, since the labeled
+choice catches the nesting limit's throw like every label of its first
+alternative and tries the second; and the soundness of refusals is
+stated within the limit anyway ("A module that derives only beyond the
+limit"). The premise depends on the depth the node stands at, which a
+derivation does not carry, so the relation leaves it out of `Derives`
+and `Valid` checks it on the derived tree, by a walk that places each
+node at its depth and its input (`Placed`, "The grammar as a
+declarative relation") -- the alternative, a depth threaded through
+every constructor of `Derives`, touches every user of the relation for
+a premise two constructors ask. Where every reading through the first
+alternative stays within the limit the two formulations agree, and an
+`#eval` search over about two million instances found none where they
+differ on a text believed valid; their equivalence is an optional
+theorem, no longer a prerequisite. It replaces the former half of the
+premise beyond the limit, which `parse_sound` would have had to prove
+for every accepted run.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
@@ -369,9 +395,8 @@ keyword once read (the coordinator's ruling on the review of
 measures it on what it derives; the parser realizes it as the throw;
 and the reference parser's theorem relates the two. That the throw
 changes no derivation of a text within the limit is an obligation of
-that theorem, and not proved yet (level stabilization and prefix-level
-completeness, its other two, are, "The grammar as a declarative
-relation"); the placement on commitment is what makes it hold:
+that theorem, and not proved yet; the placement on commitment is what
+makes it hold:
 a level is entered only where every reading of the text from there
 enters it, so that a text within the limit never enters a 129th level
 on the way to a reading it then gives up, and one beyond it throws
@@ -688,7 +713,7 @@ apart: `Float` where its spelling holds a fraction or an exponent.
 ## The grammar as a declarative relation
 
 `formal-model/FormalModel/Grammar/Derivation.lean` holds the book's
-grammar as an inductive relation, `Derives lower dialect nonterminal
+grammar as an inductive relation, `Derives dialect nonterminal
 input rest tree`: `nonterminal` derives the terminals of `input` before
 `rest`, as the derivation tree `tree`, in `dialect`. `Nonterminal` has a
 constructor for every production of the book, the canonical type
@@ -727,32 +752,42 @@ sequence, because the splits push terminals across nodes -- in `| count
 <Integer>| count` the type's split `>|` leaves the `|` that closes the
 slot section -- and because where the PEG's order or its greedy
 commitment is a rule of the language, the relation states it as a
-premise over the terminals from the position on. A premise that no
-derivation of another alternative exists names `lower`, the relation one
-level down, which an inductive definition can name negatively;
-`derivesBelow` builds the levels, and `Derived` takes one more than the
-input's weight, `inputWeight`, the sum over its terminals of the square
-of each one's width plus one -- the measure the reference parser
-recurses on. A split leaves more terminals than it read (`>|||`), but
-pieces lighter than the token they split, each at least one character
-wide, so every terminal a derivation reads leaves an input strictly
-lighter than it found (`Matches.lighter`), and a derivation such a
-premise consults -- the nested declarations after a declaration's
-`class`, the slot sections in a section's initializers after its first
-bar -- reads strictly lighter input than the premise's own. Two
-theorems follow, both of which the reference parser's theorem needs,
-proved in `formal-model/FormalModel/Grammar/Levels.lean`: *level
-stabilization* (`derivesBelow_stable`), that at every two levels above
-an input's weight `Derives` is the same relation on it, by strong
-induction on the bound up to which the two levels agree on the negative
-premises' questions (`questions_agree`) and a transfer of a derivation
-between two levels that agree up to its weight (`Derives.transfer`);
-and *prefix-level completeness* (`derived_at_any_level`), that the
-level of any list weighing at least a derivation's `input` -- the whole
-text's, for an input anywhere in it -- gives the derivation the input's
-own level gives, which the negative premises force on the parser's
-completeness, since its sub-derivations consult the levels below the
-whole text's.
+premise over the terminals from the position on.
+
+Two such decisions are not premises of `Derives`: the class
+declaration's reading without a message pattern and the sequential
+slot section, which stand only where no reading through the first
+alternative nests within the limit from where the node stands
+(decision 39). Such a premise is about the relation itself, which an
+inductive definition cannot name negatively, and about the node's
+depth, which a derivation does not carry. `Valid` checks it on the
+derived tree (`Conditions.lean`): `Placed readings dialect depth input
+tree` walks the tree, placing each node at its depth -- its parent's,
+and the levels its parent opens around it, `nestingWeight` and
+`insideCount`, as `nestingDepth` counts them -- and at its input, what
+its earlier siblings' terminals leave of its parent's (`consumeAll` over
+each child's frontier), and asks at each such node that every reading
+through the first alternative from there nest beyond the limit from its
+depth (`FirstAlternativeTooDeep`). The readings a premise consults are
+themselves placed, one level down: `readingsBelow` builds the levels,
+and `Valid` places the tree at depth 0 on the tokens over the level one
+above the tokens' weight, `inputWeight`, the sum over its terminals of
+the square of each one's width plus one -- the measure the reference
+parser recurses on. A split leaves more terminals than it read
+(`>|||`), but pieces lighter than the token they split, each at least
+one character wide, so every terminal a derivation reads leaves an
+input strictly lighter than it found (`Matches.lighter`), and a reading
+such a premise consults inside a reading -- the nested declarations
+after a declaration's `class`, the slot sections in a section's
+initializers after its first bar -- stands on a strictly lighter input,
+so the chain of consulted readings ends below the input's weight.
+`formal-model/FormalModel/Grammar/Levels.lean` proves what the walk
+rests on: a derivation from `input` leaves `rest` after the terminals of
+its tree read one after another (`Derives.consumes`), and no heavier a
+rest than its input (`Derives.lighter`). A tree whose nodes with the
+premise stand where no derivation through the first alternative begins
+at all is placed at every depth (`Placed.of_premiseSites`), by which the
+examples prove their placement.
 
 **Every PEG point stated declaratively** (decision 1). Ordered choice,
 predicates and greedy commitment change the language at these points,
@@ -770,15 +805,18 @@ each a premise of the constructor that implements it:
   the tokens; `ns-syntax`'s `Dialect::of_language_id` reads the text
   alone, which is the same on every lexed token, since the lexer spells
   `NewspeakNext` only as an identifier;
-- the class declaration (decision 25): the reading without a message
-  pattern only where no reading with one derives from any prefix of the
-  tokens from the declaration's start (`classDeclarationWithoutFactory`);
+- the class declaration (decisions 25 and 39): the reading without a
+  message pattern only where no reading with one nests within the limit
+  from where it stands, from any prefix of the tokens from the
+  declaration's start (`classDeclarationWithoutFactory`; `Valid`'s
+  placement, `Placed`);
 - an inheritance clause without a prefix only where it begins with none
   of `outer`, `self` and `super`, whatever follows them
   (`!("outer" | "self" | "super")`, `beginsWithInheritancePrefix`), so
   that `class A = p = outer[T] B () ()` sends `=` to `p`;
-- the slot section: the sequential form only where no simultaneous one
-  derives from its start (`slotSectionSequential`);
+- the slot section (decision 39): the sequential form only where no
+  simultaneous one nests within the limit from where it stands, from
+  its start (`slotSectionSequential`; `Valid`'s placement, `Placed`);
 - an access modifier's commitment: a slot (`!accessModifier slotName`),
   a lazy slot's name after `lazy` (`"lazy" [accessModifier]`) and a
   method (`[accessModifier] messagePattern`) begin with no access
@@ -1048,8 +1086,8 @@ refused one that the lexer's refusal is the segmentation's
 
 **A success derives** (`Grammar/Soundness.lean`). `PegExpression.items`
 erases an expression to the relation's items -- a predicate to nothing,
-a throw or a level to what it holds, `x+` to `x` followed by `x*` --
-and `Evaluates.items_derive` proves, by structural recursion over the
+a throw or a level to what it holds, `x+` to `x` followed by `x*` -- and
+`Evaluates.items_derive` proves, by structural recursion over the
 meaning, that a success derives its erased items wherever every
 nonterminal it called derives its tree (`CallsDerive`). Where the
 relation's constructor is the alternative's items, `derives_of_items`
@@ -1058,27 +1096,27 @@ reads the premise off the predicate the PEG checked: the compilation
 unit's guard and the language id it did or did not find
 (`bridge_compilationUnit`, `languageId_failure_not_begins`), the
 language id's two forms, the inheritance clause without a prefix, the
-access modifier a method, a lazy slot or a slot definition did not
-take, the lookahead after `super`, whose message stands on a lighter
-input, the end of a `||` selector's joined special tokens, and an
-instance side's members, each a nested class or read where
-`nestedClass` failed plainly -- where no `[accessModifier] "class"
-name` begins the input, so from terminals that do not begin so
-(`instanceMember_committed`, `Derives.consumes`). The
-class declaration's and the slot section's second alternatives take
-their negative premise from `NegativePremises`, asked at the evaluation
-itself. The question is carried down the run as the derivation is
-carried up (`AtVisited`): `Visits` names the evaluations a run reaches
--- a success's parts, the alternative a choice took, the iterations a
-repetition kept, a lookahead's inside, and a nonterminal's own
-evaluation, entered only through the alternative it took -- so that a
-position the question is asked at holds only the pieces of a split the
-run made, and a depth only one the run reached. `calls_derive` closes
-the induction, on the input's weight and then on the tree's, and
-`evaluatesNode_derives` and `parse_derived` follow: a nonterminal's
-success, and what `parse` accepts, derive, and `parse_valid_of` makes
-the tree `Valid`, the walk that finds no condition proving that no node
-breaks one (`firstCondition_none_unrefused`).
+access modifier a method, a lazy slot or a slot definition did not take,
+the lookahead after `super`, whose message stands on a lighter input,
+the end of a `||` selector's joined special tokens, and an instance
+side's members, each a nested class or read where `nestedClass` failed
+plainly -- where no `[accessModifier] "class" name` begins the input, so
+from terminals that do not begin so (`instanceMember_committed`,
+`Derives.consumes`). The class declaration's and the slot section's
+second alternatives need nothing: their negative premise is the
+placement's (decision 39). A question can be carried down the run as the
+derivation is carried up (`AtVisited`), which the placement's proof
+asks: `Visits` names the evaluations a run reaches -- a success's parts,
+the alternative a choice took, the iterations a repetition kept, a
+lookahead's inside, and a nonterminal's own evaluation, entered only
+through the alternative it took -- so that a position the question is
+asked at holds only the pieces of a split the run made, and a depth only
+one the run reached. `calls_derive` closes the induction, on the input's
+weight and then on the tree's, and `evaluatesNode_derives` and
+`parse_derived` follow: a nonterminal's success, and what `parse`
+accepts, derive, and `parse_valid_of` makes the tree `Valid`, the walk
+that finds no condition proving that no node breaks one
+(`firstCondition_none_unrefused`).
 
 **The nesting bound.** `parse_shallow` proves obligation (d)'s
 soundness half: what `parse` accepts nests no deeper than the limit.
@@ -1097,87 +1135,71 @@ since the reserved-word condition refuses a name spelled `outer` there,
 which would count the type arguments after it inside. The bound needs
 the tree's conditions, as `parse_sound` has them.
 
-**What `parse_sound` still needs.** These theorems are conditional on
-one premise, which is what remains of `parse_sound`: the negative
-premises at every evaluation of the class declaration and the slot
-section the accepted run reaches (`ReachedPremises`). Where the first
-alternative did not succeed there -- it failed, or threw any label,
-the nesting limit's among them -- and the second did
-(`SecondTaken`), no reading through the first derives from a prefix of
-the input one level down. It is asked only where the second
-alternative succeeds: where the first throws at a greedy tail --
-`class A = x = (y) () : z` throws under the class side although a
-factory's prefix derives -- the second throws too, and the PEG takes
-neither. `NegativePremises` asks it in two halves, by how deep the
-reading nests from the depth the run reached:
+**What `parse_sound` still needs.** `parse_valid_of` is conditional on
+two premises, which are what remains of `parse_sound`:
 
-- `FirstAlternativeExcluded`: no reading through the first alternative
-  nests within the limit. Discharging it is completeness at a lower
-  weight: where the relation derives a prefix through the first
-  alternative, the reading nests within the limit and the second
-  alternative succeeds, the PEG's first alternative succeeds, meeting
-  no throw of the nesting limit on the way -- which is the nesting
-  throw's completeness half, obligation (d). Without the second
-  alternative's success the first may throw at a greedy tail, as in
-  the example above. The relation lacks the PEG's predicates on what
+- `ReachedPremises`: `FirstAlternativeExcluded` at every evaluation of
+  the class declaration and the slot section the accepted run reaches.
+  Where the first alternative did not succeed there -- it failed, or
+  threw any label, the nesting limit's among them -- and the second did
+  (`SecondTaken`), no reading through the first nests within the limit
+  from the depth the run reached: every one the placement's readings
+  have from there nests beyond it (`FirstAlternativeTooDeep`). It is
+  asked only where the second alternative succeeds: where the first
+  throws at a greedy tail -- `class A = x = (y) () : z` throws under
+  the class side although a factory's prefix derives -- the second
+  throws too, and the PEG takes neither. Discharging it is
+  completeness at a lower weight: where the relation derives a prefix
+  through the first alternative, the reading nests within the limit
+  and the second alternative succeeds, the PEG's first alternative
+  succeeds, meeting no throw of the nesting limit on the way -- which
+  is the nesting throw's completeness half, obligation (d). Without the
+  second alternative's success the first may throw at a greedy tail, as
+  in the example above. The relation lacks the PEG's predicates on what
   follows (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends
   where the PEG's does only by the tokens that may follow it, and the
   choices that are not LL(1) -- `message`, `messagePattern`,
   `blockArgTypes`, `setterBound`, `whereClauseEntry` and
-  `inferenceExpr` -- each need a lemma of their own. It asks nothing
-  of the run around the evaluation, and a labeled choice inside the
-  first alternative that catches the nesting limit's throw matters to
-  it only where its own reading nests too deep, which this half does
-  not ask about.
-- `DeepFirstAlternativeExcluded`, part of obligation (d): no reading
-  through the first alternative nests beyond the limit. The relation
-  has no depth, so such a reading derives wherever its tokens allow:
-  `| | x = 1. | |` 128 blocks deep is read through the first
-  alternative, whose run throws at the level of the `1`, while the
-  second reads the empty section `| |`. The half holds only where an
-  accepted run reaches: the run that goes on after the second
-  alternative reads the same tokens no shallower, and so throws --
-  there, `x = 1` read as a statement enters the level of `x`'s primary
-  128 deep. It covers both ways the depth ends the first alternative:
-  its own throw of the nesting limit, and a labeled choice inside it
-  that catches the throw, so that the first alternative fails, or
-  throws another label, although its reading nests too deep: in
-  `| | a = [ | | x <[:A[…]|B]> | | ]. | |`, with the inner section's
-  slot type at the limit, the inner section's labeled choice catches
-  the throw and the outer first alternative throws under
-  `syntax.block`. Its proof compares two readings of the same
-  tokens -- a slot definition's type read again as a binary message's
-  argument, a class header read again as a parenthesized argument, a
-  block type as a block -- and shows the second no shallower wherever
-  it goes on; where it does not, it stops at a token no closing
-  `)`, `]` or end of input stands at, and the run throws there.
+  `inferenceExpr` -- each need a lemma of their own. It asks nothing of
+  the run around the evaluation, and a labeled choice inside the first
+  alternative that catches the nesting limit's throw matters to it only
+  where its own reading nests too deep, which it does not ask about.
+- `PlacementOfAccepted`: where `ReachedPremises` holds, the tree
+  `parse` accepts is placed (`Placed`). Each node with a negative
+  premise must be matched to the evaluation that produced it -- the
+  same input, and the walk's depth the depth the PEG evaluated it at --
+  so that the question asked there is the premise the walk asks; its
+  proof is an induction over the run beside `calls_shallow`'s, with
+  positions.
 
-The premise asks nothing more of the nesting limit's throw: the bridges
-need only that no reading through the first alternative derives, so
-whether the first threw that label where the second succeeded matters
-only through the reading it leaves, which the second half excludes.
+A reading through the first alternative that nests beyond the limit
+need not be excluded (decision 39): the premise does not ask it, so
+whether the first alternative threw the nesting limit's label where
+the second succeeded matters to neither premise.
 
-An `#eval` search found no text breaking either half where the whole
-text is accepted. Where the first alternative threw the nesting
-limit's label and the second succeeded, the slot section opening a
-block's code body nested 125 to 128 blocks deep and the class
-declaration nested 125 to 128 classes deep, over about 1.24 million
-slot sections and 194,000 class declarations, among them every slot
-definition whose expression, type or setter keyword reaches the
-limit; where the first failed or threw another label, about 389,000
-slot sections in a method's body and 37,000 class declarations at the
-top and nested one deep, and 74,000 slot sections and 111,000 class
-declarations nested 125 to 128 deep, a bounded recognizer of the
+An `#eval` search found no accepted text at which the PEG took the
+second alternative and a reading through the first derives, within the
+limit or beyond it, so that the premise within the limit and the former
+premise over every reading agree on every text searched. Where the first
+alternative threw the nesting limit's label and the second succeeded,
+the slot section opening a block's code body nested 125 to 128 blocks
+deep and the class declaration nested 125 to 128 classes deep, over
+about 1.24 million slot sections and 194,000 class declarations, among
+them every slot definition whose expression, type or setter keyword
+reaches the limit; where the first failed or threw another label, about
+389,000 slot sections in a method's body and 37,000 class declarations
+at the top and nested one deep, and 74,000 slot sections and 111,000
+class declarations nested 125 to 128 deep, a bounded recognizer of the
 relation deciding whether a reading through the first alternative
-derives -- the hypotheses held for about 9,700 of the slot sections
-and 92 of the class declarations built of up to three fragments at
-depth 0; and, for a labeled choice inside the first alternative
-catching the throw, 98,000 class declarations and 49,000 slot
-sections at the top and nested 124 to 128 deep, built of up to three
-fragments holding slot sections with a slot type that reaches the
-limit, in class headers, methods' bodies and blocks, with the
-hypotheses held and a reading through the first alternative found for
-4 slot sections, none of them in an accepted text.
+derives -- the hypotheses held for about 9,700 of the slot sections and
+92 of the class declarations built of up to three fragments at depth 0;
+and, for a labeled choice inside the first alternative catching the
+throw, 98,000 class declarations and 49,000 slot sections at the top and
+nested 124 to 128 deep, built of up to three fragments holding slot
+sections with a slot type that reaches the limit, in class headers,
+methods' bodies and blocks, with the hypotheses held and a reading
+through the first alternative found for 4 slot sections, none of them in
+an accepted text.
 
 **A module that derives only beyond the limit.** Since a labeled
 choice catches the nesting limit's throw, a module whose tokens derive,
@@ -1377,6 +1399,20 @@ first alternative fails where no prefix word begins the clause
 residue's obligations and completeness at the five points still open:
 the compilation unit, the class declaration's and the slot section's
 second alternatives, the instance side, and `super`'s send.
+
+**The placement in completeness, open** (decision 39). `CallsComplete`
+and `PointComplete` are stated over every derivation and do not yet
+use the placement `Valid` gives. Completeness at the class
+declaration's and the slot section's second alternatives over every
+derivation fails at tokens at which a reading through the first
+alternative also derives within the limit, where the PEG reads the
+first; so, as stated, `parse_complete_of_open_points` covers only the
+tokens at which those two hypotheses hold. What closes it is handing
+the placement to `CallsComplete` as a premise and through each
+alternative to the children it reads -- in a flat part at the node's
+depth on the input `consumeAll` leaves, in a wrapped one a level down
+-- and to the two points as the node's own premise, from which the
+PEG's first alternative fails there.
 
 **The literal tables.** The kernel checks the four tables the analyses
 read -- `relationLookahead`, `relationFollow`, `grammarStarts` and

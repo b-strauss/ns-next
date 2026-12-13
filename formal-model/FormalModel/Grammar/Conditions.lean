@@ -425,6 +425,218 @@ theorem WellFormed.of_check {tree : DerivationTree} (unrefused : tree.unrefusedN
     (shallow : nestingDepth tree ≤ nestingLimit) : WellFormed tree :=
   .intro fun _ refused => Refuses.excluded refused unrefused shallow
 
+/-! ## The placement
+
+The class declaration's reading without a message pattern and the
+sequential slot section are the PEG's second alternatives, which it
+reaches only where its first neither succeeds nor throws past them:
+where no reading through the first alternative nests within the limit
+from where the node stands (decision 39). Such a premise asks about the
+relation itself and about the node's depth, which a derivation does not
+carry, so it is checked on the derived tree: `Placed` walks the tree,
+placing each node at its depth -- its parent's, and the levels its
+parent opens around it (`nestingWeight`, `insideCount`), as
+`nestingDepth` counts them -- and at its input, what its earlier
+siblings' terminals leave of its parent's (`consumeAll`). The readings
+a premise consults are themselves placed, one level down
+(`readingsBelow`): every reading a premise consults stands on an input
+that its own node's first terminal, or a terminal before it, lightened,
+so the levels end below the input's weight. -/
+
+/-- What a negative premise consults: the readings of `nonterminal`
+from an input, leaving a rest, as a tree, placed at a depth. -/
+abbrev Readings :=
+  Dialect → Nonterminal → List GrammarToken → List GrammarToken → DerivationTree → Nat → Prop
+
+/-- Whether a node's alternative is a second alternative the PEG reaches
+only where no reading through the first nests within the limit: the
+class declaration's without a message pattern and the sequential slot
+section. -/
+-- spec: syntax.class-declaration
+-- spec: syntax.slot-section
+def hasNegativePremise : Nonterminal → Nat → Bool
+  | .classDeclaration, 1 => true
+  | .slotSection, 1 => true
+  | _, _ => false
+
+/-- The negative premise at a node of `nonterminal` standing at `depth`
+on `input` (decision 39): every reading through the first alternative
+that `readings` has from there nests beyond the limit from `depth` -- a
+declaration with a message pattern from any prefix of the tokens from
+the declaration's start on, a simultaneous slot section from the
+section's start. -/
+-- spec: syntax.class-declaration
+-- spec: syntax.slot-section
+-- spec: syntax.nesting-limit
+def FirstAlternativeTooDeep (readings : Readings) (dialect : Dialect)
+    (nonterminal : Nonterminal) (depth : Nat) (input : List GrammarToken) : Prop :=
+  ∀ after children, readings dialect nonterminal input after (.node nonterminal 0 children) depth →
+    nestingLimit < depth + nestingDepth (.node nonterminal 0 children)
+
+/-- The premise a node of `nonterminal` through `alternative` carries,
+standing at `depth` on `input`: `FirstAlternativeTooDeep` at a second
+alternative with a negative premise, nothing at any other. -/
+def NegativePremise (readings : Readings) (dialect : Dialect) (nonterminal : Nonterminal)
+    (alternative depth : Nat) (input : List GrammarToken) : Prop :=
+  hasNegativePremise nonterminal alternative = true →
+    FirstAlternativeTooDeep readings dialect nonterminal depth input
+
+mutual
+
+/-- `Placed readings dialect depth input tree`: every node of `tree`,
+standing at `depth` on `input`, holds its negative premise where it
+stands (`NegativePremise`), its children placed inside the levels it
+opens or beside them, each on what its earlier siblings' terminals
+leave. -/
+-- spec: syntax.class-declaration
+-- spec: syntax.slot-section
+-- spec: syntax.nesting-limit
+def Placed (readings : Readings) (dialect : Dialect) (depth : Nat)
+    (input : List GrammarToken) : DerivationTree → Prop
+  | .leaf _ => True
+  | .node nonterminal alternative children =>
+    NegativePremise readings dialect nonterminal alternative depth input ∧
+      PlacedChildren readings dialect (depth + nestingWeight nonterminal alternative children)
+        depth (insideCount nonterminal alternative children.toList) input children
+
+/-- The trees of a forest placed one after another from `input`, the
+first `inside` of them at `insideDepth`, the others at `outsideDepth`,
+each on what the terminals of those before it leave. -/
+def PlacedChildren (readings : Readings) (dialect : Dialect) (insideDepth outsideDepth inside : Nat)
+    (input : List GrammarToken) : DerivationForest → Prop
+  | .nil => True
+  | .cons head tail =>
+    Placed readings dialect (if inside = 0 then outsideDepth else insideDepth) input head ∧
+      ∃ after, consumeAll input head.frontier = some after ∧
+        PlacedChildren readings dialect insideDepth outsideDepth (inside - 1) after tail
+
+end
+
+/-- The readings `level` levels deep: at the bottom none; each level
+above a derivation placed where it stands, its negative premises
+consulting the level below. -/
+-- spec: syntax.peg
+def readingsBelow : Nat → Readings
+  | 0 => fun _ _ _ _ _ _ => False
+  | level + 1 => fun dialect nonterminal input rest tree depth =>
+    Derives dialect nonterminal input rest tree ∧
+      Placed (readingsBelow level) dialect depth input tree
+
+/-! ## Checking a placement
+
+A tree whose nodes with a negative premise stand where no reading
+through the first alternative derives at all is placed at every depth:
+the check computes where they stand. -/
+
+mutual
+
+/-- Where the nodes with a negative premise of a tree read from `input`
+stand, each with its nonterminal, in the order of the walk; none where
+a tree's terminals are not what the input begins with. -/
+def DerivationTree.premiseSites (input : List GrammarToken) :
+    DerivationTree → Option (List (Nonterminal × List GrammarToken))
+  | .leaf _ => some []
+  | .node nonterminal alternative children =>
+    (children.premiseSites input).map fun sites =>
+      if hasNegativePremise nonterminal alternative then (nonterminal, input) :: sites else sites
+
+/-- Where the nodes with a negative premise of a forest's trees stand,
+the trees read one after another from `input`. -/
+def DerivationForest.premiseSites (input : List GrammarToken) :
+    DerivationForest → Option (List (Nonterminal × List GrammarToken))
+  | .nil => some []
+  | .cons head tail =>
+    match head.premiseSites input, consumeAll input head.frontier with
+    | some headSites, some after => (tail.premiseSites after).map (headSites ++ ·)
+    | _, _ => none
+
+end
+
+mutual
+
+/-- A tree whose nodes with a negative premise stand where no
+derivation through the first alternative begins is placed, at every
+depth, over readings that are derivations. -/
+theorem Placed.of_premiseSites {readings : Readings} {dialect : Dialect}
+    (derivations : ∀ nonterminal input rest tree depth,
+      readings dialect nonterminal input rest tree depth →
+        Derives dialect nonterminal input rest tree) :
+    (tree : DerivationTree) → (input : List GrammarToken) → (depth : Nat) →
+      (sites : List (Nonterminal × List GrammarToken)) → tree.premiseSites input = some sites →
+      (∀ site ∈ sites, ∀ after children,
+        ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
+      Placed readings dialect depth input tree
+  | .leaf _, _, _, _, _, _ => trivial
+  | .node nonterminal alternative children, input, depth, sites, found, absent => by
+    simp only [DerivationTree.premiseSites] at found
+    cases childrenFound : children.premiseSites input with
+    | none => rw [childrenFound] at found; cases found
+    | some childSites =>
+      rw [childrenFound] at found
+      simp only [Option.map_some, Option.some.injEq] at found
+      have childrenNone : ∀ site ∈ childSites, ∀ after children,
+          ¬ Derives dialect site.1 site.2 after (.node site.1 0 children) := by
+        intro site member
+        apply absent site
+        rw [← found]
+        split
+        · exact List.mem_cons_of_mem _ member
+        · exact member
+      refine ⟨fun premise after firstChildren reading => ?_,
+        PlacedChildren.of_premiseSites derivations children input _ _ _ childSites childrenFound
+          childrenNone⟩
+      have own : (nonterminal, input) ∈ sites := by
+        rw [← found, premise]
+        exact List.mem_cons_self ..
+      exact absurd (derivations _ _ _ _ _ reading) (absent _ own after firstChildren)
+
+/-- A forest whose nodes with a negative premise stand where no
+derivation through the first alternative begins is placed. -/
+theorem PlacedChildren.of_premiseSites {readings : Readings} {dialect : Dialect}
+    (derivations : ∀ nonterminal input rest tree depth,
+      readings dialect nonterminal input rest tree depth →
+        Derives dialect nonterminal input rest tree) :
+    (children : DerivationForest) → (input : List GrammarToken) →
+      (insideDepth outsideDepth inside : Nat) →
+      (sites : List (Nonterminal × List GrammarToken)) → children.premiseSites input = some sites →
+      (∀ site ∈ sites, ∀ after children,
+        ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
+      PlacedChildren readings dialect insideDepth outsideDepth inside input children
+  | .nil, _, _, _, _, _, _, _ => trivial
+  | .cons head tail, input, insideDepth, outsideDepth, inside, sites, found, absent => by
+    simp only [DerivationForest.premiseSites] at found
+    cases headFound : head.premiseSites input with
+    | none => rw [headFound] at found; cases found
+    | some headSites =>
+      cases consumed : consumeAll input head.frontier with
+      | none => rw [headFound, consumed] at found; cases found
+      | some after =>
+        rw [headFound, consumed] at found
+        dsimp only at found
+        cases tailFound : tail.premiseSites after with
+        | none => rw [tailFound] at found; cases found
+        | some tailSites =>
+          rw [tailFound] at found
+          simp only [Option.map_some, Option.some.injEq] at found
+          subst found
+          exact ⟨Placed.of_premiseSites derivations head input _ headSites headFound
+              fun site member => absent site (List.mem_append_left _ member),
+            after, consumed,
+            PlacedChildren.of_premiseSites derivations tail after insideDepth outsideDepth
+              (inside - 1) tailSites tailFound
+              fun site member => absent site (List.mem_append_right _ member)⟩
+
+end
+
+/-- The readings of every level are derivations. -/
+theorem readingsBelow_derives {level : Nat} {dialect : Dialect} {nonterminal : Nonterminal}
+    {input rest : List GrammarToken} {tree : DerivationTree} {depth : Nat}
+    (reading : readingsBelow level dialect nonterminal input rest tree depth) :
+    Derives dialect nonterminal input rest tree := by
+  cases level with
+  | zero => cases reading
+  | succ level => exact reading.1
+
 /-! ## A valid module -/
 
 /-- The start symbols (decision 15): a module, `compilationUnit`, whose
@@ -440,7 +652,10 @@ def isStartSymbol : Nonterminal → Bool
 
 /-- `Valid dialect start tokens tree`: `start`, a start symbol, derives
 the terminals `tokens` up to their end-of-input token, in `dialect`, as
-`tree`, and the tree breaks no side condition. For a module the dialect
+`tree`, every node of the tree holds its negative premise where it
+stands, at depth 0 on the tokens, its premises consulting the readings
+one level above the tokens' weight (`Placed`, decision 39), and the
+tree breaks no side condition. For a module the dialect
 is the one its language id selects (`compilationUnitWithLanguageId`);
 for a code body it is given. -/
 -- spec: syntax.peg
@@ -450,7 +665,7 @@ for a code body it is given. -/
 def Valid (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken)
     (tree : DerivationTree) : Prop :=
   isStartSymbol start = true ∧
-    ∃ last, last.kind = .endOfInput ∧ Derived dialect start tokens [last] tree ∧
-      WellFormed tree
+    ∃ last, last.kind = .endOfInput ∧ Derives dialect start tokens [last] tree ∧
+      Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree ∧ WellFormed tree
 
 end FormalModel.Grammar

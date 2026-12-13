@@ -226,8 +226,12 @@ class body, or a superclass clause followed by a class body or by mixin
 applications. As Bracha §6 writes it, these are two alternatives, each
 reaching to the end of the declaration: one with a message pattern and
 one without. The one without a message pattern derives a declaration
-only where the one with a message pattern derives no declaration from
-any prefix of the tokens from the declaration's `class` on: read as
+only where the one with a message pattern derives no declaration within
+the nesting limit ([`syntax.nesting-limit`](#r-syntax.nesting-limit)),
+counted from where the declaration stands, from any prefix of the
+tokens from the declaration's `class` on -- a reading with a message
+pattern that nests beyond the limit is refused anyway, and does not bar
+the one without: read as
 [`syntax.peg`](#r-syntax.peg) reads it, the alternative with a message
 pattern is tried over the whole declaration, its class body included,
 and where it matches, it is kept, whatever follows. So `class Pair =
@@ -353,7 +357,11 @@ A slot section is a sequential one, between `|` and `|`, or a
 simultaneous one, between two `|` and two `|`, each pair written `||` or
 apart, `| |` ([`syntax.vertical-bar`](#r-syntax.vertical-bar)). The
 simultaneous form is tried first, and the sequential one where it does
-not match, so two bars before a statement, `||` or `| |`, are an empty
+not match within the nesting limit
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)), counted from where
+the section stands -- a simultaneous reading that nests beyond the
+limit is refused anyway, and does not bar the sequential one --, so two
+bars before a statement, `||` or `| |`, are an empty
 sequential section: `[:x | || x + 1]` and `( | | ^1 )` have an empty
 temporary section, and `( | | a = 1. | | ^a )` a simultaneous one
 (Bracha §6.3.2 writes the sequential form first, which over characters

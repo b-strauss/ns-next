@@ -155,17 +155,17 @@ theorem itemsLookahead_append (nodes : Nonterminal → Lookahead) :
 
 /-- What a derivation of each nonterminal begins with, for trees lighter
 than `size`. -/
-def NodesAccounted (nodes : Nonterminal → Lookahead) (lower : Lower) (dialect : Dialect)
+def NodesAccounted (nodes : Nonterminal → Lookahead) (dialect : Dialect)
     (size : Nat) : Prop :=
   ∀ nonterminal input rest tree, tree.walkWeight < size →
-    Derives lower dialect nonterminal input rest tree → (nodes nonterminal).Accounts input rest
+    Derives dialect nonterminal input rest tree → (nodes nonterminal).Accounts input rest
 
 /-- A derivation of an item list begins with one of its first shapes or
 reads nothing, where every node it derives does. -/
-theorem DerivesItems.accounted {nodes : Nonterminal → Lookahead} {lower : Lower}
-    {dialect : Dialect} {size : Nat} (accountedNodes : NodesAccounted nodes lower dialect size) :
+theorem DerivesItems.accounted {nodes : Nonterminal → Lookahead}
+    {dialect : Dialect} {size : Nat} (accountedNodes : NodesAccounted nodes dialect size) :
     {items : List Item} → {input rest : List GrammarToken} → {children : DerivationForest} →
-      DerivesItems lower dialect items input rest children →
+      DerivesItems dialect items input rest children →
         (∀ child ∈ children.toList, child.walkWeight < size) →
           (itemsLookahead nodes items).Accounts input rest
   | _, _, _, _, .done, _ => .inr ⟨rfl, rfl⟩
@@ -328,12 +328,12 @@ def relationLookahead : Nonterminal → Lookahead
 
 /-- A node whose items' lookahead is within its nonterminal's begins as
 its nonterminal may. -/
-theorem node_accounted {nodes : Nonterminal → Lookahead} {lower : Lower} {dialect : Dialect}
-    {size : Nat} (accountedNodes : NodesAccounted nodes lower dialect size)
+theorem node_accounted {nodes : Nonterminal → Lookahead} {dialect : Dialect}
+    {size : Nat} (accountedNodes : NodesAccounted nodes dialect size)
     {nonterminal : Nonterminal} {alternative : Nat} {items : List Item}
     {input rest : List GrammarToken} {children : DerivationForest}
     (light : (DerivationTree.node nonterminal alternative children).walkWeight ≤ size)
-    (derived : DerivesItems lower dialect items input rest children)
+    (derived : DerivesItems dialect items input rest children)
     (within : (itemsLookahead nodes items).within (nodes nonterminal) = true) :
     (nodes nonterminal).Accounts input rest :=
   Lookahead.accounts_of_within within (DerivesItems.accounted accountedNodes derived
@@ -342,8 +342,8 @@ theorem node_accounted {nodes : Nonterminal → Lookahead} {lower : Lower} {dial
 set_option maxHeartbeats 4000000 in
 /-- Every derivation of a nonterminal begins as `relationLookahead`
 says: the kernel checks the table closed under each constructor. -/
-theorem derives_accounted (lower : Lower) (dialect : Dialect) :
-    ∀ size, NodesAccounted relationLookahead lower dialect size := by
+theorem derives_accounted (dialect : Dialect) :
+    ∀ size, NodesAccounted relationLookahead dialect size := by
   intro size
   induction size with
   | zero => intro _ _ _ _ small; omega
@@ -353,15 +353,15 @@ theorem derives_accounted (lower : Lower) (dialect : Dialect) :
       first
         | exact .inr ⟨by decide, rfl⟩
         | exact node_accounted inductionHypothesis (Nat.le_of_lt_succ small)
-            ‹DerivesItems _ _ _ _ _ _› (by decide)
+            ‹DerivesItems _ _ _ _ _› (by decide)
 
 /-- A derivation of an item list begins with one of its first shapes, or
 reads nothing. -/
-theorem DerivesItems.lookahead {lower : Lower} {dialect : Dialect} {items : List Item}
+theorem DerivesItems.lookahead {dialect : Dialect} {items : List Item}
     {input rest : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect items input rest children) :
+    (derived : DerivesItems dialect items input rest children) :
     (itemsLookahead relationLookahead items).Accounts input rest :=
-  DerivesItems.accounted (derives_accounted lower dialect (children.walkWeight + 1)) derived
+  DerivesItems.accounted (derives_accounted dialect (children.walkWeight + 1)) derived
     (fun child member => by
       have below := DerivationForest.walkWeight_lt_of_mem children member
       omega)
@@ -567,7 +567,7 @@ def pointPlacement : Nonterminal → Placement
   | .primary => ⟨1, false⟩
   | _ => Placement.entry
 
-/-- `Follows lower dialect start nonterminal depth rest`: a derivation of
+/-- `Follows dialect start nonterminal depth rest`: a derivation of
 `nonterminal` entered at `depth` may leave `rest` -- the start symbol,
 entered at depth 0, the end of input, and a nonterminal standing in an
 alternative what the items after it derive from there, nesting within
@@ -575,30 +575,30 @@ the limit from the alternative's depth, followed by what the
 alternative's own nonterminal may leave from that depth, the
 nonterminal entered where its placement puts it. The follow strong
 completeness is asked under (`CompletenessObligations`). -/
-inductive Follows (lower : Lower) (dialect : Dialect) (start : Nonterminal) :
+inductive Follows (dialect : Dialect) (start : Nonterminal) :
     Nonterminal → Nat → List GrammarToken → Prop where
   | atEnd {last : GrammarToken} (isEnd : last.kind = .endOfInput) :
-      Follows lower dialect start start 0 [last]
+      Follows dialect start start 0 [last]
   | plain {owner called : Nonterminal} {alternative : Nat} {expression : PegExpression}
       {later : List Item} {placement : Placement} {middle rest : List GrammarToken}
       {children : DerivationForest} {ownerDepth depth : Nat}
       (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some expression)
       (notPoint : pegPoint owner alternative = false)
       (occurs : OccursIn expression [] Placement.entry called later placement)
-      (derived : DerivesItems lower dialect later middle rest children)
+      (derived : DerivesItems dialect later middle rest children)
       (shallow : ShallowAt ownerDepth children.toList)
-      (follows : Follows lower dialect start owner ownerDepth rest)
+      (follows : Follows dialect start owner ownerDepth rest)
       (allows : placement.Allows ownerDepth depth) :
-      Follows lower dialect start called depth middle
+      Follows dialect start called depth middle
   | point {owner called : Nonterminal} {items later : List Item}
       {middle rest : List GrammarToken} {children : DerivationForest} {ownerDepth depth : Nat}
       (listed : items ∈ pointItems owner)
       (occurs : (called, later) ∈ occurrencesInItems items [])
-      (derived : DerivesItems lower dialect later middle rest children)
+      (derived : DerivesItems dialect later middle rest children)
       (shallow : ShallowAt ownerDepth children.toList)
-      (follows : Follows lower dialect start owner ownerDepth rest)
+      (follows : Follows dialect start owner ownerDepth rest)
       (allows : (pointPlacement owner).Allows ownerDepth depth) :
-      Follows lower dialect start called depth middle
+      Follows dialect start called depth middle
 
 /-- What a derivation of each nonterminal may leave begins with one of
 these shapes: the least solution over every place a nonterminal stands,
@@ -744,9 +744,9 @@ theorem followClosed_point {dialect : Dialect} {owner : Nonterminal} {items : Li
 /-- Where the items after a place derive from `middle` and the owner's
 follow holds after them, `middle` begins with a shape of the place's
 lookahead set. -/
-theorem lookaheadSet_has {lower : Lower} {dialect : Dialect} {owner : Nonterminal}
+theorem lookaheadSet_has {dialect : Dialect} {owner : Nonterminal}
     {later : List Item} {middle rest : List GrammarToken} {children : DerivationForest}
-    (derived : DerivesItems lower dialect later middle rest children)
+    (derived : DerivesItems dialect later middle rest children)
     (follows : (relationFollow owner).has (headShape rest) = true) :
     (lookaheadSet owner later).has (headShape middle) = true := by
   unfold lookaheadSet
@@ -757,10 +757,10 @@ theorem lookaheadSet_has {lower : Lower} {dialect : Dialect} {owner : Nontermina
 
 /-- Whatever a nonterminal may leave begins with a shape of
 `relationFollow`, where the start symbol's end is among its shapes. -/
-theorem follows_accounted {lower : Lower} {dialect : Dialect} {start : Nonterminal}
+theorem follows_accounted {dialect : Dialect} {start : Nonterminal}
     (startEnds : (relationFollow start).has 53 = true) {nonterminal : Nonterminal}
     {depth : Nat} {rest : List GrammarToken}
-    (follows : Follows lower dialect start nonterminal depth rest) :
+    (follows : Follows dialect start nonterminal depth rest) :
     (relationFollow nonterminal).has (headShape rest) = true := by
   induction follows with
   | atEnd isEnd => simpa [headShape, shapeOf, isEnd, otherShape] using startEnds
@@ -779,10 +779,10 @@ theorem relationFollow_start_ends {start : Nonterminal}
 
 /-- Where what follows a place goes on, under `Follows`, its input
 begins with a shape of the place's lookahead set. -/
-theorem Continued.lookaheadSet {lower : Lower} {dialect : Dialect} {start owner : Nonterminal}
+theorem Continued.lookaheadSet {dialect : Dialect} {start owner : Nonterminal}
     (startEnds : (relationFollow start).has 53 = true) {later : List Item}
     {middle : List GrammarToken} {ownerDepth : Nat}
-    (continued : Continued lower dialect (Follows lower dialect start) owner later middle
+    (continued : Continued dialect (Follows dialect start) owner later middle
       ownerDepth) :
     (lookaheadSet owner later).has (headShape middle) = true := by
   obtain ⟨rest, children, derived, -, follows⟩ := continued
