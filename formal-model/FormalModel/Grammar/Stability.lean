@@ -4,7 +4,7 @@ import FormalModel.Grammar.Levels
 /-!
 # The levels of readings agree above the input's weight
 
-`docs/design/formal-model.md`, "What `parse_sound` still needs": a
+`docs/design/formal-model.md`, "The negative premises answered": a
 negative premise consults the readings one level down
 (`readingsBelow`), and those readings' own premises the level below
 that. Every reading a premise consults goes through the first

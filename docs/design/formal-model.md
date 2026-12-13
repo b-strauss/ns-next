@@ -336,6 +336,25 @@ place, as `ns-syntax` refuses it: `super foo : 1` and `super foo<` in a
 method's body under `r[syntax.method]`, which
 `crates/ns-syntax/tests/parser_refusals.rs` pins.
 
+**The class declaration keeps §6's shape** (decision 41, the user's
+decision of 2026-12-13, `r[syntax.class-declaration]`). The class side
+stays inside both alternatives of the class declaration, in the class
+body, as §6 writes it (`newspeak-spec.md`, 2039-2043 and 2228), and the
+negative premise is discharged by proof, not by a change to the
+grammar, the book, the PEG's table, `ns-syntax` or the relation. Moving
+the class side after the labeled choice would end both first
+alternatives at a terminal, so that a seed of every input would answer
+the premise, but it departs from §6's shape, and its claim that no text
+changes would rest on a lemma the model then no longer proves: that
+where the first alternative throws at the class side, the second does
+not succeed. Restricting the readings the premise consults to those not
+followed by `:` writes the PEG's greed into the relation, against
+decisions 1 and 25, which state each PEG point as a declarative premise
+over any prefix of the tokens. Catching only the nesting limit's throw
+in the two labeled choices refuses texts the specification accepts,
+`[:x | || x + 1]` among them. What a route would cost to build decided
+nothing.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
@@ -1190,59 +1209,113 @@ question asked there is the premise -- and `parse_placed` places what
 `parse` accepts at depth 0 on the tokens. Neither asks the tree to break
 no condition.
 
-**What `parse_sound` still needs.** `parse_valid_of` is conditional on
-one premise, which is what remains of `parse_sound`:
+**The negative premises answered** (`Grammar/Exclusion.lean`).
+`parse_valid_of` makes what `parse` accepts `Valid` wherever
+`FirstAlternativeExcluded` holds at every evaluation of the class
+declaration and the slot section the accepted run reaches: where the
+first alternative did not succeed there -- it failed, or threw any
+label, the nesting limit's among them -- and the second did
+(`SecondTaken`), no reading through the first nests within the limit
+from the depth the run reached (`FirstAlternativeTooDeep`). The
+labeled choice catches every label of its first alternative, so the
+second is taken after a throw as well, and the question cannot be
+narrowed to plain failures. Completeness at a lower weight answers it,
+and completeness at a second alternative rests in turn on the
+soundness of the first at a lower weight, so one induction on the
+input's weight proves both:
 
-- `ReachedPremises`: `FirstAlternativeExcluded` at every evaluation of
-  the class declaration and the slot section the accepted run reaches.
-  Where the first alternative did not succeed there -- it failed, or
-  threw any label, the nesting limit's among them -- and the second did
-  (`SecondTaken`), no reading through the first nests within the limit
-  from the depth the run reached: every one the placement's readings
-  have from there nests beyond it (`FirstAlternativeTooDeep`). It is
-  asked only where the second alternative succeeds: where the first
-  throws at a greedy tail -- `class A = x = (y) () : z` throws under the
-  class side although a factory's prefix derives -- the second throws
-  too, and the PEG takes neither. It is not discharged, and completeness
-  as proved does not discharge it: `calls_complete` and the points
-  (`CallsComplete`, `PointComplete`, `Sites`, `Excludes`, `Continued`)
-  prove a success only where what follows the reading is a continuation
-  the contextual follow `Follows dialect start` allows, and a reading
-  `FirstAlternativeTooDeep` consults ends at any input, with no such
-  follow. The relation lacks the PEG's predicates on what follows
-  (`!":"`, `!";"`, `!"."`), so a greedy part's derivation ends where the
-  PEG's does only by the tokens that may follow it, and the choices that
-  are not LL(1) -- `message`, `messagePattern`, `blockArgTypes`,
-  `setterBound`, `whereClauseEntry` and `inferenceExpr` -- each need a
-  lemma of their own. What the premise needs is the first alternative's
-  completeness without a follow, on its not-failing side alone: where a
-  reading through the first alternative nests within the limit, whatever
-  follows it, and the second alternative succeeds, the PEG's first
-  alternative succeeds, meeting no throw of the nesting limit on the way
-  -- the nesting throw's completeness half, obligation (d). At the slot
-  section the second alternative succeeds wherever the first is tried,
-  and the first ends at a bar, which nothing greedy reads past. At the
-  class declaration the first alternative's class body takes a `:` after
-  the reading for the class side, and where the class side then throws,
-  the premise rests on the second alternative's success: it throws too,
-  as in the example above. Restricting the premise to the evaluations
-  where the first alternative fails without a label is not enough: the
-  labeled choice catches every label of its first alternative, so the
-  second is taken after a throw as well. An `#eval` search found no
-  evaluation where the premise fails, whatever follows it, over about
-  260,000 slot sections and 1.1 million class declarations of up to four
-  fragments at depth 0; the only first alternatives it saw fail where a
-  reading through them derives were class declarations throwing at a `:`
-  after the reading, where the second alternative threw too. How to
-  discharge the premise is an open decision: proving it as it stands,
-  with the completeness proofs' follow seeded at the two first
-  alternatives and a lemma for the class side; moving the class side out
-  of the class declaration's labeled choice; restricting the readings
-  the premise consults; or a change to the language. The premise asks
-  nothing of the run around the evaluation, and a labeled choice inside
-  the first alternative that catches the nesting limit's throw matters
-  to it only where its own reading nests too deep, which it does not ask
-  about.
+- `firstAlternativesSound`: on every input no heavier than the bound
+  (`FirstAlternativesSoundBelow`), a success of the first alternative
+  entered within the limit is a reading `Valid` consults
+  (`validReadings`), placed where it is entered, nesting within the
+  limit. The success is a node through the first alternative
+  (`EvaluatesAlternatives.reach`), which derives, nests within the
+  limit and is placed (`calls_derive`, `calls_shallow`, `calls_placed`)
+  wherever the question holds at what its run reaches; and its run
+  reaches only its own evaluation, where the first alternative
+  succeeded and the question asks nothing, and evaluations after its
+  first token, the declaration's `class` or the section's bar
+  (`firstAlternative_visits_lighter`), where the induction gives the
+  question.
+- `firstAlternativeExcluded_of`: at an evaluation no heavier than the
+  bound, given that soundness up to it, a reading through the first
+  alternative within the limit would be read by the PEG's first
+  alternative -- completeness up to a bound, `calls_complete_upTo`,
+  over every PEG point up to it, `points_upTo` -- which did not succeed
+  there, wherever the follow allows what comes after the reading.
+- The levels of readings: `Valid` places a tree over the readings one
+  level above the tokens' weight, a reading's own premises consulting
+  the level below. `Grammar/Stability.lean` proves that the levels agree
+  above the input's weight (`placed_levels_agree`, by strong induction
+  on the bound, `levelsAgree`): every reading a premise consults goes
+  through a first alternative whose first child is a terminal, so every
+  premise inside it stands on a strictly lighter input. A reading
+  consulted one level down is therefore placed over the level
+  completeness asks for.
+
+**The seeds.** Completeness is proved under the follow `Follows
+dialect start`, what a derivation may leave in a context the start
+symbol reaches, and a reading `FirstAlternativeTooDeep` consults ends
+anywhere. The follow's seeds (`Follows.seed`, `seedShapes`) add every
+input after a slot section, whose first alternative ends at a bar that
+nothing greedy reads past, and every input after a class declaration
+that does not begin with `:`. The kernel checks every obligation under
+the seeded follow as under the contextual one: the follow table holds
+the seeds (`computedFollow`, `followClosed_seed`), and the lockstep
+clause never steps out of a nonterminal with a seed, after which
+anything may follow (`callerStep`).
+
+**What `parse_sound` and `parse_complete` still need.** Both are proved
+under one premise, `UnseededReadingsExcluded`: where the PEG took the
+second alternative, every reading through the first that `Valid`
+consults and that is followed by an input no seed allows nests beyond
+the limit. The seeds leave only a class declaration whose reading is
+followed by `:`. There the first alternative's last class body reads
+the `:` as the start of a class side: where a class side follows, the
+first alternative succeeds; where none does, as in `class A = x = (y)
+() : z`, the first alternative throws the class side's label, and the
+premise holds because the second alternative does not succeed either.
+That is the class-side lemma, its case analysis worked out: the
+second alternative's `=` forces the binary message pattern `= p`; the
+second reads `p` as its superclass with at most one message, and calls
+the class body or the mixin applications either inside the first
+alternative's class body -- where the message's primary is a
+parenthesized expression over its class header -- or at the place the
+first alternative calls them, where it throws as the first does. Two
+obstacles stand in the way of the proof:
+
+- The brackets. `Grammar/Brackets.lean` proves every derivation's
+  frontier balanced in parentheses, square brackets and braces
+  (`Derives.balanced`): a list's profile in a pair, its net count and
+  the lowest count of its prefixes, is decided per production from its
+  items (`itemsProfile`, every constructor by `decide`) and carried
+  through `DerivesItems` (`DerivesItems.profile`), a terminal class
+  other than a kind never reading a bracket (`Matches.bracketStep`);
+  and two balanced lists from one start, each followed by a closing
+  bracket, are one (`balanced_closing_unique`). Locating where the
+  second alternative's primary ends needs the frontier's profile
+  carried over to the input it consumes, and a split breaks that: the
+  piece of a closing `>` is a `>`, but what follows it is what the
+  lexer reads from the selector's other characters, and the grammar
+  takes any list of tokens -- a binary selector spelled `>(` splits into
+  `>` and `(`. The carry-over holds for every list the lexer makes and
+  is false for the grammar's tokens in general.
+- The depths. The second alternative's primary runs one level deeper
+  than the first alternative's class header, inside the primary's
+  level. Evaluation is not monotone in the depth: a labeled choice
+  inside the expression -- a slot section opening a block's code body --
+  may catch the nesting limit's throw at the deeper depth and take its
+  second alternative where at the shallower depth its first succeeds,
+  so the PEG's determinism does not tie the two runs together near the
+  limit.
+
+An `#eval` search found no evaluation where the premise fails, over
+about 260,000 slot sections and 1.1 million class declarations of up to
+four fragments at depth 0, all of them lexed texts: the only first
+alternatives it saw not succeed where a reading through them derives
+were class declarations throwing at a `:` after the reading, where the
+second alternative did not succeed either.
+
 A reading through the first alternative that nests beyond the limit
 need not be excluded (decision 39): the premise does not ask it, so
 whether the first alternative threw the nesting limit's label where
@@ -1379,9 +1452,10 @@ obligation widen with it: what it asks of the PEG is asked at more
 depths, and the `CallsComplete` it assumes covers more contexts, a
 side the lockstep clause relies on. Completeness is therefore proved
 over the wider follow: every point's `PointComplete` holds over it, the
-class declaration's and the slot section's under the premise
-`FirstAlternativesSound` (`Follows.shallower`'s case in "Not proved
-either") -- and
+class declaration's and the slot section's given the first
+alternatives' soundness up to the point's weight
+(`FirstAlternativesSoundBelow`, "The negative premises answered") --
+and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
 what each nonterminal's derivations begin with, and `relationFollow`,
 what each may leave, both computed once and checked closed by the kernel
@@ -1545,8 +1619,10 @@ be one, fails or throws a label the labeled choice catches, and the
 second reads what the relation derives
 (`classDeclaration_second_pointComplete`,
 `slotSection_second_pointComplete`). That the first alternative's
-success would be such a reading is the PEG's soundness at its run, a
-premise here (`FirstAlternativesSound`): wherever the PEG's first
+success would be such a reading is the PEG's soundness at its run,
+given up to the point's weight (`FirstAlternativesSoundBelow`) and
+proved by the induction of "The negative premises answered": wherever
+the PEG's first
 alternative succeeds entered within the limit, on an input no heavier
 than the tokens, its tree is a reading `validReadings` holds and nests
 within the limit. The weight bound ties the premise to the inputs the
@@ -1555,12 +1631,14 @@ the tokens' weight, and each consultation below a reading lies on a
 lighter input, so the levels suffice only on such an input -- on a
 heavier one a chain of consultations may reach the bottom level, where
 every derivation is a reading, and the premise could be false.
-`PointComplete` carries the same bound, asked at weights no heavier
-than the tokens', and `calls_complete` inducts on the weight up to
-the tokens' own.
-`parse_complete_of_first_alternatives_sound` states strong
-completeness under `FirstAlternativesSound` alone, every point
-proved.
+`PointCompleteUpTo` carries a bound of its own, the weights it is
+asked at, `PointComplete` the tokens' weight; `calls_complete_upTo`
+inducts on the weight up to the bound, and `points_upTo` proves every
+point up to it from the first alternatives' soundness up to it. The
+soundness is asked at every depth within the limit, so the case of the
+follow `Follows.shallower` widens -- a labeled choice whose first
+alternative throws the nesting limit's label at `d + 1` but succeeds at
+a shallower `d` -- is settled with it.
 
 **The placement in completeness** (decision 39). `CallsComplete` asks of
 a derivation, beside the nesting bound, that it stand where it is
@@ -1604,29 +1682,18 @@ it with `#guard`, so that a grammar change that leaves a table sound but
 no longer the least fails the build, naming the table; its last check
 then fails with the computed tables as the Lean source of the literals,
 which replaces them. No proof depends on the iterations.
-`FirstAlternativeExcluded` needs completeness for a prefix with any
-continuation the second alternative's success allows, which is open
-("What `parse_sound` still needs"), and obligation (c) follows from
+`FirstAlternativeExcluded` is answered but for a class declaration's
+reading followed by `:` ("What `parse_sound` and `parse_complete` still
+need"), and obligation (c) follows from
 `parse_complete` with the PEG's determinism: a throw that took a
 module's derivation would leave a `Valid` tree the parse refuses.
 
 Not proved either: the soundness of refusals (`parse_refusal_sound`,
 decision 37), `valid_unique`, which follows from `parse_complete`, and
 `parseText_spec`, which composes `lex_sound` and `lex_complete` with
-`parse_sound` and `parse_complete`. Nor is the premise of
-`parse_complete_of_first_alternatives_sound`, `FirstAlternativesSound`,
-which is to follow from `FirstAlternativeExcluded` at lighter inputs by
-`calls_derive` and `calls_placed`, at every weight up to the tokens'
-own, which bounds the premise's inputs, the levels of readings agreeing
-above the input's weight. It waits on `FirstAlternativeExcluded`, whose
-discharge is the open decision "What `parse_sound` still needs" names.
-The premise carries the one case of the follow `Follows.shallower`
-widens that the points' proofs do not settle by themselves: a labeled
-choice that catches the nesting throw, whose first alternative throws at
-`d + 1` but may succeed at a shallower depth `d` that only
-`Follows.shallower` reaches -- the class declaration's and the slot
-section's, whose points take the first alternative's success from the
-premise.
+`parse_sound` and `parse_complete`. Nor is the one premise those two
+rest on, `UnseededReadingsExcluded`, the class-side lemma ("What
+`parse_sound` and `parse_complete` still need").
 
 ## Trust
 

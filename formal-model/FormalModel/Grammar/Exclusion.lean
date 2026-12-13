@@ -4,7 +4,7 @@ import FormalModel.Grammar.Stability
 /-!
 # The negative premises, and the reference parser's two directions
 
-`docs/design/formal-model.md`, "What `parse_sound` still needs": a
+`docs/design/formal-model.md`, "The negative premises answered": a
 success of the PEG is placed (`Placed`) wherever the question
 `FirstAlternativeExcluded` holds at every evaluation the run reaches,
 and the PEG is complete at the class declaration's and the slot
