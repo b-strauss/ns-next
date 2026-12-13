@@ -6,9 +6,8 @@ import FormalModel.Grammar.SiteCheck
 The analyses over the grammar that the kernel checks (`FirstFollow.lean`,
 `Lockstep.lean`, `SiteCheck.lean`) read three tables written out as
 literals -- `relationLookahead`, `relationFollow` and `grammarStarts` --
-and the list of the nonterminals the site check leaves obligations at,
-`residueOwners`, since the kernel checks a literal far faster than it
-runs the fixpoint iteration that finds it. The kernel checks each table
+since the kernel checks a literal far faster than it runs the fixpoint
+iteration that finds it. The kernel checks each table
 closed, which keeps it sound whatever it holds; this module computes the
 least solution each literal must be, by the iteration that produced it,
 and `#guard` holds every literal to it, so that a grammar change that
@@ -119,14 +118,6 @@ def startsStep (table : Array Starts) : Array Starts :=
 def computedStarts : Array Starts :=
   iterateTable startsStep tableRounds (tabulate fun _ => Starts.none)
 
-/-! ## The residue's owners -/
-
-/-- The nonterminals whose obligations the check leaves, in either
-dialect, in `allNonterminals`' order. -/
-def computedResidueOwners : List Nonterminal :=
-  allNonterminals.filter fun owner =>
-    bothDialects.any fun dialect => !(nodeResidue dialect owner).isEmpty
-
 /-! ## The literals held to the computed tables -/
 
 /-- Whether a literal table holds the computed one's entries. -/
@@ -140,7 +131,6 @@ def tableMatches {α : Type} [BEq α] (fallback : α) (computed : Array α)
 #guard tableMatches 0 computedFollow relationFollow
 #guard startsStep computedStarts == computedStarts
 #guard tableMatches Starts.none computedStarts grammarStarts
-#guard computedResidueOwners == residueOwners
 
 /-! ## The literals as source -/
 
@@ -164,17 +154,13 @@ def tablesSource : List String :=
     tableSource 0 (fun shapes => s!"{shapes}") computedFollow ++
   ["", "-- grammarStarts (Lockstep.lean)"] ++
     tableSource Starts.none (fun starts =>
-      s!"⟨{starts.mayNotFail}, {starts.consumes}, {starts.throws}, {starts.mayThrow}⟩") computedStarts ++
-  ["", "-- residueOwners (SiteCheck.lean)",
-    "  [" ++ ", ".intercalate (computedResidueOwners.map fun owner => "." ++ nonterminalName owner) ++
-      "]"]
+      s!"⟨{starts.mayNotFail}, {starts.consumes}, {starts.throws}, {starts.mayThrow}⟩") computedStarts
 
 /-- Whether every literal is its computed table. -/
 def tablesCurrent : Bool :=
   tableMatches ⟨0, false⟩ computedLookahead relationLookahead &&
     tableMatches 0 computedFollow relationFollow &&
-    tableMatches Starts.none computedStarts grammarStarts &&
-    computedResidueOwners == residueOwners
+    tableMatches Starts.none computedStarts grammarStarts
 
 /- Silent while the literals are current; otherwise the build fails
 with the source that replaces them. -/

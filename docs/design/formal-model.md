@@ -1304,7 +1304,8 @@ derives nothing. The obligations are:
   no success (`Excludes`), which is where the choices that are not
   LL(1) -- `message`, `messagePattern`, `blockArgTypes`,
   `setterBound`, `whereClauseEntry`, `inferenceExpr` and the
-  optional parts before a common token -- are to be proved;
+  optional parts before a common token -- are proved (the lockstep
+  clause, below);
 - at a repetition's end and an optional part left out, the part fails
   where what follows derives (`FailsBefore`), the greedy parts' stop;
 - a predicate `!x` fails, and `&x` succeeds, where what follows
@@ -1363,63 +1364,71 @@ has one more clause (`Grammar/Lockstep.lean`), which looks past the
 first token: it runs the obligation's PEG expression -- the earlier
 alternative, the part a repetition, an optional part or a predicate
 tries -- step by step against the derivation of what follows, as items
-(`lockstep`). A step of the PEG unfolds an operator, reads a whole
-terminal the derivation reads at the same place, or unfolds a
-nonterminal of the PEG whose alternatives all keep the depth; a step
-of the derivation unfolds its first item every way it may derive
-(`headSteps`), a nonterminal through its alternatives that are no
-point and its point constructors' items (`unfoldings`, followed by
-`Follows.plain` and `Follows.point`). Where both call one of eleven
-types (`sharedNonterminals`, a set closed under the productions, with
-no point and no negative premise, `sharedClosed`), the clause reads it
-by the induction's hypothesis: `CallsComplete` below the measure,
-since a token was read since the obligation's place or the call lies
-in the chosen alternative's children; its follow, from the place the
-derivation calls it at, through `Follows.shallower` at the PEG's
-depth, which is no deeper; and its standing, which a tree of those
-types has at any depth wherever it derives, since none of its nodes
-refuses anything (`Derives.stands`), so that neither the obligations
-nor the induction need to carry a standing for what follows the
-chosen children. A repetition of a shared type reads each repetition
-the derivation makes, by strong induction on the input's weight. The
-clause ends where the first token settles the expression, where the
-expressions run out with a success asked for, or after its fuel
-(`lockstepFuel`, 20 steps). It is one clause of the check, decided by
-one function, and proved sound once (`lockstep_sound`), each step by
-a lemma that takes the soundness of the next as a hypothesis
-(`LockstepSound`, `NextSound`); `failsSettled`, `succeedsSettled` and
-`excludesSettled` join it to the first-token checks, and the residue
-asks each place after an obligation to stand in its alternative
-(`PlacedIn`), which `Follows` then follows (`followed_of_placedIn`).
+(`lockstep`). Its state (`Goal`) holds the alternative's nonterminal,
+the PEG expressions still to run, the items still to derive, what the
+run is to answer -- fail, decline or succeed -- and what is known of the
+depth. The PEG's first expression and the derivation's first item decide
+which side steps (`stepSide`). A step of the PEG takes an operator apart
+-- a level's inside running on into what follows the level, at a depth
+the clause no longer knows, a repetition once more or stopped, a `&`
+both ways --, reads a whole terminal the derivation reads at the same
+place, or unfolds a nonterminal of the PEG whose alternatives all keep
+the depth; a step of the derivation unfolds its first item every way it
+may derive (`headSteps`), a nonterminal through its alternatives that
+are no point and its point constructors' items (`unfoldings`, followed
+by `Follows.plain` and `Follows.point`); where the two call different
+types, both steps are tried. Where the items run out, the clause steps
+out through every place the alternative's nonterminal stands
+(`callerPlaces`), the items after the place next, at the place's
+nonterminal, as `Follows` records them (`Follows.callSite`), and through
+the end of input, where the first expression must fail if the
+nonterminal may end the text (`callerStep`). Where both call one of
+eleven types (`sharedNonterminals`, a set closed under the productions,
+with no point and no negative premise, `sharedClosed`), the clause reads
+it by the induction's hypothesis: `CallsComplete` below the measure,
+since a token was read since the obligation's place or the call lies in
+the chosen alternative's children; its follow, from the place the
+derivation calls it at, through `Follows.shallower` at the PEG's depth,
+which is no deeper; and its standing, which a tree of those types has at
+any depth wherever it derives, since none of its nodes refuses anything
+(`Derives.stands`), so that neither the obligations nor the induction
+need to carry a standing for what follows the chosen children. A state
+met again at a repetition or a nonterminal after a token was read is
+taken as proved: the clause's induction on the input's weight, whose
+hypotheses are the states it passed (`pushed_sound`, `closure_sound`).
+The PEG's run is stated over runs whose parts may begin shallower than
+the one before left (`EvaluatesLoose`), so that what follows a level
+goes on at the level's depth. The clause ends where the first token
+settles the expression, where the expressions run out with a success
+asked for, where a state is met again, or after its fuel
+(`lockstepFuel`, 40 steps). It is one clause of the check, decided by
+one function, and proved sound once (`lockstep_sound`), each step by a
+lemma that takes the soundness of the next as a hypothesis (`GoalSound`,
+`NextSound`); `failsSettled`, `succeedsSettled` and `excludesSettled`
+join it to the first-token checks, and the residue asks each place after
+an obligation to stand in its alternative (`PlacedIn`), which `Follows`
+then follows (`followed_of_placedIn`).
 
-It settles 25 of the 28 obligations the first token left in each
-dialect, so that `nodeResidue` is empty but at the three nonterminals
-of `residueOwners` (`nodeResidue_outside`), three obligations in each
-dialect (`residueCount_check`):
+It settles all 28 obligations the first token left in each dialect, so
+that `nodeResidue` is empty at every nonterminal, which the kernel
+checks (`nodeResidue_empty_check`): the items two or three tokens settle
+-- alternatives that share a leading `<-:` or `name`, or that part at
+the token after a `.`, in `message`, `messages`, `cascade`,
+`keywordMessage`, `keywordArgument`, `inferenceExpr`,
+`classDeclaration`, `classHeader` and `tuple` --; the unary message
+against a keyword message's generic selector after a whole
+`typeArguments`; the type terms first in `blockArgTypes` and
+`setterBound`; `nestedClass`'s `&`; `messagePattern`'s keyword pattern
+against its unary one and `whereClauseEntry`'s bound entry against its
+typed one, where the PEG reads a different type than the derivation at
+the common prefix -- `selectorTypeParameters` where the derivation reads
+`typeArguments`, `setterBound` where it reads `typeExpr` -- and the
+clause unfolds both until they read alike; and `binaryMessage`'s stop of
+its unary messages, where what follows the stop is `binaryMessage`'s own
+follow, which the clause reads through `binaryMessage`'s call sites.
 
-- the items two or three tokens settle -- alternatives that share a
-  leading `<-:` or `name`, or that part at the token after a `.`, in
-  `message`, `messages`, `cascade`, `keywordMessage`,
-  `keywordArgument`, `inferenceExpr`, `classDeclaration`,
-  `classHeader` and `tuple` --, the unary message against a
-  keyword message's generic selector after a whole `typeArguments`,
-  the type terms first in `blockArgTypes` and `setterBound`, and
-  `nestedClass`'s `&` are settled;
-- `messagePattern`'s keyword pattern against its unary one and
-  `whereClauseEntry`'s bound entry against its typed one remain: the
-  PEG reads a different type than the derivation at the common
-  prefix -- `selectorTypeParameters` where the derivation reads
-  `typeArguments`, `setterBound` where it reads `typeExpr` -- so that
-  each needs a simulation lemma between the two nonterminals, which
-  the induction's hypothesis cannot give;
-- `binaryMessage`'s stop of its unary messages remains: what follows
-  the stop is `binaryMessage`'s own follow, which the clause reads only
-  as a set of first shapes, so that settling it needs the derivation
-  of what follows unfolded into `binaryMessage`'s call sites.
-
-`parse_complete_of_residue` states strong
-completeness from a start symbol of the book's under the residue's
-obligations and `PointComplete` at every PEG point.
+`parse_complete_of_points` states strong completeness from a start
+symbol of the book's under `PointComplete` at every PEG point.
 
 **The points.** At a PEG point the relation states the PEG's decision
 as a premise of the constructor, which holds of the derivation at hand
@@ -1461,10 +1470,10 @@ method -- `lazy where {` throws where the method `lazy where { T ::
 receiverType } = ( ^1 )` derives -- stated at the place it stands
 (`instanceSideExclusion`) and settled by the lockstep clause
 (`instanceSideExclusion_holds`).
-`parse_complete_of_open_points` states strong completeness under the
-residue's obligations and completeness at the four points still
-open: the compilation unit, the class declaration's and
-the slot section's second alternatives, and `super`'s send.
+`parse_complete_of_open_points` states strong completeness under
+completeness at the four points still open: the compilation unit, the
+class declaration's and the slot section's second alternatives, and
+`super`'s send.
 
 **The placement in completeness** (decision 39). `CallsComplete`
 asks of a derivation, beside the nesting bound, that it stand where it
@@ -1522,24 +1531,21 @@ lookahead before a nonterminal the derived tree does not read again
 would need its reading placed, by a placement premise on the
 `followedBy` item.
 
-**The literal tables.** The kernel checks the three tables the
-analyses read -- `relationLookahead`, `relationFollow` and
-`grammarStarts` -- and the list `residueOwners` as literals, far
-faster than it would run the iterations that find them, and checks
-each table closed, which keeps it sound whatever it holds.
-`Grammar/Tables.lean` computes the least solution each literal must
-be, by the same iterations in Lean's interpreter, and holds every
-literal to it with `#guard`, so that a grammar change that leaves a
-table sound but no longer the least fails the build, naming the table;
-its last check then fails with the computed tables as the Lean source
-of the literals, which replaces them. No proof depends on the
-iterations.
+**The literal tables.** The kernel checks the three tables the analyses
+read -- `relationLookahead`, `relationFollow` and `grammarStarts` -- as
+literals, far faster than it would run the iterations that find them,
+and checks each table closed, which keeps it sound whatever it holds.
+`Grammar/Tables.lean` computes the least solution each literal must be,
+by the same iterations in Lean's interpreter, and holds every literal to
+it with `#guard`, so that a grammar change that leaves a table sound but
+no longer the least fails the build, naming the table; its last check
+then fails with the computed tables as the Lean source of the literals,
+which replaces them. No proof depends on the iterations.
 `FirstAlternativeExcluded` is discharged from completeness once that
 holds for a prefix with any continuation the second alternative's
 success allows, and obligation (c) follows from `parse_complete` with
-the PEG's determinism: a
-throw that took a module's derivation would leave a `Valid` tree the
-parse refuses.
+the PEG's determinism: a throw that took a module's derivation would
+leave a `Valid` tree the parse refuses.
 
 Not proved either: the soundness of refusals (`parse_refusal_sound`,
 decision 37), `valid_unique`, which follows from `parse_complete`, and

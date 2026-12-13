@@ -1552,8 +1552,8 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
   subst same
   exact complete weight size calls input rest children position depth heavy light derived
 
-/-- Strong completeness from a start symbol of the book's, given the
-residue's obligations and completeness at the four PEG points not yet proved: the compilation
+/-- Strong completeness from a start symbol of the book's, given
+completeness at the four PEG points not yet proved: the compilation
 unit, the class declaration and the slot section without their first
 alternatives, and `super`'s send.
 
@@ -1570,8 +1570,6 @@ every derivation failed are outside them
 theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
-    (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens.toArray start owner)
     (unit : ∀ alternative, PointComplete dialect tokens.toArray
       (Follows dialect start) .compilationUnit alternative)
     (declaration : PointComplete dialect tokens.toArray
@@ -1583,7 +1581,7 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] := by
   have startEnds := relationFollow_start_ends isStart
-  refine parse_complete_of_residue isStart residues ?_ valid
+  refine parse_complete_of_points isStart ?_ valid
   intro nonterminal alternative point
   cases nonterminal <;> simp only [pegPoint, reduceCtorEq] at point
   case compilationUnit => exact unit alternative

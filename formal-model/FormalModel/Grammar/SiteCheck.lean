@@ -18,9 +18,9 @@ clause (`Lockstep.lean`) settles more: the obligation's expression runs
 against the derivation of what follows, every place in which stands in
 the alternative (`PlacedIn`), so that `Follows` follows it
 (`failsSettled`, `succeedsSettled`, `excludesSettled` and their
-theorems). What remains, `nodeResidue`, is listed by the kernel,
-counted (`residueCount_check`) and stated as it is
-(`nodeSites_of_residue`).
+theorems). What they leave, `nodeResidue`, is stated as it is
+(`nodeSites_of_residue`), and the kernel checks it empty for every
+nonterminal in both dialects (`nodeResidue_empty_check`).
 -/
 
 namespace FormalModel.Grammar
@@ -93,7 +93,7 @@ def excludesChecked (dialect : Dialect) (owner : Nonterminal) (earlier chosen : 
 
 /-- The fuel the lockstep clause runs with: the steps the longest
 obligation it settles takes, with room to spare. -/
-def lockstepFuel : Nat := 20
+def lockstepFuel : Nat := 40
 
 /-- Whether `expression`, placed by `placement`, surely fails wherever
 `later` may go on: by the first token, or, at an alternative's entry, by
@@ -102,7 +102,8 @@ def failsSettled (dialect : Dialect) (owner : Nonterminal) (placement : Placemen
     (expression : PegExpression) (later : List Item) : Bool :=
   failsChecked dialect owner expression later ||
     (placement == Placement.entry &&
-      lockstep dialect owner lockstepFuel .fails false true false [expression] [] later)
+      lockstep dialect lockstepFuel [] []
+        ⟨owner, .fails, false, true, false, [expression], [], later⟩)
 
 /-- Whether `expression`, placed by `placement`, surely succeeds
 wherever `later` may go on: by the first token, or, at an alternative's
@@ -111,7 +112,8 @@ def succeedsSettled (dialect : Dialect) (owner : Nonterminal) (placement : Place
     (expression : PegExpression) (later : List Item) : Bool :=
   succeedsChecked owner expression later ||
     (placement == Placement.entry &&
-      lockstep dialect owner lockstepFuel .succeeds false true false [expression] [] later)
+      lockstep dialect lockstepFuel [] []
+        ⟨owner, .succeeds, false, true, false, [expression], [], later⟩)
 
 /-- Whether the alternative `earlier` surely declines wherever `chosen`
 derives and `later` goes on: by `excludesChecked`, or, at an
@@ -121,8 +123,10 @@ def excludesSettled (dialect : Dialect) (owner : Nonterminal) (placement : Place
     (labeled : Bool) (earlier chosen : PegExpression) (later : List Item) : Bool :=
   excludesChecked dialect owner earlier chosen later ||
     (placement == Placement.entry &&
-      lockstep dialect owner lockstepFuel (if labeled then .declines else .fails)
-        (chosen.entersLevelFirst (grammarTable dialect)) true false [earlier] chosen.items later)
+      lockstep dialect lockstepFuel [] []
+        ⟨owner, if labeled then .declines else .fails,
+          chosen.entersLevelFirst (grammarTable dialect), true, false, [earlier], chosen.items,
+          later⟩)
 
 /-- `[obligation]` unless the check settles it. -/
 def unlessChecked (checked : Bool) (obligation : Obligation) : List Obligation :=
@@ -492,7 +496,8 @@ theorem failsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = tru
     (places : PlacesFollowed dialect start owner root) {placement : Placement}
     {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
     (checked : (placement == Placement.entry &&
-      lockstep dialect owner lockstepFuel .fails false true false [expression] [] later) = true) :
+      lockstep dialect lockstepFuel [] []
+        ⟨owner, .fails, false, true, false, [expression], [], later⟩) = true) :
     FailsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement expression later := by
   simp only [Bool.and_eq_true, beq_iff_eq] at checked
@@ -507,11 +512,10 @@ theorem failsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = tru
       followed_of_placedIn places placedIn follows⟩
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
-  obtain ⟨single, singleEvaluated, singleSame⟩ := EvaluatesSequence.single_failed evaluated
-  have holds := lockstep_sound startEnds lockstepFuel _ _ _ _ _ _ _ checked weight size calls middle
-    final position depth depth light (fun absurd => by cases absurd) (fun absurd => by cases absurd)
-    (fun _ => Nat.le_refl _) laid placed [] single singleEvaluated
-  rw [singleSame] at holds
+  have holds := lockstep_sound startEnds lockstepFuel [] [] _ checked weight size calls middle
+    (fun _ absurd => by cases absurd) (fun _ absurd => by cases absurd) final position depth depth
+    light (fun absurd => by cases absurd) (fun absurd => by cases absurd) (fun _ => Nat.le_refl _)
+    laid placed _ (EvaluatesLoose.single evaluated)
   cases result with
   | failure => exact evaluated
   | success => simp [Aim.Holds, Result.failed] at holds
@@ -523,7 +527,8 @@ theorem succeedsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = 
     (places : PlacesFollowed dialect start owner root) {placement : Placement}
     {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
     (checked : (placement == Placement.entry &&
-      lockstep dialect owner lockstepFuel .succeeds false true false [expression] [] later) = true) :
+      lockstep dialect lockstepFuel [] []
+        ⟨owner, .succeeds, false, true, false, [expression], [], later⟩) = true) :
     SucceedsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement expression later := by
   simp only [Bool.and_eq_true, beq_iff_eq] at checked
@@ -538,11 +543,10 @@ theorem succeedsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = 
       followed_of_placedIn places placedIn follows⟩
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
-  obtain ⟨single, singleEvaluated, singleSame⟩ := EvaluatesSequence.single_failed evaluated
-  have holds := lockstep_sound startEnds lockstepFuel _ _ _ _ _ _ _ checked weight size calls middle
-    final position depth depth light (fun absurd => by cases absurd) (fun absurd => by cases absurd)
-    (fun _ => Nat.le_refl _) laid placed [] single singleEvaluated
-  rw [singleSame] at holds
+  have holds := lockstep_sound startEnds lockstepFuel [] [] _ checked weight size calls middle
+    (fun _ absurd => by cases absurd) (fun _ absurd => by cases absurd) final position depth depth
+    light (fun absurd => by cases absurd) (fun absurd => by cases absurd) (fun _ => Nat.le_refl _)
+    laid placed _ (EvaluatesLoose.single evaluated)
   cases result with
   | success children rest newDepth => exact ⟨children, rest, newDepth, evaluated⟩
   | failure => simp [Aim.Holds, Result.failed] at holds
@@ -556,8 +560,10 @@ theorem excludes_of_lockstep (startEnds : (relationFollow start).has 53 = true)
     {earlier chosen : PegExpression} {later : List Item}
     (placedIn : PlacedIn root (chosen.items ++ later))
     (checked : (placement == Placement.entry &&
-      lockstep dialect owner lockstepFuel (if labeled then .declines else .fails)
-        (chosen.entersLevelFirst (grammarTable dialect)) true false [earlier] chosen.items later)
+      lockstep dialect lockstepFuel [] []
+        ⟨owner, if labeled then .declines else .fails,
+          chosen.entersLevelFirst (grammarTable dialect), true, false, [earlier], chosen.items,
+          later⟩)
         = true) :
     Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement labeled earlier chosen later := by
@@ -573,12 +579,11 @@ theorem excludes_of_lockstep (startEnds : (relationFollow start).has 53 = true)
       followed_of_placedIn places placedIn follows⟩
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     earlier position depth
-  obtain ⟨single, singleEvaluated, singleSame⟩ := EvaluatesSequence.single_failed evaluated
-  have holds := lockstep_sound startEnds lockstepFuel _ _ _ _ _ _ _ checked weight size calls input
-    final position depth depth light (fun absurd => by cases absurd)
+  have holds := lockstep_sound startEnds lockstepFuel [] [] _ checked weight size calls input
+    (fun _ absurd => by cases absurd) (fun _ absurd => by cases absurd) final position depth depth
+    light (fun absurd => by cases absurd)
     (fun enters => Evaluates.below_of_entersLevelFirst enters chosenSucceeds rfl)
-    (fun _ => Nat.le_refl _) laid placed [] single singleEvaluated
-  rw [singleSame] at holds
+    (fun _ => Nat.le_refl _) laid placed _ (EvaluatesLoose.single evaluated)
   refine ⟨result, evaluated, ?_⟩
   cases labeled
   · cases result with
@@ -797,65 +802,49 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
   rw [earlierFound]
   exact member
 
-/-- The nonterminals whose alternatives that are no PEG point leave
-obligations the checks do not settle. -/
-def residueOwners : List Nonterminal :=
-  [.messagePattern, .whereClauseEntry, .binaryMessage]
-
-theorem nodeResidue_outside_check (dialect : Dialect) :
-    (allNonterminals.all fun owner => residueOwners.contains owner || (nodeResidue dialect owner).isEmpty) =
-      true := by
+/-- The kernel's check that the checks settle every obligation: no
+nonterminal's alternatives that are no PEG point leave one, in either
+dialect. -/
+theorem nodeResidue_empty_check (dialect : Dialect) :
+    (allNonterminals.all fun owner => (nodeResidue dialect owner).isEmpty) = true := by
   cases dialect <;> decide
 
-/-- Every other nonterminal's obligations the checks settle. -/
-theorem nodeResidue_outside {dialect : Dialect} {owner : Nonterminal}
-    (outside : owner ∉ residueOwners) : nodeResidue dialect owner = [] := by
-  have atOwner := List.all_eq_true.mp (nodeResidue_outside_check dialect) owner
+/-- Every nonterminal's obligations the checks settle. -/
+theorem nodeResidue_empty (dialect : Dialect) (owner : Nonterminal) :
+    nodeResidue dialect owner = [] := by
+  have atOwner := List.all_eq_true.mp (nodeResidue_empty_check dialect) owner
     (List.mem_of_getElem? (allNonterminals_index owner))
-  simp only [Bool.or_eq_true, List.contains_iff_mem, List.isEmpty_iff] at atOwner
-  exact atOwner.resolve_left outside
+  simpa using atOwner
 
-/-- How many obligations the checks leave in a dialect, over every
-owner. -/
-def residueCount (dialect : Dialect) : Nat :=
-  residueOwners.foldl (fun sum owner => sum + (nodeResidue dialect owner).length) 0
-
-/-- The kernel's count of what the checks leave: three obligations in
-each dialect. -/
-theorem residueCount_check : residueCount .newspeak3 = 3 ∧ residueCount .newspeakNext = 3 := by
-  decide
-
-/-! ## Strong completeness from what the first token leaves -/
+/-! ## Strong completeness from the PEG points -/
 
 /-- The obligations strong completeness needs, under the follow
 `Follows` from a start symbol whose follow holds the end of input, from
-the residue of every nonterminal and completeness at every PEG
-point. -/
-theorem completenessObligations_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
+completeness at every PEG point: every other obligation the checks
+settle (`nodeResidue_empty`). -/
+theorem completenessObligations_of_points {dialect : Dialect} {tokens : Array GrammarToken}
     {start : Nonterminal} (startEnds : (relationFollow start).has 53 = true)
-    (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens start owner)
     (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
       PointComplete dialect tokens (Follows dialect start) nonterminal alternative) :
     CompletenessObligations dialect tokens (Follows dialect start) :=
-  ⟨fun owner => nodeSites_of_residue startEnds (residues owner), points⟩
+  ⟨fun owner => nodeSites_of_residue startEnds (fun obligation member => by
+    rw [nodeResidue_empty] at member
+    cases member), points⟩
 
-/-- Strong completeness from a start symbol of the book's, given the
-residue of every nonterminal and completeness at every PEG point: where
-the tokens have a `Valid` tree, `parse` accepts them with it. -/
+/-- Strong completeness from a start symbol of the book's, given
+completeness at every PEG point: where the tokens have a `Valid` tree,
+`parse` accepts them with it. -/
 -- spec: syntax.peg
-theorem parse_complete_of_residue {dialect : Dialect} {start : Nonterminal}
+theorem parse_complete_of_points {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
-    (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens.toArray start owner)
     (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
       PointComplete dialect tokens.toArray
         (Follows dialect start) nonterminal alternative)
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] :=
   parse_complete_of
-    (completenessObligations_of_residue (relationFollow_start_ends isStart) residues points)
+    (completenessObligations_of_points (relationFollow_start_ends isStart) points)
     (fun _ isEnd => .atEnd isEnd) valid
 
 end FormalModel.Grammar
