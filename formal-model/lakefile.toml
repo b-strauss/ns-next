@@ -31,6 +31,10 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "check-axioms"
 root = "CheckAxioms"
+# It reads the library's compiled environment when it runs rather than
+# importing it, so that building it compiles none of the model's modules
+# to native code; the library is built first all the same.
+needs = ["FormalModel"]
 supportInterpreter = true
 leanOptions = { warningAsError = true }
 
