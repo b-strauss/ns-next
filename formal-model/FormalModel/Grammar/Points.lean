@@ -567,8 +567,7 @@ theorem method_pointComplete (startEnds : (relationFollow start).has 53 = true) 
       (parts := [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
         .throwing (.token .rightParenthesis) .method]) rfl (by cases dialect <;> decide)
       (method_body_sites startEnds) bodyDerived bodyHeavy (Continued.ofFollow follows) bodySmall
-      bodyShallow
-      bodyStanding bodyPlaced (accumulated := accumulated)
+      bodyShallow bodyStanding bodyPlaced (accumulated := accumulated)
   cases derived with
   | methodWithModifier items =>
     obtain ⟨afterModifier, modifierChildren, bodyChildren, modifierPart, bodyPart, rfl⟩ :=
@@ -713,17 +712,13 @@ theorem lazySlot_pointComplete (startEnds : (relationFollow start).has 53 = true
         headChildren.toList.reverse
         (.success (bodyChildren.toList.reverse ++ headChildren.toList.reverse) restPosition depth))
       =>
-    have reached := EvaluatesAlternatives.reach (nonterminal := .lazySlot)
-      (table := grammarTable dialect)
-      (alternatives := (grammarTable dialect .lazySlot).alternativesOf.1)
-      (labeled := (grammarTable dialect .lazySlot).alternativesOf.2) (target := 0)
+    EvaluatesNode.of_first (nonterminal := .lazySlot) (children := headChildren.append bodyChildren)
+      (read := (headChildren.append bodyChildren).toList.reverse)
       (by simp [grammarTable, PegExpression.alternativesOf])
       (Evaluates.sequence (.cons headEvaluated (by
         simpa [DerivationForest.toList_append] using bodyEvaluated)) :
         Evaluates (grammarTable dialect) tokens (grammarTable dialect .lazySlot) position depth
-          (.success (headChildren.append bodyChildren).toList.reverse restPosition depth))
-      (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
-    by rw [DerivationForest.ofReversed_reverse_toList] at reached; exact reached
+          (.success (headChildren.append bodyChildren).toList.reverse restPosition depth)) rfl
   have lazyWhole : (Terminal.word "lazy") ≠ .closingAngle ∧ (Terminal.word "lazy") ≠ .expectedBar :=
     by decide
   have modifierWhole : Terminal.accessModifier ≠ .closingAngle ∧
@@ -865,17 +860,15 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
         (.success headChildren.toList.reverse headRest depth))
       (tailEvaluated : Evaluates (grammarTable dialect) tokens slotInitializerExpression headRest
         depth (.success tailChildren.toList.reverse restPosition headDepth)) =>
-    have reached := EvaluatesAlternatives.reach (nonterminal := .slotDefinition)
-      (table := grammarTable dialect)
-      (alternatives := (grammarTable dialect .slotDefinition).alternativesOf.1)
-      (labeled := (grammarTable dialect .slotDefinition).alternativesOf.2) (target := 0)
+    EvaluatesNode.of_first (nonterminal := .slotDefinition)
+      (children := headChildren.append tailChildren)
+      (read := (headChildren.append tailChildren).toList.reverse)
       (by simp [grammarTable, PegExpression.alternativesOf])
       (Evaluates.sequence (.cons headEvaluated (.cons tailEvaluated (by
         simpa [DerivationForest.toList_append] using EvaluatesSequence.nil))) :
         Evaluates (grammarTable dialect) tokens (grammarTable dialect .slotDefinition) position
           depth (.success (headChildren.append tailChildren).toList.reverse restPosition headDepth))
-      (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
-    by rw [DerivationForest.ofReversed_reverse_toList] at reached; exact reached
+      rfl
   have modifierWhole : Terminal.accessModifier ≠ .closingAngle ∧
       Terminal.accessModifier ≠ .expectedBar := by decide
   have tailFor := fun {tailInput : List GrammarToken} {tailChildren : DerivationForest}

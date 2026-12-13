@@ -473,7 +473,8 @@ theorem keywordGroups_runs {runs : List (List Fragment)} (each : ∀ run ∈ run
   | nil => simp [keywordGroups]
   | cons first later again =>
     obtain ⟨keyword, expression, rest, rfl, plain⟩ := each first List.mem_cons_self
-    obtain ⟨emptyBefore, groups⟩ := again (fun run member => each run (List.mem_cons_of_mem _ member))
+    obtain ⟨emptyBefore, groups⟩ :=
+      again (fun run member => each run (List.mem_cons_of_mem _ member))
     have restEqual := keywordGroups_plain_append later.flatten plain
     simp only [List.flatten_cons, List.cons_append, keywordGroups, List.foldr_cons] at restEqual ⊢
     rw [restEqual]
@@ -614,7 +615,8 @@ theorem parameterRuns_lengths {fragments : List Fragment}
     (fragments.filterMap (·.tokenText? .keyword)).length + 1 =
       (fragments.filterMap Fragment.parameter?).length := by
   invert_fragments
-  obtain ⟨keywords, parameters⟩ := keywordParameterRuns ‹∀ run ∈ _, FragmentsMatch _ run›
+  obtain ⟨keywords, parameters⟩ :=
+    keywordParameterRuns ‹∀ run ∈ _, FragmentsMatch _ run›
   simp only [List.append_nil, List.filterMap_cons, Fragment.tokenText?_parameter,
     Fragment.parameter?_parameter, List.length_cons, keywords, parameters]
 
@@ -680,7 +682,8 @@ theorem keywordPart_run {run : List Fragment} (matched : FragmentsMatch Item.key
       ‹∀ run ∈ _, FragmentsMatch [.rule .binaryMessage] run› (by runs_have) fragment member
 
 /-- Every group of keyword runs reads as a keyword argument. -/
-theorem keywordArguments_some {runs : List (List Fragment)} (each : ∀ run ∈ runs, KeywordRun run) :
+theorem keywordArguments_some {runs : List (List Fragment)}
+    (each : ∀ run ∈ runs, KeywordRun run) :
     ∃ arguments, (keywordGroups runs.flatten).2.mapM (keywordArgument ·.2) = some arguments := by
   obtain ⟨-, groups⟩ := keywordGroups_runs each
   apply mapM_of_forall
@@ -797,18 +800,30 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     obtain ⟨first, later, equal, inner, rest⟩ := later.split rfl
     rw [equal]
     exact .touching inner rest
-  case typeTerm => exact fits_of_build (fun _ matched => fits_typeTerm matched) ‹_›
-  case keywordTermTerm => exact fits_of_build (fun _ matched => fits_keywordTerm matched) ‹_›
-  case setterTermTerm => exact fits_of_build (fun _ matched => fits_setterTerm matched) ‹_›
-  case expression => exact fits_of_build (fun _ matched => fits_expression matched) ‹_›
-  case doubleBarSelector => exact fits_of_build (fun _ matched => fits_doubleBarSelector matched) ‹_›
-  case block => exact fits_of_build (fun _ matched => fits_block matched) ‹_›
-  case mixinApplications => exact fits_of_build (fun _ matched => fits_mixinApplications matched) ‹_›
-  case keywordPatternPlain => exact fits_of_build (fun _ matched => fits_keywordPattern matched) ‹_›
-  case genericKeywordPattern => exact fits_of_build (fun _ matched => fits_genericKeywordPattern matched) ‹_›
-  case sendExpressionPrimary => exact fits_of_build (fun _ matched => fits_sendExpression matched) ‹_›
-  case keywordMessagePlain => exact fits_of_build (fun _ matched => fits_keywordMessage matched) ‹_›
-  case genericKeywordMessage => exact fits_of_build (fun _ matched => fits_genericKeywordMessage matched) ‹_›
+  case typeTerm =>
+    exact fits_of_build (fun _ matched => fits_typeTerm matched) ‹_›
+  case keywordTermTerm =>
+    exact fits_of_build (fun _ matched => fits_keywordTerm matched) ‹_›
+  case setterTermTerm =>
+    exact fits_of_build (fun _ matched => fits_setterTerm matched) ‹_›
+  case expression =>
+    exact fits_of_build (fun _ matched => fits_expression matched) ‹_›
+  case doubleBarSelector =>
+    exact fits_of_build (fun _ matched => fits_doubleBarSelector matched) ‹_›
+  case block =>
+    exact fits_of_build (fun _ matched => fits_block matched) ‹_›
+  case mixinApplications =>
+    exact fits_of_build (fun _ matched => fits_mixinApplications matched) ‹_›
+  case keywordPatternPlain =>
+    exact fits_of_build (fun _ matched => fits_keywordPattern matched) ‹_›
+  case genericKeywordPattern =>
+    exact fits_of_build (fun _ matched => fits_genericKeywordPattern matched) ‹_›
+  case sendExpressionPrimary =>
+    exact fits_of_build (fun _ matched => fits_sendExpression matched) ‹_›
+  case keywordMessagePlain =>
+    exact fits_of_build (fun _ matched => fits_keywordMessage matched) ‹_›
+  case genericKeywordMessage =>
+    exact fits_of_build (fun _ matched => fits_genericKeywordMessage matched) ‹_›
   case statementsNone => exact .statements []
   all_goals
     refine fits_of_build ?_ (by assumption)

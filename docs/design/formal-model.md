@@ -1719,17 +1719,42 @@ places a constructor's items list is served by
 `placesFollowed_of_level_point`; where the residue of such a part is
 empty, `sites_of_point` gives its obligations, and every point's node is
 read through its alternative by `EvaluatesNode.of_alternative`. A
-point's decision is no clause of the site check: it rests on its
-constructor's premise, a Boolean function of the tokens that looks past
-the first token (`languageIdFollows`, `beginsWithClassHead`,
-`beginsWithMessage` over the joined special tokens), on the dialect the
-language id selects, on the node's own children (`membersCommitted`) or
-on the negative premise, which needs the first alternatives' soundness
--- none of them a fact about the derivation of what follows, which is
-all the clauses compute over. The points are proved so, each from its
-constructors' premises: `compilationUnit_pointComplete`, its guard from
-the dialect the language id selects or, without one, from the first
-token of what follows (`unitGuard`), and its optional language id read
+point's decision is no clause of the site check, since a clause settles
+an obligation at every input the follow allows, and a point's decision
+holds only of the input at hand, through its constructor's premise.
+Five premises read the first token alone, and each obligation, stated
+over the follow, is false of an input the follow allows:
+
+- `method`, `lazySlot` and `slotDefinition` state that no access
+  modifier begins what follows (`beginsWithAccessModifier`). An access
+  modifier is a name too, so the `messagePattern` or `slotName` after
+  it may begin with that very token: `public = ( )` derives a method of
+  the unary pattern `public` once the premise is dropped, and there the
+  optional access modifier does not fail.
+- `inheritanceClause`'s plain alternative states that no prefix word
+  begins it (`beginsWithInheritancePrefix`). `self`, `super` and
+  `outer` are names, so the clause's name may be one of them, and
+  `!("outer" | "self" | "super")` does not pass there.
+- `doubleBarSelector` states that no special token stands joined after
+  it (`beginsWithJoinedSpecialToken`). A pattern literal's `<` may
+  follow the selector as a binary message's argument (`a || <_>`), and
+  a derivation of what follows says nothing of whether that `<` is
+  joined to the selector, so the stop does not fail at `a ||<_>`.
+
+No first-token table tells these inputs apart: a shape carries neither
+the role a name plays nor the joined bit. Generalising a clause cannot
+serve these five either, since the obligation it would settle is
+false. The other points look past the first token (`languageIdFollows`,
+`beginsWithMessage` over the joined special tokens), rest on the
+dialect the language id selects or on the node's own children
+(`membersCommitted`, through `beginsWithClassHead`), or rest on the
+negative premise, which needs the first alternatives' soundness. None
+of those is a fact about the derivation of what follows, and that
+derivation is all the clauses compute over. The points are proved
+so, each from its constructors' premises:
+`compilationUnit_pointComplete`, its guard from the dialect the
+language id selects or, without one, from the first token of what
+follows (`unitGuard`), and its optional language id read
 where the constructor reads one and failing where it says none begins
 (`languageId_fails`, through the PEG's soundness: whatever the language
 id's PEG reads derives, and its derivations begin as `languageIdBegins`
@@ -2223,20 +2248,23 @@ the 14 minutes its first run took. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.
 
-The model is about 38,600 lines of Lean: 7,650 in the lexical
-model's 11 modules, 30,200 in the grammar's 32 -- a fifth of them
+The model is about 39,500 lines of Lean: 7,650 in the lexical
+model's 11 modules, 31,100 in the grammar's 33 -- a fifth of them
 the alphabet, the abstract syntax, the relation, the PEG table and the
-examples, the rest the reference parser's proofs -- and the
-executables'. It declares 11,817 constants, 5,883 of them theorems,
-the equation lemmas and induction principles Lean derives among them.
-On the development machine `lake build` from a clean library takes
-about two minutes, the length of the chain of imports from
-`Characters.lean` through the lexical model's determinism and the
-reference parser's proofs to `Composition.lean`, each module of which
-waits for the one before; the longest modules off that chain, the
-lexical model's generated-text steps (`GenerateSteps.lean`) and the
-grammar's examples, finish while it runs. A change to one proof module
-rebuilds it and what imports it in seconds, and `check-axioms` takes
+examples, the rest the reference parser's proofs and the abstract
+syntax's totality -- and the executables'. It declares 12,310
+constants, 6,168 of them theorems, the equation lemmas and induction
+principles Lean derives among them. On the development machine
+`lake build` from a clean library takes two to two and a half minutes,
+the length of the chain of imports from `Characters.lean` through the
+lexical model's determinism and the reference parser's proofs to
+`Composition.lean`, each module of which waits for the one before; the
+longest modules off that chain, the lexical model's generated-text
+steps (`GenerateSteps.lean`), the grammar's examples and the abstract
+syntax's totality (`AbstractTotal.lean`, about 80 seconds, most of it
+`Derives.fits`), finish while it runs. A change to one proof module
+rebuilds it and what imports it in seconds, but for
+`AbstractTotal.lean`, and `check-axioms` takes
 seconds, reading the library's environment and compiling none of its
 modules to native code. A proof by induction over every alternative of
 the relation is one induction over its mutual recursor

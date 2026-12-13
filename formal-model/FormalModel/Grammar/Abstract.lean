@@ -777,8 +777,8 @@ def DerivationTree.fragment : DerivationTree → Fragment
 
 /-- What the trees of a forest mean, in order, after the meanings
 `read` holds in reverse: one tail call a sibling, so that the compiled
-code is as deep as the tree's nesting and never as a chain is long,
-whose messages are one node's siblings. -/
+code is as deep as the tree's nesting and never as deep as a chain is
+long, whose messages are one node's siblings. -/
 def DerivationForest.fragmentsOnto : DerivationForest → List Fragment → List Fragment
   | .nil, read => read.reverse
   | .cons head tail, read => tail.fragmentsOnto (head.fragment :: read)
@@ -931,7 +931,8 @@ stands change nothing it means (`r[syntax.primary]`). -/
 theorem parenthesized_fragment (opening closing : GrammarToken) (children : DerivationForest) :
     (parenthesized opening closing (.node .expression 0 children)).fragment =
       (DerivationTree.node .expression 0 children).fragment := by
-  simp only [parenthesized, DerivationTree.fragment_leaf, DerivationTree.fragment_node, DerivationForest.fragments_nil, DerivationForest.fragments_cons]
+  simp only [parenthesized, DerivationTree.fragment_leaf, DerivationTree.fragment_node,
+    DerivationForest.fragments_nil, DerivationForest.fragments_cons]
   rcases expression_fragment children.fragments with ⟨expression, inner⟩ | inner <;>
     rw [inner] <;> rfl
 
@@ -963,10 +964,12 @@ theorem LayoutVariant.fragment_eq {first second : DerivationTree} :
     rw [ForestLayoutVariant.fragments_eq children]
   | .parenthesized _ _ => parenthesized_fragment _ _ _
   | .returnDot _ => by
-    simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node, DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode,
+    simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node,
+      DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode,
       List.findSome?_cons, Fragment.expression?_token]
   | .statementDot _ => by
-    simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node, DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode]
+    simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node,
+      DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode]
     cases DerivationTree.fragment _ <;> rfl
   | .tupleDot _ | .headerDot _ => by
     simp [fragments_append, buildNode,
