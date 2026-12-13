@@ -275,10 +275,37 @@ def Placement.Allows (placement : Placement) (ownerDepth depth : Nat) : Prop :=
 def Placement.deeper (placement : Placement) : Placement :=
   ⟨placement.levels + 1, placement.atLeast⟩
 
-/-- After `part`: as deep, where `part` is flat and so leaves the depth
-it was entered at, and otherwise at least as deep. -/
+mutual
+
+/-- Whether an expression surely leaves the depth it was entered at: a
+flat one, a level, which closes what it opens, and an expression of
+those alone; only a part that opens a level and leaves it open
+(`opensLevel`) does not. -/
+def PegExpression.keepsDepth : PegExpression → Bool
+  | .sequence parts => PegExpression.allKeepDepth parts
+  | .choice alternatives => PegExpression.allKeepDepth alternatives
+  | .labeledChoice alternatives => PegExpression.allKeepDepth alternatives
+  | .star inner => inner.keepsDepth
+  | .plus inner => inner.keepsDepth
+  | .optional inner => inner.keepsDepth
+  | .throwing inner _ => inner.keepsDepth
+  | .touching inner => inner.keepsDepth
+  | .opensLevel _ => false
+  | _ => true
+
+/-- Whether every expression of a list surely leaves the depth it was
+entered at. -/
+def PegExpression.allKeepDepth : List PegExpression → Bool
+  | [] => true
+  | part :: later => part.keepsDepth && PegExpression.allKeepDepth later
+
+end
+
+/-- After `part`: as deep, where `part` surely leaves the depth it was
+entered at -- a flat part or a level --, and otherwise at least as
+deep. -/
 def Placement.after (placement : Placement) (part : PegExpression) : Placement :=
-  if part.flat then placement else ⟨placement.levels, true⟩
+  if part.keepsDepth then placement else ⟨placement.levels, true⟩
 
 theorem Placement.entry_allows (depth : Nat) : Placement.entry.Allows depth depth := by
   simp [Placement.entry, Placement.Allows]
@@ -304,9 +331,31 @@ theorem Placement.Allows.after {placement : Placement} {ownerDepth depth : Nat}
   · unfold Placement.Allows at allows ⊢
     split at allows <;> simp_all <;> omega
 
+mutual
+
+theorem PegExpression.keepsDepth_of_flat : (part : PegExpression) → part.flat = true →
+    part.keepsDepth = true
+  | .terminal _, _ | .nonterminal _, _ | .notFollowedBy _, _ | .followedBy _, _
+  | .level _, _ => rfl
+  | .sequence parts, flat | .choice parts, flat | .labeledChoice parts, flat =>
+    PegExpression.allKeepDepth_of_flatAll parts flat
+  | .star inner, flat | .plus inner, flat | .optional inner, flat | .throwing inner _, flat
+  | .touching inner, flat => PegExpression.keepsDepth_of_flat inner flat
+  | .opensLevel _, flat => by cases flat
+
+theorem PegExpression.allKeepDepth_of_flatAll : (parts : List PegExpression) →
+    PegExpression.flatAll parts = true → PegExpression.allKeepDepth parts = true
+  | [], _ => rfl
+  | part :: later, flat => by
+    simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
+    simp only [PegExpression.allKeepDepth, PegExpression.keepsDepth_of_flat part flat.1,
+      PegExpression.allKeepDepth_of_flatAll later flat.2, Bool.and_self]
+
+end
+
 theorem Placement.after_flat {placement : Placement} {part : PegExpression}
     (flat : part.flat = true) : placement.after part = placement := by
-  simp [Placement.after, flat]
+  simp [Placement.after, PegExpression.keepsDepth_of_flat part flat]
 
 theorem Placement.Allows.loose {placement : Placement} {ownerDepth depth : Nat}
     (allows : placement.Allows ownerDepth depth) :
@@ -1192,7 +1241,7 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
           settersStop weight size calls _ settersPosition depth settersDepth
             (Nat.le_trans (DerivesItems.lighter setters) heavy)
             (by
-              simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.flat]
+              simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.keepsDepth]
               omega)
             settersWithin sendContinued settersAt)
         (inputWeight input) input setterChildren position depth [] (Nat.le_refl _) setters
@@ -1202,17 +1251,17 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
         (.inr ⟨Nat.le_trans (DerivesItems.lighter setters) heavy,
           small_of_node light _ treeMember⟩) derives
         (sendFollows rest depth _ (by
-          simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.flat])
+          simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.keepsDepth])
           afterContinued) (by omega)
         settersPlaced
     have restHeavy : inputWeight rest ≤ weight := Nat.le_trans (DerivesItems.lighter derived) heavy
     have setterFails := setterAfter weight size calls rest restPosition depth
       (depth + setterChildren.toList.length) restHeavy
-      (by simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.flat])
+      (by simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.keepsDepth])
       (by omega) afterContinued restPlaced
     have eventualFails := eventualAfter weight size calls rest restPosition depth
       (depth + setterChildren.toList.length) restHeavy
-      (by simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.flat])
+      (by simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.keepsDepth])
       (by omega) afterContinued restPlaced
     refine ⟨restPosition, depth + setterChildren.toList.length, ?_, restPlaced⟩
     have evaluated := Evaluates.sequence (.cons (.star settersEvaluated)
@@ -1346,14 +1395,14 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
       (fun child member => small child (List.mem_append_left _ member)) levelShallow placed
   obtain ⟨nameRest, nameEvaluated, namePlaced⟩ :=
     Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth)
-      (placement := ⟨0, true⟩) (by simp [Placement.Allows])
+      (placement := Placement.entry) (Placement.entry_allows depth)
       (expression := .throwing (.terminal .name) .outerSend)
       rfl rfl nameSites namePart (Nat.le_trans (DerivesItems.lighter levelPart) heavy) nameContinued
       (fun child member => small child (List.mem_append_right _ (List.mem_append_left _ member)))
       (fun child member => laterShallow child (List.mem_append_left _ member)) levelPlaced
   obtain ⟨typeRest, typeEvaluated, typePlaced⟩ :=
     Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth)
-      (placement := ⟨0, true⟩) (by simp [Placement.Allows])
+      (placement := Placement.entry) (Placement.entry_allows depth)
       (expression := .optional (.rule .typeArguments))
       rfl rfl typeSites typePart
       (Nat.le_trans (DerivesItems.lighter namePart) (Nat.le_trans (DerivesItems.lighter levelPart)
@@ -1443,7 +1492,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
       obtain ⟨restPosition, evaluated, restPlaced⟩ :=
         Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth) (by simp
           [Placement.Allows, Placement.after, Placement.deeper, Placement.entry,
-          PegExpression.flat])
+          PegExpression.keepsDepth])
           (expression := inner) flat repetitions.2
           innerSites innerDerived heavy continued small shallow placed
       refine ⟨restPosition, depth, ?_, restPlaced⟩
@@ -1464,7 +1513,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
       obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated⟩ :=
         aheadSucceeds weight size calls rest restPosition depth depth
           (Nat.le_trans (DerivesItems.lighter innerDerived) heavy) (by simp [Placement.Allows, Placement.after,
-          Placement.entry, PegExpression.flat]) (by omega) continued
+          Placement.entry, PegExpression.keepsDepth]) (by omega) continued
           restPlaced
       refine ⟨restPosition, depth, ?_, restPlaced⟩
       have whole := Evaluates.sequence (.cons (.level within evaluated)

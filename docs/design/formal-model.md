@@ -1219,7 +1219,9 @@ obligations are stated in `Sites` with the items that follow each place
 in its alternative and the place's `Placement`: how many levels below
 the alternative's own depth the place runs, exactly, or at least, after
 a part that may leave levels open -- the setter keywords before an
-expression's send, the level an outer send opens. What follows a place
+expression's send. A level closes what it opens, so the parts after
+one, an outer send's class name and type arguments, run exactly at the
+alternative's depth (`PegExpression.keepsDepth`). What follows a place
 (`Continued`) derives, nests within the limit from the alternative's
 depth, and leaves an input the follow allows at that depth, so that an
 obligation is asked only where the text after it still nests within
@@ -1269,26 +1271,31 @@ begin (`failsBefore_of_checked`, `succeedsBefore_of_checked`,
 `excludes_of_checked`) -- and lists what remains, `nodeResidue`, which
 the kernel finds empty but at the eighteen nonterminals of
 `residueOwners` (`nodeResidue_outside`), 49 obligations in each
-dialect. No bounded number of tokens decides most of them:
+dialect. Few of them need more than a few tokens:
 
 - a unary message against a keyword message's generic selector,
   `foo[A, B[C]]` against `foo[A, B[C]]:`, is told apart only after a
-  whole `typeArguments`: the exclusions of `message`, `messages`,
-  `cascade`, `sendExpression` and `keywordMessage`, and the stops of
-  the unary messages in `messages`, `binaryMessage`, `keywordArgument`
-  and `keywordMessage`; likewise `messagePattern`'s keyword pattern
-  against its unary one;
-- `classDeclaration`'s angled class type parameters, `<T>`, against a
-  factory's binary pattern, `< other`, both beginning with `<` and a
-  name;
+  whole `typeArguments`: the exclusions of `message`'s unary
+  alternative, of `messages`' first alternative against its third, of
+  `cascade` and of `sendExpression`, and the stops of the unary
+  messages in `messages` and `binaryMessage`; likewise
+  `messagePattern`'s keyword pattern against its unary one;
 - a type term of any length comes first in both alternatives of
   `blockArgTypes`, `setterBound` and `whereClauseEntry`;
-- `primary`'s and `inferenceExpr`'s alternatives are levels, which the
-  first token decides below the limit and which all throw at it;
-- a few tokens decide the rest: `instanceSide`'s lazy slot against a
-  method and its nested class against both, the `&` before
-  `nestedClass`'s declaration, and the stops of `classHeader`'s and
-  `tuple`'s separators, which the token after a `.` decides.
+- a few tokens decide every other item: `classDeclaration`'s angled
+  class type parameters, `<[T]>`, against a factory's binary pattern,
+  `< other`, by the second token; `keywordMessage`'s generic keyword
+  message against its plain one, by the token after an optional
+  `<-:`; the unary stops in `keywordArgument` and `keywordMessage`,
+  where no name may follow; a binary message against a unary or a
+  keyword one in `message`, `messages` and `cascade`, and `messages`'
+  two stops of its binary messages; `inferenceExpr`'s alternatives,
+  levels told from a message inference, whose selector may be a name,
+  by the second token, and `primary`'s, by the first, both throwing
+  at the limit; `instanceSide`'s lazy slot against a method and its
+  nested class against both, the `&` before `nestedClass`'s
+  declaration, and the stops of `classHeader`'s and `tuple`'s
+  separators, which the token after a `.` decides.
 
 `parse_complete_of_residue` states strong
 completeness from a start symbol of the book's under the residue's
