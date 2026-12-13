@@ -1816,19 +1816,19 @@ theorem parseText_spec :
       Segments text (.error refusal)) ∧
     (∀ rule, parseText text = .parsed (.thrown rule) →
       ∃ pieces, Segments text (.ok pieces) ∧
-        ∀ tree, ¬ Valid (moduleDialect (tokensOf text pieces))
-          .compilationUnit (tokensOf text pieces) tree)
+        RefusalExplained (moduleDialect (tokensOf text pieces))
+          .compilationUnit (tokensOf text pieces) rule)
 ```
 
 A module's text is accepted with a tree exactly where its one
 segmentation's terminals have that valid tree in the dialect their
 language id selects, refused by the lexer exactly where its
 segmentation is that refusal, and refused by the grammar only where
-those terminals have no valid tree; which rule such a refusal names,
-the condition its tree breaks first where the terminals derive within
-the limit, `parse_refusal_sound` says of the terminals, not
-`parseText_spec`. `parseCodeBodyText_spec` says the
-same of a code body in the dialect of its frame; both are instances of
+those terminals have no valid tree; `RefusalExplained` is
+`parse_refusal_sound`'s conclusion of those terminals, so that the
+refusal's rule is the condition their tree breaks first where they
+derive within the limit. `parseCodeBodyText_spec` says the same of a
+code body in the dialect of its frame; both are instances of
 `parseTextWith_spec`.
 
 ## Trust
