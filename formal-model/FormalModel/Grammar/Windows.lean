@@ -21,7 +21,11 @@ first-token analysis is its window of one token.
 
 A level throws past the nesting limit whatever the token, so the
 analysis carries `room`, a lower bound on the levels left below the
-limit, and says a level throws only where no room is known.
+limit, and says a level read through its alternatives throws only
+where no room is known. A nonterminal answered by the summary is
+answered as at no room: the summary is computed so, and every level it
+reaches may throw whatever room is known there, which loses precision
+and no soundness.
 -/
 
 namespace FormalModel.Grammar

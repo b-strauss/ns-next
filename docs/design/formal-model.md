@@ -1307,12 +1307,15 @@ a set of shapes for each of the first tokens, nothing known past its
 end, and `evalAt` computes over it what an expression may answer -- a
 failure, a throw, a success reading a known count of whole tokens, or
 one whose rest the window does not tell -- carrying a lower bound on
-the levels left below the nesting limit, so that a level throws only
-where no room is known. A nonterminal is read through its alternatives
-while the fuel of `windowNodes` lasts and the window is not empty, and
-otherwise by `grammarSummary`, what it may answer on an empty window, a
-literal the kernel checks closed under both dialects' productions
-(`grammarSummary_closed`). `Evaluates.window` proves every
+the levels left below the nesting limit, so that a level read through
+its alternatives throws only where no room is known. A nonterminal is
+read through its alternatives while the fuel of `windowNodes` lasts
+and the window is not empty, and otherwise by `grammarSummary`, what
+it may answer on an empty window, a literal the kernel checks closed
+under both dialects' productions (`grammarSummary_closed`); the
+summary is computed with no room known, so that every level it
+reaches may throw whatever room the analysis carries there, which
+loses precision and no soundness. `Evaluates.window` proves every
 evaluation's result one the analysis admits (`WindowAdmits`), whatever
 the window's length; a window of one token tells what
 `Grammar/Starts.lean`'s first-token analysis tells. The relation's side
