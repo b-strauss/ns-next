@@ -56,12 +56,13 @@ the grammar's unambiguity (`valid_unique`), the labels' safety
 and the lexer composed with the grammar (`parseText_spec`,
 `Composition.lean`) ("The reference parser's theorems"); the abstract
 syntax of a derivation tree, `abstractOf`, layout changing nothing it
-says (`abstractOf_layout_free`, `Abstract.lean`), and `dump-syntax`,
-whose JSON the model reads back byte for byte ("The abstract syntax of
-a derivation tree"). Not built yet are the grammar's differential tests
-(decision 33) and the book's grammar blocks generated from the
-model. NewspeakNext's own productions are a later batch's (decision
-33).
+says (`abstractOf_layout_free`, `Abstract.lean`) and every valid tree
+having one (`abstractOf_of_valid`, `AbstractTotal.lean`), and
+`dump-syntax`, whose JSON the model reads back byte for byte ("The
+abstract syntax of a derivation tree"). Not built yet are the
+grammar's differential tests (decision 33) and the book's grammar
+blocks generated from the model. NewspeakNext's own productions are a
+later batch's (decision 33).
 
 ## Why
 
@@ -1028,8 +1029,24 @@ tree, an object literal's among them (decision 14), has no abstract
 syntax, and the function answers `none`. The proofs of well-formedness
 are not needed for that: the object literal's node is read as
 malformed whatever its children, which is what refusing it means here.
-That every valid tree has an abstract syntax is not proved; the
-differential run checks it on every program it parses.
+**Every valid tree has an abstract syntax** (`abstractOf_of_valid`,
+`abstractCodeBodyOf_of_valid`, `AbstractTotal.lean`). One induction
+over `Derives` and `DerivesItems` together (`Derives.fits`) shows that
+every derived node means a fragment of its nonterminal's shape
+(`Fits`): a class declaration's node a class declaration, a `typeExpr`
+node one operand or operands and operators, a `messages` node at least
+one message. Its motive for the items is that the children's fragments
+match the alternative's items (`FragmentsMatch`): a terminal's leaf a
+token of the terminal's class, a nonterminal's node its shape, an
+optional part present or absent, a repetition's runs one after another,
+one alternative of a choice. Each alternative's case inverts that match
+over its concrete items and evaluates `readNode`, one closing tactic for
+all of them but the twelve that read a repetition or a cascade, which
+are lemmas of their own. So the alternative indices and the child
+shapes `readNode` matches are checked against every alternative of the
+relation: reordering an alternative or changing its items fails the
+proof rather than the differential run. The object literal's node is
+left free, since no production names it.
 
 Its compiled form recurses as deep as the tree, never as long as a
 chain: a chain's messages are one `messages` node's children, read one
