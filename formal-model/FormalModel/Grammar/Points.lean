@@ -148,7 +148,7 @@ theorem doubleBarSelector_pointComplete :
       DerivesItems.split items [.token .doubleBar] [.many [.touching [.rule .specialToken]]] rfl
     have small := small_of_node light
     have shallow := shallow_of_flat_node bound
-    have childrenStanding := Stands.flat_children standing rfl
+    have childrenStanding := Placed.flat_children standing rfl
     rw [DerivationForest.toList_append] at small shallow childrenStanding
     obtain ⟨barStanding, starStanding⟩ := ChildrenStand.split barPart childrenStanding
     have starContinued : Continued dialect (Follows dialect start) .doubleBarSelector
@@ -361,7 +361,7 @@ theorem languageId_word_pointComplete :
         (placement := Placement.entry) (Placement.entry_allows depth)
         (expression := .choice [.token .classWord, .terminal .accessModifier]) rfl
         (by cases dialect <;> decide) wordSites items heavy (Continued.ofFollow follows) (small_of_node light)
-        (shallow_of_flat_node bound) (Stands.flat_children standing rfl) placed
+        (shallow_of_flat_node bound) (Placed.flat_children standing rfl) placed
     obtain ⟨_, _, _, aheadEvaluated⟩ := languageIdFollows_succeeds (dialect := dialect)
       (depth := depth) (by rw [wordPlaced]; exact wordFollows)
     refine ⟨wordRest, ?_, wordPlaced⟩
@@ -394,7 +394,7 @@ theorem languageId_name_pointComplete :
       Evaluates.complete_flat calls closed within (ownerDepth := depth)
         (placement := Placement.entry) (Placement.entry_allows depth)
         (expression := .terminal .name) rfl rfl trivial items heavy (Continued.ofFollow follows)
-        (small_of_node light) (shallow_of_flat_node bound) (Stands.flat_children standing rfl)
+        (small_of_node light) (shallow_of_flat_node bound) (Placed.flat_children standing rfl)
         placed
     have wordFails := classOrModifier_fails (dialect := dialect) (tokens := tokens)
       (depth := depth) (position := position) (by rw [placed]; exact notWord)
@@ -478,7 +478,7 @@ theorem method_pointComplete :
   have within : depth ≤ nestingLimit := by omega
   have small := small_of_node light
   have shallow := shallow_of_flat_node bound
-  have childrenStanding := Stands.flat_children standing rfl
+  have childrenStanding := Placed.flat_children standing rfl
   have body := fun {bodyInput : List GrammarToken} {bodyChildren : DerivationForest}
       {bodyPosition : Position} {accumulated : List DerivationTree}
       (bodyDerived : DerivesItems dialect [.rule .messagePattern, .token .equals,
@@ -642,7 +642,7 @@ theorem lazySlot_pointComplete :
   have within : depth ≤ nestingLimit := by omega
   have small := small_of_node light
   have shallow := shallow_of_flat_node bound
-  have childrenStanding := Stands.flat_children standing rfl
+  have childrenStanding := Placed.flat_children standing rfl
   have body := fun {bodyInput : List GrammarToken} {bodyChildren : DerivationForest}
       {bodyPosition : Position} {accumulated : List DerivationTree}
       (bodyDerived : DerivesItems dialect [.rule .slotName,
@@ -861,7 +861,7 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
   have within : depth ≤ nestingLimit := by omega
   have small := small_of_node light
   have shallow := shallow_of_flat_node bound
-  have childrenStanding := Stands.flat_children standing rfl
+  have childrenStanding := Placed.flat_children standing rfl
   have nameSite : ∀ {later : List Item}, (later = [.slotInitializer]) →
       Sites (grammarTable dialect) tokens dialect (Follows dialect start)
         .slotDefinition Placement.entry (.rule .slotName) later := by
@@ -1104,7 +1104,7 @@ theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow start
         (placement := Placement.entry) (Placement.entry_allows depth)
         (expression := plainClauseTail) rfl (by cases dialect <;> decide)
         (plainClauseTail_sites startEnds) items heavy (Continued.ofFollow follows)
-        (small_of_node light) (shallow_of_flat_node bound) (Stands.flat_children standing rfl)
+        (small_of_node light) (shallow_of_flat_node bound) (Placed.flat_children standing rfl)
         placed
     have wordsFail := prefixWords_fail (dialect := dialect) (tokens := tokens) (depth := depth)
       (position := position) (by rw [placed]; exact noPrefix)
@@ -1438,7 +1438,7 @@ theorem instanceSide_pointComplete (startEnds : (relationFollow start).has 53 = 
   have within : depth ≤ nestingLimit := by omega
   have small := small_of_node light
   have shallow := shallow_of_flat_node bound
-  have childrenStanding := Stands.flat_children standing rfl
+  have childrenStanding := Placed.flat_children standing rfl
   have sitesOf : ∀ called, called = .nestedClass ∨ called = .lazySlot ∨ called = .method →
       Sites (grammarTable dialect) tokens dialect (Follows dialect start) .instanceSide
         Placement.entry (.rule called) [.many instanceMember.items] :=
@@ -1774,7 +1774,7 @@ theorem primary_super_pointComplete (startEnds : (relationFollow start).has 53 =
         simp [shapeAt, placed, headShape, shapeOf, accepted]
     have opened : nestingWeight .primary 5 children = 1 := rfl
     have shallow := shallow_of_wrapped_node (by decide) opened bound
-    have wrappedStanding := Stands.wrapped_children standing (by decide) opened
+    have wrappedStanding := Placed.wrapped_children standing (by decide) opened
     have deep := nestingWeight_le_nestingDepth .primary 5 children
     rw [opened] at deep
     have within : ¬ nestingLimit ≤ depth := by omega
@@ -2007,7 +2007,7 @@ theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53
   have within : depth ≤ nestingLimit := by omega
   have small := small_of_node light
   have shallow := shallow_of_flat_node bound
-  have childrenStanding := Stands.flat_children standing rfl
+  have childrenStanding := Placed.flat_children standing rfl
   have sitesOf : ∀ items called later, items ∈ pointItems .compilationUnit →
       (called, later) ∈ occurrencesInItems items [] →
       Sites (grammarTable dialect) tokens dialect (Follows dialect start) .compilationUnit
@@ -2160,12 +2160,12 @@ theorem secondAlternative_pointComplete (sound : FirstAlternativesSound dialect 
     standing placed
   have closed := (grammarTable_admits dialect).closed
   have within : depth ≤ nestingLimit := by omega
-  have tooDeep := standing.1.1 negative
+  have tooDeep := standing.1 negative
   obtain ⟨secondRest, secondEvaluated, secondPlaced⟩ :=
     Evaluates.complete_flat calls closed within (ownerDepth := depth)
       (placement := Placement.entry) (Placement.entry_allows depth) flat repetitions sites
       (itemsOf derived) heavy (Continued.ofFollow follows) (small_of_node light)
-      (shallow_of_flat_node bound) (Stands.flat_children standing (opensNone children)) placed
+      (shallow_of_flat_node bound) (Placed.flat_children standing (opensNone children)) placed
   refine ⟨secondRest, ?_, secondPlaced⟩
   have reached := EvaluatesAlternatives.reach (nonterminal := nonterminal)
     (table := grammarTable dialect)
@@ -2281,7 +2281,7 @@ soundness of the first alternatives the negative premises consult
 (`FirstAlternativesSound`): every PEG point proved.
 
 `PointComplete` asks of the node that it stand where it is entered
-(`Stands`), so that the class declaration's and the slot section's
+(`Placed`), so that the class declaration's and the slot section's
 second alternatives are asked only of a node whose negative premise
 holds there: every reading through the first alternative that the
 readings `Valid` consults (`validReadings`) give from the node's input

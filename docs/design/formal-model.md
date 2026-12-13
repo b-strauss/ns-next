@@ -1159,14 +1159,13 @@ that finds no condition proving that no node breaks one
 (`firstCondition_none_unrefused`).
 
 **The nesting bound and the placement.** One induction on the tree's
-weight, `calls_kept`, serves both: a success entered `depth` levels
-deep, its tree breaking no condition by a node of its own, lays each
-node's children where the walks of `nestingDepth` and `Placed` stand
-them (`NodeLaid`) -- the first `insideCount` inside the node's levels,
-the others beside them, each at the depth the run evaluated it at and
-on the input the run read it from (`Spread`, `ChildrenLaid`) -- so a
-fact that holds of every terminal and of every node whose children are
-laid holds of every tree the run builds (`CallsKept`). The kernel
+weight, `calls_kept`, serves both: a success entered `depth` levels deep
+lays each node's children where the walks of `nestingDepth` and `Placed`
+stand them (`NodeLaid`) -- the first `insideCount` inside the node's
+levels, the others beside them, each at the depth the run evaluated it
+at and on the input the run read it from (`Spread`, `ChildrenLaid`) --
+so a fact that holds of every terminal and of every node whose children
+are laid holds of every tree the run builds (`CallsKept`). The kernel
 checks every alternative's shape against `nestingWeight`
 (`grammarTable_nestingShapes`): where the weight is 0 the alternative
 opens no level among the parts whose children it keeps
@@ -1175,20 +1174,21 @@ them (`PegExpression.wrapped`), and the two others are proved on their
 own -- an expression's setter keywords open a level each with its send
 inside all of them (`expression_laid`), and an outer send's class name
 and type arguments stand beside its level (`outerSend_laid`), since
-the reserved-word condition refuses a name spelled `outer` there, which
-would count the type arguments after it inside. The run's depth at a
-node is the walk's, not only at most it, since every level the PEG
-opens is one `nestingWeight` counts. Two facts instantiate the
-induction. `calls_shallow`: a success has `depth + nestingDepth tree`
-within the limit, and `parse_shallow` proves obligation (d)'s soundness
-half, that what `parse` accepts nests no deeper than the limit.
-`calls_placed`: wherever `FirstAlternativeExcluded` holds at what the
-run reaches, a success is `Placed` where it was entered -- a node with
-a negative premise was built by the evaluation that took its second
-alternative (`EvaluatesNode.secondTaken`), at the walk's depth and
-input, so the question asked there is the premise -- and
-`parse_placed` places what `parse` accepts at depth 0 on the tokens.
-Both need the tree's conditions, as `parse_sound` has them.
+`insideCount` counts by structure -- `outer`, then the nodes before the
+next leaf, the PEG's `level ("outer" [typeArguments])` -- whatever the
+class's name spells. The run's depth at a node is the walk's, not only
+at most it, since every level the PEG opens is one `nestingWeight`
+counts. Two facts instantiate the induction. `calls_shallow`: a success
+has `depth + nestingDepth tree` within the limit, and `parse_shallow`
+proves obligation (d)'s soundness half, that what `parse` accepts nests
+no deeper than the limit. `calls_placed`: wherever
+`FirstAlternativeExcluded` holds at what the run reaches, a success is
+`Placed` where it was entered -- a node with a negative premise was
+built by the evaluation that took its second alternative
+(`EvaluatesNode.secondTaken`), at the walk's depth and input, so the
+question asked there is the premise -- and `parse_placed` places what
+`parse` accepts at depth 0 on the tokens. Neither asks the tree to break
+no condition.
 
 **What `parse_sound` still needs.** `parse_valid_of` is conditional on
 one premise, which is what remains of `parse_sound`:
@@ -1538,40 +1538,37 @@ the tokens' own.
 completeness under `FirstAlternativesSound` alone, every point
 proved.
 
-**The placement in completeness** (decision 39). `CallsComplete`
-asks of a derivation, beside the nesting bound, that it stand where it
-is entered as a valid tree's subtree does (`Stands`): placed there,
-its premises consulting the readings `Valid` gives
-(`validReadings`), and breaking no condition by a node of its own.
-`parse_complete_of` takes both from `Valid` and `WellFormed`, and the
-induction hands them to the children as `calls_kept` lays a run's
-children (`ChildrenLaid`, `Stands.children`): in a flat part at the
-node's depth, in a wrapped one a level down, an expression's send
-below its setter keywords, an outer send's level a level down and its
-class name and type arguments beside it -- the count inside the level
-exact because a name that breaks no condition is no reserved word
-(`outer_name_stops`) -- each on the input `consumeAll` leaves after
-its earlier siblings (`ChildrenStand.split`). `PointComplete` takes
-the node's own standing, so that at the class declaration's and the
-slot section's second alternatives it holds `FirstAlternativeTooDeep`:
-every reading through the first alternative nests beyond the limit
-from where the node stands, which is where the PEG's first
-alternative fails or throws a label the choice catches. The tokens at
-which completeness over every derivation failed lie outside the two
-points' questions (`Grammar/CompletenessExamples.lean`'s
+**The placement in completeness** (decision 39). `CallsComplete` asks of
+a derivation, beside the nesting bound, that it stand where it is
+entered as a valid tree's subtree does: `Placed` there, its premises
+consulting the readings `Valid` gives (`validReadings`), and nothing of
+the tree's conditions, so that it holds of a refused reading too.
+`parse_complete_of` takes it from `Valid`, and the induction hands it to
+the children as `calls_kept` lays a run's children (`ChildrenLaid`,
+`Placed.children`): in a flat part at the node's depth, in a wrapped one
+a level down, an expression's send below its setter keywords, an outer
+send's level a level down and its class name and type arguments beside
+it -- each on the input `consumeAll` leaves after its earlier siblings
+(`ChildrenStand.split`). `PointComplete` takes the node's own standing,
+so that at the class declaration's and the slot section's second
+alternatives it holds `FirstAlternativeTooDeep`: every reading through
+the first alternative nests beyond the limit from where the node stands,
+which is where the PEG's first alternative fails or throws a label the
+choice catches. The tokens at which completeness over every derivation
+failed lie outside the two points' questions
+(`Grammar/CompletenessExamples.lean`'s
 `class_pair_second_alternative_does_not_stand` and
-`simultaneous_section_sequential_does_not_stand`). Every obligation
-is asked as stated wherever the tokens are valid, since
-`CallsComplete` holds there, an unplaced reading elsewhere in the text
-no longer making it vacuous. An exclusion (`Excludes`) is
-handed the chosen derivation's children standing where the chosen
-alternative reads them (`PegExpression.childDepth`), but no standing
-for what follows them, into which the earlier alternative may read;
-a stop, a `!` and an `&` (`FailsBefore`, `SucceedsBefore`) are handed
-no standing at all, since what follows runs at depths the item list
-does not fix. The lockstep clause needs none: the types it calls by
-the induction's hypothesis stand wherever they derive
-(`Derives.stands`).
+`simultaneous_section_sequential_does_not_stand`). Every obligation is
+asked as stated wherever the tokens are valid, since `CallsComplete`
+holds there, an unplaced reading elsewhere in the text no longer making
+it vacuous. An exclusion (`Excludes`) is handed the chosen derivation's
+children standing where the chosen alternative reads them
+(`PegExpression.childDepth`), but no standing for what follows them,
+into which the earlier alternative may read; a stop, a `!` and an `&`
+(`FailsBefore`, `SucceedsBefore`) are handed no standing at all, since
+what follows runs at depths the item list does not fix. The lockstep
+clause needs none: the types it calls by the induction's hypothesis
+stand wherever they derive (`Derives.stands`).
 
 **The literal tables.** The kernel checks the three tables the analyses
 read -- `relationLookahead`, `relationFollow` and `grammarStarts` -- as
@@ -1594,28 +1591,15 @@ decision 37), `valid_unique`, which follows from `parse_complete`, and
 `parseText_spec`, which composes `lex_sound` and `lex_complete` with
 `parse_sound` and `parse_complete`. Nor is the premise of
 `parse_complete_of_first_alternatives_sound`, `FirstAlternativesSound`,
-which the joint induction is to prove from soundness and completeness
-at lighter inputs, at every weight up to the tokens' own, which bounds
-the premise's inputs. Two things stand in its way. The soundness of
-the first alternative's run gives a placed reading within the limit
-only through `calls_kept`, and so `calls_shallow` and `calls_placed`,
-which ask the tree to break no condition by a node of its own, since
-`insideCount` counts an outer send's children by the word `outer`: a
-refused `outer outer[T]` counts its type arguments inside the level,
-where the PEG reads them outside it, and a first alternative's success
-may hold refused nodes. The cause's fix is to count by structure --
-`outer`, then the node children before the first leaf after it, the
-PEG's `level ("outer" [typeArguments])` -- which agrees with today's
-count on every tree that breaks no condition, since the class name is
-then no reserved word; `outer_name_stops` and the unrefused half of
-`Stands` then become removable within completeness. And the induction
-must reach the premise only on inputs no heavier than the tokens, as
-the premise now asks. The premise carries the one case of the follow
-`Follows.shallower` widens that the points' proofs do not settle by
-themselves: a labeled choice that catches the nesting throw, whose
-first alternative throws at `d + 1` but may succeed at a shallower
-depth `d` that only `Follows.shallower` reaches -- the class
-declaration's and the slot section's, whose points take the first
+which the joint induction is to prove from soundness and completeness at
+lighter inputs, at every weight up to the tokens' own, which bounds the
+premise's inputs: the induction must reach the premise only on inputs no
+heavier than the tokens, as the premise asks. The premise carries the
+one case of the follow `Follows.shallower` widens that the points'
+proofs do not settle by themselves: a labeled choice that catches the
+nesting throw, whose first alternative throws at `d + 1` but may succeed
+at a shallower depth `d` that only `Follows.shallower` reaches -- the
+class declaration's and the slot section's, whose points take the first
 alternative's success from the premise.
 
 ## Trust

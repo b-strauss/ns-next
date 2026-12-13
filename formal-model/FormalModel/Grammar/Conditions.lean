@@ -191,15 +191,17 @@ def nestingWeight : Nonterminal → Nat → DerivationForest → Nat
 of them, but for an outer send's class name and its type arguments,
 which nest as a unary message after the primary does, outside it, as
 `ns-syntax` reads `outer` as the primary and the class's name as the
-message sent to it. -/
+message sent to it. Counted by structure: `outer`, then the nodes
+before the next leaf -- its type arguments --, as the PEG's
+`level ("outer" [typeArguments])` reads them, whatever the leaves
+spell. -/
 -- spec: syntax.nesting-limit
 def insideCount (nonterminal : Nonterminal) (alternative : Nat)
     (children : List DerivationTree) : Nat :=
-  match nonterminal, alternative with
-  | .outerSend, _ =>
-    (children.takeWhile fun child =>
-      !(child.leafToken.any fun token => !TokenCondition.isWord "outer" token)).length
-  | _, _ => children.length
+  match nonterminal, alternative, children with
+  | .outerSend, _, [] => 0
+  | .outerSend, _, _ :: later => (later.takeWhile fun child => child.leafToken.isNone).length + 1
+  | _, _, _ => children.length
 
 /-- The largest of a list of depths. -/
 def deepest (depths : List Nat) : Nat :=

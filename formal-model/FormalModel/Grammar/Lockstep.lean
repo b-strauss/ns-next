@@ -427,29 +427,15 @@ def sharedNonterminals : List Nonterminal :=
   [.typeExpr, .typeTerm, .typeFactor, .typePrimary, .typeArguments, .tupleType, .blockType,
     .nonEmptyBlockArgList, .blockArgTypes, .keywordTerm, .blockReturnType]
 
-/-- Whether no node of a nonterminal breaks a condition by itself. -/
-def refusesNothing : Nonterminal → Bool
-  | .parameter | .slotName | .classDeclaration | .inheritanceClause | .inheritancePrefix
-  | .typeParameter | .classTypeParameters | .selectorTypeParameters | .unaryPattern
-  | .outerSend | .expression | .unaryMessage | .compilationUnit | .objectLiteral | .literal
-  | .patternLiteral | .argInferenceExpr => false
-  | _ => true
-
-theorem localRefusals_of_refusesNothing {nonterminal : Nonterminal} (alternative : Nat)
-    (children : DerivationForest) (nothing : refusesNothing nonterminal = true) :
-    localRefusals nonterminal alternative children = [] := by
-  cases nonterminal <;> simp_all [refusesNothing, localRefusals, reservedWordRefused, numberRefused]
-
 theorem hasPoint_of_hasNegativePremise {nonterminal : Nonterminal} {alternative : Nat}
     (premise : hasNegativePremise nonterminal alternative = true) : hasPoint nonterminal = true := by
   cases nonterminal <;> simp_all [hasNegativePremise, hasPoint]
 
-/-- Whether the types are closed: each has no PEG point and refuses
-nothing by itself, and every nonterminal its unfoldings call is one of
-them. -/
+/-- Whether the types are closed: each has no PEG point, and every
+nonterminal its unfoldings call is one of them. -/
 def sharedClosedCheck (dialect : Dialect) : Bool :=
   sharedNonterminals.all fun nonterminal =>
-    !hasPoint nonterminal && refusesNothing nonterminal &&
+    !hasPoint nonterminal &&
       (unfoldings dialect nonterminal).all fun items =>
         (occurrencesInItems items []).all fun place => sharedNonterminals.contains place.1
 
@@ -458,7 +444,7 @@ theorem sharedClosedCheck_holds :
 
 theorem sharedClosed {dialect : Dialect} {nonterminal : Nonterminal}
     (member : nonterminal ∈ sharedNonterminals) :
-    hasPoint nonterminal = false ∧ refusesNothing nonterminal = true ∧
+    hasPoint nonterminal = false ∧
       ∀ items ∈ unfoldings dialect nonterminal, ∀ place ∈ occurrencesInItems items [],
         place.1 ∈ sharedNonterminals := by
   have checked : sharedClosedCheck dialect = true := by
@@ -468,7 +454,7 @@ theorem sharedClosed {dialect : Dialect} {nonterminal : Nonterminal}
   have atMember := List.all_eq_true.mp checked nonterminal member
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true, List.contains_iff_mem]
     at atMember
-  exact ⟨atMember.1.1, atMember.1.2, atMember.2⟩
+  exact ⟨atMember.1, atMember.2⟩
 
 mutual
 
@@ -625,7 +611,7 @@ theorem Derives.within {dialect : Dialect} {nonterminal : Nonterminal}
   | zero => intro _ _ _ _ light; omega
   | succ size inductionHypothesis =>
     intro nonterminal input rest tree light member derived
-    obtain ⟨noPoint, -, closed⟩ := sharedClosed (dialect := dialect) member
+    obtain ⟨noPoint, closed⟩ := sharedClosed (dialect := dialect) member
     have can : unfoldable nonterminal = true := by
       cases nonterminal <;> simp_all [unfoldable]
     obtain ⟨items, unfolded, alternative, children, rfl, itemsDerived⟩ := derived.unfold can
@@ -677,44 +663,17 @@ theorem DerivationForest.premiseSites_of_within {nonterminals : List Nonterminal
 
 end
 
-mutual
-
-theorem DerivationTree.unrefusedNodes_of_within {nonterminals : List Nonterminal}
-    (nothing : ∀ nonterminal ∈ nonterminals, refusesNothing nonterminal = true) :
-    (tree : DerivationTree) → tree.within nonterminals = true → tree.unrefusedNodes = true
-  | .leaf _, _ => rfl
-  | .node nonterminal alternative children, within => by
-    simp only [DerivationTree.within, Bool.and_eq_true, List.contains_iff_mem] at within
-    simp only [DerivationTree.unrefusedNodes, Bool.and_eq_true,
-      localRefusals_of_refusesNothing alternative children (nothing nonterminal within.1),
-      List.isEmpty_nil, true_and]
-    exact DerivationForest.unrefusedNodes_of_within nothing children within.2
-
-theorem DerivationForest.unrefusedNodes_of_within {nonterminals : List Nonterminal}
-    (nothing : ∀ nonterminal ∈ nonterminals, refusesNothing nonterminal = true) :
-    (forest : DerivationForest) → forest.within nonterminals = true → forest.unrefusedNodes = true
-  | .nil, _ => rfl
-  | .cons head tail, within => by
-    simp only [DerivationForest.within, Bool.and_eq_true] at within
-    simp only [DerivationForest.unrefusedNodes, Bool.and_eq_true]
-    exact ⟨DerivationTree.unrefusedNodes_of_within nothing head within.1,
-      DerivationForest.unrefusedNodes_of_within nothing tail within.2⟩
-
-end
-
 /-- Every tree derived for a type stands wherever it stands: none of
-its nodes has a negative premise or a condition of its own. -/
+its nodes has a negative premise. -/
 theorem Derives.stands {dialect : Dialect} {nonterminal : Nonterminal}
     {input rest : List GrammarToken} {tree : DerivationTree} (tokens : Array GrammarToken)
     (depth : Nat) (derived : Derives dialect nonterminal input rest tree)
     (member : nonterminal ∈ sharedNonterminals) :
-    Stands (validReadings tokens) dialect depth input tree := by
+    Placed (validReadings tokens) dialect depth input tree := by
   have within := derived.within member
-  refine ⟨Placed.of_premiseSites (fun _ _ _ _ _ reading => reading.1) tree input depth []
+  exact Placed.of_premiseSites (fun _ _ _ _ _ reading => reading.1) tree input depth []
     (DerivationTree.premiseSites_of_within (fun _ inside => (sharedClosed (dialect := dialect)
-      inside).1) tree input within (by simp [derived.consumes])) (by simp),
-    DerivationTree.unrefusedNodes_of_within (fun _ inside => (sharedClosed (dialect := dialect)
-      inside).2.1) tree within⟩
+      inside).1) tree input within (by simp [derived.consumes])) (by simp)
 
 /-! ## A step of the derivation -/
 
