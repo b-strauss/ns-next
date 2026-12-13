@@ -294,12 +294,17 @@ theorem interpreter_weighed :
       | rw [evaluate] | rw [evaluateStar] | rw [evaluateLabeled] | rw [evaluateChoice]
       | rw [evaluateSequence] | rw [step] | rw [descend] | rw [continueAfterFailure]
   all_goals try weighed_cases
+  -- case1: `evaluate`, a terminal read
   case case1 => exact readTerminal_weighed ‹_› ‹_›
+  -- case49: `step`, an alternative without a tail call that derived
+  -- case59: `descend`, the items before it derived, within the base
   case case49 | case59 => split at * <;> (try split at *) <;> weighed_cases
+  -- case69: `continueAfterFailure`, the level fails and the unwinding is done
   case case69 =>
     rename_i unwound framesWeighed _
     split <;> rename_i found <;> rw [unwound] at found <;> cases found
     exact (unwind_weighed framesWeighed).1 unwound
+  -- case70: `continueAfterFailure`, the level fails and a waiting level retries
   case case70 =>
     rename_i unwound retried framesWeighed _
     split <;> rename_i found <;> rw [unwound] at found <;> cases found

@@ -430,14 +430,25 @@ theorem interpreterMemo_agrees :
       | rw [evaluateStarMemo, evaluateStar] | rw [stepMemo, step]
       | rw [continueAfterFailureMemo, continueAfterFailure] | rw [descendMemo, descend]
   all_goals try simp_all +zetaDelta [-Nat.not_lt, -Nat.not_le]
+  -- case3: `evaluateMemo`, a nonterminal ranked below the bound and in the table
   case case3 =>
     rename_i shape _ _ _ found valid
     simp [valid _ _ found, nodeAt, shape]
+  -- case51: `stepMemo`, an alternative without a tail call that derived
+  -- case52: `stepMemo`, one without a tail call that failed
+  -- case53: `stepMemo`, one without a tail call that threw
+  -- case61: `descendMemo`, the items before it derived, within the base
+  -- case62: `descendMemo`, derived beyond the base
+  -- case63: `descendMemo`, the items before it failed
+  -- case64: `descendMemo`, the items before it threw
   case case51 | case52 | case53 | case61 | case62 | case63 | case64 =>
     split at * <;> (try split at *) <;> simp_all +zetaDelta [-Nat.not_lt, -Nat.not_le]
+  -- case4: `evaluateMemo`, a nonterminal ranked below the bound and not in the table
   case case4 =>
     rename_i shape _ _ _ _ _ _ held _
     exact held.2.insert table rank top tokens (by simp [nodeAt, shape, held.1])
+  -- case71: `continueAfterFailureMemo`, the level fails and the unwinding is done
+  -- case72: `continueAfterFailureMemo`, the level fails and a waiting level retries
   case case71 | case72 => split <;> split <;> simp_all
   all_goals done
 

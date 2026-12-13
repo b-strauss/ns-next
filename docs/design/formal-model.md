@@ -1154,11 +1154,10 @@ says, and the same of the frame loop, by one induction over the
 interpreter's eight functions (`evaluate.mutual_induct`). A waiting
 frame is read as what its alternative answers once the tail call has
 answered (`FrameSound`), the descent into an alternative proves it, a
-level's success or failure
-carries through the waiting frames to the outermost level's node
-(`propagate_success`, `propagate_unwind`), and a tail call that read
-nothing would be a call the ranks forbid, so the frame loop's refusal of
-it never happens. Since the meaning is deterministic, it answers no
+level's success or failure carries through the waiting frames to the
+outermost level's node (`propagate_success`, `propagate_unwind`), and a
+tail call that read nothing would be a call the ranks forbid, so the
+frame loop's refusal of it never happens. Since the meaning is deterministic, it answers no
 more than the interpreter does (`evaluatesNode_eq_step`).
 `parse_evaluates` follows: what `parse` accepts, the start symbol
 derives in the PEG's meaning from the beginning of the tokens, leaving

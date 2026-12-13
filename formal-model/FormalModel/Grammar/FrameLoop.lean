@@ -864,11 +864,14 @@ theorem interpreter_sound (admits : Admits table rank top) :
       | rw [evaluate] | rw [evaluateStar] | rw [evaluateLabeled] | rw [evaluateChoice]
       | rw [evaluateSequence] | rw [step] | rw [descend] | rw [continueAfterFailure]
   all_goals try simp +zetaDelta only [↓reduceDIte, ↓reduceIte, *]
+  -- case1: `evaluate`, a terminal read
+  -- case2: `evaluate`, a terminal not read
   case case1 | case2 =>
     rename_i read weighed _
     first
       | exact .terminal (by rw [← readTerminal_readAt weighed, read]; rfl)
       | exact .terminalFails (by rw [← readTerminal_readAt weighed, read]; rfl)
+  -- case3: `evaluate`, a nonterminal ranked below the bound
   case case3 =>
     rename_i nonterminal _ alternatives _ produced stepped weighed _
     rw [NodeOutcome.lift_result]
@@ -877,14 +880,21 @@ theorem interpreter_sound (admits : Admits table rank top) :
       exact stepped produced (List.length_pos_iff.mpr (by
         simpa [produced] using admits.inhabited nonterminal)) weighed (Nat.le_refl _)
         (fun _ held => held) trivial)
+  -- case4: `evaluate`, a nonterminal not ranked below it
   case case4 =>
     rename_i unranked _ bounded
     exact absurd (bounded _ (by simp [PegExpression.leftCalls])) unranked
+  -- case5: `evaluate`, a sequence
+  -- case6: `evaluate`, a choice
+  -- case7: `evaluate`, a labeled choice
+  -- case8: `evaluate`, a star
   case case5 | case6 | case7 | case8 =>
     rename_i sound weighed bounded
     first
       | exact .sequence (sound weighed bounded) | exact .choice (sound weighed bounded)
       | exact .labeledChoice (sound weighed bounded) | exact .star (sound weighed bounded)
+  -- case9: `evaluate`, a plus whose first derivation read
+  -- case31: `evaluateStar`, a derivation that read
   case case9 | case31 =>
     rename_i read consumed innerSound starSound weighed bounded
     have first := innerSound weighed bounded
@@ -894,6 +904,8 @@ theorem interpreter_sound (admits : Admits table rank top) :
     first
       | exact .plusMore first lighter (starSound rested (BoundAbove.top admits.belowTop))
       | exact .more first lighter (starSound rested (BoundAbove.top admits.belowTop))
+  -- case10: `evaluate`, a plus whose first derivation read nothing
+  -- case32: `evaluateStar`, a derivation that read nothing
   case case10 | case32 =>
     rename_i read unconsumed innerSound weighed bounded
     have first := innerSound weighed bounded
@@ -901,6 +913,19 @@ theorem interpreter_sound (admits : Admits table rank top) :
     have rested := weighed_of_success weighed read
     have heavier := mt (weightAt_lt_iff weighed rested).mp unconsumed
     first | exact .plusOnce first heavier | exact .unconsumed first heavier
+  -- case11: `evaluate`, a plus that failed
+  -- case12: `evaluate`, a plus that threw
+  -- case13: `evaluate`, an optional part that failed
+  -- case15: `evaluate`, `!x` whose `x` derived
+  -- case16: `evaluate`, `!x` whose `x` failed
+  -- case17: `evaluate`, `!x` whose `x` threw
+  -- case18: `evaluate`, `&x` whose `x` derived
+  -- case19: `evaluate`, `&x` whose `x` failed
+  -- case20: `evaluate`, `&x` whose `x` threw
+  -- case21: `evaluate`, a throwing part that failed
+  -- case26: `evaluate`, a level below it that derived
+  -- case33: `evaluateStar`, a failure
+  -- case34: `evaluateStar`, a throw
   case case11 | case12 | case13 | case15 | case16 | case17 | case18 | case19 | case20 | case21
       | case26 | case33 | case34 =>
     rename_i read innerSound weighed bounded
@@ -910,16 +935,22 @@ theorem interpreter_sound (admits : Admits table rank top) :
       | exact .plusFails first rfl | exact .optional first | exact .notFollowedBy first
       | exact .followedBy first | exact .throwing first | exact .level ‹_› first
       | exact .fails first | exact .throws first
+  -- case47: `evaluateSequence`, an item that failed
+  -- case48: `evaluateSequence`, an item that threw
   case case47 | case48 =>
     rename_i read itemSound weighed bounded
     have first := itemSound weighed bounded.sequenceHead
     rw [read] at first
     exact .stops first rfl
+  -- case28: `evaluate`, a level opened after it, at the limit
+  -- case29: `evaluate`, a level opened after it, below the limit
   case case28 | case29 =>
     rename_i read deep innerSound weighed bounded
     have first := innerSound weighed bounded
     rw [read] at first
     simpa [Outcome.result, opensLevelResult, deep] using Evaluates.opensLevel first
+  -- case14: `evaluate`, an optional part that did not fail
+  -- case22: `evaluate`, a throwing part that did not fail
   case case14 | case22 =>
     rename_i notFailed innerSound weighed bounded
     have first := innerSound weighed bounded
@@ -928,6 +959,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
       | have derived := Evaluates.optional first; revert derived notFailure; wrapped_cases
       | have derived := Evaluates.throwing (rule := ‹_›) first; revert derived notFailure;
         wrapped_cases
+  -- case27: `evaluate`, a level below it that did not derive
   case case27 =>
     rename_i input remaining bound depth inner within notSucceeded innerSound weighed bounded
     have derived := Evaluates.level within (innerSound weighed bounded)
@@ -935,6 +967,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     cases evaluate table rank top tokens inner input remaining bound (depth + 1) with
     | success => exact fun notSucceeded => absurd rfl (notSucceeded _ _ _ _)
     | _ => simp_all [Outcome.result, levelResult]
+  -- case30: `evaluate`, a level opened after a part that did not derive
   case case30 =>
     rename_i input remaining bound depth inner notSucceeded innerSound weighed bounded
     have derived := Evaluates.opensLevel (innerSound weighed bounded)
@@ -942,27 +975,38 @@ theorem interpreter_sound (admits : Admits table rank top) :
     cases evaluate table rank top tokens inner input remaining bound depth with
     | success => exact fun notSucceeded => absurd rfl (notSucceeded _ _ _ _)
     | _ => simp_all [Outcome.result, opensLevelResult]
+  -- case23: `evaluate`, a joined part that touches
   case case23 =>
     rename_i joined innerSound weighed bounded
     exact .touching joined (innerSound weighed bounded)
+  -- case24: `evaluate`, a joined part that does not
   case case24 =>
     rename_i apart _ _
     exact .touchingFails (by simpa using apart)
+  -- case25: `evaluate`, a level at the limit
   case case25 =>
     rename_i deep _ _
     exact .levelTooDeep deep
+  -- case35: `evaluateLabeled`, no alternative left, a label pending
+  -- case36: `evaluateLabeled`, no alternative left, none pending
+  -- case40: `evaluateChoice`, no alternative left
+  -- case43: `evaluateSequence`, no item left
   case case35 | case36 | case40 | case43 => exact .nil
+  -- case37: `evaluateLabeled`, an alternative that failed
+  -- case41: `evaluateChoice`, an alternative that failed
   case case37 | case41 =>
     rename_i read alternativeSound laterSound weighed bounded
     have first := alternativeSound weighed bounded.choiceHead
     rw [read] at first
     have later := laterSound weighed bounded.choiceTail
     first | exact .failed first later | exact .failed first later
+  -- case38: `evaluateLabeled`, an alternative that threw
   case case38 =>
     rename_i read alternativeSound laterSound weighed bounded
     have first := alternativeSound weighed bounded.choiceHead
     rw [read] at first
     exact .thrown first (laterSound weighed bounded.choiceTail)
+  -- case39: `evaluateLabeled`, an alternative that derived
   case case39 =>
     rename_i input remaining bound depth pending item later notFailed notThrown alternativeSound
       weighed bounded
@@ -972,6 +1016,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     | success => exact fun _ _ first => .succeeded first
     | failure => exact fun notFailed => absurd rfl notFailed
     | thrown => exact fun _ notThrown => absurd rfl (notThrown _)
+  -- case42: `evaluateChoice`, an alternative that did not fail
   case case42 =>
     rename_i notFailed alternativeSound weighed bounded
     have first := alternativeSound weighed bounded.choiceHead
@@ -980,12 +1025,14 @@ theorem interpreter_sound (admits : Admits table rank top) :
     revert decided
     generalize Outcome.result _ = result
     cases result <;> simp [Result.failed]
+  -- case44: `evaluateSequence`, an item that read
   case case44 =>
     rename_i read _ itemSound laterSound weighed bounded
     have first := itemSound weighed bounded.sequenceHead
     rw [read] at first
     exact .cons first (laterSound (weighed_of_success weighed read)
       (BoundAbove.top admits.belowTop))
+  -- case45: `evaluateSequence`, an item that read nothing
   case case45 =>
     rename_i read _ itemSound laterSound weighed bounded
     have first := itemSound weighed bounded.sequenceHead
@@ -998,6 +1045,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     exact .cons first (laterSound rested (bounded.mono fun callee member => by
       simp only [PegExpression.sequenceLeftCalls, List.mem_append, itemNullable, ↓reduceIte]
       exact .inr member))
+  -- case46: `evaluateSequence`, an item that left a heavier rest
   case case46 =>
     rename_i read unconsumed different itemSound weighed bounded
     have first := itemSound weighed bounded.sequenceHead
@@ -1007,6 +1055,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     simp only [Outcome.result, Result.LighterThan, weightAt] at lighter
     unfold Weighed at weighed rested
     omega
+  -- case49: `step`, an alternative without a tail call that derived
   case case49 =>
     rename_i outcome _ _ _ _ read deeperSound atBaseSound produced inside weighed atMost levelFrom
       framesSound
@@ -1016,6 +1065,8 @@ theorem interpreter_sound (admits : Admits table rank top) :
     rw [read] at evaluated
     exact propagate_success framesSound
       (levelFrom _ (.succeeded (List.getElem?_eq_getElem inside) evaluated))
+  -- case50: `step`, one without a tail call that failed
+  -- case51: `step`, one without a tail call that threw
   case case50 | case51 =>
     first
       | rename_i outcome read deeperSound atBaseSound continueSound produced inside weighed atMost
@@ -1029,8 +1080,11 @@ theorem interpreter_sound (admits : Admits table rank top) :
     rw [read] at evaluated
     exact continueSound produced inside weighed atMost levelFrom framesSound
       ⟨_, _, List.getElem?_eq_getElem inside, evaluated, rfl⟩
+  -- case57: `step`, no alternative left
+  -- case71: `continueAfterFailure`, no alternative left
   case case57 | case71 =>
     exact absurd ‹_ < List.length _› ‹¬ _ < List.length _›
+  -- case52: `step`, a tail call reached after reading
   case case52 =>
     rename_i shape shaped accumulated layers rest left tailDepth read consumed descendSound
       stepSound produced inside weighed atMost levelFrom framesSound
@@ -1047,6 +1101,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
       unfold EvaluatesNode; rw [produced]; exact level)
     exact ⟨_, result, List.getElem?_eq_getElem inside, evaluatedAlternative,
       ShapeAnswer.toFrame answer⟩
+  -- case53: `step`, a tail call reached without reading
   case case53 =>
     rename_i shape shaped _ _ _ _ _ read unconsumed descendSound _ produced inside weighed atMost
       _ _
@@ -1056,6 +1111,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     rw [read, described] at descended
     obtain ⟨_, _, _, _, _, calls, _⟩ := descended
     exact absurd (admits.alternativeCalls produced inside _ (calls (by omega))) (Nat.lt_irrefl _)
+  -- case54: `step`, a descent completed
   case case54 =>
     rename_i shape shaped _ _ _ read descendSound produced inside weighed atMost levelFrom
       framesSound
@@ -1068,6 +1124,8 @@ theorem interpreter_sound (admits : Admits table rank top) :
     subst reachedIs
     exact propagate_success framesSound
       (levelFrom _ (.succeeded (List.getElem?_eq_getElem inside) evaluated))
+  -- case55: `step`, a descent that failed
+  -- case56: `step`, a descent that threw
   case case55 | case56 =>
     first
       | rename_i shape shaped read descendSound continueSound produced inside weighed atMost
@@ -1083,14 +1141,17 @@ theorem interpreter_sound (admits : Admits table rank top) :
     rw [described] at descended
     exact continueSound produced inside weighed atMost levelFrom framesSound
       ⟨_, _, List.getElem?_eq_getElem inside, descended, rfl⟩
+  -- case67: `continueAfterFailure`, the next alternative
   case case67 =>
     rename_i decided more stepSound produced _ weighed atMost levelFrom framesSound current
     obtain ⟨_, _, found, evaluated, notRead⟩ := current
     exact stepSound produced more weighed atMost
       (fun node later => levelFrom node (.next found evaluated notRead decided later)) framesSound
+  -- case68: `continueAfterFailure`, no next alternative
   case case68 =>
     rename_i decided notMore _ inside _ _ _ _ _
     exact absurd (afterFailure_more decided inside) notMore
+  -- case69: `continueAfterFailure`, the level fails and the unwinding is done
   case case69 =>
     rename_i decided _ unwound _ _ _ _ levelFrom framesSound current
     obtain ⟨_, _, found, evaluated, notRead⟩ := current
@@ -1098,6 +1159,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
       (levelFrom _ (.fails found evaluated notRead decided))
     split <;> rename_i same <;> rw [unwound] at same <;> cases same
     exact propagated.1 unwound
+  -- case70: `continueAfterFailure`, the level fails and a waiting level retries
   case case70 =>
     rename_i decided _ _ _ _ _ _ unwound stepSound produced _ _ _ levelFrom framesSound current
     obtain ⟨_, _, found, evaluated, notRead⟩ := current
@@ -1107,6 +1169,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     obtain ⟨more, retryWeighed, retryAtMost, retryFrom, belowSound, outer⟩ := propagated.2 unwound
     rw [← outer]
     exact stepSound produced more retryWeighed retryAtMost retryFrom belowSound
+  -- case58: `descend`, the tail call
   case case58 =>
     refine ⟨[], [], rfl, rfl, Nat.le_refl _,
       fun _ => by simp [TailShape.toExpression, PegExpression.leftCalls], fun inner node => ?_⟩
@@ -1115,6 +1178,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     | success => exact ⟨_, rfl⟩
     | failure | thrown =>
       simp [ShapeAnswer, ShapeLayers, resolveLayers, NodeResult.lift, Result.failed]
+  -- case59: `descend`, the items before it derived, within the base
   case case59 =>
     rename_i nonterminal base position positionRemaining depth accumulated layers before last
       outcome children rest left newDepth read bounded deeperSound atBaseSound lastSound weighed
@@ -1166,6 +1230,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     | failed | thrownOut =>
       exact .sequence (EvaluatesSequence.append_success evaluated
         (EvaluatesSequence.single innerSound))
+  -- case60: `descend`, derived beyond the base
   case case60 =>
     rename_i outcome _ _ _ _ read unbounded deeperSound atBaseSound weighed atMost atBaseCalls
     obtain ⟨evaluated, evaluatedWeighed⟩ :=
@@ -1177,6 +1242,8 @@ theorem interpreter_sound (admits : Admits table rank top) :
     simp only [Outcome.Weighed] at evaluatedWeighed
     unfold Weighed at weighed evaluatedWeighed
     omega
+  -- case61: `descend`, the items before it failed
+  -- case62: `descend`, the items before it threw
   case case61 | case62 =>
     first
       | rename_i outcome read deeperSound atBaseSound weighed atMost atBaseCalls
@@ -1187,6 +1254,8 @@ theorem interpreter_sound (admits : Admits table rank top) :
       admits.partEvaluated weighed atMost atBaseCalls deeperSound atBaseSound
     rw [read] at evaluated
     exact .sequence (EvaluatesSequence.append_failed evaluated rfl)
+  -- case63: `descend`, an optional layer that failed
+  -- case65: `descend`, a throwing layer that failed
   case case63 | case65 =>
     first
       | rename_i read innerSound weighed atMost atBaseCalls
@@ -1197,6 +1266,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
         have failed := innerSound weighed atMost atBaseCalls
         rw [read] at failed
         exact .throwing failed
+  -- case64: `descend`, an optional layer that did not
   case case64 =>
     rename_i nonterminal base position positionRemaining depth accumulated layers inner notFailed
       innerSound weighed atMost atBaseCalls
@@ -1218,6 +1288,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
       exact ⟨mine, newDepth, reachedIs, .optional evaluated⟩
     | failed => exact fun notFailed => absurd rfl notFailed
     | thrownOut => exact fun _ descended => .optional descended
+  -- case66: `descend`, a throwing layer that did not
   case case66 =>
     rename_i nonterminal base position positionRemaining depth accumulated layers inner rule
       notFailed innerSound weighed atMost atBaseCalls
