@@ -1535,6 +1535,273 @@ theorem instanceSide_pointComplete (startEnds : (relationFollow start).has 53 = 
 
 end InstanceSide
 
+section CompilationUnit
+
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
+
+/-- The guard the compilation unit begins with: in Newspeak3 no
+`NewspeakNext`, in NewspeakNext that word. -/
+def unitGuard : Dialect → PegExpression
+  | .newspeak3 => .notFollowedBy (.word "NewspeakNext")
+  | .newspeakNext => .followedBy (.word "NewspeakNext")
+
+theorem grammarTable_compilationUnit :
+    grammarTable dialect .compilationUnit = .sequence [unitGuard dialect,
+      .optional (.rule .languageId), .optional (.rule .classCategory),
+      .rule .classDeclaration] := by
+  cases dialect <;> rfl
+
+/-- What a derivation of a class declaration, a class category before
+it or not, begins with: a string, `class` or an access modifier. -/
+theorem unitBody_begins {input rest : List GrammarToken} {children : DerivationForest}
+    (derived : DerivesItems dialect [.optional [.rule .classCategory], .rule .classDeclaration]
+      input rest children) :
+    ∃ first after, input = first :: after ∧
+      (TokenCondition.isString first = true ∨ first.kind = .classWord ∨
+        TokenCondition.isAccessModifier first = true) := by
+  have declarationBegins : ∀ {input rest : List GrammarToken} {tree : DerivationTree},
+      Derives dialect .classDeclaration input rest tree →
+        ∃ first after, input = first :: after ∧
+          (first.kind = .classWord ∨ TokenCondition.isAccessModifier first = true) := by
+    intro input rest tree derives
+    cases derives with
+    | classDeclarationWithFactory items =>
+      cases items with
+      | optionalPresent present _ =>
+        cases present with
+        | terminal matched _ =>
+          cases matched with
+          | whole accepted => exact ⟨_, _, rfl, .inr accepted⟩
+      | optionalAbsent later =>
+        cases later with
+        | terminal matched _ =>
+          cases matched with
+          | whole accepted => exact ⟨_, _, rfl, .inl (by simpa [Terminal.accepts] using accepted)⟩
+    | classDeclarationWithoutFactory items =>
+      cases items with
+      | optionalPresent present _ =>
+        cases present with
+        | terminal matched _ =>
+          cases matched with
+          | whole accepted => exact ⟨_, _, rfl, .inr accepted⟩
+      | optionalAbsent later =>
+        cases later with
+        | terminal matched _ =>
+          cases matched with
+          | whole accepted => exact ⟨_, _, rfl, .inl (by simpa [Terminal.accepts] using accepted)⟩
+  cases derived with
+  | optionalPresent present _ =>
+    cases present with
+    | symbol derives _ =>
+      cases derives with
+      | classCategory items =>
+        cases items with
+        | terminal matched _ =>
+          cases matched with
+          | whole accepted => exact ⟨_, _, rfl, .inl accepted⟩
+  | optionalAbsent later =>
+    cases later with
+    | symbol derives _ =>
+      obtain ⟨first, after, rfl, begins⟩ := declarationBegins derives
+      exact ⟨first, after, rfl, .inr begins⟩
+
+/-- The language id fails where none begins and a class declaration
+follows, a class category before it or not: the compilation unit's
+optional language id left out where its constructor says no language
+id begins. -/
+theorem languageId_fails {position : Position} {depth : Nat} {rest : List GrammarToken}
+    {children : DerivationForest}
+    (noLanguageId : languageIdBegins (position.input tokens) = false)
+    (derived : DerivesItems dialect [.optional [.rule .classCategory], .rule .classDeclaration]
+      (position.input tokens) rest children) :
+    Evaluates (grammarTable dialect) tokens (.rule .languageId) position depth .failure := by
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
+    (.rule .languageId) position depth
+  have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
+    evaluated
+  obtain ⟨first, after, inputIs, begins⟩ := unitBody_begins derived
+  cases result with
+  | failure => exact evaluated
+  | thrown => exact (obeys.never (by cases dialect <;> decide)).elim
+  | success children rest newDepth =>
+    exfalso
+    obtain ⟨tree, node, _⟩ := Evaluates.nonterminal_success evaluated rfl
+    have derives := evaluatesNode_derives node
+    rw [inputIs] at derives noLanguageId
+    cases derives with
+    | languageIdWord items follows =>
+      cases items with
+      | choiceFirst chosen =>
+        cases chosen with
+        | terminal matched final =>
+          cases final
+          cases matched with
+          | whole accepted =>
+            simp_all [languageIdBegins, beginsWithClassOrAccessModifier, Terminal.accepts]
+      | choiceLater chosen =>
+        cases chosen with
+        | choiceFirst chosen =>
+          cases chosen with
+          | terminal matched final =>
+            cases final
+            cases matched with
+            | whole accepted =>
+              simp_all [languageIdBegins, beginsWithClassOrAccessModifier, Terminal.accepts]
+        | choiceLater exhausted => cases exhausted
+    | languageIdName items notWord =>
+      cases items with
+      | terminal matched _ =>
+        cases matched with
+        | whole accepted =>
+          simp only [beginsWithClassOrAccessModifier, Bool.or_eq_false_iff, beq_eq_false_iff_ne,
+            ne_eq] at notWord
+          simp only [Terminal.accepts, TokenCondition.isName, Bool.or_eq_true, beq_iff_eq]
+            at accepted
+          simp only [TokenCondition.isString, TokenCondition.isAccessModifier, Bool.or_eq_true,
+            beq_iff_eq] at begins notWord
+          rcases begins with (string | string) | classWord | (modifier | modifier) | modifier <;>
+            rcases accepted with (((name | name) | name) | name) | name <;>
+            simp_all
+
+/-- The compilation unit's sequence reaches its one alternative: the
+guard passes, the optional language id answers, and the rest reads
+on. -/
+theorem compilationUnit_reached {position lidRest rest : Position} {depth : Nat}
+    {lidChildren children : List DerivationTree}
+    (guardPasses : Evaluates (grammarTable dialect) tokens (unitGuard dialect) position depth
+      (.success [] position depth))
+    (lidPart : Evaluates (grammarTable dialect) tokens (.optional (.rule .languageId)) position
+      depth (.success lidChildren lidRest depth))
+    (later : EvaluatesSequence (grammarTable dialect) tokens
+      [.optional (.rule .classCategory), .rule .classDeclaration] lidRest depth lidChildren
+      (.success children rest depth)) :
+    EvaluatesNode (grammarTable dialect) tokens .compilationUnit position depth
+      (.success (.node .compilationUnit 0 (.ofReversed children .nil)) rest) := by
+  have evaluated : Evaluates (grammarTable dialect) tokens (grammarTable dialect .compilationUnit)
+      position depth (.success children rest depth) := by
+    rw [grammarTable_compilationUnit]
+    exact Evaluates.sequence (.cons guardPasses (.cons lidPart (by simpa using later)))
+  exact EvaluatesAlternatives.reach (nonterminal := .compilationUnit)
+    (table := grammarTable dialect)
+    (alternatives := (grammarTable dialect .compilationUnit).alternativesOf.1)
+    (labeled := (grammarTable dialect .compilationUnit).alternativesOf.2) (target := 0)
+    (by rw [grammarTable_compilationUnit]; rfl) evaluated
+    (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
+
+/-- A compilation unit: the guard passes by the dialect the language id
+selects or, without one, by the first token of the class declaration,
+the language id is read where the constructor reads one and fails where
+it says none begins, and the class category and the class declaration
+read on. -/
+-- spec: syntax.compilation-unit
+-- spec: syntax.language-id
+theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+    PointComplete dialect tokens (Follows dialect start) .compilationUnit 0 := by
+  intro weight size calls input rest children position depth heavy light derived follows bound
+    standing placed
+  have closed := (grammarTable_admits dialect).closed
+  have within : depth ≤ nestingLimit := by omega
+  have small := small_of_node light
+  have shallow := shallow_of_flat_node bound
+  have childrenStanding := Stands.flat_children standing rfl
+  have sitesOf : ∀ items called later, items ∈ pointItems .compilationUnit →
+      (called, later) ∈ occurrencesInItems items [] →
+      Sites (grammarTable dialect) tokens dialect (Follows dialect start) .compilationUnit
+        Placement.entry (.rule called) later :=
+    fun _ _ _ listed occurs _ _ _ allows ⟨_, _, placeDerived, placeShallow, placeFollows⟩ =>
+      .point listed occurs placeDerived placeShallow placeFollows
+        (by simpa [pointPlacement] using allows)
+  have laterSites : ∀ items, items ∈ pointItems .compilationUnit →
+      (.classCategory, [.rule .classDeclaration]) ∈ occurrencesInItems items [] →
+      (.classDeclaration, []) ∈ occurrencesInItems items [] →
+      SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start)
+        .compilationUnit Placement.entry
+        [.optional (.rule .classCategory), .rule .classDeclaration] [] :=
+    fun items listed categoryOccurs declarationOccurs =>
+      ⟨⟨sitesOf items _ _ listed (by simpa [PegExpression.itemsOfSequence,
+          PegExpression.items] using categoryOccurs),
+        failsBefore_of_checked startEnds (by cases dialect <;> decide)⟩,
+        sitesOf items _ _ listed (by simpa [PegExpression.itemsOfSequence] using declarationOccurs),
+        trivial⟩
+  cases derived with
+  | @compilationUnitWithLanguageId _ identifier after _ _ items selects =>
+    obtain ⟨middle, lidChildren, laterChildren, lidItems, laterItems, rfl⟩ :=
+      DerivesItems.split items [.rule .languageId]
+        [.optional [.rule .classCategory], .rule .classDeclaration] rfl
+    rw [DerivationForest.toList_append] at small shallow childrenStanding
+    obtain ⟨lidStanding, laterStanding⟩ := ChildrenStand.split lidItems childrenStanding
+    have listed : [.rule .languageId, .optional [.rule .classCategory], .rule .classDeclaration]
+        ∈ pointItems .compilationUnit := by simp [pointItems]
+    obtain ⟨lidRest, lidEvaluated, lidPlaced⟩ :=
+      Evaluates.complete_flat calls closed within (ownerDepth := depth)
+        (placement := Placement.entry) (Placement.entry_allows depth)
+        (expression := .rule .languageId) rfl rfl
+        (sitesOf _ _ _ listed (by simp [occurrencesInItems, occurrencesInItem]))
+        lidItems heavy
+        ⟨rest, laterChildren, laterItems,
+          fun child member => shallow child (List.mem_append_right _ member), follows⟩
+        (fun child member => small child (List.mem_append_left _ member))
+        (fun child member => shallow child (List.mem_append_left _ member)) lidStanding placed
+    obtain ⟨sequenceRest, sequenceEvaluated, sequencePlaced⟩ :=
+      EvaluatesSequence.complete_flat calls closed within (Placement.entry_allows depth)
+        (parts := [.optional (.rule .classCategory), .rule .classDeclaration]) rfl
+        (by cases dialect <;> decide)
+        (laterSites _ listed (by simp [occurrencesInItems, occurrencesInItem])
+          (by simp [occurrencesInItems, occurrencesInItem]))
+        (by simpa [PegExpression.itemsOfSequence, PegExpression.items] using laterItems)
+        (Nat.le_trans (DerivesItems.lighter lidItems) heavy) (Continued.ofFollow follows)
+        (fun child member => small child (List.mem_append_right _ member))
+        (fun child member => shallow child (List.mem_append_right _ member)) laterStanding
+        lidPlaced (accumulated := lidChildren.toList.reverse)
+    have guardPasses : Evaluates (grammarTable dialect) tokens (unitGuard dialect) position depth
+        (.success [] position depth) := by
+      obtain ⟨afterFirst, found, _⟩ := Position.next_of_input placed
+      cases dialect with
+      | newspeak3 =>
+        have notNext : TokenCondition.isWord "NewspeakNext" identifier = false := by
+          simpa [selectedDialect] using selects
+        exact Evaluates.notFollowedBy (.terminalFails (by
+          simp [readAt, found, Terminal.accepts, Terminal.split, notNext]))
+      | newspeakNext =>
+        have isNext : TokenCondition.isWord "NewspeakNext" identifier = true := by
+          simpa [selectedDialect] using selects
+        obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable .newspeakNext)
+          (terminal := .word "NewspeakNext") (depth := depth) placed isNext
+        exact Evaluates.followedBy read
+    refine ⟨sequenceRest, ?_, sequencePlaced⟩
+    have reached := compilationUnit_reached guardPasses (Evaluates.optional lidEvaluated)
+      sequenceEvaluated
+    rw [← List.reverse_append, ← DerivationForest.toList_append,
+      DerivationForest.ofReversed_reverse_toList] at reached
+    exact reached
+  | compilationUnitWithoutLanguageId items noLanguageId =>
+    have listed : [.optional [.rule .classCategory], .rule .classDeclaration]
+        ∈ pointItems .compilationUnit := by simp [pointItems]
+    obtain ⟨sequenceRest, sequenceEvaluated, sequencePlaced⟩ :=
+      EvaluatesSequence.complete_flat calls closed within (Placement.entry_allows depth)
+        (parts := [.optional (.rule .classCategory), .rule .classDeclaration]) rfl rfl
+        (laterSites _ listed (by simp [occurrencesInItems, occurrencesInItem])
+          (by simp [occurrencesInItems, occurrencesInItem]))
+        (by simpa [PegExpression.itemsOfSequence, PegExpression.items] using items)
+        heavy (Continued.ofFollow follows) small shallow childrenStanding placed
+        (accumulated := [])
+    have guardPasses := failsBefore_of_checked (dialect := .newspeak3) (tokens := tokens)
+      (owner := .compilationUnit) (placement := Placement.entry)
+      (expression := .word "NewspeakNext")
+      (later := [.optional [.rule .classCategory], .rule .classDeclaration]) startEnds
+      (by decide) weight size calls input position depth depth heavy
+      (Placement.entry_allows depth) within ⟨rest, children, items, shallow, follows⟩ placed
+    have lidFails := languageId_fails (depth := depth) (by rw [placed]; exact noLanguageId)
+      (by rw [placed]; exact items)
+    refine ⟨sequenceRest, ?_, sequencePlaced⟩
+    have reached := compilationUnit_reached (dialect := .newspeak3)
+      (Evaluates.notFollowedBy guardPasses) (Evaluates.optional lidFails)
+      (by simpa using sequenceEvaluated)
+    rw [DerivationForest.ofReversed_reverse_toList] at reached
+    exact reached
+
+end CompilationUnit
+
 section Remaining
 
 variable {dialect : Dialect} {tokens : Array GrammarToken} {follow : Follow}
@@ -1553,9 +1820,9 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
   exact complete weight size calls input rest children position depth heavy light derived
 
 /-- Strong completeness from a start symbol of the book's, given
-completeness at the four PEG points not yet proved: the compilation
-unit, the class declaration and the slot section without their first
-alternatives, and `super`'s send.
+completeness at the three PEG points not yet proved: the class
+declaration and the slot section without their first alternatives, and
+`super`'s send.
 
 `PointComplete` asks of the node that it stand where it is entered
 (`Stands`), so that `declaration` and `slots` are asked only of a node
@@ -1570,8 +1837,6 @@ every derivation failed are outside them
 theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
-    (unit : ∀ alternative, PointComplete dialect tokens.toArray
-      (Follows dialect start) .compilationUnit alternative)
     (declaration : PointComplete dialect tokens.toArray
       (Follows dialect start) .classDeclaration 1)
     (slots : PointComplete dialect tokens.toArray
@@ -1584,7 +1849,9 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
   refine parse_complete_of_points isStart ?_ valid
   intro nonterminal alternative point
   cases nonterminal <;> simp only [pegPoint, reduceCtorEq] at point
-  case compilationUnit => exact unit alternative
+  case compilationUnit =>
+    exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
+      (compilationUnit_pointComplete startEnds) alternative
   case languageId =>
     rcases alternative with _ | _ | alternative
     · exact languageId_word_pointComplete

@@ -1447,8 +1447,15 @@ repetition whose stop the constructor states is read through
 `EvaluatesStar.complete_until`, which asks the stop only at the input
 the derivation leaves.
 A flat part whose places a constructor's items list is served by
-`placesFollowed_of_point`. Seven points are proved so, each from its
-constructors' premises: `doubleBarSelector_pointComplete`, its stop
+`placesFollowed_of_point`. Eight points are proved so, each from its
+constructors' premises: `compilationUnit_pointComplete`, its guard
+from the dialect the language id selects or, without one, from the
+first token of what follows (`unitGuard`), and its optional language
+id read where the constructor reads one and failing where it says
+none begins (`languageId_fails`, through the PEG's soundness:
+whatever the language id's PEG reads derives, and its derivations
+begin as `languageIdBegins` or `unitBody_begins` says they cannot);
+`doubleBarSelector_pointComplete`, its stop
 from `beginsWithJoinedSpecialToken` (`joinedSpecialToken_fails`);
 `languageId_word_pointComplete` and `languageId_name_pointComplete`,
 the `&` from `languageIdFollows` (`languageIdFollows_succeeds`), the
@@ -1474,9 +1481,8 @@ receiverType } = ( ^1 )` derives -- stated at the place it stands
 (`instanceSideExclusion`) and settled by the lockstep clause
 (`instanceSideExclusion_holds`).
 `parse_complete_of_open_points` states strong completeness under
-completeness at the four points still open: the compilation unit, the
-class declaration's and the slot section's second alternatives, and
-`super`'s send.
+completeness at the three points still open: the class declaration's
+and the slot section's second alternatives, and `super`'s send.
 
 **The placement in completeness** (decision 39). `CallsComplete`
 asks of a derivation, beside the nesting bound, that it stand where it
