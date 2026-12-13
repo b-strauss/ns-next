@@ -14,7 +14,7 @@ is that much of it (`shapeOf`): one of 53 numbers, 1 to 53, the
 set of shapes is one natural number, its bits the shapes it holds, and
 the analyses over the grammar (`FirstFollow.lean`, `Starts.lean`) are
 computations the kernel checks
-(`docs/design/formal-model.md`, "What `parse_complete` still needs").
+(`docs/design/formal-model.md`, "Completeness reduced to its obligations").
 
 Every terminal class has the shapes it may read (`terminalStarts`), a
 whole token or the token a split takes its first character from, and

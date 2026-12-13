@@ -5,7 +5,7 @@ import FormalModel.Grammar.Completeness
 # What the relation's derivations begin with, and what follows them
 
 The relation's side of the choice points' obligations
-(`docs/design/formal-model.md`, "What `parse_complete` still needs"): the
+(`docs/design/formal-model.md`, "Completeness reduced to its obligations"): the
 shapes a derivation of an item list may begin with, and the inputs a
 nonterminal may leave.
 

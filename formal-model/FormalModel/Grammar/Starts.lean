@@ -4,7 +4,7 @@ import FormalModel.Grammar.Shapes
 # Where an expression of the PEG fails, reads nothing or throws, by its first token
 
 The PEG's side of the choice points' obligations
-(`docs/design/formal-model.md`, "What `parse_complete` still needs"): for
+(`docs/design/formal-model.md`, "Completeness reduced to its obligations"): for
 every expression, three sets of shapes and a flag (`Starts`) -- outside
 `mayNotFail` it fails, outside `consumes` it reads nothing where it succeeds,
 outside `throws` it throws nothing, and with `mayThrow` false it throws

@@ -42,10 +42,14 @@ parser, proved to accept only a text whose start symbol succeeds in that
 meaning (`Composition.lean`), and the meaning's successes proved to
 derive, what `parse` accepts placed where the question of the first
 alternative is answered at what its run reaches, and so `Valid` there
-(`Soundness.lean`). Not built yet are its soundness (`parse_sound`),
-the question discharged, its strong completeness (`parse_complete`), the
-placement handed to it among its premises, the soundness of its refusals
-(`parse_refusal_sound`), the grammar's unambiguity (`valid_unique`), the
+(`Soundness.lean`), every derivation bracket-balanced
+(`Brackets.lean`), the levels of readings agreeing on inputs no heavier
+than the tokens (`Stability.lean`), and the negative premises answered
+by one induction on the input's weight, which gives its soundness
+(`parse_sound`) and its strong completeness (`parse_complete`), both
+proved under one premise, `UnseededReadingsExcluded`, the class-side
+lemma (`Exclusion.lean`). Not built yet are that premise, the soundness
+of its refusals (`parse_refusal_sound`), the grammar's unambiguity (`valid_unique`), the
 obligation that every throw stands only where nothing around it derives,
 the obligation that the nesting limit's throw changes no derivation of a
 text within the limit, the theorem that composes the lexer with the
@@ -1285,9 +1289,9 @@ anything may follow (`callerStep`).
 
 **What `parse_sound` and `parse_complete` still need.** Both are proved
 under one premise, `UnseededReadingsExcluded`: where the PEG took the
-second alternative, every reading through the first that `Valid`
-consults and that is followed by an input no seed allows nests beyond
-the limit. The seeds leave only a class declaration whose reading is
+second alternative, on an input no heavier than the tokens, every
+reading through the first that `Valid` consults and that is followed
+by an input no seed allows nests beyond the limit. The seeds leave only a class declaration whose reading is
 followed by `:`. There the first alternative's last class body reads
 the `:` as the start of a class side: where a class side follows, the
 first alternative succeeds; where none does, as in `class A = x = (y)
@@ -1391,7 +1395,7 @@ the tokens that may follow the part it stands in, through every
 production that part is called from, the follow reasoning
 `FirstAlternativeExcluded`'s discharge needs for the greedy parts too.
 
-**What `parse_complete` still needs.** `Grammar/Completeness.lean`
+**Completeness reduced to its obligations.** `Grammar/Completeness.lean`
 reduces strong completeness to obligations at the PEG's choice points
 and proves the rest. `parse_complete_of`: where the tokens have a
 `Valid` tree, `parse` accepts them with it, given

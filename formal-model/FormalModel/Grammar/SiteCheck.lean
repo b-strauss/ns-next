@@ -3,7 +3,7 @@ import FormalModel.Grammar.Lockstep
 /-!
 # The obligations at the choice points the first tokens settle
 
-`docs/design/formal-model.md`, "What `parse_complete` still needs": the
+`docs/design/formal-model.md`, "Completeness reduced to its obligations": the
 follow `Follows` instantiates, and the obligations of every alternative
 that is no PEG point checked against the lookahead the relation allows
 (`lookaheadSet`) and what the PEG may do by the first token

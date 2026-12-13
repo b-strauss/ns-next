@@ -170,15 +170,19 @@ theorem firstAlternativesSound_step {bound : Nat}
   exact ⟨⟨derived, placed_levels_agree negative derived (by omega) heavy placed⟩, shallow⟩
 
 /-- What the seeds leave as a premise: where the PEG took the second
-alternative, every reading through the first that `Valid` consults and
-that is followed by an input no seed allows (`seedShapes`) nests beyond
-the limit. The seeds allow every input after a slot section and every
-input after a class declaration but one that begins with `:`, so this
-asks only of a class declaration whose reading is followed by `:`,
-where the last class body reads a class side and may throw. -/
+alternative, on an input no heavier than the tokens, every reading
+through the first that `Valid` consults and that is followed by an
+input no seed allows (`seedShapes`) nests beyond the limit. The seeds
+allow every input after a slot section and every input after a class
+declaration but one that begins with `:`, so this asks only of a class
+declaration whose reading is followed by `:`, where the last class body
+reads a class side and may throw. Only on inputs no heavier than the
+tokens do the levels `validReadings` consults agree
+(`placed_levels_agree`). -/
 def UnseededReadingsExcluded (dialect : Dialect) (tokens : Array GrammarToken) : Prop :=
   ∀ nonterminal position depth after children,
     hasNegativePremise nonterminal 1 = true →
+    inputWeight (position.input tokens) ≤ inputWeight tokens.toList →
     SecondTaken dialect tokens nonterminal position depth →
     (seedShapes nonterminal).has (headShape after) = false →
     validReadings tokens dialect nonterminal (position.input tokens) after
@@ -220,7 +224,7 @@ theorem firstAlternativeExcluded_of (unseeded : UnseededReadingsExcluded dialect
     subst firstFound
     rw [Evaluates.deterministic firstEvaluated evaluated] at failed
     simp [Result.failed] at failed
-  · exact unseeded nonterminal position depth after children negative taken
+  · exact unseeded nonterminal position depth after children negative (by omega) taken
       (by simpa using seeded) reading
 
 /-- The first alternatives are sound on every input no heavier than the
