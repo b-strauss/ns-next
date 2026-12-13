@@ -1411,28 +1411,6 @@ dialect (`residueCount_check`):
   as a set of first shapes, so that settling it needs the derivation
   of what follows unfolded into `binaryMessage`'s call sites.
 
-**The k-token check.** `Grammar/Windows.lean` bounds the PEG by the
-input's first tokens, as many as a window holds: a window (`Window`) is
-a set of shapes for each of the first tokens, nothing known past its
-end, and `evalAt` computes over it what an expression may answer -- a
-failure, a throw, a success reading a known count of whole tokens, or
-one whose rest the window does not tell -- carrying a lower bound on
-the levels left below the nesting limit, so that a level read through
-its alternatives throws only where no room is known. A nonterminal is
-read through its alternatives while the fuel of `windowNodes` lasts
-and the window is not empty, and otherwise by `grammarSummary`, what
-it may answer on an empty window, a literal the kernel checks closed
-under both dialects' productions (`grammarSummary_closed`); the
-summary is computed with no room known, so that every level it
-reaches may throw whatever room the analysis carries there, which
-loses precision and no soundness. `Evaluates.window` proves every
-evaluation's result one the analysis admits (`WindowAdmits`), whatever
-the window's length; a window of one token tells what
-`Grammar/Starts.lean`'s first-token analysis tells. The relation's side
-by windows -- the windows the derivations at each place and what
-follows them begin with -- is not built, so that the site check still
-settles the obligations by the first token.
-
 `parse_complete_of_residue` states strong
 completeness from a start symbol of the book's under the residue's
 obligations and `PointComplete` at every PEG point.
@@ -1536,10 +1514,9 @@ lookahead before a nonterminal the derived tree does not read again
 would need its reading placed, by a placement premise on the
 `followedBy` item.
 
-**The literal tables.** The kernel checks the four tables the
-analyses read -- `relationLookahead`, `relationFollow`,
-`grammarStarts` and `grammarSummary` -- and the list `residueOwners`
-as literals, far
+**The literal tables.** The kernel checks the three tables the
+analyses read -- `relationLookahead`, `relationFollow` and
+`grammarStarts` -- and the list `residueOwners` as literals, far
 faster than it would run the iterations that find them, and checks
 each table closed, which keeps it sound whatever it holds.
 `Grammar/Tables.lean` computes the least solution each literal must

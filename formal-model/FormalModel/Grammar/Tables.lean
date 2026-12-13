@@ -1,13 +1,12 @@
 import FormalModel.Grammar.SiteCheck
-import FormalModel.Grammar.Windows
 
 /-!
 # The literal tables, computed
 
 The analyses over the grammar that the kernel checks (`FirstFollow.lean`,
-`Lockstep.lean`, `Lockstep.lean`, `SiteCheck.lean`, `Windows.lean`) read four tables written out as
-literals -- `relationLookahead`, `relationFollow`, `grammarStarts` and
-`grammarSummary` -- and the list of the nonterminals the site check leaves obligations at,
+`Lockstep.lean`, `SiteCheck.lean`) read three tables written out as
+literals -- `relationLookahead`, `relationFollow` and `grammarStarts` --
+and the list of the nonterminals the site check leaves obligations at,
 `residueOwners`, since the kernel checks a literal far faster than it
 runs the fixpoint iteration that finds it. The kernel checks each table
 closed, which keeps it sound whatever it holds; this module computes the
@@ -120,24 +119,6 @@ def startsStep (table : Array Starts) : Array Starts :=
 def computedStarts : Array Starts :=
   iterateTable startsStep tableRounds (tabulate fun _ => Starts.none)
 
-/-! ## What the PEG's nonterminals may answer on an empty window -/
-
-/-- One round of the summary over both dialects: each nonterminal's
-answers on an empty window with no room left, over the table so far. -/
-def summaryStep (table : Array Outcomes) : Array Outcomes :=
-  tabulate fun nonterminal =>
-    bothDialects.foldl (fun accumulated dialect =>
-      accumulated.union (nodeOutcomes (fun expression =>
-        evalAt (windowNodes (grammarTable dialect) (lookupTable (Outcomes.none 0) table) 0)
-          expression [] 0)
-        (grammarTable dialect nonterminal).alternativesOf.2 0
-        (grammarTable dialect nonterminal).alternativesOf.1 true false))
-      (lookupTable (Outcomes.none 0) table nonterminal)
-
-/-- The least summary over both dialects. -/
-def computedSummary : Array Outcomes :=
-  iterateTable summaryStep tableRounds (tabulate fun _ => Outcomes.none 0)
-
 /-! ## The residue's owners -/
 
 /-- The nonterminals whose obligations the check leaves, in either
@@ -159,8 +140,6 @@ def tableMatches {α : Type} [BEq α] (fallback : α) (computed : Array α)
 #guard tableMatches 0 computedFollow relationFollow
 #guard startsStep computedStarts == computedStarts
 #guard tableMatches Starts.none computedStarts grammarStarts
-#guard summaryStep computedSummary == computedSummary
-#guard tableMatches (Outcomes.none 0) computedSummary grammarSummary
 #guard computedResidueOwners == residueOwners
 
 /-! ## The literals as source -/
@@ -186,10 +165,6 @@ def tablesSource : List String :=
   ["", "-- grammarStarts (Lockstep.lean)"] ++
     tableSource Starts.none (fun starts =>
       s!"⟨{starts.mayNotFail}, {starts.consumes}, {starts.throws}, {starts.mayThrow}⟩") computedStarts ++
-  ["", "-- grammarSummary (Windows.lean)"] ++
-    tableSource (Outcomes.none 0) (fun outcomes =>
-      s!"⟨{outcomes.fails}, {outcomes.throws}, {outcomes.reads}, {outcomes.beyond}, " ++
-        s!"{outcomes.room}⟩") computedSummary ++
   ["", "-- residueOwners (SiteCheck.lean)",
     "  [" ++ ", ".intercalate (computedResidueOwners.map fun owner => "." ++ nonterminalName owner) ++
       "]"]
@@ -199,7 +174,6 @@ def tablesCurrent : Bool :=
   tableMatches ⟨0, false⟩ computedLookahead relationLookahead &&
     tableMatches 0 computedFollow relationFollow &&
     tableMatches Starts.none computedStarts grammarStarts &&
-    tableMatches (Outcomes.none 0) computedSummary grammarSummary &&
     computedResidueOwners == residueOwners
 
 /- Silent while the literals are current; otherwise the build fails
