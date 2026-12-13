@@ -43,14 +43,17 @@ meaning (`Composition.lean`), and the meaning's successes proved to
 derive, what `parse` accepts placed where the question of the first
 alternative is answered at what its run reaches, and so `Valid` there
 (`Soundness.lean`), every derivation bracket-balanced
-(`Brackets.lean`), the levels of readings agreeing on inputs no heavier
+(`Brackets.lean`), an expression without a labeled choice answering
+one level deeper what it answers, or the nesting limit's throw
+(`Deeper.lean`), the levels of readings agreeing on inputs no heavier
 than the tokens (`Stability.lean`), and the negative premises answered
 by one induction on the input's weight, which gives its soundness
 (`parse_sound`) and its strong completeness (`parse_complete`), both
 proved under one premise, `UnseededReadingsExcluded`, the class-side
-lemma (`Exclusion.lean`). Not built yet are that premise, the soundness
-of its refusals (`parse_refusal_sound`), the grammar's unambiguity (`valid_unique`), the
-obligation that every throw stands only where nothing around it derives,
+lemma (`Exclusion.lean`). Not built yet are that premise, the
+soundness of its refusals (`parse_refusal_sound`), the grammar's
+unambiguity (`valid_unique`), the obligation that every throw stands
+only where nothing around it derives,
 the obligation that the nesting limit's throw changes no derivation of a
 text within the limit, the theorem that composes the lexer with the
 grammar (`parseText_spec`), the two trees, `dump-syntax` and the
@@ -1291,8 +1294,9 @@ anything may follow (`callerStep`).
 under one premise, `UnseededReadingsExcluded`: where the PEG took the
 second alternative, on an input no heavier than the tokens, every
 reading through the first that `Valid` consults and that is followed
-by an input no seed allows nests beyond the limit. The seeds leave only a class declaration whose reading is
-followed by `:`. There the first alternative's last class body reads
+by an input no seed allows nests beyond the limit. The seeds leave
+only a class declaration whose reading is followed by `:`. There the
+first alternative's last class body reads
 the `:` as the start of a class side: where a class side follows, the
 first alternative succeeds; where none does, as in `class A = x = (y)
 () : z`, the first alternative throws the class side's label, and the
@@ -1337,8 +1341,9 @@ obstacles stand in the way of the proof:
   limit's throw. The type grammar reaches no labeled choice
   (`typeGrammar_closed`), so the type arguments the second
   alternative's primary reads one level deeper than the first
-  alternative's inheritance clause are the same; where the primary is
-  a parenthesized expression over the class header, the brackets tie
+  alternative's inheritance clause are the same, or the deeper run
+  throws the nesting limit; where the primary is a parenthesized
+  expression over the class header, the brackets tie
   the two runs instead.
 
 An `#eval` search found no evaluation where the premise fails, over
