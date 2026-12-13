@@ -51,16 +51,14 @@ the levels of readings agreeing on inputs no heavier than the tokens
 on the input's weight, which gives its soundness (`parse_sound`) and its
 strong completeness (`parse_complete`) (`Exclusion.lean`); from them
 the grammar's unambiguity (`valid_unique`), the labels' safety
-(`labels_change_no_derivation`), which is also why the nesting limit's
-throw changes no derivation of a text within the limit, and the
-soundness of its refusals (`parse_refusal_sound`) (`Unambiguity.lean`);
+(`labels_change_no_derivation`) and the soundness of its refusals
+(`parse_refusal_sound`) (`Unambiguity.lean`);
 and the lexer composed with the grammar (`parseText_spec`,
 `Composition.lean`) ("The reference parser's theorems"). Not built yet
-are the two trees, `dump-syntax` and the grammar's
-differential tests, the grammar's derivations carrying the dialect, the
-dumps and the differential tests (decision 33), and the book's grammar
-blocks generated from the model. NewspeakNext's own productions are a
-later batch's (decision 33).
+are the two trees, `dump-syntax` and the grammar's differential tests
+(decision 33), and the book's grammar blocks generated from the
+model. NewspeakNext's own productions are a later batch's (decision
+33).
 
 ## Why
 
@@ -1420,7 +1418,10 @@ so.
 
 **Label safety needs what follows.** The book's "so the labels change
 no module's derivation" says that what the grammar accepts, and its
-tree, are the same with every throw `x^r` read as `x`
+tree, are the same with every throw of the grammar's `x^r` read as `x`
+-- the relation, which knows none of those labels and states the
+nesting limit as a condition on the tree and in decision 39's
+placement, accepts exactly what `parse` accepts
 (`labels_change_no_derivation`). No check confined to a choice decides
 it. In a method's body,
 `foo[T]: 3; x` is refused under `syntax.implicit-keyword-send`, thrown
@@ -1707,9 +1708,10 @@ consulting the readings `Valid` gives (`validReadings`), and nothing of
 the tree's conditions, so that it holds of a refused reading too.
 `parseNonterminal_complete_of` takes it as given, and the induction
 hands it to the children as `calls_kept` lays a run's children
-(`ChildrenLaid`, `Placed.children`): in a flat part at the node's depth, in a wrapped one
-a level down, an expression's send below its setter keywords, an outer
-send's level a level down and its class name and type arguments beside
+(`ChildrenLaid`, `Placed.children`): in a flat part at the node's
+depth, in a wrapped one a level down, an expression's send below its
+setter keywords, an outer send's level a level down and its class name
+and type arguments beside
 it -- each on the input `consumeAll` leaves after its earlier siblings
 (`ChildrenStand.split`). `PointComplete` takes the node's own standing,
 so that at the class declaration's and the slot section's second
@@ -1788,15 +1790,17 @@ limit, whatever condition its tree breaks. The rest are in
 since `parse` answers one result. `labels_change_no_derivation` is the
 book's label safety: the relation knows no labels -- every throw `x^r`
 read as `x`, every labeled choice as a choice -- and `parse`, with its
-labels, accepts exactly its valid trees; since the nesting limit's
-throw is one of the labels, it changes no derivation of a text within
-the limit either. `parse_refusal_sound` is decision 37's order: where
-`parse` refuses, no valid tree exists -- no derivation within the
-limit, as "A module that derives only beyond the limit" says -- and
-where the tokens derive within the limit, the refusal's rule is the
-condition their tree breaks first in the text (`firstCondition`,
-`firstCondition_refuses`); so a refusal's rule is a condition the
-tokens break, or no derivation within the limit exists.
+labels, accepts exactly its valid trees. The nesting limit is no
+label: `Valid` states it itself, as its depth condition and in decision
+39's placement, so that the theorem says the limit's throw refuses
+exactly the texts no valid tree reads. `parse_refusal_sound` is
+decision 37's order: where `parse` refuses, no valid tree exists --
+no derivation within the limit, as "A module that derives only beyond
+the limit" says -- and where the tokens derive within the limit, the
+refusal's rule is the condition their tree breaks first in the text
+(`firstCondition`, `firstCondition_refuses`); so a refusal's rule is
+a condition the tokens break, or no derivation within the limit
+exists.
 
 `Grammar/Composition.lean` composes the lexer's theorems (`lex_sound`,
 `lex_complete`) with these:
@@ -1820,7 +1824,10 @@ A module's text is accepted with a tree exactly where its one
 segmentation's terminals have that valid tree in the dialect their
 language id selects, refused by the lexer exactly where its
 segmentation is that refusal, and refused by the grammar only where
-those terminals have no valid tree. `parseCodeBodyText_spec` says the
+those terminals have no valid tree; which rule such a refusal names,
+the condition its tree breaks first where the terminals derive within
+the limit, `parse_refusal_sound` says of the terminals, not
+`parseText_spec`. `parseCodeBodyText_spec` says the
 same of a code body in the dialect of its frame; both are instances of
 `parseTextWith_spec`.
 
