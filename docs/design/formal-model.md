@@ -711,9 +711,9 @@ book's:
   `send (receiver) (messages)`, the receiver no send, where the AST
   nests a `Send` per message; a send to a parenthesized send continues
   its chain, since parentheses change grouping and nothing else
-  (`r[syntax.primary]`) and the AST keeps none; so neither the abstract
-  syntax nor its
-  JSON is as deep as a chain is long, which no limit bounds
+  (`r[syntax.primary]`), and the abstract syntax keeps none of them,
+  where the AST keeps them as layout; so neither the abstract syntax nor
+  its JSON is as deep as a chain is long, which no limit bounds
   (`r[syntax.nesting-limit]`), and the projection walks
   `Send::receiver_chain`. A cascade's receiver is such a send. The
   implicit receiver is an absent receiver, where the AST synthesizes
@@ -1032,10 +1032,11 @@ That every valid tree has an abstract syntax is not proved; the
 differential run checks it on every program it parses.
 
 Its compiled form recurses as deep as the tree, never as long as a
-chain: a chain's messages are one `messages` node's children, so a
-chain of any length is one level, and the tree is as deep as the
-nesting of parentheses, blocks and classes, which the nesting limit
-bounds (`r[syntax.nesting-limit]`).
+chain: a chain's messages are one `messages` node's children, read one
+tail call a sibling (`DerivationForest.fragmentsOnto`), so a chain of
+any length is one level, and the tree is as deep as the nesting of
+parentheses, blocks and classes, which the nesting limit bounds
+(`r[syntax.nesting-limit]`).
 
 **Layout changes nothing it says** (`abstractOf_layout_free`). Two
 trees related by `LayoutVariant` have one abstract syntax: leaves of
@@ -1207,18 +1208,18 @@ the fixpoint closed).
 production's own position ranking below it, every rank below the top,
 every production with an alternative, which `grammarTable_admits`
 derives from `grammarTable_admissible` and a `decide +kernel` check of
-both dialects -- `interpreter_sound` proves that what `evaluate`
-answers for an expression entered with its input's weight, every call
-it makes at its position ranking below the bound, is what `Evaluates`
-says, and the same of the frame loop, by one induction over the
-interpreter's eight functions (`evaluate.mutual_induct`). A waiting
-frame is read as what its alternative answers once the tail call has
-answered (`FrameSound`), the descent into an alternative proves it, a
-level's success or failure carries through the waiting frames to the
-outermost level's node (`propagate_success`, `propagate_unwind`), and a
-tail call that read nothing would be a call the ranks forbid, so the
-frame loop's refusal of it never happens. Since the meaning is deterministic, it answers no
-more than the interpreter does (`evaluatesNode_eq_step`).
+both dialects -- `interpreter_sound` proves that what `evaluate` answers
+for an expression entered with its input's weight, every call it makes
+at its position ranking below the bound, is what `Evaluates` says, and
+the same of the frame loop, by one induction over the interpreter's
+eight functions (`evaluate.mutual_induct`). A waiting frame is read as
+what its alternative answers once the tail call has answered
+(`FrameSound`), the descent into an alternative proves it, a level's
+success or failure carries through the waiting frames to the outermost
+level's node (`propagate_success`, `propagate_unwind`), and a tail call
+that read nothing would be a call the ranks forbid, so the frame loop's
+refusal of it never happens. Since the meaning is deterministic, it
+answers no more than the interpreter does (`evaluatesNode_eq_step`).
 `parse_evaluates` follows: what `parse` accepts, the start symbol
 derives in the PEG's meaning from the beginning of the tokens, leaving
 only the end-of-input token, its tree breaking no condition.

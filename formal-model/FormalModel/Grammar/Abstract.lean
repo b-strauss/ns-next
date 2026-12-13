@@ -349,13 +349,18 @@ def readAll {α : Type} (read : Fragment → Option α) (fragments : List Fragme
 
 /-- A module: `[languageId] [classCategory] classDeclaration`, the
 dialect its language id selects (`r[syntax.compilation-unit]`,
-`r[syntax.language-id]`). -/
+`r[syntax.language-id]`): an unknown id, which no valid tree holds
+(`r[syntax.language-id.unknown]`), Newspeak3, as the relation derives
+it. -/
 -- spec: syntax.compilation-unit
 -- spec: syntax.language-id
 def readModule (children : List Fragment) : Option Fragment := do
   let declaration ← children.findSome? Fragment.classDeclaration?
   let languageId := children.findSome? Fragment.text?
-  let dialect := if languageId == some "NewspeakNext" then Dialect.newspeakNext else .newspeak3
+  let dialect :=
+    match dialectOfLanguageId languageId with
+    | .ok dialect => dialect
+    | .error _ => .newspeak3
   return .module ⟨languageId, dialect, children.findSome? Fragment.category?, declaration⟩
 
 /-- A class declaration, with a message pattern or, in the reading
@@ -768,14 +773,44 @@ its alternative makes of its children's meanings. -/
 def DerivationTree.fragment : DerivationTree → Fragment
   | .leaf token => .token token.kind token.text
   | .node nonterminal alternative children =>
-    buildNode nonterminal alternative children.fragments
+    buildNode nonterminal alternative (children.fragmentsOnto [])
 
-/-- What the trees of a forest mean, in order. -/
-def DerivationForest.fragments : DerivationForest → List Fragment
-  | .nil => []
-  | .cons head tail => head.fragment :: tail.fragments
+/-- What the trees of a forest mean, in order, after the meanings
+`read` holds in reverse: one tail call a sibling, so that the compiled
+code is as deep as the tree's nesting and never as a chain is long,
+whose messages are one node's siblings. -/
+def DerivationForest.fragmentsOnto : DerivationForest → List Fragment → List Fragment
+  | .nil, read => read.reverse
+  | .cons head tail, read => tail.fragmentsOnto (head.fragment :: read)
 
 end
+
+/-- What the trees of a forest mean, in order. -/
+def DerivationForest.fragments (forest : DerivationForest) : List Fragment :=
+  forest.fragmentsOnto []
+
+theorem DerivationForest.fragmentsOnto_eq :
+    (forest : DerivationForest) → (read : List Fragment) →
+      forest.fragmentsOnto read = read.reverse ++ forest.fragmentsOnto []
+  | .nil, read => by simp [fragmentsOnto]
+  | .cons head tail, read => by
+    simp only [fragmentsOnto, fragmentsOnto_eq tail (head.fragment :: read),
+      fragmentsOnto_eq tail [head.fragment]]
+    simp
+
+@[simp] theorem DerivationForest.fragments_nil : DerivationForest.nil.fragments = [] := rfl
+
+@[simp] theorem DerivationForest.fragments_cons (head : DerivationTree) (tail : DerivationForest) :
+    (DerivationForest.cons head tail).fragments = head.fragment :: tail.fragments := by
+  simp [fragments, fragmentsOnto, fragmentsOnto_eq tail [head.fragment]]
+
+@[simp] theorem DerivationTree.fragment_leaf (token : GrammarToken) :
+    (DerivationTree.leaf token).fragment = .token token.kind token.text := rfl
+
+@[simp] theorem DerivationTree.fragment_node (nonterminal : Nonterminal) (alternative : Nat)
+    (children : DerivationForest) :
+    (DerivationTree.node nonterminal alternative children).fragment =
+      buildNode nonterminal alternative children.fragments := rfl
 
 /-- The abstract syntax of a module's derivation tree, none for a tree
 no derivation of a module has (`r[syntax.compilation-unit]`). -/
@@ -833,17 +868,21 @@ inductive LayoutVariant : DerivationTree → DerivationTree → Prop where
       LayoutVariant (.node nonterminal alternative first) (.node nonterminal alternative second)
   /-- An expression and the expression in parentheses
   (`r[syntax.primary]`). -/
-  | parenthesized {opening closing : GrammarToken} {children : DerivationForest} :
+  | parenthesized {opening closing : GrammarToken} {children : DerivationForest}
+      (isOpening : opening.kind = .leftParenthesis)
+      (isClosing : closing.kind = .rightParenthesis) :
       LayoutVariant (parenthesized opening closing (.node .expression 0 children))
         (.node .expression 0 children)
   /-- A return with a dot after it and without (`r[syntax.statements]`). -/
-  | returnDot {expression : DerivationTree} {caret dot : GrammarToken} :
+  | returnDot {expression : DerivationTree} {caret dot : GrammarToken}
+      (isDot : dot.kind = .dot) :
       LayoutVariant
         (.node .statements 0 (.cons (.leaf caret) (.cons expression (.cons (.leaf dot) .nil))))
         (.node .statements 0 (.cons (.leaf caret) (.cons expression .nil)))
   /-- A last statement with a dot after it and without
   (`r[syntax.statements]`). -/
-  | statementDot {expression : DerivationTree} {dot : GrammarToken} :
+  | statementDot {expression : DerivationTree} {dot : GrammarToken}
+      (isDot : dot.kind = .dot) :
       LayoutVariant
         (.node .statements 1 (.cons expression (.cons (.leaf dot)
           (.cons (.node .statements 2 .nil) .nil))))
@@ -892,7 +931,7 @@ stands change nothing it means (`r[syntax.primary]`). -/
 theorem parenthesized_fragment (opening closing : GrammarToken) (children : DerivationForest) :
     (parenthesized opening closing (.node .expression 0 children)).fragment =
       (DerivationTree.node .expression 0 children).fragment := by
-  simp only [parenthesized, DerivationTree.fragment, DerivationForest.fragments]
+  simp only [parenthesized, DerivationTree.fragment_leaf, DerivationTree.fragment_node, DerivationForest.fragments_nil, DerivationForest.fragments_cons]
   rcases expression_fragment children.fragments with ⟨expression, inner⟩ | inner <;>
     rw [inner] <;> rfl
 
@@ -910,7 +949,7 @@ theorem fragments_append :
       (first.append second).fragments = first.fragments ++ second.fragments
   | .nil, _ => rfl
   | .cons _ tail, second => by
-    simp only [DerivationForest.append, DerivationForest.fragments, fragments_append tail second,
+    simp only [DerivationForest.append, DerivationForest.fragments_cons, fragments_append tail second,
       List.cons_append]
 
 mutual
@@ -918,19 +957,19 @@ mutual
 /-- Variants mean the same. -/
 theorem LayoutVariant.fragment_eq {first second : DerivationTree} :
     LayoutVariant first second → first.fragment = second.fragment
-  | .leaf sameKind sameText => by simp [DerivationTree.fragment, sameKind, sameText]
+  | .leaf sameKind sameText => by simp [sameKind, sameText]
   | .node children => by
-    simp only [DerivationTree.fragment]
+    simp only [DerivationTree.fragment_node]
     rw [ForestLayoutVariant.fragments_eq children]
-  | .parenthesized => parenthesized_fragment _ _ _
-  | .returnDot => by
-    simp only [DerivationTree.fragment, DerivationForest.fragments, buildNode, readNode,
+  | .parenthesized _ _ => parenthesized_fragment _ _ _
+  | .returnDot _ => by
+    simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node, DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode,
       List.findSome?_cons, Fragment.expression?_token]
-  | .statementDot => by
-    simp only [DerivationTree.fragment, DerivationForest.fragments, buildNode, readNode]
+  | .statementDot _ => by
+    simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node, DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode]
     cases DerivationTree.fragment _ <;> rfl
   | .tupleDot _ | .headerDot _ => by
-    simp [DerivationTree.fragment, fragments_append, DerivationForest.fragments, buildNode,
+    simp [fragments_append, buildNode,
       readNode, List.filterMap_append, List.findSome?_append, List.filterMap_cons]
   | .symm variant => (LayoutVariant.fragment_eq variant).symm
   | .trans left right => (LayoutVariant.fragment_eq left).trans (LayoutVariant.fragment_eq right)
@@ -940,7 +979,7 @@ theorem ForestLayoutVariant.fragments_eq {first second : DerivationForest} :
     ForestLayoutVariant first second → first.fragments = second.fragments
   | .nil => rfl
   | .cons head tail => by
-    simp only [DerivationForest.fragments]
+    simp only [DerivationForest.fragments_cons]
     rw [LayoutVariant.fragment_eq head, ForestLayoutVariant.fragments_eq tail]
 
 end
