@@ -836,7 +836,8 @@ theorem slotInitializer_sites (startEnds : (relationFollow start).has 53 = true)
           initializerOperator, PegExpression.itemsOfSequence, PegExpression.items] at member
         simp only [occurrencesInItems, occurrencesInItem, occurrencesInItemAlternatives]
         simp [member]))
-    Placement.entry slotInitializerExpression [] (fun _ _ _ occurs => occurs) (by
+    Placement.entry slotInitializerExpression [] (fun _ _ _ occurs => occurs)
+    (fun _ _ member => by simp [occurrencesInItems] at member) (by
       have empty : residue dialect .slotDefinition Placement.entry slotInitializerExpression [] =
           [] := by cases dialect <;> decide
       rw [empty]
@@ -1073,7 +1074,8 @@ theorem plainClauseTail_sites (startEnds : (relationFollow start).has 53 = true)
           PegExpression.items] at member
         simp only [occurrencesInItems, occurrencesInItem]
         rcases member with same | same <;> simp [same]))
-    Placement.entry plainClauseTail [] (fun _ _ _ occurs => occurs) (by
+    Placement.entry plainClauseTail [] (fun _ _ _ occurs => occurs)
+    (fun _ _ member => by simp [occurrencesInItems] at member) (by
       have empty : residue dialect .inheritanceClause Placement.entry plainClauseTail [] = [] := by
         cases dialect <;> decide
       rw [empty]
@@ -1389,6 +1391,34 @@ first token does not settle it. -/
 def instanceSideExclusion : Obligation :=
   .excludes Placement.entry true (.rule .lazySlot) (.rule .method) [.many instanceMember.items]
 
+/-- The lockstep clause settles the instance side's exclusion: where the
+method derives, the lazy slot's PEG fails or throws step by step against
+the method's derivation. -/
+theorem instanceSideExclusion_holds (startEnds : (relationFollow start).has 53 = true) :
+    instanceSideExclusion.Holds dialect tokens start .instanceSide := by
+  have places : PlacesFollowed dialect start .instanceSide (.star instanceMember) :=
+    placesFollowed_of_point (items := [.many instanceMember.items])
+      (by simp [pointItems, PegExpression.items, PegExpression.itemsOfAlternatives,
+        PegExpression.itemsOfSequence]) rfl (by decide) (by
+        intro place member
+        simp [occurrencesIn, occurrencesInSequence, occurrencesInAlternatives, PegExpression.items,
+          PegExpression.itemsOfAlternatives, PegExpression.itemsOfSequence] at member
+        simp only [occurrencesInItems, occurrencesInItem, occurrencesInItemAlternatives,
+          PegExpression.items, PegExpression.itemsOfAlternatives, PegExpression.itemsOfSequence]
+        rcases member with same | same | same <;>
+          simp [same, occurrencesInItems, occurrencesInItem, occurrencesInItemAlternatives])
+  have placedIn : PlacedIn (.star instanceMember)
+      ((PegExpression.rule .method).items ++ [.many instanceMember.items]) := by
+    intro called after member
+    apply OccursIn.of_items (placement := Placement.entry) (.star instanceMember)
+    simp only [occurrencesInItems, occurrencesInItem, occurrencesInItemAlternatives,
+      PegExpression.items, PegExpression.itemsOfAlternatives, PegExpression.itemsOfSequence,
+      List.mem_cons, List.append_nil, List.nil_append, List.cons_append,
+      List.not_mem_nil, or_false] at member ⊢
+    simp only [Prod.mk.injEq] at member ⊢
+    rcases member with same | same | same | same <;> simp only [same, and_self, true_or, or_true]
+  exact excludes_of_lockstep startEnds places placedIn (by cases dialect <;> decide)
+
 /-- An instance side: the PEG reads every member the relation derives --
 a nested class by the induction, a lazy slot or a method, which begins
 with no class head by the constructor's premise, behind `nestedClass`'s
@@ -1522,17 +1552,8 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
   subst same
   exact complete weight size calls input rest children position depth heavy light derived
 
-/-- The obligations the proofs at the PEG points leave, which the first
-token does not settle: the instance side's lazy slot against its method
-(`instanceSideExclusion`). The uniform checker empties them as it
-empties `nodeResidue`. -/
-def pointResidue : Nonterminal → List Obligation
-  | .instanceSide => [instanceSideExclusion]
-  | _ => []
-
 /-- Strong completeness from a start symbol of the book's, given the
-residue's obligations, those the points leave (`pointResidue`), and
-completeness at the four PEG points not yet proved: the compilation
+residue's obligations and completeness at the four PEG points not yet proved: the compilation
 unit, the class declaration and the slot section without their first
 alternatives, and `super`'s send.
 
@@ -1550,8 +1571,6 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
     (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
-      obligation.Holds dialect tokens.toArray start owner)
-    (pointResidues : ∀ owner, ∀ obligation ∈ pointResidue owner,
       obligation.Holds dialect tokens.toArray start owner)
     (unit : ∀ alternative, PointComplete dialect tokens.toArray
       (Follows dialect start) .compilationUnit alternative)
@@ -1588,8 +1607,7 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     exact slots
   case instanceSide =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived; rfl)
-      (instanceSide_pointComplete startEnds
-        (pointResidues .instanceSide _ (List.mem_singleton_self _))) alternative
+      (instanceSide_pointComplete startEnds (instanceSideExclusion_holds startEnds)) alternative
   case slotDefinition =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
       (slotDefinition_pointComplete startEnds) alternative

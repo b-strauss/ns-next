@@ -5,7 +5,7 @@ import FormalModel.Grammar.Windows
 # The literal tables, computed
 
 The analyses over the grammar that the kernel checks (`FirstFollow.lean`,
-`SiteCheck.lean`, `Windows.lean`) read four tables written out as
+`Lockstep.lean`, `Lockstep.lean`, `SiteCheck.lean`, `Windows.lean`) read four tables written out as
 literals -- `relationLookahead`, `relationFollow`, `grammarStarts` and
 `grammarSummary` -- and the list of the nonterminals the site check leaves obligations at,
 `residueOwners`, since the kernel checks a literal far faster than it
@@ -183,7 +183,7 @@ def tablesSource : List String :=
       computedLookahead ++
   ["", "-- relationFollow (FirstFollow.lean)"] ++
     tableSource 0 (fun shapes => s!"{shapes}") computedFollow ++
-  ["", "-- grammarStarts (SiteCheck.lean)"] ++
+  ["", "-- grammarStarts (Lockstep.lean)"] ++
     tableSource Starts.none (fun starts =>
       s!"⟨{starts.mayNotFail}, {starts.consumes}, {starts.throws}, {starts.mayThrow}⟩") computedStarts ++
   ["", "-- grammarSummary (Windows.lean)"] ++

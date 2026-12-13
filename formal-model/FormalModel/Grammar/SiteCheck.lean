@@ -1,5 +1,4 @@
-import FormalModel.Grammar.FirstFollow
-import FormalModel.Grammar.Starts
+import FormalModel.Grammar.Lockstep
 
 /-!
 # The obligations at the choice points the first tokens settle
@@ -14,8 +13,13 @@ where the chosen alternative enters a level before it reads anything,
 its success shows the depth below the limit, so that the earlier
 alternative's first level is entered too and only what it holds
 decides, by the first token (`excludesChecked`,
-`excludes_of_excludesChecked`). What remains, `nodeResidue`, is listed
-by the kernel, counted (`residueCount_check`) and stated as it is
+`excludes_of_excludesChecked`). At an alternative's entry the lockstep
+clause (`Lockstep.lean`) settles more: the obligation's expression runs
+against the derivation of what follows, every place in which stands in
+the alternative (`PlacedIn`), so that `Follows` follows it
+(`failsSettled`, `succeedsSettled`, `excludesSettled` and their
+theorems). What remains, `nodeResidue`, is listed by the kernel,
+counted (`residueCount_check`) and stated as it is
 (`nodeSites_of_residue`).
 -/
 
@@ -23,105 +27,6 @@ namespace FormalModel.Grammar
 
 open FormalModel.Lexical
 
-/-- What each nonterminal of the PEG may do by its first token: the
-least solution over both dialects' tables, checked closed
-(`grammarStarts_closed`). -/
-def grammarStarts : Nonterminal → Starts
-  | .compilationUnit => ⟨3377700727291902, 3377700727291902, 3377700727291902, true⟩
-  | .languageId => ⟨1006764030, 1006764030, 0, false⟩
-  | .classCategory => ⟨3377699720527872, 3377699720527872, 0, false⟩
-  | .classDeclaration => ⟨1006632960, 1006632960, 1006632960, true⟩
-  | .inheritanceListAndOrBody => ⟨2080505854, 2080505854, 2080505854, true⟩
-  | .inheritanceClause => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .inheritancePrefix => ⟨28, 28, 4, true⟩
-  | .message => ⟨174823389003774, 174823389003774, 174823389003774, true⟩
-  | .mixinApplications => ⟨70368744177664, 70368744177664, 70368744177664, true⟩
-  | .classBody => ⟨1073741824, 1073741824, 1073741824, true⟩
-  | .classHeader => ⟨18014398509481983, 8878580000096254, 9007059668303871, true⟩
-  | .instanceSide => ⟨18014398509481983, 34085900648446, 34085900648446, true⟩
-  | .nestedClass => ⟨1006632960, 1006632960, 1006632960, true⟩
-  | .classSide => ⟨18014398509481983, 34085900648446, 34085900648446, true⟩
-  | .slotSection => ⟨3298534883328, 3298534883328, 3298534883328, true⟩
-  | .slotDefinition => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .slotName => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .lazySlot => ⟨939524128, 939524128, 939524128, true⟩
-  | .method => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
-  | .messagePattern => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
-  | .keywordPattern => ⟨1023541246, 1023541246, 1023541246, true⟩
-  | .binaryPattern => ⟨34084877107200, 34084877107200, 34084877107200, true⟩
-  | .unaryPattern => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .parameter => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .returnType => ⟨68719476736, 68719476736, 68719476736, true⟩
-  | .type => ⟨8796093022208, 8796093022208, 8796093022208, true⟩
-  | .typeExpr => ⟨23555342334, 23555342334, 23555342334, true⟩
-  | .typeTerm => ⟨23555342334, 23555342334, 23555342334, true⟩
-  | .typeFactor => ⟨23555342334, 23555342334, 23555342334, true⟩
-  | .typePrimary => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .typeArguments => ⟨4294967296, 4294967296, 4294967296, true⟩
-  | .tupleType => ⟨17179869184, 17179869184, 17179869184, true⟩
-  | .blockType => ⟨4294967296, 4294967296, 4294967296, true⟩
-  | .nonEmptyBlockArgList => ⟨549755813888, 549755813888, 549755813888, true⟩
-  | .blockArgTypes => ⟨23572119550, 23572119550, 23572119550, true⟩
-  | .keywordTerm => ⟨23572119550, 23572119550, 23555342334, true⟩
-  | .blockReturnType => ⟨23555342334, 23555342334, 23555342334, true⟩
-  | .classTypeParameters => ⟨8800387989504, 8800387989504, 8800387989504, true⟩
-  | .typeParameterDecl => ⟨4294967296, 4294967296, 4294967296, true⟩
-  | .typeParameter => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .selectorTypeParameters => ⟨4294967296, 4294967296, 4294967296, true⟩
-  | .whereClause => ⟨64, 64, 64, true⟩
-  | .whereClauseEntry => ⟨1040318462, 1040318462, 1040318462, true⟩
-  | .setterBound => ⟨23588896766, 23588896766, 23555342334, true⟩
-  | .setterTerm => ⟨23588896766, 23588896766, 23555342334, true⟩
-  | .inferenceExpr => ⟨18014398509481983, 34085900648446, 18014398509481983, true⟩
-  | .argInferenceExpr => ⟨128, 128, 128, true⟩
-  | .receiverTypeInferenceExpr => ⟨512, 512, 0, false⟩
-  | .returnTypeInferenceExpr => ⟨1024, 1024, 1024, true⟩
-  | .messageInferenceExpr => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
-  | .messageSelector => ⟨34085900648446, 34085900648446, 0, false⟩
-  | .genericKeyword => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .genericKeywordMessage => ⟨140738495119358, 140738495119358, 140738495119358, true⟩
-  | .genericKeywordPattern => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .keywordArgument => ⟨18014398509481983, 8734543926525950, 18014398509481983, true⟩
-  | .codeBody => ⟨18014398509481983, 8878648719572990, 18014398509481983, true⟩
-  | .statements => ⟨18014398509481983, 8875350184689662, 18014398509481983, true⟩
-  | .expression => ⟨18014398509481983, 8875281465212926, 18014398509481983, true⟩
-  | .sendExpression => ⟨18014398509481983, 8875281431658494, 18014398509481983, true⟩
-  | .messages => ⟨174823389003774, 174823389003774, 174823389003774, true⟩
-  | .unaryMessage => ⟨140738495119358, 140738495119358, 140738495119358, true⟩
-  | .binaryMessage => ⟨174822365462528, 174822365462528, 174822365462528, true⟩
-  | .keywordMessage => ⟨140738511896574, 140738511896574, 140738511896574, true⟩
-  | .binaryOperator => ⟨34084877107200, 34084877107200, 0, false⟩
-  | .doubleBarSelector => ⟨2199023255552, 2199023255552, 0, false⟩
-  | .specialToken => ⟨34084877107200, 34084877107200, 0, false⟩
-  | .cascade => ⟨274877906944, 274877906944, 274877906944, true⟩
-  | .primary => ⟨18014398509481983, 8734543926525950, 18014398509481983, true⟩
-  | .literal => ⟨8734537551081472, 8734537551081472, 8813272920064, true⟩
-  | .number => ⟨844424930263040, 844424930263040, 0, false⟩
-  | .outerSend => ⟨18014398509481983, 4, 18014398509481983, true⟩
-  | .tuple => ⟨17179869184, 17179869184, 17179869184, true⟩
-  | .block => ⟨4294967296, 4294967296, 4294967296, true⟩
-  | .pattern => ⟨8796093022208, 8796093022208, 8796093022208, true⟩
-  | .patternLiteral => ⟨8725741458030592, 8725741458030592, 17179869184, true⟩
-  | .patternValue => ⟨8734537551347712, 8734537551347712, 8813272891392, true⟩
-  | .objectLiteral => ⟨2080505854, 2080505854, 2080505854, true⟩
-
-/-- Whether `grammarStarts` is closed under a table's productions. -/
-def startsClosedCheck (dialect : Dialect) : Bool :=
-  allNonterminals.all fun nonterminal =>
-    (alternativesStarts grammarStarts (nullableNonterminals (grammarTable dialect))
-      (grammarTable dialect nonterminal).alternativesOf.1).within (grammarStarts nonterminal)
-
-theorem startsClosedCheck_holds :
-    startsClosedCheck .newspeak3 = true ∧ startsClosedCheck .newspeakNext = true := by decide
-
-theorem grammarStarts_closed (dialect : Dialect) :
-    StartsClosed (grammarTable dialect) grammarStarts (nullableNonterminals (grammarTable dialect)) := by
-  intro nonterminal
-  have closed : startsClosedCheck dialect = true := by
-    cases dialect
-    · exact startsClosedCheck_holds.1
-    · exact startsClosedCheck_holds.2
-  exact List.all_eq_true.mp closed nonterminal (List.mem_of_getElem? (allNonterminals_index nonterminal))
 
 /-! ## The obligations the first token and the headroom settle -/
 
@@ -145,15 +50,6 @@ def Obligation.Holds (dialect : Dialect) (tokens : Array GrammarToken)
   | .excludes placement labeled earlier chosen later =>
     Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement labeled earlier chosen later
-
-/-- Whether `expression` surely fails wherever the rest of an
-alternative of `owner`, `later`, may go on: no shape it may do anything
-but fail at begins that rest. -/
-def failsChecked (dialect : Dialect) (owner : Nonterminal) (expression : PegExpression)
-    (later : List Item) : Bool :=
-  ShapeSet.disjoint (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
-    expression).mayNotFail
-    (lookaheadSet owner later)
 
 /-- Whether `expression` surely succeeds wherever `later` may go on. -/
 def succeedsChecked (owner : Nonterminal) (expression : PegExpression) (later : List Item) : Bool :=
@@ -195,6 +91,39 @@ def excludesChecked (dialect : Dialect) (owner : Nonterminal) (earlier chosen : 
     (chosen.entersLevelFirst (grammarTable dialect) &&
       failsCheckedBelow dialect owner earlier (chosen.items ++ later))
 
+/-- The fuel the lockstep clause runs with: the steps the longest
+obligation it settles takes, with room to spare. -/
+def lockstepFuel : Nat := 20
+
+/-- Whether `expression`, placed by `placement`, surely fails wherever
+`later` may go on: by the first token, or, at an alternative's entry, by
+the lockstep clause. -/
+def failsSettled (dialect : Dialect) (owner : Nonterminal) (placement : Placement)
+    (expression : PegExpression) (later : List Item) : Bool :=
+  failsChecked dialect owner expression later ||
+    (placement == Placement.entry &&
+      lockstep dialect owner lockstepFuel .fails false true false [expression] [] later)
+
+/-- Whether `expression`, placed by `placement`, surely succeeds
+wherever `later` may go on: by the first token, or, at an alternative's
+entry, by the lockstep clause. -/
+def succeedsSettled (dialect : Dialect) (owner : Nonterminal) (placement : Placement)
+    (expression : PegExpression) (later : List Item) : Bool :=
+  succeedsChecked owner expression later ||
+    (placement == Placement.entry &&
+      lockstep dialect owner lockstepFuel .succeeds false true false [expression] [] later)
+
+/-- Whether the alternative `earlier` surely declines wherever `chosen`
+derives and `later` goes on: by `excludesChecked`, or, at an
+alternative's entry, by the lockstep clause, which may count on the
+depth below the limit where `chosen` enters a level first. -/
+def excludesSettled (dialect : Dialect) (owner : Nonterminal) (placement : Placement)
+    (labeled : Bool) (earlier chosen : PegExpression) (later : List Item) : Bool :=
+  excludesChecked dialect owner earlier chosen later ||
+    (placement == Placement.entry &&
+      lockstep dialect owner lockstepFuel (if labeled then .declines else .fails)
+        (chosen.entersLevelFirst (grammarTable dialect)) true false [earlier] chosen.items later)
+
 /-- `[obligation]` unless the check settles it. -/
 def unlessChecked (checked : Bool) (obligation : Obligation) : List Obligation :=
   if checked then [] else [obligation]
@@ -214,19 +143,20 @@ def residue (dialect : Dialect) (owner : Nonterminal) (placement : Placement) :
     residueChoice dialect owner placement true [] alternatives later
   | .star inner, later =>
     residue dialect owner (placement.after inner) inner (.many inner.items :: later) ++
-      unlessChecked (failsChecked dialect owner inner later) (.fails (placement.after inner) inner
-        later)
+      unlessChecked (failsSettled dialect owner (placement.after inner) inner later)
+        (.fails (placement.after inner) inner later)
   | .plus inner, later =>
     residue dialect owner (placement.after inner) inner (.many inner.items :: later) ++
-      unlessChecked (failsChecked dialect owner inner later) (.fails (placement.after inner) inner
-        later)
+      unlessChecked (failsSettled dialect owner (placement.after inner) inner later)
+        (.fails (placement.after inner) inner later)
   | .optional inner, later =>
     residue dialect owner placement inner later ++
-      unlessChecked (failsChecked dialect owner inner later) (.fails placement inner later)
+      unlessChecked (failsSettled dialect owner placement inner later) (.fails placement inner later)
   | .notFollowedBy inner, later =>
-    unlessChecked (failsChecked dialect owner inner later) (.fails placement inner later)
+    unlessChecked (failsSettled dialect owner placement inner later) (.fails placement inner later)
   | .followedBy inner, later =>
-    unlessChecked (succeedsChecked owner inner later) (.succeeds placement inner later)
+    unlessChecked (succeedsSettled dialect owner placement inner later)
+      (.succeeds placement inner later)
   | .throwing inner _, later => residue dialect owner placement inner later
   | .touching inner, later => residue dialect owner placement inner later
   | .level inner, later => residue dialect owner placement.deeper inner later
@@ -249,7 +179,7 @@ def residueChoice (dialect : Dialect) (owner : Nonterminal) (placement : Placeme
   | earlier, alternative :: alternatives, later =>
     residue dialect owner placement alternative later ++
       earlier.flatMap (fun previous =>
-        unlessChecked (excludesChecked dialect owner previous alternative later)
+        unlessChecked (excludesSettled dialect owner placement labeled previous alternative later)
           (.excludes placement labeled previous alternative later)) ++
       residueChoice dialect owner placement labeled (earlier ++ [alternative]) alternatives later
 
@@ -268,7 +198,8 @@ def nodeResidue (dialect : Dialect) (owner : Nonterminal) : List Obligation :=
         (List.range index).flatMap fun earlier =>
           match alternatives[earlier]? with
           | some earlierExpression =>
-            unlessChecked (excludesChecked dialect owner earlierExpression expression [])
+            unlessChecked (excludesSettled dialect owner Placement.entry
+                (grammarTable dialect owner).alternativesOf.2 earlierExpression expression [])
               (.excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
                 earlierExpression
                 expression [])
@@ -417,20 +348,6 @@ theorem Evaluates.below_of_entersLevelFirst {table : Nonterminal → PegExpressi
       | thrown => simp [NodeResult.lift, Result.failed] at succeeded
   | _ => exact Evaluates.below_of_entersLevelFirstPlain _ enters evaluated succeeded
 
-/-- What the first-token check settles at a shape of the lookahead, at
-any depth. -/
-theorem fails_of_checked_at {expression : PegExpression} {later : List Item}
-    {position : Position} {depth : Nat}
-    (checked : failsChecked dialect owner expression later = true)
-    (member : (lookaheadSet owner later).has (shapeAt tokens position) = true) :
-    Evaluates (grammarTable dialect) tokens expression position depth .failure := by
-  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
-    expression position depth
-  have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
-    evaluated
-  rw [← obeys.mayNotFail (ShapeSet.not_has_of_disjoint checked member)]
-  exact evaluated
-
 /-- What the headroom clause's check settles at a shape of the
 lookahead, below the limit: the first level is entered, and what it
 holds fails by the first token. -/
@@ -526,74 +443,256 @@ theorem placesFollowed_of_plain {alternative : Nat}
   fun _ _ _ occurs _ _ _ _ _ derived shallow follows allows =>
     .plain found notPoint occurs derived shallow follows allows
 
+/-- Every place among `items` stands in `root`, at some placement. -/
+def PlacedIn (root : PegExpression) (items : List Item) : Prop :=
+  ∀ called after, (called, after) ∈ occurrencesInItems items [] →
+    ∃ placed, OccursIn root [] Placement.entry called after placed
+
+/-- Items placed before items placed are placed. -/
+theorem PlacedIn.append {first later : List Item}
+    (into : ∀ called after, (called, after) ∈ occurrencesInItems first later →
+      ∃ placed, OccursIn root [] Placement.entry called after placed)
+    (placedIn : PlacedIn root later) : PlacedIn root (first ++ later) := by
+  intro called after member
+  rw [occurrencesInItems_append, List.append_nil, List.mem_append] at member
+  rcases member with inside | outside
+  · exact into _ _ inside
+  · exact placedIn _ _ outside
+
+/-- A repetition placed before items placed is placed. -/
+theorem PlacedIn.many {inner : PegExpression} {later : List Item}
+    (into : ∀ called after,
+      (called, after) ∈ occurrencesInItems inner.items (.many inner.items :: later) →
+        ∃ placed, OccursIn root [] Placement.entry called after placed)
+    (placedIn : PlacedIn root later) : PlacedIn root (.many inner.items :: later) :=
+  PlacedIn.append (first := [.many inner.items])
+    (fun called after member => into called after (by
+      simpa [occurrencesInItems, occurrencesInItem] using member))
+    placedIn
+
+/-- Where every place among the items stands in an alternative whose
+places `Follows` follows, every place among them is followed. -/
+theorem followed_of_placedIn (places : PlacesFollowed dialect start owner root)
+    {items : List Item} (placedIn : PlacedIn root items) {ownerDepth : Nat}
+    {final : List GrammarToken} (follows : Follows dialect start owner ownerDepth final) :
+    Followed dialect start ownerDepth final items := by
+  intro called after member middle children derived shallow
+  obtain ⟨placed, occurs⟩ := placedIn called after member
+  exact Follows.shallower_of_le _ (Nat.le_add_right _ _)
+    (places called after placed occurs middle final children ownerDepth _ derived shallow follows
+      (placed.allows_levels ownerDepth))
+
+theorem Placement.Allows.entry_depth {ownerDepth depth : Nat}
+    (allows : Placement.entry.Allows ownerDepth depth) : depth = ownerDepth := by
+  simpa [Placement.Allows, Placement.entry] using allows
+
+/-- A failure the lockstep clause settles at an alternative's entry is a
+failure the PEG reads. -/
+theorem failsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = true)
+    (places : PlacesFollowed dialect start owner root) {placement : Placement}
+    {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
+    (checked : (placement == Placement.entry &&
+      lockstep dialect owner lockstepFuel .fails false true false [expression] [] later) = true) :
+    FailsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
+      placement expression later := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at checked
+  obtain ⟨rfl, checked⟩ := checked
+  intro weight size calls middle position ownerDepth depth light allows _ continued placed
+  have same := allows.entry_depth
+  subst same
+  obtain ⟨final, children, derived, shallow, follows⟩ := continued
+  have laid : Laid dialect start owner size depth [] later middle final :=
+    ⟨middle, .nil, children, .done, by simp [DerivationForest.toList],
+      by simp [ShallowAt, DerivationForest.toList], derived, shallow, follows,
+      followed_of_placedIn places placedIn follows⟩
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
+    expression position depth
+  obtain ⟨single, singleEvaluated, singleSame⟩ := EvaluatesSequence.single_failed evaluated
+  have holds := lockstep_sound startEnds lockstepFuel _ _ _ _ _ _ _ checked weight size calls middle
+    final position depth depth light (fun absurd => by cases absurd) (fun absurd => by cases absurd)
+    (fun _ => Nat.le_refl _) laid placed [] single singleEvaluated
+  rw [singleSame] at holds
+  cases result with
+  | failure => exact evaluated
+  | success => simp [Aim.Holds, Result.failed] at holds
+  | thrown => simp [Aim.Holds, Result.failed] at holds
+
+/-- A success the lockstep clause settles at an alternative's entry is a
+success the PEG reads. -/
+theorem succeedsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = true)
+    (places : PlacesFollowed dialect start owner root) {placement : Placement}
+    {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
+    (checked : (placement == Placement.entry &&
+      lockstep dialect owner lockstepFuel .succeeds false true false [expression] [] later) = true) :
+    SucceedsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
+      placement expression later := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at checked
+  obtain ⟨rfl, checked⟩ := checked
+  intro weight size calls middle position ownerDepth depth light allows _ continued placed
+  have same := allows.entry_depth
+  subst same
+  obtain ⟨final, children, derived, shallow, follows⟩ := continued
+  have laid : Laid dialect start owner size depth [] later middle final :=
+    ⟨middle, .nil, children, .done, by simp [DerivationForest.toList],
+      by simp [ShallowAt, DerivationForest.toList], derived, shallow, follows,
+      followed_of_placedIn places placedIn follows⟩
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
+    expression position depth
+  obtain ⟨single, singleEvaluated, singleSame⟩ := EvaluatesSequence.single_failed evaluated
+  have holds := lockstep_sound startEnds lockstepFuel _ _ _ _ _ _ _ checked weight size calls middle
+    final position depth depth light (fun absurd => by cases absurd) (fun absurd => by cases absurd)
+    (fun _ => Nat.le_refl _) laid placed [] single singleEvaluated
+  rw [singleSame] at holds
+  cases result with
+  | success children rest newDepth => exact ⟨children, rest, newDepth, evaluated⟩
+  | failure => simp [Aim.Holds, Result.failed] at holds
+  | thrown => simp [Aim.Holds, Result.failed] at holds
+
+/-- An exclusion the lockstep clause settles at an alternative's entry
+holds: the earlier alternative declines wherever the chosen one derives,
+the PEG reads it so, and the rest goes on. -/
+theorem excludes_of_lockstep (startEnds : (relationFollow start).has 53 = true)
+    (places : PlacesFollowed dialect start owner root) {placement : Placement} {labeled : Bool}
+    {earlier chosen : PegExpression} {later : List Item}
+    (placedIn : PlacedIn root (chosen.items ++ later))
+    (checked : (placement == Placement.entry &&
+      lockstep dialect owner lockstepFuel (if labeled then .declines else .fails)
+        (chosen.entersLevelFirst (grammarTable dialect)) true false [earlier] chosen.items later)
+        = true) :
+    Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
+      placement labeled earlier chosen later := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at checked
+  obtain ⟨rfl, checked⟩ := checked
+  intro weight size calls input middle children position ownerDepth depth _ _ light allows _
+    derived lighter shallow _ continued placed chosenSucceeds _
+  have same := allows.entry_depth
+  subst same
+  obtain ⟨final, laterChildren, derivedLater, shallowLater, follows⟩ := continued
+  have laid : Laid dialect start owner size depth chosen.items later input final :=
+    ⟨middle, children, laterChildren, derived, lighter, shallow, derivedLater, shallowLater, follows,
+      followed_of_placedIn places placedIn follows⟩
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
+    earlier position depth
+  obtain ⟨single, singleEvaluated, singleSame⟩ := EvaluatesSequence.single_failed evaluated
+  have holds := lockstep_sound startEnds lockstepFuel _ _ _ _ _ _ _ checked weight size calls input
+    final position depth depth light (fun absurd => by cases absurd)
+    (fun enters => Evaluates.below_of_entersLevelFirst enters chosenSucceeds rfl)
+    (fun _ => Nat.le_refl _) laid placed [] single singleEvaluated
+  rw [singleSame] at holds
+  refine ⟨result, evaluated, ?_⟩
+  cases labeled
+  · cases result with
+    | failure => rfl
+    | success => simp [Aim.Holds, Result.failed] at holds
+    | thrown => simp [Aim.Holds, Result.failed] at holds
+  · simpa [Declines, Aim.Holds] using holds
+
+theorem failsBefore_of_settled (startEnds : (relationFollow start).has 53 = true)
+    (places : PlacesFollowed dialect start owner root) {placement : Placement}
+    {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
+    (checked : failsSettled dialect owner placement expression later = true) :
+    (Obligation.fails placement expression later).Holds dialect tokens start owner := by
+  simp only [failsSettled, Bool.or_eq_true] at checked
+  rcases checked with plain | stepped
+  · exact failsBefore_of_checked startEnds plain
+  · exact failsBefore_of_lockstep startEnds places placedIn stepped
+
+theorem succeedsBefore_of_settled (startEnds : (relationFollow start).has 53 = true)
+    (places : PlacesFollowed dialect start owner root) {placement : Placement}
+    {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
+    (checked : succeedsSettled dialect owner placement expression later = true) :
+    (Obligation.succeeds placement expression later).Holds dialect tokens start owner := by
+  simp only [succeedsSettled, Bool.or_eq_true] at checked
+  rcases checked with plain | stepped
+  · exact succeedsBefore_of_checked startEnds plain
+  · exact succeedsBefore_of_lockstep startEnds places placedIn stepped
+
+theorem excludes_of_settled (startEnds : (relationFollow start).has 53 = true)
+    (places : PlacesFollowed dialect start owner root) {placement : Placement} {labeled : Bool}
+    {earlier chosen : PegExpression} {later : List Item}
+    (placedIn : PlacedIn root (chosen.items ++ later))
+    (checked : excludesSettled dialect owner placement labeled earlier chosen later = true) :
+    (Obligation.excludes placement labeled earlier chosen later).Holds dialect tokens start owner
+    := by
+  simp only [excludesSettled, Bool.or_eq_true] at checked
+  rcases checked with plain | stepped
+  · exact excludes_of_excludesChecked startEnds plain
+  · exact excludes_of_lockstep startEnds places placedIn stepped
+
 mutual
 
 /-- An expression's obligations, where everything the check leaves
 holds: `wrap` places it in an alternative whose places `Follows`
-follows. -/
+follows, and every place after it stands there too. -/
 theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) (placement : Placement) :
     (expression : PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn expression later placement called after placed →
         OccursIn root [] Placement.entry called after placed) →
+      PlacedIn root later →
       (∀ obligation ∈ residue dialect owner placement expression later,
         obligation.Holds dialect tokens start owner) →
       Sites (grammarTable dialect) tokens dialect (Follows dialect start) owner
         placement expression later
-  | .terminal _, _, _, _ => trivial
-  | .nonterminal _, _, wrap, _ => fun _ _ _ allows ⟨_, _, derived, shallow, follows⟩ =>
+  | .terminal _, _, _, _, _ => trivial
+  | .nonterminal _, _, wrap, _, _ => fun _ _ _ allows ⟨_, _, derived, shallow, follows⟩ =>
     places _ _ _ (wrap _ _ _ .nonterminal) _ _ _ _ _ derived shallow follows allows
-  | .sequence parts, later, wrap, given =>
-    sitesSequence_of_residue startEnds places placement parts later
-      wrap given
-  | .choice alternatives, later, wrap, given =>
+  | .sequence parts, later, wrap, placedIn, given =>
+    sitesSequence_of_residue startEnds places placement parts later wrap placedIn given
+  | .choice alternatives, later, wrap, placedIn, given =>
     sitesChoice_of_residue startEnds places placement false [] alternatives later
-      (fun _ _ _ _ member occurs => wrap _ _ _ (.choice member occurs)) given
-  | .labeledChoice alternatives, later, wrap, given =>
+      (fun _ _ _ _ member occurs => wrap _ _ _ (.choice member occurs)) placedIn given
+  | .labeledChoice alternatives, later, wrap, placedIn, given =>
     sitesChoice_of_residue startEnds places placement true [] alternatives later
-      (fun _ _ _ _ member occurs => wrap _ _ _ (.labeledChoice member occurs)) given
-  | .star inner, later, wrap, given => by
+      (fun _ _ _ _ member occurs => wrap _ _ _ (.labeledChoice member occurs)) placedIn given
+  | .star inner, later, wrap, placedIn, given => by
     simp only [residue, List.mem_append] at given
     exact ⟨sites_of_residue startEnds places _ inner _
         (fun _ _ _ occurs => wrap _ _ _ (.star occurs))
+        (PlacedIn.many (fun _ _ inside =>
+          let ⟨placed, occurs⟩ := OccursIn.of_items (placement := placement.after inner) inner inside
+          ⟨placed, wrap _ _ _ (.star occurs)⟩) placedIn)
         (fun obligation member => given obligation (.inl member)),
       holds_of_unlessChecked (obligation := .fails (placement.after inner) inner later)
-        (failsBefore_of_checked startEnds)
+        (failsBefore_of_settled startEnds places placedIn)
         (fun obligation member => given obligation (.inr member))⟩
-  | .plus inner, later, wrap, given => by
+  | .plus inner, later, wrap, placedIn, given => by
     simp only [residue, List.mem_append] at given
     exact ⟨sites_of_residue startEnds places _ inner _
         (fun _ _ _ occurs => wrap _ _ _ (.plus occurs))
+        (PlacedIn.many (fun _ _ inside =>
+          let ⟨placed, occurs⟩ := OccursIn.of_items (placement := placement.after inner) inner inside
+          ⟨placed, wrap _ _ _ (.plus occurs)⟩) placedIn)
         (fun obligation member => given obligation (.inl member)),
       holds_of_unlessChecked (obligation := .fails (placement.after inner) inner later)
-        (failsBefore_of_checked startEnds)
+        (failsBefore_of_settled startEnds places placedIn)
         (fun obligation member => given obligation (.inr member))⟩
-  | .optional inner, later, wrap, given => by
+  | .optional inner, later, wrap, placedIn, given => by
     simp only [residue, List.mem_append] at given
     exact ⟨sites_of_residue startEnds places placement inner _
-        (fun _ _ _ occurs => wrap _ _ _ (.optional occurs))
+        (fun _ _ _ occurs => wrap _ _ _ (.optional occurs)) placedIn
         (fun obligation member => given obligation (.inl member)),
       holds_of_unlessChecked (obligation := .fails placement inner later)
-        (failsBefore_of_checked startEnds)
+        (failsBefore_of_settled startEnds places placedIn)
         (fun obligation member => given obligation (.inr member))⟩
-  | .notFollowedBy inner, later, _, given =>
+  | .notFollowedBy inner, later, _, placedIn, given =>
     holds_of_unlessChecked (obligation := .fails placement inner later)
-      (failsBefore_of_checked startEnds) given
-  | .followedBy inner, later, _, given =>
+      (failsBefore_of_settled startEnds places placedIn) given
+  | .followedBy inner, later, _, placedIn, given =>
     holds_of_unlessChecked (obligation := .succeeds placement inner later)
-      (succeedsBefore_of_checked startEnds) given
-  | .throwing inner _, later, wrap, given =>
+      (succeedsBefore_of_settled startEnds places placedIn) given
+  | .throwing inner _, later, wrap, placedIn, given =>
     sites_of_residue startEnds places placement inner later
-      (fun _ _ _ occurs => wrap _ _ _ (.throwing occurs)) given
-  | .touching inner, later, wrap, given =>
+      (fun _ _ _ occurs => wrap _ _ _ (.throwing occurs)) placedIn given
+  | .touching inner, later, wrap, placedIn, given =>
     sites_of_residue startEnds places placement inner later
-      (fun _ _ _ occurs => wrap _ _ _ (.touching occurs)) given
-  | .level inner, later, wrap, given =>
+      (fun _ _ _ occurs => wrap _ _ _ (.touching occurs)) placedIn given
+  | .level inner, later, wrap, placedIn, given =>
     sites_of_residue startEnds places placement.deeper inner later
-      (fun _ _ _ occurs => wrap _ _ _ (.level occurs)) given
-  | .opensLevel inner, later, wrap, given =>
+      (fun _ _ _ occurs => wrap _ _ _ (.level occurs)) placedIn given
+  | .opensLevel inner, later, wrap, placedIn, given =>
     sites_of_residue startEnds places placement inner later
-      (fun _ _ _ occurs => wrap _ _ _ (.opensLevel occurs)) given
+      (fun _ _ _ occurs => wrap _ _ _ (.opensLevel occurs)) placedIn given
 
 /-- A sequence's parts' obligations, where everything the check leaves
 holds. -/
@@ -602,18 +701,23 @@ theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = tr
     (parts : List PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn (.sequence parts) later placement called after placed →
         OccursIn root [] Placement.entry called after placed) →
+      PlacedIn root later →
       (∀ obligation ∈ residueSequence dialect owner placement parts later,
         obligation.Holds dialect tokens start owner) →
       SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start) owner
         placement parts later
-  | [], _, _, _ => trivial
-  | part :: parts, later, wrap, given => by
+  | [], _, _, _, _ => trivial
+  | part :: parts, later, wrap, placedIn, given => by
     simp only [residueSequence, List.mem_append] at given
     exact ⟨sites_of_residue startEnds places placement part _
         (fun _ _ _ occurs => wrap _ _ _ (.sequenceHead occurs))
+        (PlacedIn.append (fun _ _ inside =>
+          let ⟨placed, occurs⟩ :=
+            OccursIn.of_itemsOfSequence (placement := placement.after part) parts inside
+          ⟨placed, wrap _ _ _ (.sequenceTail occurs)⟩) placedIn)
         (fun obligation member => given obligation (.inl member)),
       sitesSequence_of_residue startEnds places (placement.after part) parts later
-        (fun _ _ _ occurs => wrap _ _ _ (.sequenceTail occurs))
+        (fun _ _ _ occurs => wrap _ _ _ (.sequenceTail occurs)) placedIn
         (fun obligation member => given obligation (.inr member))⟩
 
 /-- A choice's alternatives' obligations, where everything the check
@@ -625,22 +729,25 @@ theorem sitesChoice_of_residue (startEnds : (relationFollow start).has 53 = true
       (∀ called after placed chosen, chosen ∈ alternatives →
         OccursIn chosen later placement called after placed →
           OccursIn root [] Placement.entry called after placed) →
+      PlacedIn root later →
       (∀ obligation ∈ residueChoice dialect owner placement labeled earlier alternatives later,
         obligation.Holds dialect tokens start owner) →
       SitesChoice (grammarTable dialect) tokens dialect (Follows dialect start) owner
         placement labeled earlier alternatives later
-  | _, [], _, _, _ => trivial
-  | earlier, chosen :: alternatives, later, wrap, given => by
+  | _, [], _, _, _, _ => trivial
+  | earlier, chosen :: alternatives, later, wrap, placedIn, given => by
     simp only [residueChoice, List.mem_append, List.mem_flatMap] at given
     refine ⟨sites_of_residue startEnds places placement chosen later
-        (fun _ _ _ occurs => wrap _ _ _ _ (.head _) occurs)
+        (fun _ _ _ occurs => wrap _ _ _ _ (.head _) occurs) placedIn
         (fun obligation member => given obligation (.inl (.inl member))),
       fun previous member => holds_of_unlessChecked
         (obligation := .excludes placement labeled previous chosen later)
-        (excludes_of_excludesChecked startEnds)
+        (excludes_of_settled startEnds places (PlacedIn.append (fun _ _ inside =>
+          let ⟨placed, occurs⟩ := OccursIn.of_items (placement := placement) chosen inside
+          ⟨placed, wrap _ _ _ _ (.head _) occurs⟩) placedIn))
         (fun obligation listed => given obligation (.inl (.inr ⟨previous, member, listed⟩))),
       sitesChoice_of_residue startEnds places placement labeled _ alternatives later
-        (fun _ _ _ _ member occurs => wrap _ _ _ _ (.tail _ member) occurs)
+        (fun _ _ _ _ member occurs => wrap _ _ _ _ (.tail _ member) occurs) placedIn
         (fun obligation member => given obligation (.inr member))⟩
 
 end
@@ -660,7 +767,8 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
       (List.range alternative).flatMap (fun earlier =>
         match (grammarTable dialect owner).alternativesOf.1[earlier]? with
         | some earlierExpression =>
-          unlessChecked (excludesChecked dialect owner earlierExpression expression [])
+          unlessChecked (excludesSettled dialect owner Placement.entry
+              (grammarTable dialect owner).alternativesOf.2 earlierExpression expression [])
             (.excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
               earlierExpression
               expression [])
@@ -672,14 +780,18 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
     refine ⟨alternative, inside, ?_⟩
     rw [notPoint, found]
     exact member
-  refine ⟨sites_of_residue startEnds (placesFollowed_of_plain found notPoint) Placement.entry
-    expression []
-    (fun _ _ _ occurs => occurs)
+  have places := placesFollowed_of_plain (start := start) found notPoint
+  have nothingAfter : PlacedIn expression [] := fun _ _ member => by
+    simp [occurrencesInItems] at member
+  refine ⟨sites_of_residue startEnds places Placement.entry expression []
+    (fun _ _ _ occurs => occurs) nothingAfter
     (fun obligation member => atIndex obligation (List.mem_append_left _ member)), ?_⟩
   intro earlier earlierExpression before earlierFound
   refine holds_of_unlessChecked
     (obligation := .excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
-      earlierExpression expression []) (excludes_of_excludesChecked startEnds)
+      earlierExpression expression [])
+    (excludes_of_settled startEnds places (PlacedIn.append (fun _ _ inside =>
+      OccursIn.of_items (placement := Placement.entry) expression inside) nothingAfter))
     (fun obligation member => atIndex obligation ?_)
   refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨earlier, List.mem_range.mpr before, ?_⟩)
   rw [earlierFound]
@@ -688,9 +800,7 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
 /-- The nonterminals whose alternatives that are no PEG point leave
 obligations the checks do not settle. -/
 def residueOwners : List Nonterminal :=
-  [.classDeclaration, .message, .classHeader, .nestedClass, .messagePattern,
-    .blockArgTypes, .whereClauseEntry, .setterBound, .inferenceExpr, .keywordArgument,
-    .sendExpression, .messages, .binaryMessage, .keywordMessage, .cascade, .tuple]
+  [.messagePattern, .whereClauseEntry, .binaryMessage]
 
 theorem nodeResidue_outside_check (dialect : Dialect) :
     (allNonterminals.all fun owner => residueOwners.contains owner || (nodeResidue dialect owner).isEmpty) =
@@ -710,9 +820,9 @@ owner. -/
 def residueCount (dialect : Dialect) : Nat :=
   residueOwners.foldl (fun sum owner => sum + (nodeResidue dialect owner).length) 0
 
-/-- The kernel's count of what the checks leave: twenty-eight
-obligations in each dialect. -/
-theorem residueCount_check : residueCount .newspeak3 = 28 ∧ residueCount .newspeakNext = 28 := by
+/-- The kernel's count of what the checks leave: three obligations in
+each dialect. -/
+theorem residueCount_check : residueCount .newspeak3 = 3 ∧ residueCount .newspeakNext = 3 := by
   decide
 
 /-! ## Strong completeness from what the first token leaves -/
