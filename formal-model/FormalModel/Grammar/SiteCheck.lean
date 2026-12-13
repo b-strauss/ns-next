@@ -304,15 +304,34 @@ theorem holds_of_unlessChecked {checked : Bool} {obligation : Obligation}
   · exact given obligation (by simp [unlessChecked])
   · exact settled rfl
 
-variable {root : PegExpression} {alternative : Nat}
+variable {root : PegExpression}
+
+/-- Every place a nonterminal stands in `root`, an alternative of
+`owner`, is a place `Follows` follows: what the items after it derive,
+followed by what `owner` may leave. -/
+def PlacesFollowed (lower : Lower) (dialect : Dialect) (start owner : Nonterminal)
+    (root : PegExpression) : Prop :=
+  ∀ called after placed, OccursIn root [] Placement.entry called after placed →
+    ∀ middle rest children ownerDepth depth, DerivesItems lower dialect after middle rest children →
+      ShallowAt ownerDepth children.toList → Follows lower dialect start owner ownerDepth rest →
+        placed.Allows ownerDepth depth → Follows lower dialect start called depth middle
+
+/-- At an alternative that is no PEG point, `Follows` follows every
+place. -/
+theorem placesFollowed_of_plain {alternative : Nat}
+    (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
+    (notPoint : pegPoint owner alternative = false) :
+    PlacesFollowed lower dialect start owner root :=
+  fun _ _ _ occurs _ _ _ _ _ derived shallow follows allows =>
+    .plain found notPoint occurs derived shallow follows allows
 
 mutual
 
 /-- An expression's obligations, where everything the check leaves
-holds: `wrap` places it in an alternative that is no PEG point. -/
+holds: `wrap` places it in an alternative whose places `Follows`
+follows. -/
 theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
-    (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
-    (notPoint : pegPoint owner alternative = false) (placement : Placement) :
+    (places : PlacesFollowed lower dialect start owner root) (placement : Placement) :
     (expression : PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn expression later placement called after placed →
         OccursIn root [] Placement.entry called after placed) →
@@ -322,19 +341,19 @@ theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
         placement expression later
   | .terminal _, _, _, _ => trivial
   | .nonterminal _, _, wrap, _ => fun _ _ _ allows ⟨_, _, derived, shallow, follows⟩ =>
-    .plain found notPoint (wrap _ _ _ .nonterminal) derived shallow follows allows
+    places _ _ _ (wrap _ _ _ .nonterminal) _ _ _ _ _ derived shallow follows allows
   | .sequence parts, later, wrap, given =>
-    sitesSequence_of_residue startEnds found notPoint placement parts later
+    sitesSequence_of_residue startEnds places placement parts later
       wrap given
   | .choice alternatives, later, wrap, given =>
-    sitesChoice_of_residue startEnds found notPoint placement false [] alternatives later
+    sitesChoice_of_residue startEnds places placement false [] alternatives later
       (fun _ _ _ _ member occurs => wrap _ _ _ (.choice member occurs)) given
   | .labeledChoice alternatives, later, wrap, given =>
-    sitesChoice_of_residue startEnds found notPoint placement true [] alternatives later
+    sitesChoice_of_residue startEnds places placement true [] alternatives later
       (fun _ _ _ _ member occurs => wrap _ _ _ (.labeledChoice member occurs)) given
   | .star inner, later, wrap, given => by
     simp only [residue, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint _ inner _
+    exact ⟨sites_of_residue startEnds places _ inner _
         (fun _ _ _ occurs => wrap _ _ _ (.star occurs))
         (fun obligation member => given obligation (.inl member)),
       holds_of_unlessChecked (obligation := .fails (placement.after inner) inner later)
@@ -342,7 +361,7 @@ theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
         (fun obligation member => given obligation (.inr member))⟩
   | .plus inner, later, wrap, given => by
     simp only [residue, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint _ inner _
+    exact ⟨sites_of_residue startEnds places _ inner _
         (fun _ _ _ occurs => wrap _ _ _ (.plus occurs))
         (fun obligation member => given obligation (.inl member)),
       holds_of_unlessChecked (obligation := .fails (placement.after inner) inner later)
@@ -350,7 +369,7 @@ theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
         (fun obligation member => given obligation (.inr member))⟩
   | .optional inner, later, wrap, given => by
     simp only [residue, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint placement inner _
+    exact ⟨sites_of_residue startEnds places placement inner _
         (fun _ _ _ occurs => wrap _ _ _ (.optional occurs))
         (fun obligation member => given obligation (.inl member)),
       holds_of_unlessChecked (obligation := .fails placement inner later)
@@ -363,23 +382,22 @@ theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
     holds_of_unlessChecked (obligation := .succeeds placement inner later)
       (succeedsBefore_of_checked startEnds) given
   | .throwing inner _, later, wrap, given =>
-    sites_of_residue startEnds found notPoint placement inner later
+    sites_of_residue startEnds places placement inner later
       (fun _ _ _ occurs => wrap _ _ _ (.throwing occurs)) given
   | .touching inner, later, wrap, given =>
-    sites_of_residue startEnds found notPoint placement inner later
+    sites_of_residue startEnds places placement inner later
       (fun _ _ _ occurs => wrap _ _ _ (.touching occurs)) given
   | .level inner, later, wrap, given =>
-    sites_of_residue startEnds found notPoint placement.deeper inner later
+    sites_of_residue startEnds places placement.deeper inner later
       (fun _ _ _ occurs => wrap _ _ _ (.level occurs)) given
   | .opensLevel inner, later, wrap, given =>
-    sites_of_residue startEnds found notPoint placement inner later
+    sites_of_residue startEnds places placement inner later
       (fun _ _ _ occurs => wrap _ _ _ (.opensLevel occurs)) given
 
 /-- A sequence's parts' obligations, where everything the check leaves
 holds. -/
 theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = true)
-    (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
-    (notPoint : pegPoint owner alternative = false) (placement : Placement) :
+    (places : PlacesFollowed lower dialect start owner root) (placement : Placement) :
     (parts : List PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn (.sequence parts) later placement called after placed →
         OccursIn root [] Placement.entry called after placed) →
@@ -390,18 +408,18 @@ theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = tr
   | [], _, _, _ => trivial
   | part :: parts, later, wrap, given => by
     simp only [residueSequence, List.mem_append] at given
-    exact ⟨sites_of_residue startEnds found notPoint placement part _
+    exact ⟨sites_of_residue startEnds places placement part _
         (fun _ _ _ occurs => wrap _ _ _ (.sequenceHead occurs))
         (fun obligation member => given obligation (.inl member)),
-      sitesSequence_of_residue startEnds found notPoint (placement.after part) parts later
+      sitesSequence_of_residue startEnds places (placement.after part) parts later
         (fun _ _ _ occurs => wrap _ _ _ (.sequenceTail occurs))
         (fun obligation member => given obligation (.inr member))⟩
 
 /-- A choice's alternatives' obligations, where everything the check
 leaves holds. -/
 theorem sitesChoice_of_residue (startEnds : (relationFollow start).has 53 = true)
-    (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some root)
-    (notPoint : pegPoint owner alternative = false) (placement : Placement) (labeled : Bool) :
+    (places : PlacesFollowed lower dialect start owner root) (placement : Placement)
+    (labeled : Bool) :
     (earlier alternatives : List PegExpression) → (later : List Item) →
       (∀ called after placed chosen, chosen ∈ alternatives →
         OccursIn chosen later placement called after placed →
@@ -413,14 +431,14 @@ theorem sitesChoice_of_residue (startEnds : (relationFollow start).has 53 = true
   | _, [], _, _, _ => trivial
   | earlier, chosen :: alternatives, later, wrap, given => by
     simp only [residueChoice, List.mem_append, List.mem_flatMap] at given
-    refine ⟨sites_of_residue startEnds found notPoint placement chosen later
+    refine ⟨sites_of_residue startEnds places placement chosen later
         (fun _ _ _ occurs => wrap _ _ _ _ (.head _) occurs)
         (fun obligation member => given obligation (.inl (.inl member))),
       fun previous member => holds_of_unlessChecked
         (obligation := .excludes placement labeled previous chosen later)
         (excludes_of_checked startEnds)
         (fun obligation listed => given obligation (.inl (.inr ⟨previous, member, listed⟩))),
-      sitesChoice_of_residue startEnds found notPoint placement labeled _ alternatives later
+      sitesChoice_of_residue startEnds places placement labeled _ alternatives later
         (fun _ _ _ _ member occurs => wrap _ _ _ _ (.tail _ member) occurs)
         (fun obligation member => given obligation (.inr member))⟩
 
@@ -453,7 +471,8 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken} {
     refine ⟨alternative, inside, ?_⟩
     rw [notPoint, found]
     exact member
-  refine ⟨sites_of_residue startEnds found notPoint Placement.entry expression []
+  refine ⟨sites_of_residue startEnds (placesFollowed_of_plain found notPoint) Placement.entry
+    expression []
     (fun _ _ _ occurs => occurs)
     (fun obligation member => atIndex obligation (List.mem_append_left _ member)), ?_⟩
   intro earlier earlierExpression before earlierFound

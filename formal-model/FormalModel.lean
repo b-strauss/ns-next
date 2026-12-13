@@ -31,6 +31,7 @@ import FormalModel.Grammar.FirstFollow
 import FormalModel.Grammar.Starts
 import FormalModel.Grammar.SiteCheck
 import FormalModel.Grammar.Tables
+import FormalModel.Grammar.Points
 
 /-!
 # The formal model of ns-next

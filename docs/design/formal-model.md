@@ -1299,8 +1299,27 @@ dialect. Few of them need more than a few tokens:
 
 `parse_complete_of_residue` states strong
 completeness from a start symbol of the book's under the residue's
-obligations and `PointComplete` at every PEG point, which, with the
-reverse bridges, is what remains open.
+obligations and `PointComplete` at every PEG point.
+
+**The points.** At a PEG point the relation states the PEG's decision
+as a premise of the constructor, which holds of the derivation at hand
+and not of every input the follow allows, so that a point's decision is
+no obligation of `Sites` but is proved from that premise, in
+`Grammar/Points.lean`. The site check serves a point's other parts:
+`sites_of_residue` asks only that `Follows` follow every place a
+nonterminal stands in the alternative (`PlacesFollowed`), which
+`Follows.plain` gives at an alternative that is no point and
+`Follows.point`, through `pointItems`, at one. A repetition whose stop
+the constructor states is read through `EvaluatesStar.complete_until`,
+which asks the stop only at the input the derivation leaves.
+`doubleBarSelector_pointComplete` proves the `||` selector so, its stop
+from `beginsWithJoinedSpecialToken` (`joinedSpecialToken_fails`), and
+`languageId_word_pointComplete` and `languageId_name_pointComplete`
+the language id's two alternatives, the `&` from `languageIdFollows`
+(`languageIdFollows_succeeds`) and the `!` and the first alternative's
+failure from `beginsWithClassOrAccessModifier`
+(`classOrModifier_fails`). The other eight points, the residue's
+obligations and the reverse bridges remain open.
 
 **The literal tables.** The kernel checks the three tables the analyses
 read -- `relationLookahead`, `relationFollow` and `grammarStarts` --
