@@ -9,8 +9,14 @@ follow `Follows` instantiates, and the obligations of every alternative
 that is no PEG point checked against the lookahead the relation allows
 (`lookaheadSet`) and what the PEG may do by the first token
 (`grammarStarts`). An obligation the first token settles is discharged
-here once for all; what remains, `nodeResidue`, is listed by the kernel
-and stated as it is (`nodeSites_of_residue`).
+here once for all, and so is an exclusion the headroom clause settles:
+where the chosen alternative enters a level before it reads anything,
+its success shows the depth below the limit, so that the earlier
+alternative's first level is entered too and only what it holds
+decides, by the first token (`excludesChecked`,
+`excludes_of_excludesChecked`). What remains, `nodeResidue`, is listed
+by the kernel, counted (`residueCount_check`) and stated as it is
+(`nodeSites_of_residue`).
 -/
 
 namespace FormalModel.Grammar
@@ -117,7 +123,7 @@ theorem grammarStarts_closed (dialect : Dialect) :
     · exact startsClosedCheck_holds.2
   exact List.all_eq_true.mp closed nonterminal (List.mem_of_getElem? (allNonterminals_index nonterminal))
 
-/-! ## The obligations the first token settles -/
+/-! ## The obligations the first token and the headroom settle -/
 
 /-- An obligation of `Sites` the first token may not settle. -/
 inductive Obligation where
@@ -152,6 +158,42 @@ def failsChecked (dialect : Dialect) (owner : Nonterminal) (expression : PegExpr
 /-- Whether `expression` surely succeeds wherever `later` may go on. -/
 def succeedsChecked (owner : Nonterminal) (expression : PegExpression) (later : List Item) : Bool :=
   (lookaheadSet owner later).within (sureOf expression)
+
+/-- Whether an expression enters a level before it does anything else:
+a level, or a sequence whose first part does. -/
+def PegExpression.entersLevelFirstPlain : PegExpression → Bool
+  | .level _ => true
+  | .sequence (first :: _) => first.entersLevelFirstPlain
+  | _ => false
+
+/-- Whether an expression enters a level first, a nonterminal unfolded
+once: every alternative of its production does. -/
+def PegExpression.entersLevelFirst (table : Nonterminal → PegExpression) :
+    PegExpression → Bool
+  | .nonterminal called =>
+    (table called).alternativesOf.1.all PegExpression.entersLevelFirstPlain
+  | other => other.entersLevelFirstPlain
+
+/-- Whether `expression`, entered below the limit, surely fails wherever
+`later` may go on: a level is entered there, so only what it holds
+decides, by the first token; a sequence fails where its first part
+does. -/
+def failsCheckedBelow (dialect : Dialect) (owner : Nonterminal) :
+    PegExpression → List Item → Bool
+  | .level inner, later => failsChecked dialect owner inner later
+  | .sequence (first :: _), later => failsCheckedBelow dialect owner first later
+  | other, later => failsChecked dialect owner other later
+
+/-- Whether the alternative `earlier`, before `chosen` in a choice of
+`owner` with `later` after it, surely fails wherever `chosen` succeeds
+and `later` goes on: by the first token, or, where `chosen` enters a
+level first and so shows the depth below the limit, by the first token
+of what `earlier`'s own first level holds (the headroom clause). -/
+def excludesChecked (dialect : Dialect) (owner : Nonterminal) (earlier chosen : PegExpression)
+    (later : List Item) : Bool :=
+  failsChecked dialect owner earlier (chosen.items ++ later) ||
+    (chosen.entersLevelFirst (grammarTable dialect) &&
+      failsCheckedBelow dialect owner earlier (chosen.items ++ later))
 
 /-- `[obligation]` unless the check settles it. -/
 def unlessChecked (checked : Bool) (obligation : Obligation) : List Obligation :=
@@ -207,7 +249,7 @@ def residueChoice (dialect : Dialect) (owner : Nonterminal) (placement : Placeme
   | earlier, alternative :: alternatives, later =>
     residue dialect owner placement alternative later ++
       earlier.flatMap (fun previous =>
-        unlessChecked (failsChecked dialect owner previous (alternative.items ++ later))
+        unlessChecked (excludesChecked dialect owner previous alternative later)
           (.excludes placement labeled previous alternative later)) ++
       residueChoice dialect owner placement labeled (earlier ++ [alternative]) alternatives later
 
@@ -226,7 +268,7 @@ def nodeResidue (dialect : Dialect) (owner : Nonterminal) : List Obligation :=
         (List.range index).flatMap fun earlier =>
           match alternatives[earlier]? with
           | some earlierExpression =>
-            unlessChecked (failsChecked dialect owner earlierExpression (expression.items ++ []))
+            unlessChecked (excludesChecked dialect owner earlierExpression expression [])
               (.excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
                 earlierExpression
                 expression [])
@@ -293,6 +335,164 @@ theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
   cases labeled
   · rfl
   · simp [Declines, Result.failed]
+
+/-- A sequence that did not fail ran its first part without failing. -/
+theorem Evaluates.head_of_sequence {table : Nonterminal → PegExpression}
+    {first : PegExpression} {parts : List PegExpression} {position : Position} {depth : Nat}
+    {result : Result}
+    (evaluated : Evaluates table tokens (.sequence (first :: parts)) position depth result)
+    (succeeded : result.failed = none) :
+    ∃ headResult, Evaluates table tokens first position depth headResult ∧
+      headResult.failed = none := by
+  cases evaluated with
+  | sequence items =>
+    cases items with
+    | cons head _ => exact ⟨_, head, rfl⟩
+    | stops _ notRead => cases result <;> simp [Result.failed] at succeeded notRead
+
+/-- A success of an expression that enters a level first was entered
+below the limit: a level entered at the limit throws. -/
+theorem Evaluates.below_of_entersLevelFirstPlain {table : Nonterminal → PegExpression} :
+    (expression : PegExpression) → {position : Position} → {depth : Nat} → {result : Result} →
+    expression.entersLevelFirstPlain = true →
+    Evaluates table tokens expression position depth result → result.failed = none →
+      depth < nestingLimit
+  | .level _, _, _, _, _, evaluated, succeeded => by
+    cases evaluated with
+    | levelTooDeep => simp [Result.failed] at succeeded
+    | level within _ => unfold nestingLimit at *; omega
+  | .sequence (first :: _), _, _, _, enters, evaluated, succeeded => by
+    obtain ⟨_, head, headSucceeded⟩ := Evaluates.head_of_sequence evaluated succeeded
+    exact Evaluates.below_of_entersLevelFirstPlain first enters head headSucceeded
+  | .terminal _, _, _, _, enters, _, _
+  | .nonterminal _, _, _, _, enters, _, _
+  | .sequence [], _, _, _, enters, _, _
+  | .choice _, _, _, _, enters, _, _
+  | .labeledChoice _, _, _, _, enters, _, _
+  | .star _, _, _, _, enters, _, _
+  | .plus _, _, _, _, enters, _, _
+  | .optional _, _, _, _, enters, _, _
+  | .notFollowedBy _, _, _, _, enters, _, _
+  | .followedBy _, _, _, _, enters, _, _
+  | .throwing _ _, _, _, _, enters, _, _
+  | .touching _, _, _, _, enters, _, _
+  | .opensLevel _, _, _, _, enters, _, _ => by
+    simp [PegExpression.entersLevelFirstPlain] at enters
+
+/-- A success among the alternatives of a production that all enter a
+level first was entered below the limit. -/
+theorem EvaluatesAlternatives.below_of_all {table : Nonterminal → PegExpression}
+    {nonterminal : Nonterminal} {alternatives : List PegExpression} {labeled : Bool}
+    {pending : Option RefusalRule} {position : Position} {depth : Nat} {tree : DerivationTree}
+    {rest : Position}
+    (all : alternatives.all PegExpression.entersLevelFirstPlain = true) :
+    {alternative : Nat} → {result : NodeResult} →
+    EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative pending
+      position depth result → result = .success tree rest →
+      depth < nestingLimit
+  | _, _, .outside _, equal => by cases equal
+  | _, _, .succeeded found evaluated, _ =>
+    Evaluates.below_of_entersLevelFirstPlain _
+      (List.all_eq_true.mp all _ (List.mem_of_getElem? found)) evaluated rfl
+  | _, _, .next _ _ _ _ more, equal => EvaluatesAlternatives.below_of_all all more equal
+  | _, _, .fails (levelResult := levelResult) _ _ _ _, equal => by
+    cases levelResult <;> simp [NodeResult.ofFailure] at equal
+
+/-- A success of an expression that enters a level first, a nonterminal
+unfolded once, was entered below the limit. -/
+theorem Evaluates.below_of_entersLevelFirst {table : Nonterminal → PegExpression}
+    {expression : PegExpression} {position : Position} {depth : Nat} {result : Result}
+    (enters : expression.entersLevelFirst table = true)
+    (evaluated : Evaluates table tokens expression position depth result)
+    (succeeded : result.failed = none) :
+    depth < nestingLimit := by
+  cases expression with
+  | nonterminal called =>
+    cases evaluated with
+    | nonterminal node =>
+      rename_i nodeResult
+      cases nodeResult with
+      | success tree rest => exact EvaluatesAlternatives.below_of_all enters node rfl
+      | failure => simp [NodeResult.lift, Result.failed] at succeeded
+      | thrown => simp [NodeResult.lift, Result.failed] at succeeded
+  | _ => exact Evaluates.below_of_entersLevelFirstPlain _ enters evaluated succeeded
+
+/-- What the first-token check settles at a shape of the lookahead, at
+any depth. -/
+theorem fails_of_checked_at {expression : PegExpression} {later : List Item}
+    {position : Position} {depth : Nat}
+    (checked : failsChecked dialect owner expression later = true)
+    (member : (lookaheadSet owner later).has (shapeAt tokens position) = true) :
+    Evaluates (grammarTable dialect) tokens expression position depth .failure := by
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
+    expression position depth
+  have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
+    evaluated
+  rw [← obeys.mayNotFail (ShapeSet.not_has_of_disjoint checked member)]
+  exact evaluated
+
+/-- What the headroom clause's check settles at a shape of the
+lookahead, below the limit: the first level is entered, and what it
+holds fails by the first token. -/
+theorem fails_of_checkedBelow :
+    (expression : PegExpression) → {later : List Item} → {position : Position} → {depth : Nat} →
+    failsCheckedBelow dialect owner expression later = true →
+    (lookaheadSet owner later).has (shapeAt tokens position) = true → depth < nestingLimit →
+      Evaluates (grammarTable dialect) tokens expression position depth .failure
+  | .level inner, _, _, depth, checked, member, below => by
+    have inside : Evaluates (grammarTable dialect) tokens inner _ (depth + 1) .failure :=
+      fails_of_checked_at (owner := owner) checked member
+    have entered := Evaluates.level (tokens := tokens) (table := grammarTable dialect)
+      (by unfold nestingLimit at *; omega) inside
+    simpa [levelResult] using entered
+  | .sequence (first :: _), _, _, _, checked, member, below =>
+    .sequence (.stops (fails_of_checkedBelow first checked member below) rfl)
+  | .terminal _, _, _, _, checked, member, _
+  | .nonterminal _, _, _, _, checked, member, _
+  | .sequence [], _, _, _, checked, member, _
+  | .choice _, _, _, _, checked, member, _
+  | .labeledChoice _, _, _, _, checked, member, _
+  | .star _, _, _, _, checked, member, _
+  | .plus _, _, _, _, checked, member, _
+  | .optional _, _, _, _, checked, member, _
+  | .notFollowedBy _, _, _, _, checked, member, _
+  | .followedBy _, _, _, _, checked, member, _
+  | .throwing _ _, _, _, _, checked, member, _
+  | .touching _, _, _, _, checked, member, _
+  | .opensLevel _, _, _, _, checked, member, _ =>
+    fails_of_checked_at checked member
+
+/-- The headroom clause: where the chosen alternative enters a level
+first, its success shows the depth below the limit, so the earlier
+alternative fails wherever the chosen one succeeds and the rest goes on
+if what the earlier one's first level holds cannot begin there. -/
+theorem excludes_of_checkedBelow (startEnds : (relationFollow start).has 53 = true)
+    {placement : Placement} {labeled : Bool} {earlier chosen : PegExpression} {later : List Item}
+    (enters : chosen.entersLevelFirst (grammarTable dialect) = true)
+    (checked : failsCheckedBelow dialect owner earlier (chosen.items ++ later) = true) :
+    Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
+      placement labeled earlier chosen later := by
+  intro _ _ _ input middle children position _ depth rest newDepth _ _ _ derived _ _ _ continued
+    placed chosenSucceeds _
+  obtain ⟨final, finalChildren, derivedLater, -, follows⟩ := continued
+  have member := lookaheadSet_has (derived.append derivedLater) (follows_accounted startEnds follows)
+  rw [← placed] at member
+  refine ⟨_, fails_of_checkedBelow _ checked member
+    (Evaluates.below_of_entersLevelFirst enters chosenSucceeds rfl), ?_⟩
+  cases labeled
+  · rfl
+  · simp [Declines, Result.failed]
+
+/-- An exclusion `excludesChecked` settles holds. -/
+theorem excludes_of_excludesChecked (startEnds : (relationFollow start).has 53 = true)
+    {placement : Placement} {labeled : Bool} {earlier chosen : PegExpression} {later : List Item}
+    (checked : excludesChecked dialect owner earlier chosen later = true) :
+    Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
+      placement labeled earlier chosen later := by
+  simp only [excludesChecked, Bool.or_eq_true, Bool.and_eq_true] at checked
+  rcases checked with plain | ⟨enters, below⟩
+  · exact excludes_of_checked startEnds plain
+  · exact excludes_of_checkedBelow startEnds enters below
 
 /-- An obligation the check leaves holds where the check settles it, and
 otherwise where it is given. -/
@@ -437,7 +637,7 @@ theorem sitesChoice_of_residue (startEnds : (relationFollow start).has 53 = true
         (fun obligation member => given obligation (.inl (.inl member))),
       fun previous member => holds_of_unlessChecked
         (obligation := .excludes placement labeled previous chosen later)
-        (excludes_of_checked startEnds)
+        (excludes_of_excludesChecked startEnds)
         (fun obligation listed => given obligation (.inl (.inr ⟨previous, member, listed⟩))),
       sitesChoice_of_residue startEnds places placement labeled _ alternatives later
         (fun _ _ _ _ member occurs => wrap _ _ _ _ (.tail _ member) occurs)
@@ -460,7 +660,7 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
       (List.range alternative).flatMap (fun earlier =>
         match (grammarTable dialect owner).alternativesOf.1[earlier]? with
         | some earlierExpression =>
-          unlessChecked (failsChecked dialect owner earlierExpression (expression.items ++ []))
+          unlessChecked (excludesChecked dialect owner earlierExpression expression [])
             (.excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
               earlierExpression
               expression [])
@@ -479,31 +679,41 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
   intro earlier earlierExpression before earlierFound
   refine holds_of_unlessChecked
     (obligation := .excludes Placement.entry (grammarTable dialect owner).alternativesOf.2
-      earlierExpression expression []) (excludes_of_checked startEnds)
+      earlierExpression expression []) (excludes_of_excludesChecked startEnds)
     (fun obligation member => atIndex obligation ?_)
   refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨earlier, List.mem_range.mpr before, ?_⟩)
   rw [earlierFound]
   exact member
 
 /-- The nonterminals whose alternatives that are no PEG point leave
-obligations the first token does not settle. -/
+obligations the checks do not settle. -/
 def residueOwners : List Nonterminal :=
   [.classDeclaration, .message, .classHeader, .nestedClass, .messagePattern,
     .blockArgTypes, .whereClauseEntry, .setterBound, .inferenceExpr, .keywordArgument,
-    .sendExpression, .messages, .binaryMessage, .keywordMessage, .cascade, .primary, .tuple]
+    .sendExpression, .messages, .binaryMessage, .keywordMessage, .cascade, .tuple]
 
 theorem nodeResidue_outside_check (dialect : Dialect) :
     (allNonterminals.all fun owner => residueOwners.contains owner || (nodeResidue dialect owner).isEmpty) =
       true := by
   cases dialect <;> decide
 
-/-- Every other nonterminal's obligations the first token settles. -/
+/-- Every other nonterminal's obligations the checks settle. -/
 theorem nodeResidue_outside {dialect : Dialect} {owner : Nonterminal}
     (outside : owner ∉ residueOwners) : nodeResidue dialect owner = [] := by
   have atOwner := List.all_eq_true.mp (nodeResidue_outside_check dialect) owner
     (List.mem_of_getElem? (allNonterminals_index owner))
   simp only [Bool.or_eq_true, List.contains_iff_mem, List.isEmpty_iff] at atOwner
   exact atOwner.resolve_left outside
+
+/-- How many obligations the checks leave in a dialect, over every
+owner. -/
+def residueCount (dialect : Dialect) : Nat :=
+  residueOwners.foldl (fun sum owner => sum + (nodeResidue dialect owner).length) 0
+
+/-- The kernel's count of what the checks leave: twenty-eight
+obligations in each dialect. -/
+theorem residueCount_check : residueCount .newspeak3 = 28 ∧ residueCount .newspeakNext = 28 := by
+  decide
 
 /-! ## Strong completeness from what the first token leaves -/
 

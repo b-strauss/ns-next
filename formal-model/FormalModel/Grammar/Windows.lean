@@ -57,12 +57,8 @@ theorem Fits.head {set : ShapeSet} {later : Window} {input : List GrammarToken}
 
 /-! ## The shapes a terminal class reads whole, splits and surely reads -/
 
-/-- The shapes of the reserved words, which `primary`'s name refuses. -/
-def reservedShapes : ShapeSet := ShapeSet.ofList [2, 3, 4, 12, 13, 14]
-
 /-- The shapes a terminal class reads a whole token of. -/
 def terminalWhole : Terminal → ShapeSet
-  | .nameButNotReserved => nameShapes ^^^ reservedShapes
   | .closingAngle => kindShapes .greaterThan
   | .expectedBar => kindShapes .bar
   | terminal => terminalStarts terminal
@@ -80,112 +76,20 @@ def terminalCertain : Terminal → ShapeSet
   | .nameButNotReserved => nameShapes ^^^ reservedShapes
   | terminal => terminalSure terminal
 
-theorem ShapeSet.has_xor (first second : ShapeSet) (shape : Nat) :
-    (first ^^^ second).has shape = (first.has shape ^^ second.has shape) :=
-  Nat.testBit_xor first second shape
-
-/-- The shapes of a name's tokens are the identifiers' 1 to 16 and the
-four words' with tokens of their own. -/
-theorem nameShapes_has {shape : Nat} (member : nameShapes.has shape = true) :
-    (1 ≤ shape ∧ shape ≤ 16) ∨ (26 ≤ shape ∧ shape ≤ 29) := by
-  have small : shape < 54 ∨ 54 ≤ shape := Nat.lt_or_ge shape 54
-  rcases small with small | large
-  · revert member
-    revert shape
-    decide
-  · exfalso
-    have zero : nameShapes.has shape = false := by
-      simp only [ShapeSet.has]
-      apply Nat.testBit_lt_two_pow
-      exact Nat.lt_of_lt_of_le (by decide) (Nat.pow_le_pow_right (by decide) large)
-    rw [zero] at member
-    cases member
-
-/-- A token whose shape is a name's is a name. -/
-theorem isName_of_shape {token : GrammarToken} (member : nameShapes.has (shapeOf token) = true) :
-    TokenCondition.isName token = true := by
-  have kindIs := kindOfShape_shapeOf token
-  rcases nameShapes_has member with identifier | word
-  · have : token.kind = .identifier := by
-      rw [← kindIs]
-      simp [kindOfShape, identifier.2]
-    simp [TokenCondition.isName, this]
-  · have small : ¬ shapeOf token ≤ 16 := by omega
-    have notSelector : ¬ shapeOf token ≤ 23 := by omega
-    have cases : shapeOf token = 26 ∨ shapeOf token = 27 ∨ shapeOf token = 28 ∨
-        shapeOf token = 29 := by omega
-    rcases cases with same | same | same | same <;>
-      (rw [same] at kindIs
-       simp only [kindOfShape] at kindIs
-       simp [TokenCondition.isName, ← kindIs])
-
-/-- A reserved word has a shape of `reservedShapes`. -/
-theorem reservedShapes_of_reserved {token : GrammarToken}
-    (reserved : TokenCondition.isReservedWord token = true) :
-    reservedShapes.has (shapeOf token) = true := by
-  simp only [TokenCondition.isReservedWord, Bool.and_eq_true, beq_iff_eq, Lexical.isReservedWord,
-    reservedWords, List.contains_iff_mem, List.mem_cons, List.not_mem_nil, or_false] at reserved
-  obtain ⟨identifier, word⟩ := reserved
-  simp only [shapeOf, identifier]
-  rcases word with same | same | same | same | same | same <;> rw [same] <;> decide
-
-/-- An identifier whose shape is a reserved word's is that word. -/
-theorem reserved_of_reservedShapes {token : GrammarToken} (identifier : token.kind = .identifier)
-    (member : reservedShapes.has (shapeOf token) = true) :
-    TokenCondition.isReservedWord token = true := by
-  have shapeIs : shapeOf token = identifierShape token.text := by simp [shapeOf, identifier]
-  rw [shapeIs] at member
-  have listed : identifierShape token.text ∈ [2, 3, 4, 12, 13, 14] := by
-    simpa [reservedShapes, ShapeSet.has_ofList] using member
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
-  have word : ∀ word ∈ spelledWords, identifierShape token.text = identifierShape word →
-      token.text = word := fun word inWords same => shapeAmong_injective spelledWords 1 inWords same
-  simp only [TokenCondition.isReservedWord, identifier, beq_self_eq_true, Bool.true_and,
-    Lexical.isReservedWord, reservedWords]
-  rcases listed with same | same | same | same | same | same
-  · rw [word "outer" (by decide) same]; decide
-  · rw [word "self" (by decide) same]; decide
-  · rw [word "super" (by decide) same]; decide
-  · rw [word "true" (by decide) same]; decide
-  · rw [word "false" (by decide) same]; decide
-  · rw [word "nil" (by decide) same]; decide
-
 /-- A token a terminal class accepts whole has a shape the class reads
 whole. -/
 theorem terminalWhole_of_accepts {terminal : Terminal} {token : GrammarToken}
     (accepted : terminal.accepts token = true) :
     (terminalWhole terminal).has (shapeOf token) = true := by
   cases terminal with
-  | nameButNotReserved =>
-    simp only [Terminal.accepts, TokenCondition.isNameButNotReserved, Bool.and_eq_true,
-      Bool.not_eq_true'] at accepted
-    have name := terminalStarts_of_accepts (terminal := .name) (by simpa [Terminal.accepts] using
-      accepted.1)
-    simp only [terminalWhole, ShapeSet.has_xor]
-    simp only [terminalStarts] at name
-    rw [name]
-    cases reserved : reservedShapes.has (shapeOf token)
-    · rfl
-    · exfalso
-      have identifier : token.kind = .identifier := by
-        rcases nameShapes_has name with small | word
-        · have kindIs := kindOfShape_shapeOf token
-          rw [← kindIs]
-          simp [kindOfShape, small.2]
-        · have inReserved : shapeOf token ∈ [2, 3, 4, 12, 13, 14] := by
-            simpa [reservedShapes, ShapeSet.has_ofList] using reserved
-          simp only [List.mem_cons, List.not_mem_nil, or_false] at inReserved
-          omega
-      rw [reserved_of_reservedShapes identifier reserved] at accepted
-      cases accepted.2
   | closingAngle =>
     simp only [Terminal.accepts, beq_iff_eq] at accepted
     exact kindShapes_of_kind accepted
   | expectedBar =>
     simp only [Terminal.accepts, beq_iff_eq] at accepted
     exact kindShapes_of_kind accepted
-  | kind _ | name | accessModifier | string | word _ | selector _ | selectorButNotMinus =>
-    exact terminalStarts_of_accepts accepted
+  | kind _ | name | nameButNotReserved | accessModifier | string | word _ | selector _
+  | selectorButNotMinus => exact terminalStarts_of_accepts accepted
 
 /-- A token a terminal class splits has a shape the class splits. -/
 theorem terminalSplits_of_split {terminal : Terminal} {token first : GrammarToken}

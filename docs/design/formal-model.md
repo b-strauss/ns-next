@@ -1328,20 +1328,34 @@ what each nonterminal's derivations begin with, and `relationFollow`,
 what each may leave, both computed once and checked closed by the kernel
 (`derives_accounted`, `follows_accounted`); a shape is a token's kind,
 an identifier or a binary selector the grammar names by its text counted
-apart (`Grammar/Shapes.lean`). `Grammar/Starts.lean` bounds the PEG the
-same way: by the first token, where an expression fails, reads nothing
-or throws (`Evaluates.obeys`), over a table of each nonterminal's,
-`grammarStarts`, checked closed for both dialects; the shape-only
-lemmas ignore the depth, which the follow's shapes do not record.
+apart (`Grammar/Shapes.lean`), and a name that is not reserved has no
+reserved word's shape (`terminalStarts`), so that the first token
+tells it from `self`, `outer` and the literal words.
+`Grammar/Starts.lean` bounds the PEG the same way: by the first token,
+where an expression fails, reads nothing or throws (`Evaluates.obeys`),
+over a table of each nonterminal's, `grammarStarts`, checked closed
+for both dialects; the shape-only lemmas ignore the depth, which the
+follow's shapes do not record, so that a level, which throws at the
+limit whatever the token, never fails by them alone.
 `Grammar/SiteCheck.lean` discharges every obligation of an alternative
 that is no PEG point the two settle -- a part that can only fail where
 what follows begins, a `&x` that surely succeeds there, an earlier
 alternative that can only fail where the later one and what follows
 begin (`failsBefore_of_checked`, `succeedsBefore_of_checked`,
-`excludes_of_checked`) -- and lists what remains, `nodeResidue`, which
-the kernel finds empty but at the seventeen nonterminals of
-`residueOwners` (`nodeResidue_outside`), 47 obligations in each
-dialect. Few of them need more than a few tokens:
+`excludes_of_checked`) -- and, by the headroom clause, an earlier
+alternative whose first level holds what can only fail there, where
+the later one enters a level before it reads anything, a nonterminal
+unfolded once (`PegExpression.entersLevelFirst`): the later one's
+success shows the depth below the limit
+(`Evaluates.below_of_entersLevelFirst`), so the earlier one's level is
+entered too and fails by its inside's first token
+(`failsCheckedBelow`, `excludes_of_checkedBelow`; both checks one
+Boolean, `excludesChecked`, and one theorem,
+`excludes_of_excludesChecked`). It lists what remains,
+`nodeResidue`, which the kernel finds empty but at the sixteen
+nonterminals of `residueOwners` (`nodeResidue_outside`), 28
+obligations in each dialect (`residueCount_check`). Few of them need
+more than a few tokens:
 
 - a unary message against a keyword message's generic selector,
   `foo[A, B[C]]` against `foo[A, B[C]]:`, is told apart only after a
@@ -1359,12 +1373,11 @@ dialect. Few of them need more than a few tokens:
   `<-:`; the unary stops in `keywordArgument` and `keywordMessage`,
   where no name may follow; a binary message against a unary or a
   keyword one in `message`, `messages` and `cascade`, and `messages`'
-  two stops of its binary messages; `inferenceExpr`'s alternatives,
-  levels told from a message inference, whose selector may be a name,
-  by the second token, and `primary`'s, by the first, both throwing
-  at the limit; the `&` before `nestedClass`'s declaration, and the
-  stops of `classHeader`'s and `tuple`'s separators, which the token
-  after a `.` decides.
+  two stops of its binary messages; `inferenceExpr`'s message
+  inference, whose selector may be a name, against its other
+  alternatives, by the second token; the `&` before `nestedClass`'s
+  declaration, and the stops of `classHeader`'s and `tuple`'s
+  separators, which the token after a `.` decides.
 
 **The k-token check.** `Grammar/Windows.lean` bounds the PEG by the
 input's first tokens, as many as a window holds: a window (`Window`) is

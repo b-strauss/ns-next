@@ -7,7 +7,7 @@ import FormalModel.Grammar.Windows
 The analyses over the grammar that the kernel checks (`FirstFollow.lean`,
 `SiteCheck.lean`, `Windows.lean`) read four tables written out as
 literals -- `relationLookahead`, `relationFollow`, `grammarStarts` and
-`grammarSummary` -- and the list of the nonterminals the first-token check leaves obligations at,
+`grammarSummary` -- and the list of the nonterminals the site check leaves obligations at,
 `residueOwners`, since the kernel checks a literal far faster than it
 runs the fixpoint iteration that finds it. The kernel checks each table
 closed, which keeps it sound whatever it holds; this module computes the
