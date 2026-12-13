@@ -49,7 +49,8 @@ directory:
   tokens with their spellings, and the two token splits, each proved to
   cover the token it splits (`Alphabet.lean`); the rules a refusal
   names, the dialect a language id selects, and the abstract syntax
-  with its JSON (`Syntax.lean`).
+  with its JSON (`Syntax.lean`); a derivation tree's abstract syntax,
+  `abstractOf`, layout changing nothing it says (`Abstract.lean`).
 - `CheckAxioms.lean`, the trust check.
 - `FormalModel/Lexical/Projection.lean`, the projection of the model's
   pieces onto `ns-syntax`'s tokens, proved to hide no token, and
@@ -57,6 +58,10 @@ directory:
 - `Differential/Lexer.lean`, `lake exe lexer-differential <dump.jsonl>`:
   the differential run, which compares `ns-next-analyzer dump-tokens`'
   documents with the compiled `lex` and fails on any disagreement.
+- `Differential/SyntaxRoundTrip.lean`, `lake exe syntax-round-trip
+  <dump.jsonl>`: decodes each line `ns-next-analyzer dump-syntax`
+  prints with the model's strict `FromJson`, writes it again with
+  `ToJson` and fails on any byte that differs.
 - `FormalModel/Lexical/Generate.lean`, the generated texts: a catalogue
   of atoms -- a token, whitespace or a comment, each spelled -- and
   what may follow each, `arrange`, which separates atoms that may not

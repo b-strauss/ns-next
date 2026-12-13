@@ -22,3 +22,7 @@ formal-model/** text eol=lf
 # carriage returns, a byte-order mark, no final line feed: keep them as
 # committed on every platform.
 formal-model/fixtures/** -text
+# The abstract syntax dump's test module and the line expected of it: the
+# line holds the module's string literals byte for byte, its line feeds
+# among them, so both are kept as committed on every platform.
+crates/ns-analyzer/tests/fixtures/syntax/** -text

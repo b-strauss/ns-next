@@ -40,6 +40,7 @@ import FormalModel.Grammar.ClassSide
 import FormalModel.Grammar.Exclusion
 import FormalModel.Grammar.Unambiguity
 import FormalModel.Grammar.Composition
+import FormalModel.Grammar.Abstract
 
 /-!
 # The formal model of ns-next

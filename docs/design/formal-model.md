@@ -54,9 +54,12 @@ the grammar's unambiguity (`valid_unique`), the labels' safety
 (`labels_change_no_derivation`) and the soundness of its refusals
 (`parse_refusal_sound`) (`Unambiguity.lean`);
 and the lexer composed with the grammar (`parseText_spec`,
-`Composition.lean`) ("The reference parser's theorems"). Not built yet
-are the two trees, `dump-syntax` and the grammar's differential tests
-(decision 33), and the book's grammar blocks generated from the
+`Composition.lean`) ("The reference parser's theorems"); the abstract
+syntax of a derivation tree, `abstractOf`, layout changing nothing it
+says (`abstractOf_layout_free`, `Abstract.lean`), and `dump-syntax`,
+whose JSON the model reads back byte for byte ("The abstract syntax of
+a derivation tree"). Not built yet are the grammar's differential tests
+(decision 33) and the book's grammar blocks generated from the
 model. NewspeakNext's own productions are a later batch's (decision
 33).
 
@@ -706,7 +709,10 @@ book's:
 
 - **A chain of messages is one `send`** with its messages in a list,
   `send (receiver) (messages)`, the receiver no send, where the AST
-  nests a `Send` per message; so neither the abstract syntax nor its
+  nests a `Send` per message; a send to a parenthesized send continues
+  its chain, since parentheses change grouping and nothing else
+  (`r[syntax.primary]`) and the AST keeps none; so neither the abstract
+  syntax nor its
   JSON is as deep as a chain is long, which no limit bounds
   (`r[syntax.nesting-limit]`), and the projection walks
   `Send::receiver_chain`. A cascade's receiver is such a send. The
@@ -978,15 +984,15 @@ either needs that answer first.
 **Two trees, the chains flattened** (decision 6). A derivation tree
 nests a send's messages as the book's productions do, the abstract
 syntax holds a chain as one `send` with its messages in a list. The
-function from one to the other, not built yet, flattens a chain as
-`Send::receiver_chain` walks it: a primary's messages, a cascade's
-receiver and each `messages` node's unary, binary and keyword parts
-become one list, a parenthesized receiver stays an expression of its
-own, and an implicit keyword send has no receiver; a `super` primary is
-the receiver `super` of the send its messages make, and an outer send,
-`outer [typeArguments] name [typeArguments]`, the expression `outer`
-sent the class's name, the receiver of the messages after it, as
-`ns-syntax`'s tree has both.
+function from one to the other, `abstractOf` ("The abstract syntax of
+a derivation tree"), flattens a chain as `Send::receiver_chain` walks
+it: a primary's messages, a cascade's receiver and each `messages`
+node's unary, binary and keyword parts become one list, a send to a
+parenthesized send continues its chain, and an implicit keyword send
+has no receiver; a `super` primary is the receiver `super` of the send
+its messages make, and an outer send, `outer [typeArguments] name
+[typeArguments]`, is the expression `Outer`, the receiver of the
+messages after it, as the projection of `ns-syntax`'s tree has both.
 
 `formal-model/FormalModel/Grammar/Examples.lean` proves the texts the
 book decides by these points and the splits, each a named theorem with
@@ -1006,6 +1012,60 @@ argument index break their conditions. Each theorem names the rules it
 shows in its `-- spec:` lines. A derivation is found by a search tactic
 and a refusal by inverting every derivation a hypothesis could be; the
 kernel checks what they prove.
+
+### The abstract syntax of a derivation tree
+
+`formal-model/FormalModel/Grammar/Abstract.lean` reads a derivation
+tree into the abstract syntax: `abstractOf` a module's,
+`abstractCodeBodyOf` a code body's. It is a fold over the tree, each
+node's meaning a `Fragment` computed from its children's by its
+nonterminal and alternative (`readNode`) -- a leaf its token's kind and
+spelling alone, a node what that nonterminal means: a type expression,
+a message, a class's parts --, so that it recurses structurally and
+nothing else, and is total. A node whose children no derivation of its
+alternative has is `malformed`, and so is every node above it; such a
+tree, an object literal's among them (decision 14), has no abstract
+syntax, and the function answers `none`. The proofs of well-formedness
+are not needed for that: the object literal's node is read as
+malformed whatever its children, which is what refusing it means here.
+That every valid tree has an abstract syntax is not proved; the
+differential run checks it on every program it parses.
+
+Its compiled form recurses as deep as the tree, never as long as a
+chain: a chain's messages are one `messages` node's children, so a
+chain of any length is one level, and the tree is as deep as the
+nesting of parentheses, blocks and classes, which the nesting limit
+bounds (`r[syntax.nesting-limit]`).
+
+**Layout changes nothing it says** (`abstractOf_layout_free`). Two
+trees related by `LayoutVariant` have one abstract syntax: leaves of
+one kind and spelling wherever they stand and whatever touches them
+(`r[syntax.whitespace-free]`), an expression and the same expression in
+parentheses where an expression stands (`r[syntax.primary]`), and a dot
+after the last statement (`r[syntax.statements]`), the last element of
+a tuple (`r[syntax.tuple]`) and the last expression of a class header
+(`r[syntax.class-header]`) and none, closed under congruence, symmetry
+and transitivity. Each case is a place the book says so; a grouping
+the parentheses change is no variant, since it changes the tree's
+meaning.
+
+**The JSON on both sides** is one shape. `ns-next-analyzer dump-syntax
+[--code-body <dialect>] <files>` prints one line a file:
+`{"dialect", "file", "syntax"}` for an accepted text, or `{"file",
+"refusal": {"rule"}}` with the rule of the first refusal, the lexer's
+where it refuses the text, positions not compared (decision 7). Its
+projection of the AST (`crates/ns-analyzer/src/syntax_dump.rs`) walks
+every chain with `Send::receiver_chain`, never recursing along a
+receiver, and writes the JSON as `Json.compress` does -- keys in
+ascending order, no whitespace, `"`, `\`, line feed and carriage return
+escaped by a backslash, every other character below U+0020 as
+`\u00xx` -- so that `lake exe syntax-round-trip <dump.jsonl>`
+(`Differential/SyntaxRoundTrip.lean`) decodes each line with the
+model's strict `FromJson` and writes it again with `ToJson`, byte for
+byte, any difference failing it. The test module
+`crates/ns-analyzer/tests/fixtures/syntax/every_node_kind.ns` holds a
+node of every kind, and its recorded line comes back through the model
+unchanged.
 
 ## The reference parser
 
@@ -2012,12 +2072,12 @@ their writing 64 seconds, the model's comparison 35 and the plugin's
 about 20, of which the test itself took 11.
 
 The grammar's differential tests are the second batch's, not built
-yet. How they run: `ns-next-analyzer dump-syntax <files>`, a new command
-beside `dump-tokens`, writes for each file the projection of the AST
-onto the abstract syntax as JSON ("The abstract syntax as JSON"), or
-the refusal with its rule; a Lean
-program built by `lake` parses the same files, reads the dump through
-`Lean.Data.Json` and compares (decision 20).
+yet. How they run: `ns-next-analyzer dump-syntax <files>`, beside
+`dump-tokens`, writes for each file the projection of the AST onto the
+abstract syntax as JSON ("The abstract syntax of a derivation tree"),
+or the refusal with its rule; a Lean program built by `lake` parses the
+same files, reads the dump through `Lean.Data.Json` and compares
+(decision 20).
 
 On which programs: the corpus, the goldens, the core library and the
 benchmarks; random derivations of the declarative grammar printed as
@@ -2107,9 +2167,9 @@ v4.36.0, its dependencies by `lake-manifest.json`, Batteries and
 Plausible at the tags made for it, an upgrade a commit of its own. It
 uses Lean's core, Batteries and Plausible; Mathlib is not used now, and a
 later layer that needs it decides that then (decisions 10 and 11). Its
-library `FormalModel` holds the model, and four executables run it:
-`check-axioms`, `lex-file`, `lexer-differential` and
-`generate-lexical` (`formal-model/README.md`, "The layout").
+library `FormalModel` holds the model, and five executables run it:
+`check-axioms`, `lex-file`, `lexer-differential`, `generate-lexical`
+and `syntax-round-trip` (`formal-model/README.md`, "The layout").
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`;
 `lake exe check-axioms` ("Trust"); the compiled lexer, `lake exe

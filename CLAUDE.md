@@ -500,6 +500,8 @@ Rust 1.100.0, edition 2024, seven crates:
   `r` (`radix_sign.rs`), and a hover with a declaration's signature,
   doc comment and `:module:`);
   `dump-tokens`, which the JetBrains plugin's lexer is checked against;
+  `dump-syntax`, each file's abstract syntax or refusal as one JSON line
+  the formal model reads back byte for byte (`syntax_dump.rs`);
   `parse`, `parse-corpus`, `disasm` and `inspect`; and `fmt`, the one command
   that writes, which rewrites `.ns` files in the formatter's layout
   (`--check` only lists the files that would change). The server's own
@@ -657,7 +659,9 @@ its first character (`SplitCovers`), the rules a refusal names
 (`RefusalRule`), `Dialect` and `dialectOfLanguageId`, and the abstract
 syntax, `ns-syntax`'s AST without layout, a chain of messages one send,
 with the JSON `dump-syntax` writes and `FromJson` reads strictly
-(formal-model.md, "The abstract syntax as JSON"). Four executables run it:
+(formal-model.md, "The abstract syntax as JSON"), and `abstractOf`, a
+derivation tree's abstract syntax, layout changing nothing it says
+(`abstractOf_layout_free`, `Abstract.lean`). Five executables run it:
 `lake exe check-axioms` (`CheckAxioms.lean`), which fails naming every
 constant a module of the model declares -- theorems, definitions and
 instances alike, whatever its namespace, `private` ones included --
@@ -676,7 +680,11 @@ text, the first refusal by rule and byte and the tokens and comments
 before it where it refuses one -- and fails on any disagreement; and
 `lake exe generate-lexical --random <count> --seed <seed> --exhaustive
 <length> <out-dir>` (`Differential/GenerateLexical.lean`), which writes
-the generated texts (formal-model.md, "The differential run"). The
+the generated texts (formal-model.md, "The differential run"); and
+`lake exe syntax-round-trip <dump.jsonl>`
+(`Differential/SyntaxRoundTrip.lean`), which decodes each line
+`dump-syntax` prints with `FromJson` and writes it again with `ToJson`,
+failing on any byte that differs. The
 library and the executables build with `warningAsError`, so a `sorry`
 already fails `lake build`. Its
 toolchain is pinned by `lean-toolchain` to a stable release, Batteries

@@ -183,7 +183,9 @@ compared token by token.
 The editor tooling is a crate of its own with a binary of its own,
 `ns-next-analyzer`: everything that looks at Newspeak without running it. Its
 commands are `lsp`, the language server; `dump-tokens`, for the lexer
-comparison; `parse` and `parse-corpus` ([frontend.md](frontend.md)); `disasm`,
+comparison; `dump-syntax`, for the formal model's differential run
+([formal-model.md](formal-model.md), "The abstract syntax of a
+derivation tree"); `parse` and `parse-corpus` ([frontend.md](frontend.md)); `disasm`,
 which prints one compiled body ([compiler.md](compiler.md)); `inspect`,
 which prints an image's structure ([image-format.md](image-format.md),
 "Reading an artifact"); and `fmt`, the one command that writes, which
@@ -217,6 +219,15 @@ Modules:
   (`formal-model.md`). It refuses
   a file longer than a span can address (`ns_syntax::source_too_long`) on
   stderr with a failing exit status, as it does an unreadable one.
+  `dump-syntax [--code-body <dialect>] <files…>` prints each file's
+  abstract syntax, or the rule of its first refusal, as one JSON line
+  (`syntax_dump.rs`), for the formal model's differential run: the AST
+  without layout, each chain of messages one send walked by
+  `Send::receiver_chain`, written as the model's `Json.compress` writes
+  it, so that the model reads it back byte for byte
+  ([formal-model.md](formal-model.md), "The abstract syntax of a
+  derivation tree"). A file too long for a span is a refusal of its
+  own, `lex.source`; an unreadable one fails the command.
 - `server.rs` — the message loop over `lsp-server`, synchronous on one thread.
   Lexing, parsing and resolving one file takes milliseconds, so neither a
   debounce nor a worker pool buys anything. Open documents are keyed by the

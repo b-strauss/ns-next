@@ -5,6 +5,7 @@
 name = "formal-model"
 defaultTargets = [
   "FormalModel", "check-axioms", "lex-file", "lexer-differential", "generate-lexical",
+  "syntax-round-trip",
 ]
 
 [[require]]
@@ -65,4 +66,15 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "generate-lexical"
 root = "Differential.GenerateLexical"
+leanOptions = { warningAsError = true }
+
+# The abstract syntax's JSON on the two sides held to one shape
+# (`docs/design/formal-model.md`, "The abstract syntax as JSON"): `lake
+# exe syntax-round-trip <dump.jsonl>` decodes each line `ns-next-analyzer
+# dump-syntax` prints with the model's `FromJson` and writes it again,
+# byte for byte. A default target, so that the gate's `lake build`
+# compiles it.
+[[lean_exe]]
+name = "syntax-round-trip"
+root = "Differential.SyntaxRoundTrip"
 leanOptions = { warningAsError = true }
