@@ -5,9 +5,11 @@ import FormalModel.Grammar.Soundness
 
 Strong completeness (`docs/design/formal-model.md`, "What
 `parse_complete` still needs"): where the relation derives a nonterminal
-from a position, nesting within the limit, and what follows the
-derivation is a continuation its callers allow, the PEG answers the same
-tree and leaves the same input. This module proves it by induction on
+from a position, nesting within the limit and standing where it is
+entered as a valid tree's subtree does (`Stands`: placed there, decision
+39, and breaking no condition by a node of its own), and what follows
+the derivation is a continuation its callers allow, the PEG answers the
+same tree and leaves the same input. This module proves it by induction on
 the tree, from obligations stated at the PEG's choice points, one for
 each place where the PEG decides by its order, its greed or a predicate
 what the relation leaves open:
@@ -378,24 +380,53 @@ def Declines (labeled : Bool) (result : Result) : Prop :=
   | false => result = .failure
   | true => result.failed ≠ none
 
+/-- The readings the negative premises of a valid tree of `tokens`
+consult: one level above the tokens' weight, as `Valid` places the
+tree. -/
+def validReadings (tokens : Array GrammarToken) : Readings :=
+  readingsBelow (inputWeight tokens.toList + 1)
+
+/-- What a valid tree gives of each of its subtrees, standing at
+`depth` on `input`: the subtree is placed there (`Placed`, decision 39)
+and breaks no condition by a node of its own. -/
+def Stands (readings : Readings) (dialect : Dialect) (depth : Nat) (input : List GrammarToken)
+    (tree : DerivationTree) : Prop :=
+  Placed readings dialect depth input tree ∧ tree.unrefusedNodes = true
+
+/-- Children read one after another from `input`, each standing at
+`depth` on what the terminals of those before it leave:
+`ChildrenLaid`'s walk, every child beside the levels. -/
+abbrev ChildrenStand (tokens : Array GrammarToken) (dialect : Dialect) (depth : Nat)
+    (input : List GrammarToken) (children : List DerivationTree) : Prop :=
+  ChildrenLaid (Stands (validReadings tokens) dialect) depth depth 0 input children
+
+/-- The depth an alternative of a choice entered at `depth` reads its
+children at: one level deeper where it wraps them in a level
+(`PegExpression.wrapped`), as a production's alternative may, and
+`depth` otherwise. -/
+def PegExpression.childDepth (expression : PegExpression) (depth : Nat) : Nat :=
+  if expression.wrapped then depth + 1 else depth
+
 /-- What the induction gives for the nonterminals a reading calls, below
 the measure `(weight, size)` taken lexicographically: where the relation
 derives one from an input lighter than `weight`, or from one no heavier
 with a tree weighing less than `size`, the input it leaves allowed by its
-follow and the tree nesting within the limit from where it is entered,
-the PEG reads the same tree and leaves the same input. A node's children
-are below its own measure, and so is every derivation from an input
-lighter than the node's. An obligation is asked at every measure its
-place's input is no heavier than, so that all it may rely on is
-completeness from inputs strictly lighter than its place's -- what
-follows the place's first token, never what begins at the place
-itself -- and, for an exclusion, the chosen derivation's children. -/
+follow, the tree nesting within the limit from where it is entered and
+standing there as a valid tree's subtree does (`Stands`), the PEG reads
+the same tree and leaves the same input. A node's children are below its
+own measure, and so is every derivation from an input lighter than the
+node's. An obligation is asked at every measure its place's input is no
+heavier than, so that all it may rely on is completeness from inputs
+strictly lighter than its place's -- what follows the place's first
+token, never what begins at the place itself -- and, for an exclusion,
+the chosen derivation's children. -/
 def CallsComplete (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
     (dialect : Dialect) (follow : Follow) (weight size : Nat) : Prop :=
   ∀ nonterminal input rest tree position depth,
     (inputWeight input < weight ∨ inputWeight input ≤ weight ∧ tree.walkWeight < size) →
       Derives dialect nonterminal input rest tree →
         follow nonterminal depth rest → depth + nestingDepth tree ≤ nestingLimit →
+          Stands (validReadings tokens) dialect depth input tree →
           position.input tokens = input →
             ∃ restPosition, EvaluatesNode table tokens nonterminal position depth
               (.success tree restPosition) ∧ restPosition.input tokens = rest
@@ -443,8 +474,9 @@ def SucceedsBefore (placement : Placement) (expression : PegExpression) (later :
 
 /-- An earlier alternative of a choice placed by `placement` declines
 where a later one, `chosen`, derives, nesting within the limit from
-where it runs, and the PEG reads it so; the chosen derivation's
-children are below the hypothesis's measure. -/
+where it runs, its children standing where it reads them
+(`PegExpression.childDepth`), and the PEG reads it so; the chosen
+derivation's children are below the hypothesis's measure. -/
 def Excludes (placement : Placement) (labeled : Bool) (earlier chosen : PegExpression)
     (later : List Item) : Prop :=
   ∀ weight size, CallsComplete table tokens dialect follow weight size →
@@ -453,6 +485,7 @@ def Excludes (placement : Placement) (labeled : Bool) (earlier chosen : PegExpre
       DerivesItems dialect chosen.items input middle children →
         (∀ child ∈ children.toList, child.walkWeight < size) →
         ShallowAt depth children.toList →
+        ChildrenStand tokens dialect (chosen.childDepth depth) input children.toList →
           Continued dialect follow owner later middle ownerDepth →
             position.input tokens = input →
               Evaluates table tokens chosen position depth
@@ -515,6 +548,187 @@ end
 
 end Obligations
 
+/-! ## Where the children stand
+
+The placement a valid tree gives, handed down the reading: a node's
+children laid inside its levels or beside them (`Stands.children`), as
+`calls_kept` lays a run's children, and a forest's split where its
+items' derivation splits. -/
+
+section Standing
+
+variable {fact : Nat → List GrammarToken → DerivationTree → Prop}
+
+/-- Children laid one after another split where the terminals of the
+first part end, the count inside the levels running on into the
+second. -/
+theorem ChildrenLaid.split {insideDepth outsideDepth : Nat} :
+    (first : DerivationForest) → {second : List DerivationTree} → {inside : Nat} →
+      {input middle : List GrammarToken} → consumeAll input first.frontier = some middle →
+      ChildrenLaid fact insideDepth outsideDepth inside input (first.toList ++ second) →
+      ChildrenLaid fact insideDepth outsideDepth inside input first.toList ∧
+        ChildrenLaid fact insideDepth outsideDepth (inside - first.toList.length) middle second
+  | .nil, _, _, _, _, consumed, laid => by
+    simp only [DerivationForest.frontier, consumeAll, Option.some.injEq] at consumed
+    subst consumed
+    exact ⟨trivial, by simpa [DerivationForest.toList] using laid⟩
+  | .cons head tail, second, inside, input, middle, consumed, laid => by
+    simp only [DerivationForest.toList, List.cons_append, ChildrenLaid] at laid
+    obtain ⟨holds, after, headConsumed, laid⟩ := laid
+    simp only [DerivationForest.frontier, consumeAll_append, headConsumed, Option.bind_some]
+      at consumed
+    obtain ⟨tailLaid, secondLaid⟩ := ChildrenLaid.split tail consumed laid
+    refine ⟨⟨holds, after, headConsumed, tailLaid⟩, ?_⟩
+    have counted : inside - 1 - tail.toList.length = inside - (tail.toList.length + 1) := by
+      omega
+    simpa only [DerivationForest.toList, List.length_cons, counted] using secondLaid
+
+/-- Children laid at one depth inside and beside the levels stand at
+it, whatever the count inside. -/
+theorem ChildrenLaid.beside {depth : Nat} :
+    (inside : Nat) → (input : List GrammarToken) → (children : List DerivationTree) →
+      ChildrenLaid fact depth depth inside input children →
+      ChildrenLaid fact depth depth 0 input children
+  | _, _, [], _ => trivial
+  | inside, _, _ :: tail, ⟨holds, after, consumed, laid⟩ =>
+    ⟨by simpa using holds, after, consumed, ChildrenLaid.beside (inside - 1) after tail laid⟩
+
+/-- Children laid beside the levels stand at the depth beside them. -/
+theorem ChildrenLaid.outside {insideDepth outsideDepth : Nat} :
+    (input : List GrammarToken) → (children : List DerivationTree) →
+      ChildrenLaid fact insideDepth outsideDepth 0 input children →
+      ChildrenLaid fact outsideDepth outsideDepth 0 input children
+  | _, [], _ => trivial
+  | _, _ :: tail, ⟨holds, after, consumed, laid⟩ =>
+    ⟨holds, after, consumed, ChildrenLaid.outside after tail laid⟩
+
+/-- Children laid inside the levels, every one of them, stand at the
+depth inside them. -/
+theorem ChildrenLaid.inside_all {insideDepth outsideDepth : Nat} :
+    (inside : Nat) → (input : List GrammarToken) → (children : List DerivationTree) →
+      children.length ≤ inside →
+      ChildrenLaid fact insideDepth outsideDepth inside input children →
+      ChildrenLaid fact insideDepth insideDepth 0 input children
+  | _, _, [], _, _ => trivial
+  | inside, _, _ :: tail, long, ⟨holds, after, consumed, laid⟩ => by
+    have positive : inside ≠ 0 := by simp at long; omega
+    refine ⟨by simpa [positive] using holds, after, consumed, ?_⟩
+    exact ChildrenLaid.inside_all (inside - 1) after tail (by simp at long; omega) laid
+
+/-- The first of children laid beside the levels stands there. -/
+theorem ChildrenLaid.first {depth : Nat} {input : List GrammarToken} {head : DerivationTree}
+    {tail : List DerivationTree} (laid : ChildrenLaid fact depth depth 0 input (head :: tail)) :
+    fact depth input head := by
+  simpa using laid.1
+
+/-- A placed forest that breaks no condition stands, child by child. -/
+theorem ChildrenLaid.of_placed {readings : Readings} {dialect : Dialect}
+    {insideDepth outsideDepth : Nat} :
+    (children : DerivationForest) → (inside : Nat) → (input : List GrammarToken) →
+      PlacedChildren readings dialect insideDepth outsideDepth inside input children →
+      children.unrefusedNodes = true →
+      ChildrenLaid (Stands readings dialect) insideDepth outsideDepth inside input children.toList
+  | .nil, _, _, _, _ => trivial
+  | .cons _ tail, inside, _, ⟨placed, after, consumed, laid⟩, unrefused => by
+    simp only [DerivationForest.unrefusedNodes, Bool.and_eq_true] at unrefused
+    exact ⟨⟨placed, unrefused.1⟩, after, consumed,
+      ChildrenLaid.of_placed tail (inside - 1) after laid unrefused.2⟩
+
+/-- A node standing at `depth` on `input`: its children stand inside
+its levels or beside them, each on what those before it leave, as
+`Placed` lays them. -/
+theorem Stands.children {readings : Readings} {dialect : Dialect} {nonterminal : Nonterminal}
+    {alternative depth : Nat} {input : List GrammarToken} {children : DerivationForest}
+    (standing : Stands readings dialect depth input (.node nonterminal alternative children)) :
+    ChildrenLaid (Stands readings dialect) (depth + nestingWeight nonterminal alternative children)
+      depth (insideCount nonterminal alternative children.toList) input children.toList := by
+  obtain ⟨⟨_, placed⟩, unrefused⟩ := standing
+  simp only [DerivationTree.unrefusedNodes, Bool.and_eq_true] at unrefused
+  exact ChildrenLaid.of_placed children _ input placed unrefused.2
+
+/-- A node that opens no level: its children stand at its depth. -/
+theorem Stands.flat_children {tokens : Array GrammarToken} {dialect : Dialect}
+    {nonterminal : Nonterminal} {alternative depth : Nat} {input : List GrammarToken}
+    {children : DerivationForest}
+    (standing : Stands (validReadings tokens) dialect depth input
+      (.node nonterminal alternative children))
+    (opensNone : nestingWeight nonterminal alternative children = 0) :
+    ChildrenStand tokens dialect depth input children.toList := by
+  have laid := Stands.children standing
+  rw [opensNone, Nat.add_zero] at laid
+  exact ChildrenLaid.beside _ _ _ laid
+
+/-- A node standing somewhere breaks no condition by itself. -/
+theorem Stands.local {readings : Readings} {dialect : Dialect} {nonterminal : Nonterminal}
+    {alternative depth : Nat} {input : List GrammarToken} {children : DerivationForest}
+    (standing : Stands readings dialect depth input (.node nonterminal alternative children)) :
+    (localRefusals nonterminal alternative children).isEmpty = true := by
+  have unrefused := standing.2
+  simp only [DerivationTree.unrefusedNodes, Bool.and_eq_true] at unrefused
+  exact unrefused.1
+
+/-- A node that is no outer send and opens one level around its
+children: they stand one level deeper. -/
+theorem Stands.wrapped_children {tokens : Array GrammarToken} {dialect : Dialect}
+    {nonterminal : Nonterminal} {alternative depth : Nat} {input : List GrammarToken}
+    {children : DerivationForest}
+    (standing : Stands (validReadings tokens) dialect depth input
+      (.node nonterminal alternative children))
+    (notOuter : nonterminal ≠ .outerSend)
+    (opened : nestingWeight nonterminal alternative children = 1) :
+    ChildrenStand tokens dialect (depth + 1) input children.toList := by
+  have laid := Stands.children standing
+  have counted : insideCount nonterminal alternative children.toList = children.toList.length := by
+    cases nonterminal <;> simp_all [insideCount]
+  rw [opened, counted] at laid
+  exact ChildrenLaid.inside_all _ _ _ (Nat.le_refl _) laid
+
+/-- Children standing one after another split where their items'
+derivation splits. -/
+theorem ChildrenStand.split {tokens : Array GrammarToken} {dialect : Dialect} {depth : Nat}
+    {items : List Item} {first : DerivationForest} {second : List DerivationTree}
+    {input middle : List GrammarToken} (derived : DerivesItems dialect items input middle first)
+    (standing : ChildrenStand tokens dialect depth input (first.toList ++ second)) :
+    ChildrenStand tokens dialect depth input first.toList ∧
+      ChildrenStand tokens dialect depth middle second := by
+  have parts := ChildrenLaid.split first (DerivesItems.consumes derived) standing
+  simpa only [Nat.zero_sub] using parts
+
+/-- A flat expression wraps nothing in a level. -/
+theorem PegExpression.wrapped_of_flat {expression : PegExpression} (flat : expression.flat = true) :
+    expression.wrapped = false := by
+  unfold PegExpression.wrapped
+  split <;> simp_all [PegExpression.flat, PegExpression.flatAll]
+
+/-- A flat alternative reads its children where the choice runs. -/
+theorem PegExpression.childDepth_of_flat {expression : PegExpression} (depth : Nat)
+    (flat : expression.flat = true) : expression.childDepth depth = depth := by
+  simp [PegExpression.childDepth, PegExpression.wrapped_of_flat flat]
+
+/-- A node through an alternative of the book's PEG that is neither an
+expression's nor an outer send's: its children stand where the
+alternative reads them, by the shape the kernel checked
+(`grammarTable_nestingShape`). -/
+theorem Stands.alternative_children {tokens : Array GrammarToken} {dialect : Dialect}
+    {nonterminal : Nonterminal} {alternative depth : Nat} {expression : PegExpression}
+    {input : List GrammarToken} {children : DerivationForest}
+    (found : (grammarTable dialect nonterminal).alternativesOf.1[alternative]? = some expression)
+    (notExpression : nonterminal ≠ .expression) (notOuter : nonterminal ≠ .outerSend)
+    (standing : Stands (validReadings tokens) dialect depth input
+      (.node nonterminal alternative children)) :
+    ChildrenStand tokens dialect (expression.childDepth depth) input children.toList := by
+  have shape := grammarTable_nestingShape dialect found
+  simp only [nestingShape, notExpression, notOuter, false_or, Bool.or_eq_true,
+    Bool.and_eq_true, beq_iff_eq, decide_false, Bool.false_eq_true] at shape
+  rw [← nestingWeight_of_ne_expression children notExpression] at shape
+  rcases shape with ⟨opensNone, flat⟩ | ⟨opened, wrapped⟩
+  · rw [PegExpression.childDepth_of_flat depth flat]
+    exact Stands.flat_children standing opensNone
+  · rw [show expression.childDepth depth = depth + 1 by simp [PegExpression.childDepth, wrapped]]
+    exact Stands.wrapped_children standing notOuter opened
+
+end Standing
+
 /-! ## A flat expression reads what its items derive -/
 
 section Flat
@@ -559,7 +773,9 @@ theorem EvaluatesStar.complete (closed : NullableClosed table (nullableNontermin
       DerivesItems dialect inner.items input middle children →
         Continued dialect follow owner (.many inner.items :: later) middle ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
-            ShallowAt depth children.toList → position.input tokens = input →
+            ShallowAt depth children.toList →
+            ChildrenStand tokens dialect depth input children.toList →
+            position.input tokens = input →
               ∃ rest, Evaluates table tokens inner position depth
                 (.success children.toList.reverse rest depth) ∧ rest.input tokens = middle)
     (stops : FailsBefore table tokens dialect follow owner placement inner later) :
@@ -568,7 +784,9 @@ theorem EvaluatesStar.complete (closed : NullableClosed table (nullableNontermin
       DerivesItems dialect [.many inner.items] input middle children →
         Continued dialect follow owner later middle ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
-            ShallowAt depth children.toList → position.input tokens = input →
+            ShallowAt depth children.toList →
+            ChildrenStand tokens dialect depth input children.toList →
+            position.input tokens = input →
               ∃ rest, EvaluatesStar table tokens inner position depth accumulated
                 (.success (children.toList.reverse ++ accumulated) rest depth) ∧
                 rest.input tokens = middle := by
@@ -576,7 +794,7 @@ theorem EvaluatesStar.complete (closed : NullableClosed table (nullableNontermin
   induction measure using Nat.strongRecOn with
   | _ measure lighterHypothesis =>
     intro input middle children position accumulated light heavy derived continued small shallow
-      placed
+      standing placed
     cases derived with
     | manyDone final =>
       cases final
@@ -585,13 +803,14 @@ theorem EvaluatesStar.complete (closed : NullableClosed table (nullableNontermin
     | manyMore again =>
       obtain ⟨afterFirst, firstChildren, laterChildren, initial, final, rfl⟩ :=
         DerivesItems.split again inner.items [.many inner.items] rfl
-      rw [DerivationForest.toList_append] at small shallow
+      rw [DerivationForest.toList_append] at small shallow standing
+      obtain ⟨firstStanding, laterStanding⟩ := ChildrenStand.split initial standing
       obtain ⟨firstRest, firstEvaluated, firstPlaced⟩ :=
         innerComplete input afterFirst firstChildren position heavy initial
           (Continued.append final (ShallowAt.mono allows.le
             (fun child member => shallow child (List.mem_append_right _ member))) continued)
           (fun child member => small child (List.mem_append_left _ member))
-          (fun child member => shallow child (List.mem_append_left _ member)) placed
+          (fun child member => shallow child (List.mem_append_left _ member)) firstStanding placed
       have consumed : weightAt tokens firstRest < weightAt tokens position := by
         have lighter := Evaluates.lighter firstEvaluated
         simp only [Result.LighterThan] at lighter
@@ -608,7 +827,8 @@ theorem EvaluatesStar.complete (closed : NullableClosed table (nullableNontermin
           firstRest (firstChildren.toList.reverse ++ accumulated) (Nat.le_refl _)
           (Nat.le_trans (DerivesItems.lighter initial) heavy) final continued
           (fun child member => small child (List.mem_append_right _ member))
-          (fun child member => shallow child (List.mem_append_right _ member)) firstPlaced
+          (fun child member => shallow child (List.mem_append_right _ member)) laterStanding
+          firstPlaced
       refine ⟨rest, ?_, restPlaced⟩
       rw [DerivationForest.toList_append, List.reverse_append, List.append_assoc]
       exact .more firstEvaluated consumed more
@@ -647,7 +867,8 @@ theorem Evaluates.complete_flat (calls : CallsComplete table tokens dialect foll
     (heavy : inputWeight input ≤ weight)
     (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
-    (shallow : ShallowAt depth children.toList) {position : Position}
+    (shallow : ShallowAt depth children.toList)
+    (standing : ChildrenStand tokens dialect depth input children.toList) {position : Position}
     (placed : position.input tokens = input) :
     ∃ rest, Evaluates table tokens expression position depth
       (.success children.toList.reverse rest depth) ∧ rest.input tokens = middle :=
@@ -667,63 +888,68 @@ theorem Evaluates.complete_flat (calls : CallsComplete table tokens dialect foll
         calls called input middle _ position depth (.inr ⟨heavy, small _ (List.mem_cons_self ..)⟩)
           derives
           (sites middle ownerDepth depth allows continued) (shallow _ (List.mem_cons_self ..))
+            (ChildrenLaid.first (show ChildrenStand tokens dialect depth input [_] from standing))
             placed
       exact ⟨rest, .nonterminal node, restPlaced⟩
   | .sequence parts, flat, repetitions, sites, derived => by
     obtain ⟨rest, evaluated, restPlaced⟩ :=
       EvaluatesSequence.complete_flat calls closed within allows flat repetitions sites derived
         heavy continued small
-        shallow placed (accumulated := [])
+        shallow standing placed (accumulated := [])
     rw [List.append_nil] at evaluated
     exact ⟨rest, .sequence evaluated, restPlaced⟩
   | .choice alternatives, flat, repetitions, sites, derived => by
     obtain ⟨rest, evaluated, restPlaced, _⟩ :=
       EvaluatesChoice.complete_flat calls closed within allows flat repetitions sites derived
         heavy continued small
-        shallow placed
+        shallow standing placed
     exact ⟨rest, .choice evaluated, restPlaced⟩
   | .labeledChoice alternatives, flat, repetitions, sites, derived => by
     obtain ⟨rest, evaluated, restPlaced, _⟩ :=
       EvaluatesLabeled.complete_flat calls closed within allows flat repetitions sites derived
         heavy continued small
-        shallow placed
+        shallow standing placed
     exact ⟨rest, .labeledChoice (evaluated none), restPlaced⟩
   | .star inner, flat, repetitions, sites, derived => by
     simp only [PegExpression.repetitionsRead, Bool.and_eq_true, Bool.not_eq_true'] at repetitions
     obtain ⟨rest, evaluated, restPlaced⟩ :=
       EvaluatesStar.complete closed (allows.after inner) within repetitions.1 calls
-        (fun _ _ _ _ innerHeavy innerDerived innerContinued innerSmall innerShallow innerPlaced =>
+        (fun _ _ _ _ innerHeavy innerDerived innerContinued innerSmall innerShallow innerStanding
+            innerPlaced =>
           Evaluates.complete_flat calls closed within (allows.after inner) (expression := inner)
             flat repetitions.2 sites.1 innerDerived innerHeavy
-            innerContinued innerSmall innerShallow innerPlaced)
+            innerContinued innerSmall innerShallow innerStanding innerPlaced)
         sites.2 (inputWeight input) input middle children position [] (Nat.le_refl _) heavy derived
-        continued small shallow placed
+        continued small shallow standing placed
     rw [List.append_nil] at evaluated
     exact ⟨rest, .star evaluated, restPlaced⟩
   | .plus inner, flat, repetitions, sites, derived => by
     simp only [PegExpression.repetitionsRead, Bool.and_eq_true, Bool.not_eq_true'] at repetitions
     obtain ⟨afterFirst, firstChildren, laterChildren, initial, final, rfl⟩ :=
       DerivesItems.split derived inner.items [.many inner.items] rfl
-    rw [DerivationForest.toList_append] at small shallow
+    rw [DerivationForest.toList_append] at small shallow standing
+    obtain ⟨firstStanding, laterStanding⟩ := ChildrenStand.split initial standing
     obtain ⟨firstRest, firstEvaluated, firstPlaced⟩ :=
       Evaluates.complete_flat calls closed within (allows.after inner) (expression := inner) flat
         repetitions.2 sites.1 initial heavy
         (Continued.append final (ShallowAt.mono allows.le
           (fun child member => shallow child (List.mem_append_right _ member))) continued)
         (fun child member => small child (List.mem_append_left _ member))
-        (fun child member => shallow child (List.mem_append_left _ member)) placed
+        (fun child member => shallow child (List.mem_append_left _ member)) firstStanding placed
     have consumed := Evaluates.consumes closed repetitions.1 firstEvaluated
     obtain ⟨rest, more, restPlaced⟩ :=
       EvaluatesStar.complete closed (allows.after inner) within repetitions.1 calls
-        (fun _ _ _ _ innerHeavy innerDerived innerContinued innerSmall innerShallow innerPlaced =>
+        (fun _ _ _ _ innerHeavy innerDerived innerContinued innerSmall innerShallow innerStanding
+            innerPlaced =>
           Evaluates.complete_flat calls closed within (allows.after inner) (expression := inner)
             flat repetitions.2 sites.1 innerDerived innerHeavy
-            innerContinued innerSmall innerShallow innerPlaced)
+            innerContinued innerSmall innerShallow innerStanding innerPlaced)
         sites.2 (inputWeight afterFirst) afterFirst middle laterChildren firstRest
         firstChildren.toList.reverse (Nat.le_refl _)
         (Nat.le_trans (DerivesItems.lighter initial) heavy) final continued
         (fun child member => small child (List.mem_append_right _ member))
-        (fun child member => shallow child (List.mem_append_right _ member)) firstPlaced
+        (fun child member => shallow child (List.mem_append_right _ member)) laterStanding
+        firstPlaced
     refine ⟨rest, ?_, restPlaced⟩
     rw [DerivationForest.toList_append, List.reverse_append]
     exact .plusMore firstEvaluated consumed more
@@ -731,11 +957,11 @@ theorem Evaluates.complete_flat (calls : CallsComplete table tokens dialect foll
     cases derived with
     | optionalPresent present final =>
       cases final
-      rw [DerivationForest.append_nil] at small shallow ⊢
+      rw [DerivationForest.append_nil] at small shallow standing ⊢
       obtain ⟨rest, evaluated, restPlaced⟩ :=
         Evaluates.complete_flat calls closed within allows (expression := inner) flat repetitions
           sites.1
-          (by simpa using present) heavy continued small shallow placed
+          (by simpa using present) heavy continued small shallow standing placed
       exact ⟨rest, .optional evaluated, restPlaced⟩
     | optionalAbsent final =>
       cases final
@@ -754,7 +980,7 @@ theorem Evaluates.complete_flat (calls : CallsComplete table tokens dialect foll
     obtain ⟨rest, evaluated, restPlaced⟩ :=
       Evaluates.complete_flat calls closed within allows (expression := inner) flat repetitions
         sites derived heavy
-        continued small shallow placed
+        continued small shallow standing placed
     exact ⟨rest, .throwing evaluated, restPlaced⟩
   | .touching inner, flat, repetitions, sites, derived => by
     cases derived with
@@ -763,7 +989,7 @@ theorem Evaluates.complete_flat (calls : CallsComplete table tokens dialect foll
       obtain ⟨rest, evaluated, restPlaced⟩ :=
         Evaluates.complete_flat calls closed within allows (expression := inner) flat repetitions
           sites final heavy
-          continued small shallow placed
+          continued small shallow standing placed
       rw [← placed] at joined
       exact ⟨rest, .touching (joined_beginsTouching joined) evaluated, restPlaced⟩
   | .level _, flat, _, _, _ => by cases flat
@@ -785,7 +1011,8 @@ theorem EvaluatesSequence.complete_flat (calls : CallsComplete table tokens dial
     (heavy : inputWeight input ≤ weight)
     (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
-    (shallow : ShallowAt depth children.toList) {position : Position}
+    (shallow : ShallowAt depth children.toList)
+    (standing : ChildrenStand tokens dialect depth input children.toList) {position : Position}
     (placed : position.input tokens = input) {accumulated : List DerivationTree} :
     ∃ rest, EvaluatesSequence table tokens parts position depth accumulated
       (.success (children.toList.reverse ++ accumulated) rest depth) ∧
@@ -799,19 +1026,20 @@ theorem EvaluatesSequence.complete_flat (calls : CallsComplete table tokens dial
       at flat repetitions
     obtain ⟨afterPart, partChildren, laterChildren, initial, final, rfl⟩ :=
       DerivesItems.split derived part.items (PegExpression.itemsOfSequence parts) rfl
-    rw [DerivationForest.toList_append] at small shallow
+    rw [DerivationForest.toList_append] at small shallow standing
+    obtain ⟨partStanding, laterStanding⟩ := ChildrenStand.split initial standing
     obtain ⟨partRest, partEvaluated, partPlaced⟩ :=
       Evaluates.complete_flat calls closed within allows flat.1 repetitions.1 sites.1 initial heavy
         (Continued.append final (ShallowAt.mono allows.le
           (fun child member => shallow child (List.mem_append_right _ member))) continued)
         (fun child member => small child (List.mem_append_left _ member))
-        (fun child member => shallow child (List.mem_append_left _ member)) placed
+        (fun child member => shallow child (List.mem_append_left _ member)) partStanding placed
     obtain ⟨rest, more, restPlaced⟩ :=
       EvaluatesSequence.complete_flat calls closed within (allows.after part) flat.2 repetitions.2
         sites.2 final (Nat.le_trans (DerivesItems.lighter initial) heavy) continued
         (fun child member => small child (List.mem_append_right _ member))
-        (fun child member => shallow child (List.mem_append_right _ member)) partPlaced
-        (accumulated := partChildren.toList.reverse ++ accumulated)
+        (fun child member => shallow child (List.mem_append_right _ member)) laterStanding
+        partPlaced (accumulated := partChildren.toList.reverse ++ accumulated)
     refine ⟨rest, ?_, restPlaced⟩
     rw [DerivationForest.toList_append, List.reverse_append, List.append_assoc]
     exact .cons partEvaluated more
@@ -834,7 +1062,8 @@ theorem EvaluatesChoice.complete_flat (calls : CallsComplete table tokens dialec
     (heavy : inputWeight input ≤ weight)
     (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
-    (shallow : ShallowAt depth children.toList) {position : Position}
+    (shallow : ShallowAt depth children.toList)
+    (standing : ChildrenStand tokens dialect depth input children.toList) {position : Position}
     (placed : position.input tokens = input) :
     ∃ rest, EvaluatesChoice table tokens alternatives position depth
       (.success children.toList.reverse rest depth) ∧ rest.input tokens = middle ∧
@@ -852,17 +1081,18 @@ theorem EvaluatesChoice.complete_flat (calls : CallsComplete table tokens dialec
       obtain ⟨rest, evaluated, restPlaced⟩ :=
         Evaluates.complete_flat calls closed within allows flat.1 repetitions.1 alternativeSites
           chosen heavy
-          continued small shallow placed
+          continued small shallow standing placed
       refine ⟨rest, .decided evaluated (by simp [Result.failed]), restPlaced, ?_⟩
       intro previous member
       exact exclusions previous member weight size calls input middle children position ownerDepth
-        depth rest depth heavy allows within chosen small shallow continued placed evaluated
-        restPlaced
+        depth rest depth heavy allows within chosen small shallow
+        (by rw [PegExpression.childDepth_of_flat depth flat.1]; exact standing) continued placed
+        evaluated restPlaced
     | choiceLater chosen =>
       obtain ⟨rest, evaluated, restPlaced, declined⟩ :=
         EvaluatesChoice.complete_flat calls closed within allows flat.2 repetitions.2 laterSites
           chosen heavy
-          continued small shallow placed
+          continued small shallow standing placed
       obtain ⟨result, alternativeEvaluated, failed⟩ :=
         declined alternative (List.mem_append_right _ (List.mem_singleton_self _))
       simp only [Declines] at failed
@@ -888,7 +1118,8 @@ theorem EvaluatesLabeled.complete_flat (calls : CallsComplete table tokens diale
     (heavy : inputWeight input ≤ weight)
     (continued : Continued dialect follow owner later middle ownerDepth)
     (small : ∀ child ∈ children.toList, child.walkWeight < size)
-    (shallow : ShallowAt depth children.toList) {position : Position}
+    (shallow : ShallowAt depth children.toList)
+    (standing : ChildrenStand tokens dialect depth input children.toList) {position : Position}
     (placed : position.input tokens = input) :
     ∃ rest, (∀ pending, EvaluatesLabeled table tokens alternatives position depth pending
       (.success children.toList.reverse rest depth)) ∧ rest.input tokens = middle ∧
@@ -906,17 +1137,18 @@ theorem EvaluatesLabeled.complete_flat (calls : CallsComplete table tokens diale
       obtain ⟨rest, evaluated, restPlaced⟩ :=
         Evaluates.complete_flat calls closed within allows flat.1 repetitions.1 alternativeSites
           chosen heavy
-          continued small shallow placed
+          continued small shallow standing placed
       refine ⟨rest, fun _ => .succeeded evaluated, restPlaced, ?_⟩
       intro previous member
       exact exclusions previous member weight size calls input middle children position ownerDepth
-        depth rest depth heavy allows within chosen small shallow continued placed evaluated
-        restPlaced
+        depth rest depth heavy allows within chosen small shallow
+        (by rw [PegExpression.childDepth_of_flat depth flat.1]; exact standing) continued placed
+        evaluated restPlaced
     | choiceLater chosen =>
       obtain ⟨rest, evaluated, restPlaced, declined⟩ :=
         EvaluatesLabeled.complete_flat calls closed within allows flat.2 repetitions.2 laterSites
           chosen heavy
-          continued small shallow placed
+          continued small shallow standing placed
       obtain ⟨result, alternativeEvaluated, failed⟩ :=
         declined alternative (List.mem_append_right _ (List.mem_singleton_self _))
       refine ⟨rest, fun pending => ?_, restPlaced,
@@ -1198,6 +1430,7 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
     (follows : follow .expression depth rest)
     (light : (DerivationTree.node .expression 0 children).walkWeight ≤ size)
     (bound : depth + nestingDepth (.node .expression 0 children) ≤ nestingLimit)
+    (standing : Stands (validReadings tokens) dialect depth input (.node .expression 0 children))
     {position : Position} (placed : position.input tokens = input) :
     ∃ restPosition newDepth, Evaluates (grammarTable dialect) tokens expression position depth
       (.success children.toList.reverse restPosition newDepth) ∧
@@ -1230,6 +1463,11 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
         (setterChildren.append (.cons (.node .sendExpression treeAlternative treeChildren)
           .nil)).toList := by
       simp [DerivationForest.toList_append, DerivationForest.toList]
+    have childrenStanding := Stands.children standing
+    rw [insideCount_of_ne_outerSend _ _ (by decide), levelsOpened] at childrenStanding
+    have allInside := ChildrenLaid.inside_all _ _ _ (Nat.le_refl _) childrenStanding
+    rw [DerivationForest.toList_append] at allInside
+    obtain ⟨_, sendStanding⟩ := ChildrenStand.split setters allInside
     have treeInside := nestingDepth_inside_le (nonterminal := .expression) (alternative := 0)
       (by rw [insideCount_of_ne_outerSend _ _ (by decide), List.take_length]; exact treeMember)
     rw [levelsOpened] at treeInside
@@ -1257,6 +1495,8 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
         (sendFollows rest depth _ (by
           simp [Placement.Allows, Placement.after, Placement.entry, PegExpression.keepsDepth])
           afterContinued) (by omega)
+        (ChildrenLaid.first (show ChildrenStand tokens dialect
+          (depth + setterChildren.toList.length) afterSetters [_] from sendStanding))
         settersPlaced
     have restHeavy : inputWeight rest ≤ weight := Nat.le_trans (DerivesItems.lighter derived) heavy
     have setterFails := setterAfter weight size calls rest restPosition depth
@@ -1328,6 +1568,60 @@ theorem mem_take_append {element : DerivationTree} :
     · exact .inr (mem_take_append (by simp at long; omega) later)
   | _ :: _, _, 0, long, _ => by simp at long
 
+/-- An outer send's level reads one terminal, the word `outer`. -/
+theorem outer_leaves {input middle : List GrammarToken} {children : DerivationForest}
+    (derived : DerivesItems dialect [.word "outer", .optional [.rule .typeArguments]] input
+      middle children) :
+    ∃ word, children.toList.filterMap DerivationTree.leafToken = [word] := by
+  cases derived with
+  | terminal matched later =>
+    rename_i token laterChildren
+    refine ⟨token, ?_⟩
+    cases later with
+    | optionalPresent present final =>
+      cases final
+      cases present with
+      | symbol derives final =>
+        cases final
+        obtain ⟨_, _, rfl⟩ := Derives.node_shape derives
+        simp [DerivationForest.append, DerivationForest.toList, DerivationTree.leafToken]
+    | optionalAbsent final =>
+      cases final
+      simp [DerivationForest.toList, DerivationTree.leafToken]
+
+/-- An outer send that breaks no condition by itself names a class that
+is no reserved word, so that its name ends the level the count of
+`insideCount` takes. -/
+theorem outer_name_stops {levelChildren typeChildren : DerivationForest} {name word : GrammarToken}
+    (levelLeaves : levelChildren.toList.filterMap DerivationTree.leafToken = [word])
+    (unrefused : (localRefusals .outerSend 0 (levelChildren.append
+      ((DerivationForest.cons (.leaf name) .nil).append typeChildren))).isEmpty = true) :
+    (!(DerivationTree.leaf name).leafToken.any fun token =>
+      !TokenCondition.isWord "outer" token) = false := by
+  have notReserved : TokenCondition.isReservedWord name = false := by
+    simp only [localRefusals, List.isEmpty_iff, List.append_eq_nil_iff] at unrefused
+    have notRefused := unrefused.1
+    split at notRefused
+    · cases notRefused
+    · rename_i refused
+      simp only [reservedWordRefused, DerivationForest.leaves, DerivationForest.toList_append,
+        DerivationForest.toList, List.filterMap_append, levelLeaves, List.filterMap_cons,
+        DerivationTree.leafToken, List.cons_append, List.nil_append,
+        List.getElem?_cons_succ, List.getElem?_cons_zero, reservedName, Option.any_some,
+        Bool.not_eq_true] at refused
+      exact refused
+  have notOuter : TokenCondition.isWord "outer" name = false := by
+    simp only [TokenCondition.isReservedWord, Bool.and_eq_false_iff] at notReserved
+    simp only [TokenCondition.isWord, Bool.and_eq_false_iff]
+    rcases notReserved with kindDiffers | notWord
+    · exact .inl kindDiffers
+    · right
+      simp only [beq_eq_false_iff_ne]
+      intro isOuter
+      rw [isOuter] at notWord
+      simp [Lexical.isReservedWord, reservedWords] at notWord
+  simp [DerivationTree.leafToken, notOuter]
+
 /-- An outer send's alternative reads what the relation derives: one
 level around `outer` and its type arguments, the class name and its type
 arguments beside it. -/
@@ -1342,6 +1636,7 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
     (follows : follow .outerSend depth rest)
     (light : (DerivationTree.node .outerSend 0 children).walkWeight ≤ size)
     (bound : depth + nestingDepth (.node .outerSend 0 children) ≤ nestingLimit)
+    (standing : Stands (validReadings tokens) dialect depth input (.node .outerSend 0 children))
     {position : Position} (placed : position.input tokens = input) :
     ∃ restPosition newDepth, Evaluates (grammarTable dialect) tokens expression position depth
       (.success children.toList.reverse restPosition newDepth) ∧
@@ -1383,6 +1678,30 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
       (by rw [DerivationForest.toList_append]; exact List.mem_append_right _ member)
     omega
   rw [DerivationForest.toList_append] at laterShallow
+  have counted : insideCount .outerSend 0
+      (levelChildren.append (nameChildren.append typeChildren)).toList =
+        levelChildren.toList.length := by
+    obtain ⟨word, levelLeaves⟩ := outer_leaves levelPart
+    have unrefused := Stands.local standing
+    cases namePart with
+    | terminal matched final =>
+      cases final
+      have stops := outer_name_stops levelLeaves unrefused
+      simp only [insideCount, DerivationForest.toList_append, DerivationForest.toList,
+        List.singleton_append]
+      exact takeWhile_length_of_stop stops _ _ (outer_children_inside levelPart)
+  have childrenStanding := Stands.children standing
+  rw [counted] at childrenStanding
+  simp only [nestingWeight] at childrenStanding
+  rw [DerivationForest.toList_append] at childrenStanding
+  obtain ⟨levelLaid, laterLaid⟩ :=
+    ChildrenLaid.split levelChildren (DerivesItems.consumes levelPart) childrenStanding
+  rw [Nat.sub_self] at laterLaid
+  have levelStanding : ChildrenStand tokens dialect (depth + 1) input levelChildren.toList :=
+    ChildrenLaid.inside_all _ _ _ (Nat.le_refl _) levelLaid
+  have laterStanding := ChildrenLaid.outside _ _ laterLaid
+  rw [DerivationForest.toList_append] at laterStanding
+  obtain ⟨nameStanding, typeStanding⟩ := ChildrenStand.split namePart laterStanding
   have typeContinued : Continued dialect follow .outerSend [] rest depth :=
     Continued.ofFollow follows
   have nameContinued := Continued.append typePart
@@ -1396,14 +1715,16 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
       (expression := .sequence [.word "outer",
       .optional (.rule .typeArguments)]) rfl rfl levelSites levelPart heavy
       levelContinued
-      (fun child member => small child (List.mem_append_left _ member)) levelShallow placed
+      (fun child member => small child (List.mem_append_left _ member)) levelShallow
+      levelStanding placed
   obtain ⟨nameRest, nameEvaluated, namePlaced⟩ :=
     Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth)
       (placement := Placement.entry) (Placement.entry_allows depth)
       (expression := .throwing (.terminal .name) .outerSend)
       rfl rfl nameSites namePart (Nat.le_trans (DerivesItems.lighter levelPart) heavy) nameContinued
       (fun child member => small child (List.mem_append_right _ (List.mem_append_left _ member)))
-      (fun child member => laterShallow child (List.mem_append_left _ member)) levelPlaced
+      (fun child member => laterShallow child (List.mem_append_left _ member)) nameStanding
+      levelPlaced
   obtain ⟨typeRest, typeEvaluated, typePlaced⟩ :=
     Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth)
       (placement := Placement.entry) (Placement.entry_allows depth)
@@ -1412,7 +1733,8 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
       (Nat.le_trans (DerivesItems.lighter namePart) (Nat.le_trans (DerivesItems.lighter levelPart)
         heavy)) typeContinued
       (fun child member => small child (List.mem_append_right _ (List.mem_append_right _ member)))
-      (fun child member => laterShallow child (List.mem_append_right _ member)) namePlaced
+      (fun child member => laterShallow child (List.mem_append_right _ member)) typeStanding
+      namePlaced
   refine ⟨typeRest, depth, ?_, typePlaced⟩
   have evaluated := Evaluates.sequence (.cons (.level within levelEvaluated)
     (.cons nameEvaluated (.cons typeEvaluated .nil)))
@@ -1432,6 +1754,8 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
     (follows : follow nonterminal depth rest)
     (light : (DerivationTree.node nonterminal alternative children).walkWeight ≤ size)
     (bound : depth + nestingDepth (.node nonterminal alternative children) ≤ nestingLimit)
+    (standing : Stands (validReadings tokens) dialect depth input
+      (.node nonterminal alternative children))
     {position : Position} (placed : position.input tokens = input) :
     ∃ restPosition newDepth, Evaluates (grammarTable dialect) tokens expression position depth
       (.success children.toList.reverse restPosition newDepth) ∧
@@ -1448,7 +1772,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
       · rfl
       · simp [grammarTable, PegExpression.alternativesOf] at found
     subst zero
-    exact expression_complete calls found sites derived heavy follows light bound placed
+    exact expression_complete calls found sites derived heavy follows light bound standing placed
   by_cases isOuter : nonterminal = .outerSend
   · subst isOuter
     have zero : alternative = 0 := by
@@ -1456,7 +1780,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
       · rfl
       · simp [grammarTable, PegExpression.alternativesOf] at found
     subst zero
-    exact outerSend_complete calls found sites derived heavy follows light bound placed
+    exact outerSend_complete calls found sites derived heavy follows light bound standing placed
   have shape := grammarTable_nestingShape dialect found
   simp only [nestingShape, isExpression, isOuter, false_or, Bool.or_eq_true,
     Bool.and_eq_true, beq_iff_eq, decide_false, Bool.false_eq_true] at shape
@@ -1466,9 +1790,10 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
       Evaluates.complete_flat calls closed (by omega) (Placement.entry_allows depth) flat
         repetitions
         sites derived heavy continued small
-        (shallow_of_flat_node bound) placed
+        (shallow_of_flat_node bound) (Stands.flat_children standing (by omega)) placed
     exact ⟨restPosition, depth, evaluated, restPlaced⟩
   · have shallow := shallow_of_wrapped_node isOuter opened bound
+    have wrappedStanding := Stands.wrapped_children standing isOuter opened
     have deep := nestingWeight_le_nestingDepth nonterminal alternative children
     rw [opened] at deep
     have within : ¬ nestingLimit ≤ depth := by omega
@@ -1478,7 +1803,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
         Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth) (by simp
           [Placement.Allows, Placement.deeper, Placement.entry])
           (expression := inner) flat repetitions sites derived heavy
-          continued small shallow placed
+          continued small shallow wrappedStanding placed
       exact ⟨restPosition, depth, by simpa [levelResult] using Evaluates.level within evaluated,
         restPlaced⟩
     · simp only [Sites, SitesSequence] at sites
@@ -1498,7 +1823,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
           [Placement.Allows, Placement.after, Placement.deeper, Placement.entry,
           PegExpression.keepsDepth])
           (expression := inner) flat repetitions.2
-          innerSites innerDerived heavy continued small shallow placed
+          innerSites innerDerived heavy continued small shallow wrappedStanding placed
       refine ⟨restPosition, depth, ?_, restPlaced⟩
       have whole := Evaluates.sequence (.cons (.followedBy aheadEvaluated)
         (.cons (.level within evaluated) .nil))
@@ -1513,7 +1838,7 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
         Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth) (by simp
           [Placement.Allows, Placement.deeper, Placement.entry])
           (expression := inner) flat repetitions.1
-          innerSites innerDerived heavy continued small shallow placed
+          innerSites innerDerived heavy continued small shallow wrappedStanding placed
       obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated⟩ :=
         aheadSucceeds weight size calls rest restPosition depth depth
           (Nat.le_trans (DerivesItems.lighter innerDerived) heavy) (by simp [Placement.Allows, Placement.after,
@@ -1559,6 +1884,8 @@ def PointComplete (dialect : Dialect) (tokens : Array GrammarToken)
         Derives dialect nonterminal input rest (.node nonterminal alternative children) →
           follow nonterminal depth rest →
             depth + nestingDepth (.node nonterminal alternative children) ≤ nestingLimit →
+              Stands (validReadings tokens) dialect depth input
+                (.node nonterminal alternative children) →
               position.input tokens = input →
                 ∃ restPosition, EvaluatesNode (grammarTable dialect) tokens nonterminal position
                   depth (.success (.node nonterminal alternative children) restPosition) ∧
@@ -1636,26 +1963,46 @@ theorem node_complete {size depth : Nat}
     (follows : follow nonterminal depth rest)
     (light : (DerivationTree.node nonterminal alternative children).walkWeight ≤ size)
     (bound : depth + nestingDepth (.node nonterminal alternative children) ≤ nestingLimit)
+    (standing : Stands (validReadings tokens) dialect depth input
+      (.node nonterminal alternative children))
     (placed : position.input tokens = input) :
     ∃ restPosition, EvaluatesNode (grammarTable dialect) tokens nonterminal position depth
       (.success (.node nonterminal alternative children) restPosition) ∧
       restPosition.input tokens = rest := by
   obtain ⟨expression, found, items⟩ := items_of_derives derived plain
+  have exclusionStanding : ∀ {earlier : Nat}, earlier < alternative →
+      ChildrenStand tokens dialect (expression.childDepth depth) input children.toList := by
+    intro earlier below
+    have notFirst : alternative ≠ 0 := by omega
+    have notExpression : nonterminal ≠ .expression := by
+      rintro rfl
+      rcases alternative with _ | alternative
+      · exact notFirst rfl
+      · simp [grammarTable, PegExpression.alternativesOf] at found
+    have notOuter : nonterminal ≠ .outerSend := by
+      rintro rfl
+      rcases alternative with _ | alternative
+      · exact notFirst rfl
+      · simp [grammarTable, PegExpression.alternativesOf] at found
+    exact Stands.alternative_children found notExpression notOuter standing
   obtain ⟨alternativeSites, exclusions⟩ := sites alternative expression found plain
   obtain ⟨restPosition, newDepth, evaluated, restPlaced⟩ :=
-    alternative_complete calls found alternativeSites items heavy follows light bound placed
+    alternative_complete calls found alternativeSites items heavy follows light bound standing
+      placed
   have reached := EvaluatesAlternatives.reach (nonterminal := nonterminal) found evaluated
     (fun earlier earlierExpression below earlierFound =>
       exclusions earlier earlierExpression below earlierFound weight size calls input rest children
         position depth depth restPosition newDepth heavy (Placement.entry_allows depth) (by omega)
-        items (small_of_node light) (shallow_of_flat_node bound) (Continued.ofFollow follows) placed evaluated restPlaced)
+        items (small_of_node light) (shallow_of_flat_node bound) (exclusionStanding below)
+        (Continued.ofFollow follows) placed evaluated restPlaced)
     alternative 0 none (Nat.zero_add _)
   rw [DerivationForest.ofReversed_reverse_toList] at reached
   exact ⟨restPosition, reached, restPlaced⟩
 
 /-- Strong completeness, from the obligations: where the relation
-derives a nonterminal, leaving an input its follow allows and nesting
-within the limit from where it is entered, the PEG reads the same tree
+derives a nonterminal, leaving an input its follow allows, nesting
+within the limit from where it is entered and standing there
+(`Stands`), the PEG reads the same tree
 and leaves the same input -- by induction on the input's weight, and
 within one weight on the tree's. -/
 -- spec: syntax.peg
@@ -1668,26 +2015,28 @@ theorem calls_complete (obligations : CompletenessObligations dialect tokens fol
     intro size
     induction size with
     | zero =>
-      intro nonterminal input rest tree position depth below derived follows bound placed
+      intro nonterminal input rest tree position depth below derived follows bound standing placed
       rcases below with lighter | ⟨_, small⟩
       · exact lighterHypothesis _ lighter (tree.walkWeight + 1) nonterminal input rest tree
-          position depth (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived follows bound placed
+          position depth (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived follows bound
+          standing placed
       · omega
     | succ size inductionHypothesis =>
-      intro nonterminal input rest tree position depth below derived follows bound placed
+      intro nonterminal input rest tree position depth below derived follows bound standing placed
       rcases below with lighter | ⟨heavy, small⟩
       · exact lighterHypothesis _ lighter (tree.walkWeight + 1) nonterminal input rest tree
-          position depth (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived follows bound placed
+          position depth (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived follows bound
+          standing placed
       obtain ⟨alternative, children, rfl⟩ := derived.node_shape
       have light : (DerivationTree.node nonterminal alternative children).walkWeight ≤ size := by
         omega
       cases point : pegPoint nonterminal alternative with
       | true =>
         exact obligations.points nonterminal alternative point weight size inductionHypothesis
-          input rest children position depth heavy light derived follows bound placed
+          input rest children position depth heavy light derived follows bound standing placed
       | false =>
         exact node_complete inductionHypothesis (obligations.sites nonterminal) point derived
-          heavy follows light bound placed
+          heavy follows light bound standing placed
 
 end Calls
 
@@ -1776,10 +2125,11 @@ theorem WellFormed.firstCondition_none {tree : DerivationTree} (wellFormed : Wel
 /-- Strong completeness of the reference parser, from the obligations:
 where the tokens have a valid tree, `parse` accepts them with it. The
 obligations are asked of a follow that allows the end-of-input token
-after the start symbol. They are stated over every derivation and use
-none of the placement `Valid` gives (decision 39, open): handing it to
-`CallsComplete` is what lets the class declaration's and the slot
-section's second alternatives be complete. -/
+after the start symbol. The tree stands at depth 0 on the tokens: the
+placement and the nodes' conditions `Valid` gives are handed to
+`CallsComplete`, so that `PointComplete` at the class declaration's and
+the slot section's second alternatives holds the node's negative
+premise (decision 39). -/
 -- spec: syntax.peg
 theorem parse_complete_of {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {follow : Follow}
@@ -1788,11 +2138,16 @@ theorem parse_complete_of {dialect : Dialect} {start : Nonterminal} {tokens : Li
     (ends : ∀ last : GrammarToken, last.kind = .endOfInput → follow start 0 [last])
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] := by
-  obtain ⟨_, last, isEnd, derived, _, wellFormed⟩ := valid
+  obtain ⟨_, last, isEnd, derived, placedTree, wellFormed⟩ := valid
   obtain ⟨noCondition, shallow⟩ := wellFormed.firstCondition_none
+  have standing : Stands (validReadings tokens.toArray) dialect 0 tokens tree := by
+    refine ⟨by simpa [validReadings] using placedTree, ?_⟩
+    cases wellFormed with
+    | intro unrefused => exact DerivationTree.unrefusedNodes_of_unrefused tree unrefused
   obtain ⟨restPosition, node, restPlaced⟩ :=
     calls_complete obligations (inputWeight tokens) (tree.walkWeight + 1) start tokens [last] tree
-      ⟨[], 0⟩ 0 (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived (ends last isEnd) (by omega) (by simp [Position.input])
+      ⟨[], 0⟩ 0 (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived (ends last isEnd)
+      (by omega) standing (by simp [Position.input])
   have stepped := evaluatesNode_eq_step node
   refine ⟨last, ?_⟩
   unfold parse parseNonterminal

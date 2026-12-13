@@ -277,7 +277,8 @@ theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
     (checked : failsChecked dialect owner earlier (chosen.items ++ later) = true) :
     Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement labeled earlier chosen later := by
-  intro _ _ _ input middle children position _ depth rest newDepth _ _ _ derived _ _ continued placed
+  intro _ _ _ input middle children position _ depth rest newDepth _ _ _ derived _ _ _ continued
+    placed
     _ _
   obtain ⟨final, finalChildren, derivedLater, -, follows⟩ := continued
   have member := lookaheadSet_has (derived.append derivedLater) (follows_accounted startEnds follows)

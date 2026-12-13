@@ -1262,18 +1262,19 @@ nonterminal may leave, by the depth it is entered at) that allows the
 end-of-input token after the start symbol entered at depth 0.
 `calls_complete` is the induction, on the input's weight and, within
 one weight, on the tree's (`CallsComplete`): a nonterminal the relation
-derives, leaving an input its follow allows and nesting within the
-limit from the depth it is entered at, is read by the PEG with the same
-tree, leaving the same input. A node's children lie below its measure,
-and so does every derivation from a lighter input. Each obligation
-below is asked at every measure its place's input is no heavier than,
-so that what it may rely on is exactly this: for a stop, a `!` and an
-`&`, completeness from any input strictly lighter than the place's --
-what follows the place's first token, never what begins at the place
-itself; for an exclusion, also the chosen derivation's children at the
-place's input; for a point, also the node's children. That is enough
-for the whole type argument list a unary message reads after its name
-before a generic keyword's colon stops it. At every
+derives, leaving an input its follow allows, nesting within the limit
+from the depth it is entered at and standing there as a valid tree's
+subtree does ("The placement in completeness", below), is read by the
+PEG with the same tree, leaving the same input. A node's children lie
+below its measure, and so does every derivation from a lighter input.
+Each obligation below is asked at every measure its place's input is no
+heavier than, so that what it may rely on is exactly this: for a stop,
+a `!` and an `&`, completeness from any input strictly lighter than
+the place's -- what follows the place's first token, never what begins
+at the place itself; for an exclusion, also the chosen derivation's
+children at the place's input; for a point, also the node's children.
+That is enough for the whole type argument list a unary message reads
+after its name before a generic keyword's colon stops it. At every
 alternative that is no PEG point the depth needs no obligation: the
 shapes the kernel checked (`grammarTable_nestingShapes`) carry the
 bound into every part -- a flat alternative at the node's depth, a
@@ -1434,19 +1435,34 @@ residue's obligations, `pointResidue`'s, and completeness at the four
 points still open: the compilation unit, the class declaration's and
 the slot section's second alternatives, and `super`'s send.
 
-**The placement in completeness, open** (decision 39). `CallsComplete`
-and `PointComplete` are stated over every derivation and do not yet
-use the placement `Valid` gives. Completeness at the class
-declaration's and the slot section's second alternatives over every
-derivation fails at tokens at which a reading through the first
-alternative also derives within the limit, where the PEG reads the
-first; so, as stated, `parse_complete_of_open_points` covers only the
-tokens at which those two hypotheses hold. What closes it is handing
-the placement to `CallsComplete` as a premise and through each
-alternative to the children it reads -- in a flat part at the node's
-depth on the input `consumeAll` leaves, in a wrapped one a level down
--- and to the two points as the node's own premise, from which the
-PEG's first alternative fails there.
+**The placement in completeness** (decision 39). `CallsComplete`
+asks of a derivation, beside the nesting bound, that it stand where it
+is entered as a valid tree's subtree does (`Stands`): placed there,
+its premises consulting the readings `Valid` gives
+(`validReadings`), and breaking no condition by a node of its own.
+`parse_complete_of` takes both from `Valid` and `WellFormed`, and the
+induction hands them to the children as `calls_kept` lays a run's
+children (`ChildrenLaid`, `Stands.children`): in a flat part at the
+node's depth, in a wrapped one a level down, an expression's send
+below its setter keywords, an outer send's level a level down and its
+class name and type arguments beside it -- the count inside the level
+exact because a name that breaks no condition is no reserved word
+(`outer_name_stops`) -- each on the input `consumeAll` leaves after
+its earlier siblings (`ChildrenStand.split`). `PointComplete` takes
+the node's own standing, so that at the class declaration's and the
+slot section's second alternatives it holds `FirstAlternativeTooDeep`:
+every reading through the first alternative nests beyond the limit
+from where the node stands, which is where the PEG's first
+alternative fails or throws a label the choice catches. The tokens at
+which completeness over every derivation failed lie outside the two
+points' hypotheses (`class_pair_second_alternative_does_not_stand`,
+`simultaneous_section_sequential_does_not_stand`). An exclusion
+(`Excludes`) is handed the chosen derivation's children standing
+where the chosen alternative reads them (`PegExpression.childDepth`);
+a stop, a `!` and an `&` (`FailsBefore`, `SucceedsBefore`) are handed
+no placement of what follows, since what follows runs at depths the
+item list does not fix, while the completeness they may rely on now
+asks one -- the one place the obligations ask more than before.
 
 **The lookahead's reading is not placed** (decision 39). `Placed`
 walks the derived tree's children only; the reading behind a lookahead
