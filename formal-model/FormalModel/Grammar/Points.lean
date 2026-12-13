@@ -9,7 +9,10 @@ hand rather than for every input the follow allows: the obligations of
 `Sites`, asked of every such input, do not fit it. Each point is proved
 here from its constructor: the parts that need no decision through the
 flat reading of `Grammar/Completeness.lean`, the decision from the
-premise (`PointComplete`).
+premise (`PointComplete`). A flat part whose obligations the site check
+settles takes them from `sites_of_point`, its places listed by a
+constructor's items, and the node is read through its alternative by
+`EvaluatesNode.of_alternative`.
 -/
 
 namespace FormalModel.Grammar
@@ -94,6 +97,118 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
       exact .more firstEvaluated consumed more
 
 end Repetition
+
+section Shared
+
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
+
+theorem PegExpression.flat_of_mem : {parts : List PegExpression} → PegExpression.flatAll parts = true →
+    ∀ {part : PegExpression}, part ∈ parts → part.flat = true
+  | _ :: _, flat, _, .head _ => by
+    simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
+    exact flat.1
+  | _ :: _, flat, _, .tail _ member => by
+    simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
+    exact PegExpression.flat_of_mem flat.2 member
+
+/-- In a flat expression every nonterminal stands where the expression
+does. -/
+theorem OccursIn.placed_of_flat {expression : PegExpression} {later after : List Item}
+    {placement placed : Placement} {called : Nonterminal}
+    (occurs : OccursIn expression later placement called after placed)
+    (flat : expression.flat = true) : placed = placement := by
+  induction occurs with
+  | nonterminal => rfl
+  | sequenceHead _ inductionHypothesis =>
+    simp only [PegExpression.flat, PegExpression.flatAll, Bool.and_eq_true] at flat
+    exact inductionHypothesis flat.1
+  | sequenceTail _ inductionHypothesis =>
+    rename_i part parts _ _ _ _ _
+    simp only [PegExpression.flat, PegExpression.flatAll, Bool.and_eq_true] at flat
+    rw [inductionHypothesis flat.2, Placement.after_flat flat.1]
+  | choice member _ inductionHypothesis | labeledChoice member _ inductionHypothesis =>
+    exact inductionHypothesis (PegExpression.flat_of_mem flat member)
+  | star _ inductionHypothesis | plus _ inductionHypothesis =>
+    simp only [PegExpression.flat] at flat
+    rw [inductionHypothesis flat, Placement.after_flat flat]
+  | optional _ inductionHypothesis | throwing _ inductionHypothesis
+    | touching _ inductionHypothesis =>
+    exact inductionHypothesis (by simpa [PegExpression.flat] using flat)
+  | level | opensLevel => simp [PegExpression.flat] at flat
+
+/-- A flat part of a point's alternative whose places a constructor's
+items list: `Follows.point` follows every one. -/
+theorem placesFollowed_of_point {owner : Nonterminal} {root : PegExpression} {items : List Item}
+    (listed : items ∈ pointItems owner) (entry : pointPlacement owner = Placement.entry)
+    (flat : root.flat = true)
+    (covered : ∀ place ∈ occurrencesIn root [], place ∈ occurrencesInItems items []) :
+    PlacesFollowed dialect start owner root := by
+  intro called after placed occurs middle rest children ownerDepth depth derived shallow follows
+    allows
+  have same := OccursIn.placed_of_flat occurs flat
+  subst same
+  exact .point listed (covered _ occurs.listed) derived shallow follows (by rw [entry]; exact allows)
+
+/-- A flat part of a point's alternative that the first token settles:
+its places stand where one of the constructor's item lists has them,
+and the residue of its obligations is empty. -/
+theorem sites_of_point (startEnds : (relationFollow start).has 53 = true)
+    {owner : Nonterminal} {root : PegExpression} {items : List Item}
+    (listed : items ∈ pointItems owner) (entry : pointPlacement owner = Placement.entry)
+    (flat : root.flat = true)
+    (covered : ∀ place ∈ occurrencesIn root [], place ∈ occurrencesInItems items [])
+    (empty : residue dialect owner Placement.entry root [] = []) :
+    Sites (grammarTable dialect) tokens dialect (Follows dialect start) owner Placement.entry
+      root [] :=
+  sites_of_residue startEnds (placesFollowed_of_point listed entry flat covered) Placement.entry
+    root [] (fun _ _ _ occurs => occurs) (fun _ _ member => by simp [occurrencesInItems] at member)
+    (by rw [empty]; simp)
+
+/-- The places of a point's part listed by a constructor's items:
+`sites_of_point`'s `covered`, both lists computed. -/
+macro "places_listed" : tactic => `(tactic| (
+  set_option linter.unusedSimpArgs false in
+  simp [occurrencesIn, occurrencesInSequence, occurrencesInAlternatives,
+    PegExpression.itemsOfSequence, PegExpression.items, PegExpression.itemsOfAlternatives,
+    initializerOperator, occurrencesInItems, occurrencesInItem, occurrencesInItemAlternatives]))
+
+/-- A node read through one of its alternatives, every earlier one
+declining. -/
+theorem EvaluatesNode.of_alternative {nonterminal : Nonterminal} {target : Nat}
+    {chosen : PegExpression} {read : List DerivationTree} {children : DerivationForest}
+    {position rest : Position} {depth newDepth : Nat}
+    (found : (grammarTable dialect nonterminal).alternativesOf.1[target]? = some chosen)
+    (evaluated : Evaluates (grammarTable dialect) tokens chosen position depth
+      (.success read rest newDepth))
+    (declined : ∀ earlier earlierExpression, earlier < target →
+      (grammarTable dialect nonterminal).alternativesOf.1[earlier]? = some earlierExpression →
+        ∃ result, Evaluates (grammarTable dialect) tokens earlierExpression position depth
+            result ∧ Declines (grammarTable dialect nonterminal).alternativesOf.2 result)
+    (same : read = children.toList.reverse := by
+      simp [DerivationForest.toList_append, DerivationForest.toList]) :
+    EvaluatesNode (grammarTable dialect) tokens nonterminal position depth
+      (.success (.node nonterminal target children) rest) := by
+  subst same
+  have reached := EvaluatesAlternatives.reach (nonterminal := nonterminal) found evaluated declined
+    target 0 none (Nat.zero_add target)
+  rw [DerivationForest.ofReversed_reverse_toList] at reached
+  exact reached
+
+/-- A node read through its first alternative. -/
+theorem EvaluatesNode.of_first {nonterminal : Nonterminal} {chosen : PegExpression}
+    {read : List DerivationTree} {children : DerivationForest} {position rest : Position}
+    {depth newDepth : Nat}
+    (found : (grammarTable dialect nonterminal).alternativesOf.1[0]? = some chosen)
+    (evaluated : Evaluates (grammarTable dialect) tokens chosen position depth
+      (.success read rest newDepth))
+    (same : read = children.toList.reverse := by
+      simp [DerivationForest.toList_append, DerivationForest.toList]) :
+    EvaluatesNode (grammarTable dialect) tokens nonterminal position depth
+      (.success (.node nonterminal 0 children) rest) :=
+  EvaluatesNode.of_alternative found evaluated (fun _ _ below => absurd below (Nat.not_lt_zero _))
+    same
+
+end Shared
 
 section DoubleBar
 
@@ -186,19 +301,8 @@ theorem doubleBarSelector_pointComplete :
         (fun _ _ => trivial)
         (fun child member => shallow child (List.mem_append_right _ member))
         (fun child member => shallow child (List.mem_append_right _ member)) starStanding barPlaced
-    refine ⟨starRest, ?_, starPlaced⟩
-    have evaluated := Evaluates.sequence (.cons barEvaluated (.cons (.star starEvaluated) .nil))
-    have reached := EvaluatesAlternatives.reach (nonterminal := .doubleBarSelector)
-      (table := grammarTable dialect) (alternatives := (grammarTable dialect
-        .doubleBarSelector).alternativesOf.1) (labeled := (grammarTable dialect
-        .doubleBarSelector).alternativesOf.2) (target := 0)
-      (by simp [grammarTable, PegExpression.alternativesOf]) evaluated
-      (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
-    simp only [List.append_nil] at reached
-    rw [show starChildren.toList.reverse ++ barChildren.toList.reverse =
-        (barChildren.append starChildren).toList.reverse by
-        simp [DerivationForest.toList_append], DerivationForest.ofReversed_reverse_toList] at reached
-    exact reached
+    exact ⟨starRest, EvaluatesNode.of_first (by simp [grammarTable, PegExpression.alternativesOf])
+      (Evaluates.sequence (.cons barEvaluated (.cons (.star starEvaluated) .nil))), starPlaced⟩
 
 end DoubleBar
 
@@ -364,18 +468,9 @@ theorem languageId_word_pointComplete :
         (shallow_of_flat_node bound) (Placed.flat_children standing rfl) placed
     obtain ⟨_, _, _, aheadEvaluated⟩ := languageIdFollows_succeeds (dialect := dialect)
       (depth := depth) (by rw [wordPlaced]; exact wordFollows)
-    refine ⟨wordRest, ?_, wordPlaced⟩
-    have evaluated := Evaluates.sequence (.cons wordEvaluated
-      (.cons (Evaluates.followedBy aheadEvaluated) .nil))
-    have reached := EvaluatesAlternatives.reach (nonterminal := .languageId)
-      (table := grammarTable dialect)
-      (alternatives := (grammarTable dialect .languageId).alternativesOf.1)
-      (labeled := (grammarTable dialect .languageId).alternativesOf.2) (target := 0)
-      (by simp [grammarTable, PegExpression.alternativesOf]) evaluated
-      (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
-    simp only [List.append_nil, List.nil_append] at reached
-    rw [DerivationForest.ofReversed_reverse_toList] at reached
-    exact reached
+    exact ⟨wordRest, EvaluatesNode.of_first (by simp [grammarTable, PegExpression.alternativesOf])
+      (Evaluates.sequence (.cons wordEvaluated (.cons (Evaluates.followedBy aheadEvaluated) .nil))),
+      wordPlaced⟩
 
 /-- A language id spelled as a name: the `!` passes, since neither
 `class` nor an access modifier begins it, and the first alternative
@@ -398,24 +493,15 @@ theorem languageId_name_pointComplete :
         placed
     have wordFails := classOrModifier_fails (dialect := dialect) (tokens := tokens)
       (depth := depth) (position := position) (by rw [placed]; exact notWord)
-    refine ⟨nameRest, ?_, namePlaced⟩
-    have evaluated := Evaluates.sequence (.cons (Evaluates.notFollowedBy wordFails)
-      (.cons nameEvaluated .nil))
-    have reached := EvaluatesAlternatives.reach (nonterminal := .languageId)
-      (table := grammarTable dialect)
-      (alternatives := (grammarTable dialect .languageId).alternativesOf.1)
-      (labeled := (grammarTable dialect .languageId).alternativesOf.2) (target := 1)
-      (by simp [grammarTable, PegExpression.alternativesOf]) evaluated
-      (fun earlier earlierExpression below earlierFound => by
-        have zero : earlier = 0 := by omega
-        subst zero
-        simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-          Option.some.injEq] at earlierFound
-        subst earlierFound
-        exact ⟨.failure, Evaluates.sequence (.stops wordFails rfl), rfl⟩) 1 0 none rfl
-    simp only [List.append_nil] at reached
-    rw [DerivationForest.ofReversed_reverse_toList] at reached
-    exact reached
+    refine ⟨nameRest, EvaluatesNode.of_alternative
+      (by simp [grammarTable, PegExpression.alternativesOf])
+      (Evaluates.sequence (.cons (Evaluates.notFollowedBy wordFails) (.cons nameEvaluated .nil)))
+      (fun earlier earlierExpression below earlierFound => ?_), namePlaced⟩
+    obtain rfl : earlier = 0 := by omega
+    simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+      Option.some.injEq] at earlierFound
+    subst earlierFound
+    exact ⟨.failure, Evaluates.sequence (.stops wordFails rfl), rfl⟩
 
 end LanguageId
 
@@ -425,27 +511,14 @@ variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
 /-- The obligations of a method's parts after its access modifier: its
 two nonterminals stand where `pointItems` lists them. -/
-theorem method_body_sites :
+theorem method_body_sites (startEnds : (relationFollow start).has 53 = true) :
     SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start) .method
       Placement.entry
       [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
-        .throwing (.token .rightParenthesis) .method] [] := by
-  refine ⟨?_, trivial, trivial, ?_, trivial, trivial⟩
-  · intro middle ownerDepth depth allows ⟨rest, children, derived, shallow, follows⟩
-    exact .point (owner := .method)
-      (later := [.token .equals, .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis])
-      (items := [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
-        .token .rightParenthesis])
-      (by simp [pointItems]) (by simp [occurrencesInItems, occurrencesInItem])
-      (by simpa [PegExpression.itemsOfSequence, PegExpression.items] using derived) shallow
-      follows (by simpa [pointPlacement, Placement.after, PegExpression.keepsDepth] using allows)
-  · intro middle ownerDepth depth allows ⟨rest, children, derived, shallow, follows⟩
-    exact .point (owner := .method) (later := [.token .rightParenthesis])
-      (items := [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
-        .token .rightParenthesis])
-      (by simp [pointItems]) (by simp [occurrencesInItems, occurrencesInItem])
-      (by simpa [PegExpression.itemsOfSequence, PegExpression.items] using derived) shallow
-      follows (by simpa [pointPlacement, Placement.after, PegExpression.keepsDepth] using allows)
+        .throwing (.token .rightParenthesis) .method] [] :=
+  sites_of_point startEnds (root := .sequence _) (items := [.rule .messagePattern, .token .equals,
+    .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis]) (by simp [pointItems]) rfl
+    rfl (by places_listed) (by cases dialect <;> decide)
 
 /-- An access modifier's terminal fails where none begins the input. -/
 theorem accessModifier_fails {position : Position} {depth : Nat}
@@ -469,7 +542,7 @@ theorem accessModifier_fails {position : Position} {depth : Nat}
 /-- A method: the PEG's optional access modifier takes the one the
 constructor reads, and none where it says none stands first. -/
 -- spec: syntax.method
-theorem method_pointComplete :
+theorem method_pointComplete (startEnds : (relationFollow start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .method 0 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -493,17 +566,9 @@ theorem method_pointComplete :
       (placement := Placement.entry) (Placement.entry_allows depth)
       (parts := [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
         .throwing (.token .rightParenthesis) .method]) rfl (by cases dialect <;> decide)
-      method_body_sites bodyDerived bodyHeavy (Continued.ofFollow follows) bodySmall bodyShallow
+      (method_body_sites startEnds) bodyDerived bodyHeavy (Continued.ofFollow follows) bodySmall
+      bodyShallow
       bodyStanding bodyPlaced (accumulated := accumulated)
-  have reach := fun {treeChildren : DerivationForest} {restPosition : Position}
-      (evaluated : Evaluates (grammarTable dialect) tokens
-        (grammarTable dialect .method) position depth
-        (.success treeChildren.toList.reverse restPosition depth)) =>
-    EvaluatesAlternatives.reach (nonterminal := .method) (table := grammarTable dialect)
-      (alternatives := (grammarTable dialect .method).alternativesOf.1)
-      (labeled := (grammarTable dialect .method).alternativesOf.2) (target := 0)
-      (by simp [grammarTable, PegExpression.alternativesOf]) evaluated
-      (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
   cases derived with
   | methodWithModifier items =>
     obtain ⟨afterModifier, modifierChildren, bodyChildren, modifierPart, bodyPart, rfl⟩ :=
@@ -529,13 +594,9 @@ theorem method_pointComplete :
           (fun child member => small child (List.mem_append_right _ member))
           (fun child member => shallow child (List.mem_append_right _ member)) bodyStanding
           modifierPlaced (accumulated := [.leaf modifierToken])
-        refine ⟨restPosition, ?_, restPlaced⟩
-        have reached := reach (treeChildren := (DerivationForest.cons (.leaf modifierToken)
-          .nil).append bodyChildren) (restPosition := restPosition) (by
-          refine Evaluates.sequence (.cons modifierOptional ?_)
-          simpa [DerivationForest.toList_append, DerivationForest.toList] using bodyEvaluated)
-        rw [DerivationForest.ofReversed_reverse_toList] at reached
-        exact reached
+        exact ⟨restPosition, EvaluatesNode.of_first
+          (by simp [grammarTable, PegExpression.alternativesOf])
+          (Evaluates.sequence (.cons modifierOptional bodyEvaluated)), restPlaced⟩
   | methodWithoutModifier items noModifier =>
     have modifierOptional : Evaluates (grammarTable dialect) tokens
         (.optional (.terminal .accessModifier)) position depth (.success [] position depth) :=
@@ -543,12 +604,9 @@ theorem method_pointComplete :
     obtain ⟨restPosition, bodyEvaluated, restPlaced⟩ := body items heavy small shallow
       childrenStanding placed
       (accumulated := [])
-    refine ⟨restPosition, ?_, restPlaced⟩
-    have reached := reach (treeChildren := children) (restPosition := restPosition) (by
-      refine Evaluates.sequence (.cons modifierOptional ?_)
-      simpa using bodyEvaluated)
-    rw [DerivationForest.ofReversed_reverse_toList] at reached
-    exact reached
+    exact ⟨restPosition, EvaluatesNode.of_first
+      (by simp [grammarTable, PegExpression.alternativesOf])
+      (Evaluates.sequence (.cons modifierOptional bodyEvaluated)), restPlaced⟩
 
 /-- One terminal fails where another, read whole and accepting no token
 the first accepts, derives: the exclusion in a choice of terminals. -/
@@ -583,30 +641,14 @@ theorem initializerOperator_sites {follow : Follow} {owner : Nonterminal} {place
     simp_all [Terminal.accepts])
 
 /-- The obligations of a lazy slot's parts after its words. -/
-theorem lazySlot_body_sites :
+theorem lazySlot_body_sites (startEnds : (relationFollow start).has 53 = true) :
     SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start)
       .lazySlot Placement.entry
       [.rule .slotName, .throwing initializerOperator .lazySlot,
-        .throwing (.rule .expression) .lazySlot, .throwing (.token .dot) .lazySlot] [] := by
-  refine ⟨?_, initializerOperator_sites, ?_, trivial, trivial⟩
-  · intro middle ownerDepth depth allows ⟨rest, children, derived, shallow, follows⟩
-    exact .point (owner := .lazySlot)
-      (later := [.choice [[.token .equals], [.token .colonColonEquals]], .rule .expression,
-        .token .dot])
-      (items := [.word "lazy", .rule .slotName, .choice [[.token .equals],
-        [.token .colonColonEquals]], .rule .expression, .token .dot])
-      (by simp [pointItems]) (by simp [occurrencesInItems, occurrencesInItem])
-      (by simpa [PegExpression.itemsOfSequence, PegExpression.items, initializerOperator,
-        PegExpression.itemsOfAlternatives] using derived) shallow
-      follows (by simpa [pointPlacement] using allows)
-  · intro middle ownerDepth depth allows ⟨rest, children, derived, shallow, follows⟩
-    exact .point (owner := .lazySlot) (later := [.token .dot])
-      (items := [.word "lazy", .rule .slotName, .choice [[.token .equals],
-        [.token .colonColonEquals]], .rule .expression, .token .dot])
-      (by simp [pointItems]) (by simp [occurrencesInItems, occurrencesInItem])
-      (by simpa [PegExpression.itemsOfSequence, PegExpression.items] using derived) shallow
-      follows (by simpa [pointPlacement, Placement.after, PegExpression.keepsDepth,
-        initializerOperator, PegExpression.allKeepDepth] using allows)
+        .throwing (.rule .expression) .lazySlot, .throwing (.token .dot) .lazySlot] [] :=
+  sites_of_point startEnds (root := .sequence _) (items := [.word "lazy", .rule .slotName,
+    .choice [[.token .equals], [.token .colonColonEquals]], .rule .expression, .token .dot])
+    (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide)
 
 /-- A terminal reads the token a derivation of it alone matched whole. -/
 theorem terminal_of_derived {terminal : Terminal} {input after : List GrammarToken}
@@ -633,7 +675,7 @@ theorem terminal_of_derived {terminal : Terminal} {input after : List GrammarTok
 constructor reads, its optional access modifier none where the
 constructor says none follows `lazy`. -/
 -- spec: syntax.lazy-slot
-theorem lazySlot_pointComplete :
+theorem lazySlot_pointComplete (startEnds : (relationFollow start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .lazySlot 0 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -658,7 +700,7 @@ theorem lazySlot_pointComplete :
       (parts := [.rule .slotName, .throwing initializerOperator .lazySlot,
         .throwing (.rule .expression) .lazySlot, .throwing (.token .dot) .lazySlot]) rfl
       (by cases dialect <;> decide)
-      lazySlot_body_sites bodyDerived bodyHeavy (Continued.ofFollow follows) bodySmall
+      (lazySlot_body_sites startEnds) bodyDerived bodyHeavy (Continued.ofFollow follows) bodySmall
       bodyShallow bodyStanding bodyPlaced (accumulated := accumulated)
   have finish := fun {headChildren bodyChildren : DerivationForest} {headRest restPosition : Position}
       (headEvaluated : Evaluates (grammarTable dialect) tokens
@@ -776,53 +818,6 @@ theorem lazySlot_pointComplete :
       (Evaluates.choice (.failed (Evaluates.sequence (.stops lazyFails rfl))
         (.decided second (by simp [Result.failed])))) bodyEvaluated, restPlaced⟩
 
-theorem PegExpression.flat_of_mem : {parts : List PegExpression} → PegExpression.flatAll parts = true →
-    ∀ {part : PegExpression}, part ∈ parts → part.flat = true
-  | _ :: _, flat, _, .head _ => by
-    simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact flat.1
-  | _ :: _, flat, _, .tail _ member => by
-    simp only [PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact PegExpression.flat_of_mem flat.2 member
-
-/-- In a flat expression every nonterminal stands where the expression
-does. -/
-theorem OccursIn.placed_of_flat {expression : PegExpression} {later after : List Item}
-    {placement placed : Placement} {called : Nonterminal}
-    (occurs : OccursIn expression later placement called after placed)
-    (flat : expression.flat = true) : placed = placement := by
-  induction occurs with
-  | nonterminal => rfl
-  | sequenceHead _ inductionHypothesis =>
-    simp only [PegExpression.flat, PegExpression.flatAll, Bool.and_eq_true] at flat
-    exact inductionHypothesis flat.1
-  | sequenceTail _ inductionHypothesis =>
-    rename_i part parts _ _ _ _ _
-    simp only [PegExpression.flat, PegExpression.flatAll, Bool.and_eq_true] at flat
-    rw [inductionHypothesis flat.2, Placement.after_flat flat.1]
-  | choice member _ inductionHypothesis | labeledChoice member _ inductionHypothesis =>
-    exact inductionHypothesis (PegExpression.flat_of_mem flat member)
-  | star _ inductionHypothesis | plus _ inductionHypothesis =>
-    simp only [PegExpression.flat] at flat
-    rw [inductionHypothesis flat, Placement.after_flat flat]
-  | optional _ inductionHypothesis | throwing _ inductionHypothesis
-    | touching _ inductionHypothesis =>
-    exact inductionHypothesis (by simpa [PegExpression.flat] using flat)
-  | level | opensLevel => simp [PegExpression.flat] at flat
-
-/-- A flat part of a point's alternative whose places a constructor's
-items list: `Follows.point` follows every one. -/
-theorem placesFollowed_of_point {owner : Nonterminal} {root : PegExpression} {items : List Item}
-    (listed : items ∈ pointItems owner) (entry : pointPlacement owner = Placement.entry)
-    (flat : root.flat = true)
-    (covered : ∀ place ∈ occurrencesIn root [], place ∈ occurrencesInItems items []) :
-    PlacesFollowed dialect start owner root := by
-  intro called after placed occurs middle rest children ownerDepth depth derived shallow follows
-    allows
-  have same := OccursIn.placed_of_flat occurs flat
-  subst same
-  exact .point listed (covered _ occurs.listed) derived shallow follows (by rw [entry]; exact allows)
-
 /-- The PEG's optional initializer of a slot definition. -/
 abbrev slotInitializerExpression : PegExpression :=
   .optional (.choice [.sequence [initializerOperator, .throwing (.rule .expression) .slotDefinition,
@@ -833,20 +828,9 @@ token settles. -/
 theorem slotInitializer_sites (startEnds : (relationFollow start).has 53 = true) :
     Sites (grammarTable dialect) tokens dialect (Follows dialect start)
       .slotDefinition Placement.entry slotInitializerExpression [] :=
-  sites_of_residue startEnds
-    (placesFollowed_of_point (items := [.rule .slotName, .slotInitializer]) (by simp [pointItems])
-      rfl rfl (by
-        intro place member
-        simp [occurrencesIn, occurrencesInSequence, occurrencesInAlternatives,
-          initializerOperator, PegExpression.itemsOfSequence, PegExpression.items] at member
-        simp only [occurrencesInItems, occurrencesInItem, occurrencesInItemAlternatives]
-        simp [member]))
-    Placement.entry slotInitializerExpression [] (fun _ _ _ occurs => occurs)
-    (fun _ _ member => by simp [occurrencesInItems] at member) (by
-      have empty : residue dialect .slotDefinition Placement.entry slotInitializerExpression [] =
-          [] := by cases dialect <;> decide
-      rw [empty]
-      simp)
+  sites_of_point startEnds (root := slotInitializerExpression)
+    (items := [.rule .slotName, .slotInitializer])
+    (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide)
 
 /-- A slot definition: the PEG's first alternative reads the access
 modifier the constructor reads, and fails where it says none stands,
@@ -1072,20 +1056,9 @@ message, which the first token settles. -/
 theorem plainClauseTail_sites (startEnds : (relationFollow start).has 53 = true) :
     Sites (grammarTable dialect) tokens dialect (Follows dialect start)
       .inheritanceClause Placement.entry plainClauseTail [] :=
-  sites_of_residue startEnds
-    (placesFollowed_of_point (items := [.terminal .name, .optional [.rule .typeArguments],
-      .optional [.rule .message]]) (by simp [pointItems]) rfl rfl (by
-        intro place member
-        simp [occurrencesIn, occurrencesInSequence, PegExpression.itemsOfSequence,
-          PegExpression.items] at member
-        simp only [occurrencesInItems, occurrencesInItem]
-        rcases member with same | same <;> simp [same]))
-    Placement.entry plainClauseTail [] (fun _ _ _ occurs => occurs)
-    (fun _ _ member => by simp [occurrencesInItems] at member) (by
-      have empty : residue dialect .inheritanceClause Placement.entry plainClauseTail [] = [] := by
-        cases dialect <;> decide
-      rw [empty]
-      simp)
+  sites_of_point startEnds (root := plainClauseTail)
+    (items := [.terminal .name, .optional [.rule .typeArguments], .optional [.rule .message]])
+    (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide)
 
 /-- A superclass clause without a prefix: the `!` passes and the first
 alternative fails, since no prefix word begins it. -/
@@ -1121,20 +1094,13 @@ theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow start
           .terminal .name, .optional (.rule .typeArguments), .optional (.rule .message)])
         position depth (.success children.toList.reverse tailRest depth) :=
       Evaluates.sequence (.cons (Evaluates.notFollowedBy wordsFail) (by simpa using tailSequence))
-    have reached := EvaluatesAlternatives.reach (nonterminal := .inheritanceClause)
-      (table := grammarTable dialect)
-      (alternatives := (grammarTable dialect .inheritanceClause).alternativesOf.1)
-      (labeled := (grammarTable dialect .inheritanceClause).alternativesOf.2) (target := 1)
-      (by simp [grammarTable, PegExpression.alternativesOf]) evaluated
-      (fun earlier earlierExpression below earlierFound => by
-        have zero : earlier = 0 := by omega
-        subst zero
-        simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-          Option.some.injEq] at earlierFound
-        subst earlierFound
-        exact ⟨.failure, Evaluates.sequence (.stops prefixFails rfl), rfl⟩) 1 0 none rfl
-    rw [DerivationForest.ofReversed_reverse_toList] at reached
-    exact reached
+    refine EvaluatesNode.of_alternative (by simp [grammarTable, PegExpression.alternativesOf])
+      evaluated (fun earlier earlierExpression below earlierFound => ?_) rfl
+    obtain rfl : earlier = 0 := by omega
+    simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+      Option.some.injEq] at earlierFound
+    subst earlierFound
+    exact ⟨.failure, Evaluates.sequence (.stops prefixFails rfl), rfl⟩
 
 end Inheritance
 
@@ -1523,16 +1489,8 @@ theorem instanceSide_pointComplete (startEnds : (relationFollow start).has 53 = 
             within (Continued.ofFollow follows) stopPlaced)
         (inputWeight input) input children position [] (Nat.le_refl _) heavy items
         (Continued.ofFollow follows) small admitted shallow shallow childrenStanding placed
-    refine ⟨starRest, ?_, starPlaced⟩
-    have reached := EvaluatesAlternatives.reach (nonterminal := .instanceSide)
-      (table := grammarTable dialect) (alternatives := (grammarTable dialect
-        .instanceSide).alternativesOf.1) (labeled := (grammarTable dialect
-        .instanceSide).alternativesOf.2) (target := 0)
-      (by simp [grammarTable, PegExpression.alternativesOf]) (Evaluates.star starEvaluated)
-      (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
-    simp only [List.append_nil] at reached
-    rw [DerivationForest.ofReversed_reverse_toList] at reached
-    exact reached
+    exact ⟨starRest, EvaluatesNode.of_first (by simp [grammarTable, PegExpression.alternativesOf])
+      (Evaluates.star starEvaluated), starPlaced⟩
 
 end InstanceSide
 
@@ -1779,17 +1737,11 @@ theorem primary_super_pointComplete (startEnds : (relationFollow start).has 53 =
         .primary Placement.entry.deeper superWithTypeArguments [] :=
       sites_of_residue startEnds
         (placesFollowed_of_level_point (items := [.word "super", .optional [.rule .typeArguments]])
-          (by simp [pointItems]) rfl rfl (by
-            intro place member
-            simp [occurrencesIn, occurrencesInSequence, PegExpression.itemsOfSequence] at member
-            simp only [occurrencesInItems, occurrencesInItem]
-            simp [member]))
+          (by simp [pointItems]) rfl rfl (by places_listed))
         Placement.entry.deeper superWithTypeArguments [] (fun _ _ _ occurs => .level occurs)
         (fun _ _ member => by simp [occurrencesInItems] at member) (by
-          have empty : residue dialect .primary Placement.entry.deeper superWithTypeArguments [] =
-              [] := by
-            cases dialect <;> decide
-          rw [empty]
+          rw [show residue dialect .primary Placement.entry.deeper superWithTypeArguments [] = [] by
+            cases dialect <;> decide]
           simp)
     obtain ⟨superRest, superEvaluated, superPlaced⟩ :=
       Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth)
@@ -1805,33 +1757,26 @@ theorem primary_super_pointComplete (startEnds : (relationFollow start).has 53 =
     have aheadThrowing := Evaluates.throwing (rule := .super) (Evaluates.followedBy aheadEvaluated)
     simp only [levelResult, followedByResult, throwingResult] at levelEvaluated aheadThrowing
     have evaluated := Evaluates.sequence (.cons levelEvaluated (.cons aheadThrowing .nil))
-    have reached := EvaluatesAlternatives.reach (nonterminal := .primary)
-      (table := grammarTable dialect)
-      (alternatives := (grammarTable dialect .primary).alternativesOf.1)
-      (labeled := (grammarTable dialect .primary).alternativesOf.2) (target := 5)
-      (by simp [grammarTable, PegExpression.alternativesOf]) evaluated
-      (fun earlier earlierExpression below earlierFound => by
-        have isLevel : ∃ inner, earlierExpression = .level inner ∧
-            (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
-              inner).mayNotFail.has (identifierShape "super") = false := by
-          rcases earlier with _ | _ | _ | _ | _ | earlier <;>
-            simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-              List.getElem?_cons_succ, Option.some.injEq] at earlierFound
-          all_goals first
-            | omega
-            | (subst earlierFound; exact ⟨_, rfl, by cases dialect <;> decide⟩)
-        obtain ⟨inner, rfl, innerFails⟩ := isLevel
-        obtain ⟨innerResult, innerEvaluated⟩ := Evaluates.total (tokens := tokens)
-          (grammarTable_admits dialect) inner position (depth + 1)
-        have failed : innerResult = .failure :=
-          (Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
-            innerEvaluated).mayNotFail (by rw [superShape]; exact innerFails)
-        subst failed
-        refine ⟨_, Evaluates.level within innerEvaluated, ?_⟩
-        simp [levelResult, Declines, grammarTable, PegExpression.alternativesOf]) 5 0 none rfl
-    simp only [List.append_nil, List.nil_append] at reached
-    rw [DerivationForest.ofReversed_reverse_toList] at reached
-    exact reached
+    refine EvaluatesNode.of_alternative (by simp [grammarTable, PegExpression.alternativesOf])
+      evaluated (fun earlier earlierExpression below earlierFound => ?_)
+    have isLevel : ∃ inner, earlierExpression = .level inner ∧
+        (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+          inner).mayNotFail.has (identifierShape "super") = false := by
+      rcases earlier with _ | _ | _ | _ | _ | earlier <;>
+        simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+          List.getElem?_cons_succ, Option.some.injEq] at earlierFound
+      all_goals first
+        | omega
+        | (subst earlierFound; exact ⟨_, rfl, by cases dialect <;> decide⟩)
+    obtain ⟨inner, rfl, innerFails⟩ := isLevel
+    obtain ⟨innerResult, innerEvaluated⟩ := Evaluates.total (tokens := tokens)
+      (grammarTable_admits dialect) inner position (depth + 1)
+    have failed : innerResult = .failure :=
+      (Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
+        innerEvaluated).mayNotFail (by rw [superShape]; exact innerFails)
+    subst failed
+    refine ⟨_, Evaluates.level within innerEvaluated, ?_⟩
+    simp [levelResult, Declines, grammarTable, PegExpression.alternativesOf]
 
 end SuperSend
 
@@ -2165,35 +2110,27 @@ theorem secondAlternative_pointComplete {bound : Nat}
       (placement := Placement.entry) (Placement.entry_allows depth) flat repetitions sites
       (itemsOf derived) heavy (Continued.ofFollow follows) (small_of_node light)
       (shallow_of_flat_node bound) (Placed.flat_children standing (opensNone children)) placed
-  refine ⟨secondRest, ?_, secondPlaced⟩
-  have reached := EvaluatesAlternatives.reach (nonterminal := nonterminal)
-    (table := grammarTable dialect)
-    (alternatives := (grammarTable dialect nonterminal).alternativesOf.1)
-    (labeled := (grammarTable dialect nonterminal).alternativesOf.2) (target := 1)
-    secondFound secondEvaluated
-    (fun earlier earlierExpression below earlierFound => by
-      have zero : earlier = 0 := by omega
-      subst zero
-      rw [firstFound, Option.some.injEq] at earlierFound
-      subst earlierFound
-      obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens)
-        (grammarTable_admits dialect) first position depth
-      refine ⟨result, evaluated, ?_⟩
-      rw [labeled]
-      cases result with
-      | failure => simp [Declines, Result.failed]
-      | thrown => simp [Declines, Result.failed]
-      | success firstChildren firstRest firstDepth =>
-        exfalso
-        obtain ⟨reading, shallow⟩ := sound nonterminal first position depth firstChildren
-          firstRest firstDepth negative firstFound (by rw [placed]; omega) (by rw [placed]; omega)
-          within evaluated
-        rw [placed] at reading
-        have deep := tooDeep _ _ reading
-        omega)
-    1 0 none rfl
-  rw [DerivationForest.ofReversed_reverse_toList] at reached
-  exact reached
+  refine ⟨secondRest, EvaluatesNode.of_alternative secondFound secondEvaluated
+    (fun earlier earlierExpression below earlierFound => ?_) rfl, secondPlaced⟩
+  have zero : earlier = 0 := by omega
+  subst zero
+  rw [firstFound, Option.some.injEq] at earlierFound
+  subst earlierFound
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens)
+    (grammarTable_admits dialect) first position depth
+  refine ⟨result, evaluated, ?_⟩
+  rw [labeled]
+  cases result with
+  | failure => simp [Declines, Result.failed]
+  | thrown => simp [Declines, Result.failed]
+  | success firstChildren firstRest firstDepth =>
+    exfalso
+    obtain ⟨reading, shallow⟩ := sound nonterminal first position depth firstChildren
+      firstRest firstDepth negative firstFound (by rw [placed]; omega) (by rw [placed]; omega)
+      within evaluated
+    rw [placed] at reading
+    have deep := tooDeep _ _ reading
+    omega
 
 /-- The class declaration's second alternative as the PEG writes it. -/
 abbrev declarationWithoutFactory : PegExpression :=
@@ -2210,21 +2147,10 @@ theorem classDeclaration_second_pointComplete (startEnds : (relationFollow start
     PointCompleteUpTo dialect tokens (Follows dialect start) bound .classDeclaration 1 :=
   secondAlternative_pointComplete sound bounded (second := declarationWithoutFactory) rfl
     rfl rfl rfl rfl (by cases dialect <;> decide)
-    (sites_of_residue startEnds
-      (placesFollowed_of_point (items := [.optional [.terminal .accessModifier], .token .classWord,
-        .terminal .name, .optional [.rule .classTypeParameters], .token .equals,
-        .rule .inheritanceListAndOrBody]) (by simp [pointItems]) rfl rfl (by
-        intro place member
-        simp [occurrencesIn, occurrencesInSequence, PegExpression.itemsOfSequence,
-          PegExpression.items] at member
-        simp only [occurrencesInItems, occurrencesInItem]
-        rcases member with same | same <;> simp [same]))
-      Placement.entry declarationWithoutFactory [] (fun _ _ _ occurs => occurs)
-      (fun _ _ member => by simp [occurrencesInItems] at member) (by
-        have empty : residue dialect .classDeclaration Placement.entry declarationWithoutFactory
-            [] = [] := by cases dialect <;> decide
-        rw [empty]
-        simp))
+    (sites_of_point startEnds (root := declarationWithoutFactory)
+      (items := [.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
+        .optional [.rule .classTypeParameters], .token .equals, .rule .inheritanceListAndOrBody])
+      (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide))
     (fun derived => by cases derived with | classDeclarationWithoutFactory items => exact items)
     (fun _ => rfl)
 
@@ -2242,20 +2168,9 @@ theorem slotSection_second_pointComplete (startEnds : (relationFollow start).has
     PointCompleteUpTo dialect tokens (Follows dialect start) bound .slotSection 1 :=
   secondAlternative_pointComplete sound bounded (second := sequentialSection) rfl
     rfl rfl rfl rfl (by cases dialect <;> decide)
-    (sites_of_residue startEnds
-      (placesFollowed_of_point (items := [.terminal .expectedBar, .many [.rule .slotDefinition],
-        .terminal .expectedBar]) (by simp [pointItems]) rfl rfl (by
-        intro place member
-        simp [occurrencesIn, occurrencesInSequence, PegExpression.itemsOfSequence,
-          PegExpression.items] at member
-        simp only [occurrencesInItems, occurrencesInItem]
-        simp [member]))
-      Placement.entry sequentialSection [] (fun _ _ _ occurs => occurs)
-      (fun _ _ member => by simp [occurrencesInItems] at member) (by
-        have empty : residue dialect .slotSection Placement.entry sequentialSection [] = [] := by
-          cases dialect <;> decide
-        rw [empty]
-        simp))
+    (sites_of_point startEnds (root := sequentialSection)
+      (items := [.terminal .expectedBar, .many [.rule .slotDefinition], .terminal .expectedBar])
+      (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide))
     (fun derived => by cases derived with | slotSectionSequential items => exact items)
     (fun _ => rfl)
 
@@ -2331,10 +2246,10 @@ theorem points_upTo {dialect : Dialect} {start : Nonterminal} {tokens : Array Gr
       ((slotDefinition_pointComplete startEnds).mono bounded) alternative
   case lazySlot =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
-      (lazySlot_pointComplete.mono bounded) alternative
+      ((lazySlot_pointComplete startEnds).mono bounded) alternative
   case method =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
-      (method_pointComplete.mono bounded) alternative
+      ((method_pointComplete startEnds).mono bounded) alternative
   case primary =>
     obtain rfl : alternative = 5 := by
       rcases alternative with _ | _ | _ | _ | _ | _ | alternative <;> simp_all
