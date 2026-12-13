@@ -11,7 +11,7 @@ answers: a success of the PEG's meaning (`Evaluates`,
 
 **Totality.** Under `Admits` every expression answers at every position
 and depth (`Evaluates.total`, `EvaluatesNode.total`): the interpreter
-computes an answer and `evaluate_sound` says it is the meaning's.
+computes an answer and `interpreter_sound` says it is the meaning's.
 
 **Erasure.** `PegExpression.items` erases what a context-free reading
 does not see -- the throws, the nesting marks, the predicates, the
@@ -83,7 +83,7 @@ and depth. -/
 theorem Evaluates.total (admits : Admits table rank top) (expression : PegExpression)
     (input : Position) (depth : Nat) :
     ∃ result, Evaluates table tokens expression input depth result :=
-  ⟨_, evaluate_sound table rank top tokens admits expression input
+  ⟨_, (interpreter_sound table rank top tokens admits).1 expression input
     (inputWeight (input.input tokens)) top depth rfl (BoundAbove.top admits.belowTop)⟩
 
 /-- Under `Admits`, every nonterminal answers something at every position

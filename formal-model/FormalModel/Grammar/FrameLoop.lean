@@ -8,7 +8,7 @@ import FormalModel.Grammar.Semantics
 relation `Evaluates` says an expression answers (`Semantics.lean`): the
 weight the interpreter carries, the rank bound it measures termination
 by and the stack of frames it runs a nonterminal's own tail call on
-change nothing the relation sees (`evaluate_sound`, `step_sound`). Since
+change nothing the relation sees (`interpreter_sound`). Since
 the relation is deterministic (`Evaluates.deterministic`), the
 interpreter's answer is the relation's one answer
 (`evaluatesNode_eq_step`).
@@ -19,9 +19,8 @@ PEG, says that a call the rank bound refuses is never made, so that the
 interpreter's failure there, which the relation does not have, never
 happens; and a production has at least one alternative. A frame waiting
 for its tail call is read as what its alternative answers once the call
-has answered (`FrameSound`): the descent into the alternative proves it
-(`descend_sound`), and the loop's answer is the outermost level's
-(`step_sound`).
+has answered (`FrameSound`): the descent into the alternative proves it,
+and the loop's answer is the outermost level's (`interpreter_sound`).
 -/
 
 namespace FormalModel.Grammar
@@ -616,654 +615,629 @@ theorem ShapeAnswer.toFrame {mine : List DerivationTree} {layers : List Layer}
 
 /-! ## The interpreter answers the relation -/
 
+/-- A success of an expression entered weighed leaves a weighed rest. -/
+theorem weighed_of_success {table : Nonterminal → PegExpression} {rank : Nonterminal → Nat}
+    {top : Nat} {tokens : Array GrammarToken} {expression : PegExpression} {input rest : Position}
+    {remaining bound depth left newDepth : Nat} {children : List DerivationTree}
+    (weighed : Weighed tokens input remaining)
+    (read : evaluate table rank top tokens expression input remaining bound depth =
+      .success children rest left newDepth) :
+    Weighed tokens rest left := by
+  have rested := evaluate_weighed table rank top tokens expression input remaining bound depth
+    weighed
+  rwa [read] at rested
+
+theorem weightAt_lt_iff {tokens : Array GrammarToken} {input rest : Position}
+    {remaining left : Nat} (weighed : Weighed tokens input remaining)
+    (rested : Weighed tokens rest left) :
+    weightAt tokens rest < weightAt tokens input ↔ left < remaining := by
+  unfold Weighed at weighed rested; unfold weightAt; omega
+
+theorem BoundAbove.sequenceHead {rank : Nonterminal → Nat} {nullable : List Nonterminal}
+    {item : PegExpression} {later : List PegExpression} {bound : Nat}
+    (bounded : BoundAbove rank (PegExpression.sequenceLeftCalls nullable (item :: later)) bound) :
+    BoundAbove rank (item.leftCalls nullable) bound :=
+  bounded.mono fun _ member => by
+    simp only [PegExpression.sequenceLeftCalls, List.mem_append]; exact .inl member
+
+theorem BoundAbove.choiceHead {rank : Nonterminal → Nat} {nullable : List Nonterminal}
+    {alternative : PegExpression} {later : List PegExpression} {bound : Nat}
+    (bounded : BoundAbove rank (PegExpression.choiceLeftCalls nullable (alternative :: later))
+      bound) :
+    BoundAbove rank (alternative.leftCalls nullable) bound :=
+  bounded.mono fun _ member => by
+    simp only [PegExpression.choiceLeftCalls, List.mem_append]; exact .inl member
+
+theorem BoundAbove.choiceTail {rank : Nonterminal → Nat} {nullable : List Nonterminal}
+    {alternative : PegExpression} {later : List PegExpression} {bound : Nat}
+    (bounded : BoundAbove rank (PegExpression.choiceLeftCalls nullable (alternative :: later))
+      bound) :
+    BoundAbove rank (PegExpression.choiceLeftCalls nullable later) bound :=
+  bounded.mono fun _ member => by
+    simp only [PegExpression.choiceLeftCalls, List.mem_append]; exact .inr member
+
+/-- What holds of both outcomes the frame loop may evaluate an
+alternative's part with holds of the one it takes. -/
+theorem Outcome.ofBranches {motive : Outcome → Prop} {remaining base : Nat}
+    {deeper atBase : Outcome} (atMost : remaining ≤ base)
+    (whenDeeper : remaining < base → motive deeper)
+    (whenAtBase : ¬ remaining < base → remaining = base → motive atBase) :
+    motive (if _ : remaining < base then deeper else if _ : remaining = base then atBase
+      else .failure) := by
+  split
+  · exact whenDeeper ‹_›
+  · rw [dite_eq_left_of_eq_true (eq_true (by omega))]
+    exact whenAtBase ‹_› (by omega)
+
+/-- The calls an alternative makes at its production's position rank
+below the production. -/
+theorem Admits.alternativeCalls {table : Nonterminal → PegExpression} {rank : Nonterminal → Nat}
+    {top : Nat} (admits : Admits table rank top) {nonterminal : Nonterminal}
+    {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
+    (produced : (table nonterminal).alternativesOf = (alternatives, labeled))
+    (inside : alternative < alternatives.length) :
+    BoundAbove rank (alternatives[alternative].leftCalls (nullableNonterminals table))
+      (rank nonterminal) :=
+  fun callee calls => admits.ranked nonterminal callee
+    (alternativesOf_leftCalls (by rw [produced]; exact List.getElem_mem inside) callee calls)
+
+theorem Outcome.result_ne_failure {outcome : Outcome} (notFailed : outcome = .failure → False) :
+    outcome.result ≠ .failure := by
+  cases outcome <;> simp_all [Outcome.result]
+
+/-- An alternative without a tail call, evaluated as the frame loop
+evaluates it, answers what the relation says, by the two ways the loop
+may evaluate it. -/
+theorem Admits.alternativeEvaluated {table : Nonterminal → PegExpression}
+    {rank : Nonterminal → Nat} {top : Nat} {tokens : Array GrammarToken}
+    (admits : Admits table rank top) {nonterminal : Nonterminal}
+    {alternatives : List PegExpression} {labeled : Bool} {alternative base : Nat}
+    {position : Position} {positionRemaining depth : Nat}
+    (produced : (table nonterminal).alternativesOf = (alternatives, labeled))
+    (inside : alternative < alternatives.length)
+    (weighed : Weighed tokens position positionRemaining) (atMost : positionRemaining ≤ base)
+    (deeperSound : positionRemaining < base → Weighed tokens position positionRemaining →
+      BoundAbove rank (alternatives[alternative].leftCalls (nullableNonterminals table)) top →
+      Evaluates table tokens alternatives[alternative] position depth
+        (evaluate table rank top tokens alternatives[alternative] position positionRemaining top
+          depth).result)
+    (atBaseSound : ¬ positionRemaining < base → positionRemaining = base →
+      Weighed tokens position positionRemaining →
+      BoundAbove rank (alternatives[alternative].leftCalls (nullableNonterminals table))
+        (rank nonterminal) →
+      Evaluates table tokens alternatives[alternative] position depth
+        (evaluate table rank top tokens alternatives[alternative] position positionRemaining
+          (rank nonterminal) depth).result) :
+    Evaluates table tokens alternatives[alternative] position depth
+      (if _ : positionRemaining < base then
+        evaluate table rank top tokens alternatives[alternative] position positionRemaining top depth
+      else if _ : positionRemaining = base then
+        evaluate table rank top tokens alternatives[alternative] position positionRemaining
+          (rank nonterminal) depth
+      else .failure).result :=
+  Outcome.ofBranches (motive := fun outcome =>
+      Evaluates table tokens alternatives[alternative] position depth outcome.result) atMost
+    (fun deeper => deeperSound deeper weighed (BoundAbove.top admits.belowTop))
+    (fun notDeeper same => atBaseSound notDeeper same weighed
+      (admits.alternativeCalls produced inside))
+
+/-- A descent that reached its tail call leaves a weighed rest. -/
+theorem descended_weighed {table : Nonterminal → PegExpression} {rank : Nonterminal → Nat}
+    {top : Nat} {tokens : Array GrammarToken} {nonterminal : Nonterminal} {base : Nat}
+    {shape : TailShape} {position rest : Position} {positionRemaining depth left tailDepth : Nat}
+    {accumulated : List DerivationTree} {layers : List Layer}
+    (weighed : Weighed tokens position positionRemaining)
+    (read : descend table rank top tokens nonterminal base shape position positionRemaining depth
+      [] [] = .reachedTail accumulated layers rest left tailDepth) :
+    Weighed tokens rest left := by
+  have descended := descend_weighed table rank top tokens nonterminal base shape position
+    positionRemaining depth [] [] (fun _ absent => by cases absent) weighed
+  rw [read] at descended
+  exact descended.2
+
+/-- The part of an alternative a descent evaluates before its tail call,
+evaluated as the descent evaluates it, answers what the relation says,
+and a success leaves a weighed rest. -/
+theorem Admits.partEvaluated {table : Nonterminal → PegExpression} {rank : Nonterminal → Nat}
+    {top : Nat} {tokens : Array GrammarToken} (admits : Admits table rank top)
+    {nonterminal : Nonterminal} {base : Nat} {before : List PegExpression} {last : TailShape}
+    {position : Position} {positionRemaining depth : Nat}
+    (weighed : Weighed tokens position positionRemaining) (atMost : positionRemaining ≤ base)
+    (atBaseCalls : positionRemaining = base → BoundAbove rank
+      (((TailShape.sequence before last).toExpression nonterminal).leftCalls
+        (nullableNonterminals table)) (rank nonterminal))
+    (deeperSound : positionRemaining < base → Weighed tokens position positionRemaining →
+      BoundAbove rank (PegExpression.sequenceLeftCalls (nullableNonterminals table) before) top →
+      EvaluatesSequence table tokens before position depth []
+        (evaluateSequence table rank top tokens before position positionRemaining top depth
+          []).result)
+    (atBaseSound : ¬ positionRemaining < base → positionRemaining = base →
+      Weighed tokens position positionRemaining →
+      BoundAbove rank (PegExpression.sequenceLeftCalls (nullableNonterminals table) before)
+        (rank nonterminal) →
+      EvaluatesSequence table tokens before position depth []
+        (evaluateSequence table rank top tokens before position positionRemaining
+          (rank nonterminal) depth []).result) :
+    let outcome := if _ : positionRemaining < base then
+        evaluateSequence table rank top tokens before position positionRemaining top depth []
+      else if _ : positionRemaining = base then
+        evaluateSequence table rank top tokens before position positionRemaining
+          (rank nonterminal) depth []
+      else .failure
+    EvaluatesSequence table tokens before position depth [] outcome.result ∧
+      outcome.Weighed tokens :=
+  Outcome.ofBranches (motive := fun outcome =>
+      EvaluatesSequence table tokens before position depth [] outcome.result ∧
+        outcome.Weighed tokens) atMost
+    (fun deeper => ⟨deeperSound deeper weighed (BoundAbove.top admits.belowTop),
+      evaluateSequence_weighed table rank top tokens before position positionRemaining top depth
+        [] weighed⟩)
+    (fun notDeeper same => ⟨atBaseSound notDeeper same weighed ((atBaseCalls same).mono
+        (sequenceLeftCalls_append before [last.toExpression nonterminal]).1),
+      evaluateSequence_weighed table rank top tokens before position positionRemaining
+        (rank nonterminal) depth [] weighed⟩)
+
 section Soundness
+
+/-- Closes a wrapper's case whose inner outcome is the wrapper's, by
+the inner result's constructors. -/
+local macro "wrapped_cases" : tactic =>
+  `(tactic| (generalize Outcome.result _ = result
+             cases result <;> simp_all [optionalResult, throwingResult, levelResult,
+               opensLevelResult] <;> done))
 
 variable (table : Nonterminal → PegExpression) (rank : Nonterminal → Nat) (top : Nat)
   (tokens : Array GrammarToken)
 
-set_option maxHeartbeats 2000000 in
-mutual
-
-/-- An expression entered weighed, every call it makes at its position
-ranking below the bound it is entered with, answers what the relation
-says it answers. -/
-theorem evaluate_sound (admits : Admits table rank top) (expression : PegExpression)
-    (input : Position) (remaining bound depth : Nat) (weighed : Weighed tokens input remaining)
-    (bounded : BoundAbove rank (expression.leftCalls (nullableNonterminals table)) bound) :
-    Evaluates table tokens expression input depth
-      (evaluate table rank top tokens expression input remaining bound depth).result := by
-  cases expression with
-  | terminal terminal =>
-    rw [evaluate]
-    have agree := readTerminal_readAt (terminal := terminal) weighed
-    generalize readTerminal tokens terminal input remaining = read at agree ⊢
-    cases read with
-    | none => exact .terminalFails agree.symm
-    | some triple =>
-      obtain ⟨token, rest, left⟩ := triple
-      exact .terminal agree.symm
-  | nonterminal nonterminal =>
-    rw [evaluate]
-    have ranked : rank nonterminal < bound :=
-      bounded nonterminal (by simp [PegExpression.leftCalls])
-    simp only [ranked, ↓reduceDIte]
-    rcases produced : (table nonterminal).alternativesOf with ⟨alternatives, labeled⟩
-    dsimp only
+/-- The interpreter answers the relation, by one induction over its
+eight functions: an expression entered weighed, every call it makes at
+its position ranking below the bound it is entered with, answers what
+the relation says it answers; the frame loop, where the current level
+and every waiting frame are sound, answers the outermost level's node;
+and a descent into an alternative answers what the alternative answers,
+a tail call reached standing for every answer the call may give. -/
+theorem interpreter_sound (admits : Admits table rank top) :
+    (∀ expression input remaining bound depth, Weighed tokens input remaining →
+      BoundAbove rank (expression.leftCalls (nullableNonterminals table)) bound →
+      Evaluates table tokens expression input depth
+        (evaluate table rank top tokens expression input remaining bound depth).result) ∧
+    (∀ inner input remaining bound depth accumulated, Weighed tokens input remaining →
+      BoundAbove rank (inner.leftCalls (nullableNonterminals table)) bound →
+      EvaluatesStar table tokens inner input depth accumulated
+        (evaluateStar table rank top tokens inner input remaining bound depth
+          accumulated).result) ∧
+    (∀ alternatives input remaining bound depth pending, Weighed tokens input remaining →
+      BoundAbove rank (PegExpression.choiceLeftCalls (nullableNonterminals table) alternatives)
+        bound →
+      EvaluatesLabeled table tokens alternatives input depth pending
+        (evaluateLabeled table rank top tokens alternatives input remaining bound depth
+          pending).result) ∧
+    (∀ alternatives input remaining bound depth, Weighed tokens input remaining →
+      BoundAbove rank (PegExpression.choiceLeftCalls (nullableNonterminals table) alternatives)
+        bound →
+      EvaluatesChoice table tokens alternatives input depth
+        (evaluateChoice table rank top tokens alternatives input remaining bound depth).result) ∧
+    (∀ items input remaining bound depth accumulated, Weighed tokens input remaining →
+      BoundAbove rank (PegExpression.sequenceLeftCalls (nullableNonterminals table) items)
+        bound →
+      EvaluatesSequence table tokens items input depth accumulated
+        (evaluateSequence table rank top tokens items input remaining bound depth
+          accumulated).result) ∧
+    (∀ nonterminal alternatives labeled base frames alternative pending position
+        positionRemaining depth,
+      (table nonterminal).alternativesOf = (alternatives, labeled) →
+      alternative < alternatives.length → Weighed tokens position positionRemaining →
+      positionRemaining ≤ base →
+      LevelFrom table tokens nonterminal alternatives labeled alternative pending position depth →
+      FramesSound table tokens nonterminal alternatives labeled base position depth frames →
+      EvaluatesAlternatives table tokens nonterminal alternatives labeled 0 none
+        (outermost position depth frames).1 (outermost position depth frames).2
+        (step table rank top tokens nonterminal alternatives labeled base frames alternative
+          pending position positionRemaining depth).result) ∧
+    (∀ nonterminal base shape position positionRemaining depth accumulated layers,
+      Weighed tokens position positionRemaining → positionRemaining ≤ base →
+      (positionRemaining = base → BoundAbove rank
+        ((shape.toExpression nonterminal).leftCalls (nullableNonterminals table))
+        (rank nonterminal)) →
+      DescentSound table tokens (nullableNonterminals table) nonterminal
+        (shape.toExpression nonterminal) position positionRemaining depth accumulated layers
+        (descend table rank top tokens nonterminal base shape position positionRemaining depth
+          accumulated layers)) ∧
+    (∀ nonterminal alternatives labeled base frames alternative pending position
+        positionRemaining depth result,
+      (table nonterminal).alternativesOf = (alternatives, labeled) →
+      alternative < alternatives.length → Weighed tokens position positionRemaining →
+      positionRemaining ≤ base →
+      LevelFrom table tokens nonterminal alternatives labeled alternative pending position depth →
+      FramesSound table tokens nonterminal alternatives labeled base position depth frames →
+      (∃ expression evaluatedResult, alternatives[alternative]? = some expression ∧
+        Evaluates table tokens expression position depth evaluatedResult ∧
+        evaluatedResult.failed = some result) →
+      EvaluatesAlternatives table tokens nonterminal alternatives labeled 0 none
+        (outermost position depth frames).1 (outermost position depth frames).2
+        (continueAfterFailure table rank top tokens nonterminal alternatives labeled base frames
+          alternative pending position positionRemaining depth result).result) := by
+  apply evaluate.mutual_induct table rank top tokens
+  all_goals
+    intros
+    first
+      | rw [evaluate] | rw [evaluateStar] | rw [evaluateLabeled] | rw [evaluateChoice]
+      | rw [evaluateSequence] | rw [step] | rw [descend] | rw [continueAfterFailure]
+  all_goals try simp +zetaDelta only [↓reduceDIte, ↓reduceIte, *]
+  case case1 | case2 =>
+    rename_i read weighed _
+    first
+      | exact .terminal (by rw [← readTerminal_readAt weighed, read]; rfl)
+      | exact .terminalFails (by rw [← readTerminal_readAt weighed, read]; rfl)
+  case case3 =>
+    rename_i nonterminal _ alternatives _ produced stepped weighed _
     rw [NodeOutcome.lift_result]
-    have positive : 0 < alternatives.length := by
-      have nonempty := admits.inhabited nonterminal
-      rw [produced] at nonempty
-      cases alternatives with
-      | nil => exact absurd rfl nonempty
-      | cons => simp
-    have stepped := step_sound admits nonterminal alternatives labeled remaining [] 0 none input
-      remaining depth produced positive weighed (Nat.le_refl _) (fun _ held => held) trivial
-    exact Evaluates.nonterminal (by rw [produced]; exact stepped)
-  | sequence items =>
-    rw [evaluate]
-    exact .sequence (evaluateSequence_sound admits items input remaining bound depth [] weighed
-      bounded)
-  | choice alternatives =>
-    rw [evaluate]
-    exact .choice (evaluateChoice_sound admits alternatives input remaining bound depth weighed
-      bounded)
-  | labeledChoice alternatives =>
-    rw [evaluate]
-    exact .labeledChoice (evaluateLabeled_sound admits alternatives input remaining bound depth
-      none weighed bounded)
-  | star inner =>
-    rw [evaluate]
-    exact .star (evaluateStar_sound admits inner input remaining bound depth [] weighed bounded)
-  | plus inner =>
-    rw [evaluate]
-    have innerSound := evaluate_sound admits inner input remaining bound depth weighed bounded
-    have innerWeighed := evaluate_weighed table rank top tokens inner input remaining bound depth
-      weighed
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at innerSound innerWeighed ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      dsimp only
-      unfold Outcome.Weighed Weighed at innerWeighed
-      unfold Weighed at weighed
-      by_cases consumed : left < remaining
-      · simp only [consumed, ↓reduceDIte]
-        refine .plusMore innerSound (by unfold weightAt; omega)
-          (evaluateStar_sound admits inner rest left top newDepth children innerWeighed
-            (BoundAbove.top admits.belowTop))
-      · simp only [consumed, ↓reduceDIte]
-        exact .plusOnce innerSound (by unfold weightAt; omega)
-    | failure => exact .plusFails innerSound rfl
-    | thrown rule => exact .plusFails innerSound rfl
-  | optional inner =>
-    rw [evaluate]
-    have innerSound := evaluate_sound admits inner input remaining bound depth weighed bounded
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at innerSound ⊢
-    cases outcome <;> exact .optional innerSound
-  | notFollowedBy inner =>
-    rw [evaluate]
-    have innerSound := evaluate_sound admits inner input remaining bound depth weighed bounded
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at innerSound ⊢
-    cases outcome <;> exact .notFollowedBy innerSound
-  | followedBy inner =>
-    rw [evaluate]
-    have innerSound := evaluate_sound admits inner input remaining bound depth weighed bounded
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at innerSound ⊢
-    cases outcome <;> exact .followedBy innerSound
-  | throwing inner rule =>
-    rw [evaluate]
-    have innerSound := evaluate_sound admits inner input remaining bound depth weighed bounded
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at innerSound ⊢
-    cases outcome <;> exact .throwing innerSound
-  | touching inner =>
-    rw [evaluate]
-    split
-    · rename_i joined
-      exact .touching joined (evaluate_sound admits inner input remaining bound depth weighed
-        bounded)
-    · rename_i apart
-      exact .touchingFails (by simpa using apart)
-  | level inner =>
-    rw [evaluate]
-    split
-    · rename_i deep
-      exact .levelTooDeep deep
-    · rename_i within
-      have innerSound := evaluate_sound admits inner input remaining bound (depth + 1) weighed
-        bounded
-      generalize evaluate table rank top tokens inner input remaining bound (depth + 1) = outcome
-        at innerSound ⊢
-      cases outcome <;> exact .level within innerSound
-  | opensLevel inner =>
-    rw [evaluate]
-    have innerSound := evaluate_sound admits inner input remaining bound depth weighed bounded
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-      at innerSound ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      have opened := Evaluates.opensLevel (table := table) (tokens := tokens) innerSound
-      dsimp only
-      by_cases deep : nestingLimit ≤ newDepth
-      · simp only [deep, ↓reduceIte]
-        simp only [Outcome.result, opensLevelResult, deep, ↓reduceIte] at opened
-        exact opened
-      · simp only [deep, ↓reduceIte]
-        simp only [Outcome.result, opensLevelResult, deep, ↓reduceIte] at opened
-        exact opened
-    | failure => exact .opensLevel innerSound
-    | thrown rule => exact .opensLevel innerSound
-termination_by (remaining, bound, 0, 2 * sizeOf expression, 0)
-decreasing_by all_goals (try subst_vars); all_goals lexicographic
-
-theorem evaluateSequence_sound (admits : Admits table rank top) (items : List PegExpression)
-    (input : Position) (remaining bound depth : Nat) (accumulated : List DerivationTree)
-    (weighed : Weighed tokens input remaining)
-    (bounded : BoundAbove rank (PegExpression.sequenceLeftCalls (nullableNonterminals table) items)
-      bound) :
-    EvaluatesSequence table tokens items input depth accumulated
-      (evaluateSequence table rank top tokens items input remaining bound depth
-        accumulated).result := by
-  cases items with
-  | nil =>
-    rw [evaluateSequence]
-    exact .nil
-  | cons item later =>
-    rw [evaluateSequence]
-    have itemSound := evaluate_sound admits item input remaining bound depth weighed
-      (bounded.mono fun callee member => by
-        simp only [PegExpression.sequenceLeftCalls, List.mem_append]
-        exact .inl member)
-    have itemWeighed := evaluate_weighed table rank top tokens item input remaining bound depth
-      weighed
-    generalize evaluate table rank top tokens item input remaining bound depth = outcome
-      at itemSound itemWeighed ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      dsimp only
-      unfold Outcome.Weighed at itemWeighed
-      have lighter := Evaluates.lighter itemSound
-      simp only [Outcome.result, Result.LighterThan, weightAt] at lighter
-      by_cases consumed : left < remaining
-      · simp only [consumed, ↓reduceDIte]
-        exact .cons itemSound (evaluateSequence_sound admits later rest left top newDepth
-          (children ++ accumulated) itemWeighed (BoundAbove.top admits.belowTop))
-      · simp only [consumed, ↓reduceDIte]
-        by_cases same : left = remaining
-        · simp only [same, ↓reduceDIte]
-          have unread : Result.Unread tokens input (.success children rest newDepth) := by
-            unfold Weighed at weighed itemWeighed
-            simp only [Result.Unread, weightAt]
-            omega
-          have itemNullable := Evaluates.nullable admits.closed itemSound unread
-          subst same
-          exact .cons itemSound (evaluateSequence_sound admits later rest left bound newDepth
-            (children ++ accumulated) itemWeighed (bounded.mono fun callee member => by
-              simp only [PegExpression.sequenceLeftCalls, List.mem_append, itemNullable,
-                ↓reduceIte]
-              exact .inr member))
-        · exfalso
-          unfold Weighed at weighed itemWeighed
-          omega
-    | failure => exact .stops itemSound rfl
-    | thrown rule => exact .stops itemSound rfl
-termination_by (remaining, bound, 0, 2 * sizeOf items + 1, 0)
-decreasing_by all_goals (try subst same); all_goals (try subst_vars); all_goals lexicographic
-
-theorem evaluateChoice_sound (admits : Admits table rank top) (alternatives : List PegExpression)
-    (input : Position) (remaining bound depth : Nat) (weighed : Weighed tokens input remaining)
-    (bounded : BoundAbove rank
-      (PegExpression.choiceLeftCalls (nullableNonterminals table) alternatives) bound) :
-    EvaluatesChoice table tokens alternatives input depth
-      (evaluateChoice table rank top tokens alternatives input remaining bound depth).result := by
-  cases alternatives with
-  | nil =>
-    rw [evaluateChoice]
-    exact .nil
-  | cons alternative later =>
-    rw [evaluateChoice]
-    have alternativeSound := evaluate_sound admits alternative input remaining bound depth weighed
-      (bounded.mono fun callee member => by
-        simp only [PegExpression.choiceLeftCalls, List.mem_append]
-        exact .inl member)
-    generalize evaluate table rank top tokens alternative input remaining bound depth = outcome
-      at alternativeSound ⊢
-    cases outcome with
-    | failure =>
-      exact .failed alternativeSound (evaluateChoice_sound admits later input remaining bound
-        depth weighed (bounded.mono fun callee member => by
-          simp only [PegExpression.choiceLeftCalls, List.mem_append]
-          exact .inr member))
-    | success => exact .decided alternativeSound (by simp [Outcome.result, Result.failed])
-    | thrown => exact .decided alternativeSound (by simp [Outcome.result, Result.failed])
-termination_by (remaining, bound, 0, 2 * sizeOf alternatives + 1, 0)
-decreasing_by all_goals (try subst_vars); all_goals lexicographic
-
-theorem evaluateLabeled_sound (admits : Admits table rank top) (alternatives : List PegExpression)
-    (input : Position) (remaining bound depth : Nat) (pending : Option RefusalRule)
-    (weighed : Weighed tokens input remaining)
-    (bounded : BoundAbove rank
-      (PegExpression.choiceLeftCalls (nullableNonterminals table) alternatives) bound) :
-    EvaluatesLabeled table tokens alternatives input depth pending
-      (evaluateLabeled table rank top tokens alternatives input remaining bound depth
-        pending).result := by
-  cases alternatives with
-  | nil => cases pending <;> (rw [evaluateLabeled]; exact .nil)
-  | cons alternative later =>
-    rw [evaluateLabeled]
-    have alternativeSound := evaluate_sound admits alternative input remaining bound depth weighed
-      (bounded.mono fun callee member => by
-        simp only [PegExpression.choiceLeftCalls, List.mem_append]
-        exact .inl member)
-    have laterBounded : BoundAbove rank
-        (PegExpression.choiceLeftCalls (nullableNonterminals table) later) bound :=
-      bounded.mono fun callee member => by
-        simp only [PegExpression.choiceLeftCalls, List.mem_append]
-        exact .inr member
-    generalize evaluate table rank top tokens alternative input remaining bound depth = outcome
-      at alternativeSound ⊢
-    cases outcome with
-    | failure =>
-      exact .failed alternativeSound (evaluateLabeled_sound admits later input remaining bound
-        depth pending weighed laterBounded)
-    | thrown rule =>
-      exact .thrown alternativeSound (evaluateLabeled_sound admits later input remaining bound
-        depth (pending.or (some rule)) weighed laterBounded)
-    | success => exact .succeeded alternativeSound
-termination_by (remaining, bound, 0, 2 * sizeOf alternatives + 1, 0)
-decreasing_by all_goals (try subst_vars); all_goals lexicographic
-
-theorem evaluateStar_sound (admits : Admits table rank top) (inner : PegExpression)
-    (input : Position) (remaining bound depth : Nat) (accumulated : List DerivationTree)
-    (weighed : Weighed tokens input remaining)
-    (bounded : BoundAbove rank (inner.leftCalls (nullableNonterminals table)) bound) :
-    EvaluatesStar table tokens inner input depth accumulated
-      (evaluateStar table rank top tokens inner input remaining bound depth
-        accumulated).result := by
-  rw [evaluateStar]
-  have innerSound := evaluate_sound admits inner input remaining bound depth weighed bounded
-  have innerWeighed := evaluate_weighed table rank top tokens inner input remaining bound depth
-    weighed
-  generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-    at innerSound innerWeighed ⊢
-  cases outcome with
-  | success children rest left newDepth =>
-    dsimp only
-    unfold Outcome.Weighed Weighed at innerWeighed
-    unfold Weighed at weighed
-    by_cases consumed : left < remaining
-    · simp only [consumed, ↓reduceDIte]
-      exact .more innerSound (by unfold weightAt; omega)
-        (evaluateStar_sound admits inner rest left top newDepth (children ++ accumulated)
-          innerWeighed (BoundAbove.top admits.belowTop))
-    · simp only [consumed, ↓reduceDIte]
-      exact .unconsumed innerSound (by unfold weightAt; omega)
-  | failure => exact .fails innerSound
-  | thrown rule => exact .throws innerSound
-termination_by (remaining, bound, 0, 2 * sizeOf inner + 1, 0)
-decreasing_by all_goals (try subst_vars); all_goals lexicographic
-
-/-- The frame loop answers the outermost level's node: where the current
-level and every waiting frame are sound, what `step` answers is what the
-relation says the nonterminal's alternatives answer where the outermost
-level began. -/
-theorem step_sound (admits : Admits table rank top) (nonterminal : Nonterminal)
-    (alternatives : List PegExpression) (labeled : Bool) (base : Nat) (frames : List Frame)
-    (alternative : Nat) (pending : Option RefusalRule) (position : Position)
-    (positionRemaining depth : Nat)
-    (produced : (table nonterminal).alternativesOf = (alternatives, labeled))
-    (inside : alternative < alternatives.length)
-    (weighed : Weighed tokens position positionRemaining) (atMost : positionRemaining ≤ base)
-    (levelFrom : LevelFrom table tokens nonterminal alternatives labeled alternative pending
-      position depth)
-    (framesSound : FramesSound table tokens nonterminal alternatives labeled base position depth
-      frames) :
-    EvaluatesAlternatives table tokens nonterminal alternatives labeled 0 none
-      (outermost position depth frames).1 (outermost position depth frames).2
-      (step table rank top tokens nonterminal alternatives labeled base frames alternative pending
-        position positionRemaining depth).result := by
-  rw [step]
-  simp only [inside, ↓reduceDIte]
-  have found : alternatives[alternative]? = some alternatives[alternative] :=
-    List.getElem?_eq_getElem inside
-  have member : alternatives[alternative] ∈ (table nonterminal).alternativesOf.1 := by
-    rw [produced]
-    exact List.getElem_mem inside
-  have callsBelow : BoundAbove rank
-      (alternatives[alternative].leftCalls (nullableNonterminals table)) (rank nonterminal) :=
-    fun callee calls => admits.ranked nonterminal callee (alternativesOf_leftCalls member callee calls)
-  rcases shaped : tailShape nonterminal alternatives[alternative] with _ | shape
-  · dsimp only
-    have evaluated : Evaluates table tokens alternatives[alternative] position depth
-        (if deeper : positionRemaining < base then
-            evaluate table rank top tokens alternatives[alternative] position
-              positionRemaining top depth
-          else if atBase : positionRemaining = base then
-            evaluate table rank top tokens alternatives[alternative] position
-              positionRemaining (rank nonterminal) depth
-          else .failure).result := by
-      by_cases deeper : positionRemaining < base
-      · simp only [deeper, ↓reduceDIte]
-        exact evaluate_sound admits alternatives[alternative] position positionRemaining top depth
-          weighed (BoundAbove.top admits.belowTop)
-      · simp only [deeper, ↓reduceDIte]
-        have atBase : positionRemaining = base := by omega
-        simp only [dite_eq_left_of_eq_true (eq_true atBase)]
-        exact evaluate_sound admits alternatives[alternative] position positionRemaining
-          (rank nonterminal) depth weighed callsBelow
-    generalize (if deeper : positionRemaining < base then
-          evaluate table rank top tokens alternatives[alternative] position
-            positionRemaining top depth
-        else if atBase : positionRemaining = base then
-          evaluate table rank top tokens alternatives[alternative] position
-            positionRemaining (rank nonterminal) depth
-        else .failure) = outcome at evaluated ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      exact propagate_success framesSound (levelFrom _ (.succeeded found evaluated))
-    | failure =>
-      exact continueAfterFailure_sound admits nonterminal alternatives labeled base frames
-        alternative pending position positionRemaining depth none produced inside weighed atMost
-        levelFrom framesSound ⟨_, _, found, evaluated, rfl⟩
-    | thrown rule =>
-      exact continueAfterFailure_sound admits nonterminal alternatives labeled base frames
-        alternative pending position positionRemaining depth (some rule) produced inside weighed
-        atMost levelFrom framesSound ⟨_, _, found, evaluated, rfl⟩
-  · dsimp only
+    exact .nonterminal (by
+      rw [produced]
+      exact stepped produced (List.length_pos_iff.mpr (by
+        simpa [produced] using admits.inhabited nonterminal)) weighed (Nat.le_refl _)
+        (fun _ held => held) trivial)
+  case case4 =>
+    rename_i unranked _ bounded
+    exact absurd (bounded _ (by simp [PegExpression.leftCalls])) unranked
+  case case5 | case6 | case7 | case8 =>
+    rename_i sound weighed bounded
+    first
+      | exact .sequence (sound weighed bounded) | exact .choice (sound weighed bounded)
+      | exact .labeledChoice (sound weighed bounded) | exact .star (sound weighed bounded)
+  case case9 | case31 =>
+    rename_i read consumed innerSound starSound weighed bounded
+    have first := innerSound weighed bounded
+    rw [read] at first
+    have rested := weighed_of_success weighed read
+    have lighter := (weightAt_lt_iff weighed rested).mpr consumed
+    first
+      | exact .plusMore first lighter (starSound rested (BoundAbove.top admits.belowTop))
+      | exact .more first lighter (starSound rested (BoundAbove.top admits.belowTop))
+  case case10 | case32 =>
+    rename_i read unconsumed innerSound weighed bounded
+    have first := innerSound weighed bounded
+    rw [read] at first
+    have rested := weighed_of_success weighed read
+    have heavier := mt (weightAt_lt_iff weighed rested).mp unconsumed
+    first | exact .plusOnce first heavier | exact .unconsumed first heavier
+  case case11 | case12 | case13 | case15 | case16 | case17 | case18 | case19 | case20 | case21
+      | case26 | case33 | case34 =>
+    rename_i read innerSound weighed bounded
+    have first := innerSound weighed bounded
+    rw [read] at first
+    first
+      | exact .plusFails first rfl | exact .optional first | exact .notFollowedBy first
+      | exact .followedBy first | exact .throwing first | exact .level ‹_› first
+      | exact .fails first | exact .throws first
+  case case47 | case48 =>
+    rename_i read itemSound weighed bounded
+    have first := itemSound weighed bounded.sequenceHead
+    rw [read] at first
+    exact .stops first rfl
+  case case28 | case29 =>
+    rename_i read deep innerSound weighed bounded
+    have first := innerSound weighed bounded
+    rw [read] at first
+    simpa [Outcome.result, opensLevelResult, deep] using Evaluates.opensLevel first
+  case case14 | case22 =>
+    rename_i notFailed innerSound weighed bounded
+    have first := innerSound weighed bounded
+    have notFailure := Outcome.result_ne_failure notFailed
+    first
+      | have derived := Evaluates.optional first; revert derived notFailure; wrapped_cases
+      | have derived := Evaluates.throwing (rule := ‹_›) first; revert derived notFailure;
+        wrapped_cases
+  case case27 =>
+    rename_i input remaining bound depth inner within notSucceeded innerSound weighed bounded
+    have derived := Evaluates.level within (innerSound weighed bounded)
+    revert derived notSucceeded
+    cases evaluate table rank top tokens inner input remaining bound (depth + 1) with
+    | success => exact fun notSucceeded => absurd rfl (notSucceeded _ _ _ _)
+    | _ => simp_all [Outcome.result, levelResult]
+  case case30 =>
+    rename_i input remaining bound depth inner notSucceeded innerSound weighed bounded
+    have derived := Evaluates.opensLevel (innerSound weighed bounded)
+    revert derived notSucceeded
+    cases evaluate table rank top tokens inner input remaining bound depth with
+    | success => exact fun notSucceeded => absurd rfl (notSucceeded _ _ _ _)
+    | _ => simp_all [Outcome.result, opensLevelResult]
+  case case23 =>
+    rename_i joined innerSound weighed bounded
+    exact .touching joined (innerSound weighed bounded)
+  case case24 =>
+    rename_i apart _ _
+    exact .touchingFails (by simpa using apart)
+  case case25 =>
+    rename_i deep _ _
+    exact .levelTooDeep deep
+  case case35 | case36 | case40 | case43 => exact .nil
+  case case37 | case41 =>
+    rename_i read alternativeSound laterSound weighed bounded
+    have first := alternativeSound weighed bounded.choiceHead
+    rw [read] at first
+    have later := laterSound weighed bounded.choiceTail
+    first | exact .failed first later | exact .failed first later
+  case case38 =>
+    rename_i read alternativeSound laterSound weighed bounded
+    have first := alternativeSound weighed bounded.choiceHead
+    rw [read] at first
+    exact .thrown first (laterSound weighed bounded.choiceTail)
+  case case39 =>
+    rename_i input remaining bound depth pending item later notFailed notThrown alternativeSound
+      weighed bounded
+    have first := alternativeSound weighed bounded.choiceHead
+    revert first notFailed notThrown
+    cases evaluate table rank top tokens item input remaining bound depth with
+    | success => exact fun _ _ first => .succeeded first
+    | failure => exact fun notFailed => absurd rfl notFailed
+    | thrown => exact fun _ notThrown => absurd rfl (notThrown _)
+  case case42 =>
+    rename_i notFailed alternativeSound weighed bounded
+    have first := alternativeSound weighed bounded.choiceHead
+    have notFailure := Outcome.result_ne_failure notFailed
+    refine .decided first fun decided => notFailure ?_
+    revert decided
+    generalize Outcome.result _ = result
+    cases result <;> simp [Result.failed]
+  case case44 =>
+    rename_i read _ itemSound laterSound weighed bounded
+    have first := itemSound weighed bounded.sequenceHead
+    rw [read] at first
+    exact .cons first (laterSound (weighed_of_success weighed read)
+      (BoundAbove.top admits.belowTop))
+  case case45 =>
+    rename_i read _ itemSound laterSound weighed bounded
+    have first := itemSound weighed bounded.sequenceHead
+    rw [read] at first
+    have rested := weighed_of_success weighed read
+    have itemNullable := Evaluates.nullable admits.closed first (by
+      unfold Weighed at weighed rested
+      simp only [Outcome.result, Result.Unread, weightAt]
+      omega)
+    exact .cons first (laterSound rested (bounded.mono fun callee member => by
+      simp only [PegExpression.sequenceLeftCalls, List.mem_append, itemNullable, ↓reduceIte]
+      exact .inr member))
+  case case46 =>
+    rename_i read unconsumed different itemSound weighed bounded
+    have first := itemSound weighed bounded.sequenceHead
+    rw [read] at first
+    have rested := weighed_of_success weighed read
+    have lighter := Evaluates.lighter first
+    simp only [Outcome.result, Result.LighterThan, weightAt] at lighter
+    unfold Weighed at weighed rested
+    omega
+  case case49 =>
+    rename_i outcome _ _ _ _ read deeperSound atBaseSound produced inside weighed atMost levelFrom
+      framesSound
+    have evaluated := admits.alternativeEvaluated produced inside weighed atMost deeperSound
+      atBaseSound
+    simp only [outcome] at read
+    rw [read] at evaluated
+    exact propagate_success framesSound
+      (levelFrom _ (.succeeded (List.getElem?_eq_getElem inside) evaluated))
+  case case50 | case51 =>
+    first
+      | rename_i outcome read deeperSound atBaseSound continueSound produced inside weighed atMost
+          levelFrom framesSound
+        simp only [outcome] at read
+      | rename_i outcome _ read deeperSound atBaseSound continueSound produced inside weighed
+          atMost levelFrom framesSound
+        simp only [outcome] at read
+    have evaluated := admits.alternativeEvaluated produced inside weighed atMost deeperSound
+      atBaseSound
+    rw [read] at evaluated
+    exact continueSound produced inside weighed atMost levelFrom framesSound
+      ⟨_, _, List.getElem?_eq_getElem inside, evaluated, rfl⟩
+  case case57 | case71 =>
+    exact absurd ‹_ < List.length _› ‹¬ _ < List.length _›
+  case case52 =>
+    rename_i shape shaped accumulated layers rest left tailDepth read consumed descendSound
+      stepSound produced inside weighed atMost levelFrom framesSound
     have described := tailShape_toExpression shaped
-    have descended := descend_sound admits nonterminal base shape position positionRemaining
-      depth [] [] weighed atMost (fun _ => by rw [described]; exact callsBelow)
-    have descendedWeighed := descend_weighed table rank top tokens nonterminal base shape position
-      positionRemaining depth [] [] (fun _ absent => by cases absent) weighed
+    have descended := descendSound weighed atMost fun _ => by
+      rw [described]; exact admits.alternativeCalls produced inside
+    rw [read, described] at descended
+    obtain ⟨mine, newLayers, reachedIs, layersIs, _, _, answers⟩ := descended
+    simp only [List.append_nil] at reachedIs layersIs
+    subst reachedIs layersIs
+    refine stepSound produced (by omega) (descended_weighed weighed read) (by omega)
+      (fun _ held => held) ⟨⟨inside, weighed, atMost, levelFrom, fun inner level => ?_⟩, framesSound⟩
+    obtain ⟨result, evaluatedAlternative, answer⟩ := answers inner (by
+      unfold EvaluatesNode; rw [produced]; exact level)
+    exact ⟨_, result, List.getElem?_eq_getElem inside, evaluatedAlternative,
+      ShapeAnswer.toFrame answer⟩
+  case case53 =>
+    rename_i shape shaped _ _ _ _ _ read unconsumed descendSound _ produced inside weighed atMost
+      _ _
+    have described := tailShape_toExpression shaped
+    have descended := descendSound weighed atMost fun _ => by
+      rw [described]; exact admits.alternativeCalls produced inside
+    rw [read, described] at descended
+    obtain ⟨_, _, _, _, _, calls, _⟩ := descended
+    exact absurd (admits.alternativeCalls produced inside _ (calls (by omega))) (Nat.lt_irrefl _)
+  case case54 =>
+    rename_i shape shaped _ _ _ read descendSound produced inside weighed atMost levelFrom
+      framesSound
+    have described := tailShape_toExpression shaped
+    have descended := descendSound weighed atMost fun _ => by
+      rw [described]; exact admits.alternativeCalls produced inside
+    rw [read, described] at descended
+    obtain ⟨mine, newDepth, reachedIs, evaluated⟩ := descended
+    simp only [List.append_nil] at reachedIs
+    subst reachedIs
+    exact propagate_success framesSound
+      (levelFrom _ (.succeeded (List.getElem?_eq_getElem inside) evaluated))
+  case case55 | case56 =>
+    first
+      | rename_i shape shaped read descendSound continueSound produced inside weighed atMost
+          levelFrom framesSound
+        have described := tailShape_toExpression shaped
+        rw [read] at descendSound
+      | rename_i shape shaped _ read descendSound continueSound produced inside weighed atMost
+          levelFrom framesSound
+        have described := tailShape_toExpression shaped
+        rw [read] at descendSound
+    have descended := descendSound weighed atMost fun _ => by
+      rw [described]; exact admits.alternativeCalls produced inside
     rw [described] at descended
-    generalize descend table rank top tokens nonterminal base shape position positionRemaining
-      depth [] [] = descent at descended descendedWeighed ⊢
-    cases descent with
-    | reachedTail accumulated layers rest left tailDepth =>
-      dsimp only [DescentSound] at descended
-      obtain ⟨mine, newLayers, reachedIs, layersIs, leftAtMost, calls, answers⟩ := descended
-      simp only [List.append_nil] at reachedIs layersIs
-      subst reachedIs
-      subst layersIs
-      dsimp only
-      by_cases consumed : left < positionRemaining
-      · simp only [consumed, ↓reduceDIte]
-        have pushed : FramesSound table tokens nonterminal alternatives labeled base rest tailDepth
-            (⟨alternative, pending, position, positionRemaining, depth, accumulated, layers⟩ ::
-              frames) := by
-          refine ⟨⟨inside, weighed, atMost, levelFrom, ?_⟩, framesSound⟩
-          intro inner level
-          have node : EvaluatesNode table tokens nonterminal rest tailDepth inner := by
-            unfold EvaluatesNode
-            rw [produced]
-            exact level
-          obtain ⟨result, evaluatedAlternative, answer⟩ := answers inner node
-          exact ⟨alternatives[alternative], result, found, evaluatedAlternative,
-            ShapeAnswer.toFrame answer⟩
-        exact step_sound admits nonterminal alternatives labeled base
-          (⟨alternative, pending, position, positionRemaining, depth, accumulated, layers⟩ :: frames)
-          0 none rest left tailDepth produced (by omega) descendedWeighed.2 (by omega)
-          (fun _ held => held) pushed
-      · exfalso
-        have called := calls (by omega)
-        exact Nat.lt_irrefl _
-          (admits.ranked nonterminal nonterminal (alternativesOf_leftCalls member nonterminal called))
-    | completed accumulated rest left =>
-      dsimp only [DescentSound] at descended
-      obtain ⟨mine, newDepth, reachedIs, evaluated⟩ := descended
-      simp only [List.append_nil] at reachedIs
-      subst reachedIs
-      exact propagate_success framesSound (levelFrom _ (.succeeded found evaluated))
-    | failed =>
-      exact continueAfterFailure_sound admits nonterminal alternatives labeled base frames
-        alternative pending position positionRemaining depth none produced inside weighed atMost
-        levelFrom framesSound ⟨_, _, found, descended, rfl⟩
-    | thrownOut rule =>
-      exact continueAfterFailure_sound admits nonterminal alternatives labeled base frames
-        alternative pending position positionRemaining depth (some rule) produced inside weighed
-        atMost levelFrom framesSound ⟨_, _, found, descended, rfl⟩
-termination_by
-  (base, rank nonterminal, 2,
-    loopPotential alternatives.length frames alternative positionRemaining, 1)
-decreasing_by
-  all_goals (try subst atBase)
-  all_goals first
-    | lexicographic
-    | (simp_wf; apply Prod.Lex.right; apply Prod.Lex.right; apply Prod.Lex.right;
-        apply Prod.Lex.left; exact loopPotential_push _ inside rfl rfl consumed)
-
-/-- After the current level's alternative failed with `result`, the loop
-answers the outermost level's node. -/
-theorem continueAfterFailure_sound (admits : Admits table rank top) (nonterminal : Nonterminal)
-    (alternatives : List PegExpression) (labeled : Bool) (base : Nat) (frames : List Frame)
-    (alternative : Nat) (pending : Option RefusalRule) (position : Position)
-    (positionRemaining depth : Nat) (result : Option RefusalRule)
-    (produced : (table nonterminal).alternativesOf = (alternatives, labeled))
-    (inside : alternative < alternatives.length)
-    (weighed : Weighed tokens position positionRemaining) (atMost : positionRemaining ≤ base)
-    (levelFrom : LevelFrom table tokens nonterminal alternatives labeled alternative pending
-      position depth)
-    (framesSound : FramesSound table tokens nonterminal alternatives labeled base position depth
-      frames)
-    (current : ∃ expression evaluatedResult, alternatives[alternative]? = some expression ∧
-      Evaluates table tokens expression position depth evaluatedResult ∧
-      evaluatedResult.failed = some result) :
-    EvaluatesAlternatives table tokens nonterminal alternatives labeled 0 none
-      (outermost position depth frames).1 (outermost position depth frames).2
-      (continueAfterFailure table rank top tokens nonterminal alternatives labeled base frames
-        alternative pending position positionRemaining depth result).result := by
-  rw [continueAfterFailure]
-  simp only [inside, ↓reduceDIte]
-  obtain ⟨expression, evaluatedResult, found, evaluated, notRead⟩ := current
-  cases decided : afterFailure labeled (alternative + 1 == alternatives.length) pending result with
-  | nextAlternative held =>
-    dsimp only
-    have more := afterFailure_more decided inside
-    simp only [more, ↓reduceDIte]
-    exact step_sound admits nonterminal alternatives labeled base frames (alternative + 1) held
-      position positionRemaining depth produced more weighed atMost
+    exact continueSound produced inside weighed atMost levelFrom framesSound
+      ⟨_, _, List.getElem?_eq_getElem inside, descended, rfl⟩
+  case case67 =>
+    rename_i decided more stepSound produced _ weighed atMost levelFrom framesSound current
+    obtain ⟨_, _, found, evaluated, notRead⟩ := current
+    exact stepSound produced more weighed atMost
       (fun node later => levelFrom node (.next found evaluated notRead decided later)) framesSound
-  | levelFails levelResult =>
-    dsimp only
+  case case68 =>
+    rename_i decided notMore _ inside _ _ _ _ _
+    exact absurd (afterFailure_more decided inside) notMore
+  case case69 =>
+    rename_i decided _ unwound _ _ _ _ levelFrom framesSound current
+    obtain ⟨_, _, found, evaluated, notRead⟩ := current
     have propagated := propagate_unwind framesSound
       (levelFrom _ (.fails found evaluated notRead decided))
-    cases unwound : unwind nonterminal alternatives.length labeled frames levelResult with
-    | done outcome => exact propagated.1 unwound
-    | retry below retried held retryPosition retryRemaining retryDepth =>
-      obtain ⟨more, retryWeighed, retryAtMost, retryFrom, belowSound, same⟩ :=
-        propagated.2 unwound
-      rw [← same]
-      exact step_sound admits nonterminal alternatives labeled base below retried held
-        retryPosition retryRemaining retryDepth produced more retryWeighed retryAtMost retryFrom
-        belowSound
-termination_by
-  (base, rank nonterminal, 2,
-    loopPotential alternatives.length frames alternative positionRemaining, 0)
-decreasing_by
-  · simp_wf; apply Prod.Lex.right; apply Prod.Lex.right; apply Prod.Lex.right
-    apply Prod.Lex.left
-    exact loopPotential_next inside
-  · simp_wf; apply Prod.Lex.right; apply Prod.Lex.right; apply Prod.Lex.right
-    apply Prod.Lex.left
-    exact unwind_retry_lt unwound inside
-
-/-- A descent into an alternative answers what the relation says the
-alternative answers, a tail call reached standing for every answer the
-call may give. -/
-theorem descend_sound (admits : Admits table rank top) (nonterminal : Nonterminal) (base : Nat)
-    (shape : TailShape) (position : Position) (positionRemaining depth : Nat)
-    (accumulated : List DerivationTree) (layers : List Layer)
-    (weighed : Weighed tokens position positionRemaining) (atMost : positionRemaining ≤ base)
-    (atBaseCalls : positionRemaining = base → BoundAbove rank
-      ((shape.toExpression nonterminal).leftCalls (nullableNonterminals table)) (rank nonterminal)) :
-    DescentSound table tokens (nullableNonterminals table) nonterminal
-      (shape.toExpression nonterminal) position positionRemaining depth accumulated layers
-      (descend table rank top tokens nonterminal base shape position positionRemaining depth
-        accumulated layers) := by
-  cases shape with
-  | call =>
-    rw [descend]
+    split <;> rename_i same <;> rw [unwound] at same <;> cases same
+    exact propagated.1 unwound
+  case case70 =>
+    rename_i decided _ _ _ _ _ _ unwound stepSound produced _ _ _ levelFrom framesSound current
+    obtain ⟨_, _, found, evaluated, notRead⟩ := current
+    have propagated := propagate_unwind framesSound
+      (levelFrom _ (.fails found evaluated notRead decided))
+    split <;> rename_i same <;> rw [unwound] at same <;> cases same
+    obtain ⟨more, retryWeighed, retryAtMost, retryFrom, belowSound, outer⟩ := propagated.2 unwound
+    rw [← outer]
+    exact stepSound produced more retryWeighed retryAtMost retryFrom belowSound
+  case case58 =>
     refine ⟨[], [], rfl, rfl, Nat.le_refl _,
-      fun _ => by simp [TailShape.toExpression, PegExpression.leftCalls], ?_⟩
-    intro inner node
-    refine ⟨inner.lift depth, .nonterminal node, ?_⟩
+      fun _ => by simp [TailShape.toExpression, PegExpression.leftCalls], fun inner node => ?_⟩
+    refine ⟨inner.lift _, .nonterminal node, ?_⟩
     cases inner with
-    | success tree rest => exact ⟨depth, rfl⟩
-    | failure => simp [ShapeAnswer, ShapeLayers, resolveLayers, NodeResult.lift, Result.failed]
-    | thrown rule =>
+    | success => exact ⟨_, rfl⟩
+    | failure | thrown =>
       simp [ShapeAnswer, ShapeLayers, resolveLayers, NodeResult.lift, Result.failed]
-  | sequence before last =>
-    rw [descend]
+  case case59 =>
+    rename_i nonterminal base position positionRemaining depth accumulated layers before last
+      outcome children rest left newDepth read bounded deeperSound atBaseSound lastSound weighed
+      atMost atBaseCalls
+    obtain ⟨evaluated, evaluatedWeighed⟩ :=
+      admits.partEvaluated weighed atMost atBaseCalls deeperSound atBaseSound
+    simp only [outcome] at read
+    rw [read] at evaluated evaluatedWeighed
+    simp only [Outcome.Weighed] at evaluatedWeighed
     have sequenceCalls := sequenceLeftCalls_append (nullable := nullableNonterminals table) before
       [last.toExpression nonterminal]
-    have evaluated : EvaluatesSequence table tokens before position depth []
-        (if deeper : positionRemaining < base then
-            evaluateSequence table rank top tokens before position positionRemaining top depth []
-          else if atBase : positionRemaining = base then
-            evaluateSequence table rank top tokens before position positionRemaining
-              (rank nonterminal) depth []
-          else .failure).result ∧
-        (if deeper : positionRemaining < base then
-            evaluateSequence table rank top tokens before position positionRemaining top depth []
-          else if atBase : positionRemaining = base then
-            evaluateSequence table rank top tokens before position positionRemaining
-              (rank nonterminal) depth []
-          else .failure).Weighed tokens := by
-      by_cases deeper : positionRemaining < base
-      · simp only [deeper, ↓reduceDIte]
-        exact ⟨evaluateSequence_sound admits before position positionRemaining top depth []
-            weighed (BoundAbove.top admits.belowTop),
-          evaluateSequence_weighed table rank top tokens before position positionRemaining top
-            depth [] weighed⟩
-      · simp only [deeper, ↓reduceDIte]
-        have atBase : positionRemaining = base := by omega
-        simp only [dite_eq_left_of_eq_true (eq_true atBase)]
-        exact ⟨evaluateSequence_sound admits before position positionRemaining (rank nonterminal)
-            depth [] weighed ((atBaseCalls atBase).mono sequenceCalls.1),
-          evaluateSequence_weighed table rank top tokens before position positionRemaining
-            (rank nonterminal) depth [] weighed⟩
-    obtain ⟨evaluated, evaluatedWeighed⟩ := evaluated
-    generalize (if deeper : positionRemaining < base then
-          evaluateSequence table rank top tokens before position positionRemaining top depth []
-        else if atBase : positionRemaining = base then
-          evaluateSequence table rank top tokens before position positionRemaining
-            (rank nonterminal) depth []
-        else .failure) = outcome at evaluated evaluatedWeighed ⊢
-    cases outcome with
-    | success children rest left newDepth =>
-      dsimp only
-      unfold Outcome.Weighed at evaluatedWeighed
-      have lighter := EvaluatesSequence.lighter evaluated
-      simp only [Outcome.result, Result.LighterThan, weightAt] at lighter
-      have leftAtMost : left ≤ positionRemaining := by
+    have lighter := EvaluatesSequence.lighter evaluated
+    simp only [Outcome.result, Result.LighterThan, weightAt] at lighter
+    have leftAtMost : left ≤ positionRemaining := by
+      unfold Weighed at weighed evaluatedWeighed
+      omega
+    have beforeNullable : left = positionRemaining →
+        PegExpression.allNullableWith (nullableNonterminals table) before = true := fun same =>
+      EvaluatesSequence.nullable admits.closed evaluated (by
         unfold Weighed at weighed evaluatedWeighed
-        omega
-      have bounded : left ≤ base := by omega
-      simp only [bounded, ↓reduceDIte]
-      have beforeNullable : left = positionRemaining →
-          PegExpression.allNullableWith (nullableNonterminals table) before = true := by
-        intro same
-        have unread : Result.Unread tokens position (.success children rest newDepth) := by
-          unfold Weighed at weighed evaluatedWeighed
-          simp only [Result.Unread, weightAt]
-          omega
-        exact EvaluatesSequence.nullable admits.closed evaluated unread
-      have lastCalls : ∀ callee ∈ (last.toExpression nonterminal).leftCalls
-          (nullableNonterminals table), left = positionRemaining →
-          callee ∈ ((TailShape.sequence before last).toExpression nonterminal).leftCalls
-            (nullableNonterminals table) := by
-        intro callee calls same
-        exact sequenceCalls.2 (beforeNullable same) callee (by
-          simp only [PegExpression.sequenceLeftCalls, List.mem_append]
-          exact .inl calls)
-      have innerSound := descend_sound admits nonterminal base last rest left newDepth
-        (children ++ accumulated) layers evaluatedWeighed bounded (fun atBase callee calls =>
-          atBaseCalls (by omega) callee (lastCalls callee calls (by omega)))
-      generalize descend table rank top tokens nonterminal base last rest left newDepth
-        (children ++ accumulated) layers = descent at innerSound ⊢
-      cases descent with
-      | reachedTail reached reachedLayers tailRest tailLeft tailDepth =>
-        dsimp only [DescentSound] at innerSound ⊢
-        obtain ⟨mine, newLayers, reachedIs, layersIs, tailAtMost, tailCalls, answers⟩ :=
-          innerSound
-        refine ⟨mine ++ children, newLayers, by simp [reachedIs], layersIs, by omega, ?_, ?_⟩
-        · intro same
-          exact lastCalls nonterminal (tailCalls (by omega)) (by omega)
-        · intro inner node
-          obtain ⟨result, lastEvaluated, answer⟩ := answers inner node
-          exact ⟨sequenceLastResult children result,
-            .sequence (EvaluatesSequence.append_success evaluated
-              (EvaluatesSequence.single lastEvaluated)),
-            ShapeAnswer.sequence answer⟩
-      | completed reached tailRest tailLeft =>
-        dsimp only [DescentSound] at innerSound ⊢
-        obtain ⟨mine, completedDepth, reachedIs, lastEvaluated⟩ := innerSound
-        exact ⟨mine ++ children, completedDepth, by simp [reachedIs],
-          .sequence (EvaluatesSequence.append_success evaluated
-            (EvaluatesSequence.single lastEvaluated))⟩
-      | failed
-      | thrownOut rule =>
-        exact .sequence (EvaluatesSequence.append_success evaluated
-          (EvaluatesSequence.single innerSound))
-    | failure => exact .sequence (EvaluatesSequence.append_failed evaluated rfl)
-    | thrown rule => exact .sequence (EvaluatesSequence.append_failed evaluated rfl)
-  | optional inner =>
-    rw [descend]
-    have innerSound := descend_sound admits nonterminal base inner position positionRemaining
-      depth accumulated (.optional accumulated position positionRemaining :: layers) weighed atMost
-      atBaseCalls
-    generalize descend table rank top tokens nonterminal base inner position positionRemaining
-      depth accumulated (.optional accumulated position positionRemaining :: layers) = descent
-      at innerSound ⊢
+        simp only [Outcome.result, Result.Unread, weightAt]
+        omega)
+    have lastCalls : ∀ callee ∈ (last.toExpression nonterminal).leftCalls
+        (nullableNonterminals table), left = positionRemaining →
+        callee ∈ ((TailShape.sequence before last).toExpression nonterminal).leftCalls
+          (nullableNonterminals table) := fun callee calls same =>
+      sequenceCalls.2 (beforeNullable same) callee (by
+        simp only [PegExpression.sequenceLeftCalls, List.mem_append]
+        exact .inl calls)
+    have innerSound := lastSound evaluatedWeighed bounded (fun atBase callee calls =>
+      atBaseCalls (by omega) callee (lastCalls callee calls (by omega)))
+    generalize descend table rank top tokens nonterminal base last rest left newDepth
+      (children ++ accumulated) layers = descent at innerSound ⊢
     cases descent with
+    | reachedTail reached reachedLayers tailRest tailLeft tailDepth =>
+      obtain ⟨mine, newLayers, reachedIs, layersIs, tailAtMost, tailCalls, answers⟩ := innerSound
+      refine ⟨mine ++ children, newLayers, by simp [reachedIs], layersIs, by omega,
+        fun same => lastCalls nonterminal (tailCalls (by omega)) (by omega), fun inner node => ?_⟩
+      obtain ⟨result, lastEvaluated, answer⟩ := answers inner node
+      exact ⟨sequenceLastResult children result,
+        .sequence (EvaluatesSequence.append_success evaluated
+          (EvaluatesSequence.single lastEvaluated)),
+        ShapeAnswer.sequence answer⟩
+    | completed reached tailRest tailLeft =>
+      obtain ⟨mine, completedDepth, reachedIs, lastEvaluated⟩ := innerSound
+      exact ⟨mine ++ children, completedDepth, by simp [reachedIs],
+        .sequence (EvaluatesSequence.append_success evaluated
+          (EvaluatesSequence.single lastEvaluated))⟩
+    | failed | thrownOut =>
+      exact .sequence (EvaluatesSequence.append_success evaluated
+        (EvaluatesSequence.single innerSound))
+  case case60 =>
+    rename_i outcome _ _ _ _ read unbounded deeperSound atBaseSound weighed atMost atBaseCalls
+    obtain ⟨evaluated, evaluatedWeighed⟩ :=
+      admits.partEvaluated weighed atMost atBaseCalls deeperSound atBaseSound
+    simp only [outcome] at read
+    rw [read] at evaluated evaluatedWeighed
+    have lighter := EvaluatesSequence.lighter evaluated
+    simp only [Outcome.result, Result.LighterThan, weightAt] at lighter
+    simp only [Outcome.Weighed] at evaluatedWeighed
+    unfold Weighed at weighed evaluatedWeighed
+    omega
+  case case61 | case62 =>
+    first
+      | rename_i outcome read deeperSound atBaseSound weighed atMost atBaseCalls
+        simp only [outcome] at read
+      | rename_i outcome _ read deeperSound atBaseSound weighed atMost atBaseCalls
+        simp only [outcome] at read
+    obtain ⟨evaluated, _⟩ :=
+      admits.partEvaluated weighed atMost atBaseCalls deeperSound atBaseSound
+    rw [read] at evaluated
+    exact .sequence (EvaluatesSequence.append_failed evaluated rfl)
+  case case63 | case65 =>
+    first
+      | rename_i read innerSound weighed atMost atBaseCalls
+        have failed := innerSound weighed atMost atBaseCalls
+        rw [read] at failed
+        exact ⟨[], _, by simp, .optional failed⟩
+      | rename_i read innerSound weighed atMost atBaseCalls
+        have failed := innerSound weighed atMost atBaseCalls
+        rw [read] at failed
+        exact .throwing failed
+  case case64 =>
+    rename_i nonterminal base position positionRemaining depth accumulated layers inner notFailed
+      innerSound weighed atMost atBaseCalls
+    have descended := innerSound weighed atMost atBaseCalls
+    revert notFailed descended
+    cases descend table rank top tokens nonterminal base inner position positionRemaining depth
+        accumulated (.optional accumulated position positionRemaining :: layers) with
     | reachedTail reached reachedLayers rest left tailDepth =>
-      dsimp only [DescentSound] at innerSound ⊢
-      obtain ⟨mine, newLayers, reachedIs, layersIs, leftAtMost, calls, answers⟩ := innerSound
+      intro _ descended
+      obtain ⟨mine, newLayers, reachedIs, layersIs, leftAtMost, calls, answers⟩ := descended
       refine ⟨mine, newLayers ++ [.optional accumulated position positionRemaining], reachedIs,
-        by simp [layersIs], leftAtMost, calls, ?_⟩
-      intro node evaluatedNode
+        by simp [layersIs], leftAtMost, calls, fun node evaluatedNode => ?_⟩
       obtain ⟨result, evaluated, answer⟩ := answers node evaluatedNode
-      exact ⟨optionalResult position depth result, .optional evaluated, ShapeAnswer.optional answer⟩
-    | completed reached rest left =>
-      dsimp only [DescentSound] at innerSound ⊢
-      obtain ⟨mine, newDepth, reachedIs, evaluated⟩ := innerSound
+      exact ⟨optionalResult position depth result, .optional evaluated,
+        ShapeAnswer.optional answer⟩
+    | completed =>
+      intro _ descended
+      obtain ⟨mine, newDepth, reachedIs, evaluated⟩ := descended
       exact ⟨mine, newDepth, reachedIs, .optional evaluated⟩
-    | failed =>
-      dsimp only [DescentSound] at innerSound ⊢
-      exact ⟨[], depth, by simp, .optional innerSound⟩
-    | thrownOut rule =>
-      dsimp only [DescentSound] at innerSound ⊢
-      exact .optional innerSound
-  | throwing inner rule =>
-    rw [descend]
-    have innerSound := descend_sound admits nonterminal base inner position positionRemaining
-      depth accumulated (.throwing rule :: layers) weighed atMost atBaseCalls
-    generalize descend table rank top tokens nonterminal base inner position positionRemaining
-      depth accumulated (.throwing rule :: layers) = descent at innerSound ⊢
-    cases descent with
+    | failed => exact fun notFailed => absurd rfl notFailed
+    | thrownOut => exact fun _ descended => .optional descended
+  case case66 =>
+    rename_i nonterminal base position positionRemaining depth accumulated layers inner rule
+      notFailed innerSound weighed atMost atBaseCalls
+    have descended := innerSound weighed atMost atBaseCalls
+    revert notFailed descended
+    cases descend table rank top tokens nonterminal base inner position positionRemaining depth
+        accumulated (.throwing rule :: layers) with
     | reachedTail reached reachedLayers rest left tailDepth =>
-      dsimp only [DescentSound] at innerSound ⊢
-      obtain ⟨mine, newLayers, reachedIs, layersIs, leftAtMost, calls, answers⟩ := innerSound
+      intro _ descended
+      obtain ⟨mine, newLayers, reachedIs, layersIs, leftAtMost, calls, answers⟩ := descended
       refine ⟨mine, newLayers ++ [.throwing rule], reachedIs, by simp [layersIs], leftAtMost,
-        calls, ?_⟩
-      intro node evaluatedNode
+        calls, fun node evaluatedNode => ?_⟩
       obtain ⟨result, evaluated, answer⟩ := answers node evaluatedNode
       exact ⟨throwingResult rule result, .throwing evaluated, ShapeAnswer.throwing answer⟩
-    | completed reached rest left =>
-      dsimp only [DescentSound] at innerSound ⊢
-      obtain ⟨mine, newDepth, reachedIs, evaluated⟩ := innerSound
+    | completed =>
+      intro _ descended
+      obtain ⟨mine, newDepth, reachedIs, evaluated⟩ := descended
       exact ⟨mine, newDepth, reachedIs, .throwing evaluated⟩
-    | failed
-    | thrownOut thrownRule =>
-      dsimp only [DescentSound] at innerSound ⊢
-      exact .throwing innerSound
-termination_by (base, rank nonterminal, 1, sizeOf shape, 0)
-decreasing_by all_goals (try subst atBase); all_goals (try subst_vars); all_goals lexicographic
-
-end
+    | failed => exact fun notFailed => absurd rfl notFailed
+    | thrownOut => exact fun _ descended => .throwing descended
 
 end Soundness
 
@@ -1328,8 +1302,8 @@ theorem parseNonterminal_evaluates (dialect : Dialect) (nonterminal : Nontermina
     cases alternatives with
     | nil => exact absurd rfl nonempty
     | cons => simp
-  exact step_sound (grammarTable dialect) grammarRank grammarTop tokens.toArray admits nonterminal
-    _ _ (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 rfl positive
+  exact (interpreter_sound (grammarTable dialect) grammarRank grammarTop tokens.toArray
+    admits).2.2.2.2.2.1 nonterminal _ _ (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 rfl positive
     (parseStart_weighed tokens) (Nat.le_refl _) (fun _ held => held) trivial
 
 /-- The converse: whatever the relation says a nonterminal answers at
