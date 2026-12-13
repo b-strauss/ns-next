@@ -842,20 +842,6 @@ theorem first_unmatched_closing {pair : BracketPair} :
       (by omega) firstCloses secondCloses same
     exact ⟨rfl, closings, rests⟩
 
-/-- Two balanced stretches from the same start, each followed by a
-closing bracket of the pair, end at the same closing bracket. -/
-theorem balanced_closing_unique {pair : BracketPair}
-    {first second firstRest secondRest : List GrammarToken}
-    {firstClosing secondClosing : GrammarToken}
-    (firstBalanced : tokensProfile pair first = (0, 0))
-    (secondBalanced : tokensProfile pair second = (0, 0))
-    (firstCloses : pair.step firstClosing.kind = -1)
-    (secondCloses : pair.step secondClosing.kind = -1)
-    (same : first ++ firstClosing :: firstRest = second ++ secondClosing :: secondRest) :
-    first = second ∧ firstClosing = secondClosing ∧ firstRest = secondRest :=
-  first_unmatched_closing first (by rw [firstBalanced, secondBalanced])
-    (by rw [firstBalanced]) (by rw [secondBalanced]) firstCloses secondCloses same
-
 /-! ## The profile carried over to the input
 
 A derivation reads its frontier from its input (`Derives.consumes`),

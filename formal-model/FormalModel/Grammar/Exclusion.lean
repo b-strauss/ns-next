@@ -1,5 +1,6 @@
 import FormalModel.Grammar.Points
 import FormalModel.Grammar.Stability
+import FormalModel.Grammar.ClassSide
 
 /-!
 # The negative premises, and the reference parser's two directions
@@ -28,10 +29,11 @@ through the first nesting within the limit would be read by the first
 alternative (`calls_complete_upTo`), given a follow that allows what
 comes after it: the seed (`seedShapes`) allows every input after a slot
 section and every input after a class declaration but one that begins
-with `:`. Only that last case is left as a premise
-(`UnseededReadingsExcluded`): a class declaration whose first
-alternative's reading is followed by `:`, where its last class body
-reads a class side and may throw.
+with `:`. That last case, a class declaration whose first alternative's
+reading is followed by `:`, where its last class body reads a class
+side and may throw, is the class-side lemma's (`classSide_excluded`,
+`ClassSide.lean`): where the second alternative succeeded, no such
+reading exists at all.
 -/
 
 namespace FormalModel.Grammar
@@ -169,35 +171,17 @@ theorem firstAlternativesSound_step {bound : Nat}
     within (Nat.lt_succ_self _) node asked).1
   exact ⟨⟨derived, placed_levels_agree negative derived (by omega) heavy placed⟩, shallow⟩
 
-/-- What the seeds leave as a premise: where the PEG took the second
-alternative, on an input no heavier than the tokens, every reading
-through the first that `Valid` consults and that is followed by an
-input no seed allows (`seedShapes`) nests beyond the limit. The seeds
-allow every input after a slot section and every input after a class
-declaration but one that begins with `:`, so this asks only of a class
-declaration whose reading is followed by `:`, where the last class body
-reads a class side and may throw. Only on inputs no heavier than the
-tokens do the levels `validReadings` consults agree
-(`placed_levels_agree`). -/
-def UnseededReadingsExcluded (dialect : Dialect) (tokens : Array GrammarToken) : Prop :=
-  ∀ nonterminal position depth after children,
-    hasNegativePremise nonterminal 1 = true →
-    inputWeight (position.input tokens) ≤ inputWeight tokens.toList →
-    SecondTaken dialect tokens nonterminal position depth →
-    (seedShapes nonterminal).has (headShape after) = false →
-    validReadings tokens dialect nonterminal (position.input tokens) after
-      (.node nonterminal 0 children) depth →
-    nestingLimit < depth + nestingDepth (.node nonterminal 0 children)
-
 /-- The question holds at an evaluation no heavier than `bound`, given
 the first alternatives' soundness up to it: a reading through the first
 alternative within the limit, followed by an input its seed allows,
 would be read by the PEG's first alternative (`calls_complete_upTo`),
-which did not succeed there. -/
+which did not succeed there; and a class declaration's reading followed
+by `:`, the one input no seed allows, does not exist where the second
+alternative succeeded (`classSide_excluded`). -/
 -- spec: syntax.class-declaration
 -- spec: syntax.slot-section
-theorem firstAlternativeExcluded_of (unseeded : UnseededReadingsExcluded dialect tokens)
-    {bound : Nat} (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
+theorem firstAlternativeExcluded_of {bound : Nat}
+    (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
     (bounded : bound ≤ inputWeight tokens.toList) {nonterminal : Nonterminal}
     {position : Position} {depth : Nat} (light : inputWeight (position.input tokens) ≤ bound) :
     FirstAlternativeExcluded dialect tokens (validReadings tokens) nonterminal position depth := by
@@ -224,15 +208,28 @@ theorem firstAlternativeExcluded_of (unseeded : UnseededReadingsExcluded dialect
     subst firstFound
     rw [Evaluates.deterministic firstEvaluated evaluated] at failed
     simp [Result.failed] at failed
-  · exact unseeded nonterminal position depth after children negative (by omega) taken
-      (by simpa using seeded) reading
+  · obtain ⟨derived, _⟩ := reading
+    have unseeded : (seedShapes nonterminal).has (headShape after) = false := by
+      simpa using seeded
+    by_cases isClass : nonterminal = .classDeclaration
+    · subst isClass
+      exact (classSide_excluded taken derived ((by decide : ∀ shape, shape < 54 →
+        (seedShapes .classDeclaration).has shape = false → shape = 39) _ (headShape_lt after)
+        unseeded)).elim
+    · have isSlot : nonterminal = .slotSection := by
+        cases nonterminal <;> simp_all [hasNegativePremise]
+      subst isSlot
+      have everything := (by decide : ∀ shape, shape < 54 → (seedShapes .slotSection).has shape =
+        true) _ (headShape_lt after)
+      rw [unseeded] at everything
+      cases everything
 
 /-- The first alternatives are sound on every input no heavier than the
 tokens: by induction on the bound, the question at every lighter
 evaluation resting on soundness below it. -/
 -- spec: syntax.class-declaration
 -- spec: syntax.slot-section
-theorem firstAlternativesSound (unseeded : UnseededReadingsExcluded dialect tokens) :
+theorem firstAlternativesSound :
     ∀ bound, bound ≤ inputWeight tokens.toList + 1 →
       FirstAlternativesSoundBelow dialect tokens bound := by
   intro bound
@@ -243,18 +240,16 @@ theorem firstAlternativesSound (unseeded : UnseededReadingsExcluded dialect toke
   | succ bound inductionHypothesis =>
     intro bounded
     exact firstAlternativesSound_step fun _ _ _ light =>
-      firstAlternativeExcluded_of unseeded
+      firstAlternativeExcluded_of
         ((inductionHypothesis (by omega)).mono (by omega)) (by omega) (Nat.le_refl _)
 
 end FirstAlternatives
 
 /-! ## The reference parser's two directions -/
 
-/-- What `parse` accepts is valid (`r[syntax.peg]`), wherever the class
-declarations' readings the seeds leave are excluded
-(`UnseededReadingsExcluded`): the question holds at every evaluation the
-accepted run reaches (`firstAlternativeExcluded_of`), each no heavier
-than the tokens. -/
+/-- What `parse` accepts is valid (`r[syntax.peg]`): the question holds
+at every evaluation the accepted run reaches
+(`firstAlternativeExcluded_of`), each no heavier than the tokens. -/
 -- spec: syntax.peg
 -- spec: syntax.nesting-limit
 -- spec: syntax.class-declaration
@@ -262,7 +257,6 @@ than the tokens. -/
 theorem parse_sound {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {rest : List GrammarToken}
     (startSymbol : isStartSymbol start = true)
-    (unseeded : UnseededReadingsExcluded dialect tokens.toArray)
     (accepted : parse dialect start tokens = .success tree rest) :
     ∃ last, rest = [last] ∧ Valid dialect start tokens tree := by
   refine parse_valid_of startSymbol (fun nonterminal position reached visits => ?_) accepted
@@ -270,24 +264,22 @@ theorem parse_sound {dialect : Dialect} {start : Nonterminal} {tokens : List Gra
   have atStart : weightAt tokens.toArray ⟨[], 0⟩ = inputWeight tokens := by
     simp [weightAt, Position.input]
   rw [atStart] at light
-  exact firstAlternativeExcluded_of unseeded
-    (firstAlternativesSound unseeded _ (Nat.le_refl _)) (Nat.le_refl _) light
+  exact firstAlternativeExcluded_of (firstAlternativesSound _ (Nat.le_refl _)) (Nat.le_refl _)
+    light
 
-/-- Strong completeness of the reference parser (`r[syntax.peg]`),
-wherever the class declarations' readings the seeds leave are excluded
-(`UnseededReadingsExcluded`): where the tokens have a valid tree,
-`parse` accepts them with it, every PEG point proved and the first
-alternatives sound (`firstAlternativesSound`). -/
+/-- Strong completeness of the reference parser (`r[syntax.peg]`):
+where the tokens have a valid tree, `parse` accepts them with it, every
+PEG point proved and the first alternatives sound
+(`firstAlternativesSound`). -/
 -- spec: syntax.peg
 -- spec: syntax.class-declaration
 -- spec: syntax.slot-section
 theorem parse_complete {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} (isStart : start = .compilationUnit ∨ start = .codeBody)
-    (unseeded : UnseededReadingsExcluded dialect tokens.toArray)
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] :=
   parse_complete_of_points isStart
     (points_upTo (relationFollow_start_ends isStart)
-      (firstAlternativesSound unseeded _ (Nat.le_refl _)) (Nat.le_refl _)) valid
+      (firstAlternativesSound _ (Nat.le_refl _)) (Nat.le_refl _)) valid
 
 end FormalModel.Grammar

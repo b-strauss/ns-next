@@ -35,32 +35,34 @@ abstract syntax"), the grammar over tokens with its side conditions
 with its interpreter, the reference parser ("The reference parser").
 Built of the reference parser's theorem are the interpreter's weight
 invariant (`Weight.lean`), a derivation's reading of its frontier
-(`Levels.lean`), the PEG's big-step meaning, proved
-deterministic (`Semantics.lean`), the interpreter's frame loop proved to
-compute it (`FrameLoop.lean`), `parseText`, the lexer composed with the
-parser, proved to accept only a text whose start symbol succeeds in that
-meaning (`Composition.lean`), and the meaning's successes proved to
-derive, what `parse` accepts placed where the question of the first
-alternative is answered at what its run reaches, and so `Valid` there
-(`Soundness.lean`), every derivation bracket-balanced
-(`Brackets.lean`), an expression without a labeled choice answering
-one level deeper what it answers, or the nesting limit's throw
-(`Deeper.lean`), the levels of readings agreeing on inputs no heavier
-than the tokens (`Stability.lean`), and the negative premises answered
-by one induction on the input's weight, which gives its soundness
-(`parse_sound`) and its strong completeness (`parse_complete`), both
-proved under one premise, `UnseededReadingsExcluded`, the class-side
-lemma (`Exclusion.lean`). Not built yet are that premise, the
-soundness of its refusals (`parse_refusal_sound`), the grammar's
-unambiguity (`valid_unique`), the obligation that every throw stands
-only where nothing around it derives,
-the obligation that the nesting limit's throw changes no derivation of a
-text within the limit, the theorem that composes the lexer with the
-grammar (`parseText_spec`), the two trees, `dump-syntax` and the
-grammar's differential tests, the grammar's derivations carrying the
-dialect, the dumps and the differential tests (decision 33), and the
-book's grammar blocks generated from the model. NewspeakNext's own
-productions are a later batch's (decision 33).
+(`Levels.lean`), the PEG's big-step meaning, proved deterministic
+(`Semantics.lean`), the interpreter's frame loop proved to compute it
+(`FrameLoop.lean`), `parseText`, the lexer composed with the parser,
+proved to accept only a text whose start symbol succeeds in that meaning
+(`Composition.lean`), and the meaning's successes proved to derive, what
+`parse` accepts placed where the question of the first alternative is
+answered at what its run reaches, and so `Valid` there
+(`Soundness.lean`), every derivation bracket-balanced (`Brackets.lean`),
+an expression without a labeled choice answering one level deeper what
+it answers, or the nesting limit's throw (`Deeper.lean`), the class-side
+lemma, which excludes a class declaration's reading through its first
+alternative followed by `:` wherever the second alternative succeeded,
+by first shapes, those brackets and that deeper run (`ClassSide.lean`),
+the levels of readings agreeing on inputs no heavier than the tokens
+(`Stability.lean`), and the negative premises answered by one induction
+on the input's weight, which gives its soundness (`parse_sound`) and its
+strong completeness (`parse_complete`), each assuming only the
+acceptance or the valid tree and the start symbol (`Exclusion.lean`).
+Not built yet are the soundness of its refusals (`parse_refusal_sound`),
+the grammar's unambiguity (`valid_unique`), the obligation that every
+throw stands only where nothing around it derives, the obligation that
+the nesting limit's throw changes no derivation of a text within the
+limit, the theorem that composes the lexer with the grammar
+(`parseText_spec`), the two trees, `dump-syntax` and the grammar's
+differential tests, the grammar's derivations carrying the dialect, the
+dumps and the differential tests (decision 33), and the book's grammar
+blocks generated from the model. NewspeakNext's own productions are a
+later batch's (decision 33).
 
 ## Why
 
@@ -1265,9 +1267,10 @@ input's weight proves both:
 - `firstAlternativeExcluded_of`: at an evaluation no heavier than the
   bound, given that soundness up to it, a reading through the first
   alternative within the limit would be read by the PEG's first
-  alternative -- completeness up to a bound, `calls_complete_upTo`,
-  over every PEG point up to it, `points_upTo` -- which did not succeed
-  there, wherever the follow allows what comes after the reading.
+  alternative -- completeness up to a bound, `calls_complete_upTo`, over
+  every PEG point up to it, `points_upTo` -- which did not succeed
+  there, wherever the follow allows what comes after the reading; where
+  it does not, the class-side lemma excludes the reading (below).
 - The levels of readings: `Valid` places a tree over the readings one
   level above the tokens' weight, a reading's own premises consulting
   the level below. `Grammar/Stability.lean` proves that the levels agree
@@ -1290,25 +1293,57 @@ the seeds (`computedFollow`, `followClosed_seed`), and the lockstep
 clause never steps out of a nonterminal with a seed, after which
 anything may follow (`callerStep`).
 
-**What `parse_sound` and `parse_complete` still need.** Both are proved
-under one premise, `UnseededReadingsExcluded`: where the PEG took the
-second alternative, on an input no heavier than the tokens, every
-reading through the first that `Valid` consults and that is followed
-by an input no seed allows nests beyond the limit. The seeds leave
-only a class declaration whose reading is followed by `:`. There the
-first alternative's last class body reads
-the `:` as the start of a class side: where a class side follows, the
-first alternative succeeds; where none does, as in `class A = x = (y)
-() : z`, the first alternative throws the class side's label, and the
-premise holds because the second alternative does not succeed either.
-That is the class-side lemma, its case analysis worked out: the
-second alternative's `=` forces the binary message pattern `= p`; the
-second reads `p` as its superclass with at most one message, and calls
-the class body or the mixin applications either inside the first
-alternative's class body -- where the message's primary is a
-parenthesized expression over its class header -- or at the place the
-first alternative calls them, where it throws as the first does. Two
-obstacles stand in the way of the proof:
+**The class-side lemma** (`Grammar/ClassSide.lean`). The seeds leave
+only a class declaration whose reading through the first alternative is
+followed by `:`. There the first alternative's last class body reads the
+`:` as the start of a class side: where a class side follows, the first
+alternative succeeds; where none does, as in `class A = x = (y) () : z`,
+it throws the class side's label, and the second alternative does not
+succeed either. `classSide_excluded` proves it for every input and every
+depth: where the second alternative succeeded (`SecondTaken`), no
+reading through the first is followed by `:`. The proof follows the
+tokens:
+
+- The prefix. The access modifier, `class`, the name and the class type
+  parameters read alike in the reading and in the second alternative,
+  which reads `=` next (`prefix_agree`,
+  `Derives.classTypeParameters_rest`); at that `=` the reading's factory
+  pattern is the binary pattern `= p` (`factoryAndBody_at_equals`).
+- The reading's body. The second alternative's body reads `p` as an
+  inheritance clause's name, on the input the reading reads as the
+  parameter's type, the return type, the where clause, `=` and the
+  class's body. First shapes and the brackets refuse every case but one
+  (`secondBody_against_factoryTail`): a binary message `=` whose primary
+  is the reading's class body, a parenthesized expression over its class
+  header followed by its instance side, would need a `(` where the `:`
+  stands (`primary_against_classBody`); a binary message `<` would read
+  the reading's type expression, its unary messages stopping before the
+  type's primaries do (`primary_against_typeExpr`,
+  `unaries_against_primaries`). What is left is a body of `=` and an
+  inheritance clause with a class body or mixin applications.
+- The first alternative succeeds. The second alternative read that
+  inheritance clause as its binary message's primary and unary messages,
+  then the class body or mixin applications. The first alternative's
+  inheritance clause reads the same tokens up to the same position
+  (`inheritanceClause_built`): a name or a literal word with its type
+  arguments is the clause's name (`plain_built`), `self`, `super` or an
+  `outer` send its prefix, the first unary message's name the clause's
+  name (`prefixed_built`), and the reading's clause carries one unary
+  message at most (`message_tail`, `unaries_against_message`). The type
+  arguments the primary reads inside its level one level deeper are the
+  ones the clause reads (`optionalTypeArguments_shallower`); were the
+  deeper run to throw the nesting limit instead, the second alternative
+  would not have succeeded. So the first alternative succeeds where the
+  PEG took the second, which by the PEG's determinism it does not
+  (`Evaluates.deterministic`).
+
+No depth is assumed: where the binary message's primary would throw the
+nesting limit, the second alternative does not succeed, and no case is
+left. The kernel checks every case, the first shapes by `decide` over
+the PEG analysis's starts (`Evaluates.success_has`,
+`Evaluates.fails_at_head`) and over the relation's lookahead
+(`DerivesItems.head_has`, `DerivesItems.clash`). Two results it rests
+on:
 
 - The brackets. `Grammar/Brackets.lean` proves every derivation's
   frontier balanced in parentheses, square brackets and braces
@@ -1316,42 +1351,30 @@ obstacles stand in the way of the proof:
   the lowest count of its prefixes, is decided per production from its
   items (`itemsProfile`, every constructor by `decide`) and carried
   through `DerivesItems` (`DerivesItems.profile`), a terminal class
-  other than a kind never reading a bracket (`Matches.bracketStep`);
-  and two balanced lists from one start, each followed by a closing
-  bracket, are one (`balanced_closing_unique`). The frontier's profile
-  carries over to the input a derivation consumes
+  other than a kind never reading a bracket (`Matches.bracketStep`). The
+  frontier's profile carries over to the input a derivation consumes
   (`consumeAll_carries`, `Derives.carries`): a split's pieces are a `>`
   or a `|` and a rest of the kinds `continuesSelector` allows (decision
   28), so what a derivation leaves is the rest of its input with
   bracket-free pieces in front. So two balanced frontiers read from one
   input, each followed by a closing bracket, leave the same input
-  (`balanced_rests_agree`), for every list of tokens.
+  (`balanced_rests_agree`), for every list of tokens, and two groups
+  read from one input go on from one input
+  (`DerivesItems.groups_agree`).
 - The depths. The second alternative's primary runs one level deeper
-  than the first alternative's class header, inside the primary's
+  than the first alternative's inheritance clause, inside the primary's
   level. Evaluation is not monotone in the depth: a labeled choice
   inside the expression -- a slot section opening a block's code body --
   may catch the nesting limit's throw at the deeper depth and take its
-  second alternative where at the shallower depth its first succeeds,
-  so the PEG's determinism does not tie the two runs together near the
+  second alternative where at the shallower depth its first succeeds, so
+  the PEG's determinism does not tie the two runs together near the
   limit. Where no labeled choice is reachable it does
   (`Grammar/Deeper.lean`, `Evaluates.deeper`): a throw passes out of
   every ordered choice, repetition, optional part and predicate
   unchanged, so one level deeper such an expression answers what it
   answers at its depth, a success one level deeper too, or the nesting
   limit's throw. The type grammar reaches no labeled choice
-  (`typeGrammar_closed`), so the type arguments the second
-  alternative's primary reads one level deeper than the first
-  alternative's inheritance clause are the same, or the deeper run
-  throws the nesting limit; where the primary is a parenthesized
-  expression over the class header, the brackets tie
-  the two runs instead.
-
-An `#eval` search found no evaluation where the premise fails, over
-about 260,000 slot sections and 1.1 million class declarations of up to
-four fragments at depth 0, all of them lexed texts: the only first
-alternatives it saw not succeed where a reading through them derives
-were class declarations throwing at a `:` after the reading, where the
-second alternative did not succeed either.
+  (`typeGrammar_closed`), which the type arguments need.
 
 A reading through the first alternative that nests beyond the limit
 need not be excluded (decision 39): the premise does not ask it, so
@@ -1719,18 +1742,15 @@ it with `#guard`, so that a grammar change that leaves a table sound but
 no longer the least fails the build, naming the table; its last check
 then fails with the computed tables as the Lean source of the literals,
 which replaces them. No proof depends on the iterations.
-`FirstAlternativeExcluded` is answered but for a class declaration's
-reading followed by `:` ("What `parse_sound` and `parse_complete` still
-need"), and obligation (c) follows from
-`parse_complete` with the PEG's determinism: a throw that took a
-module's derivation would leave a `Valid` tree the parse refuses.
+`FirstAlternativeExcluded` is answered at every evaluation ("The
+negative premises answered", "The class-side lemma"), and obligation (c)
+follows from `parse_complete` with the PEG's determinism: a throw that
+took a module's derivation would leave a `Valid` tree the parse refuses.
 
 Not proved either: the soundness of refusals (`parse_refusal_sound`,
 decision 37), `valid_unique`, which follows from `parse_complete`, and
 `parseText_spec`, which composes `lex_sound` and `lex_complete` with
-`parse_sound` and `parse_complete`. Nor is the one premise those two
-rest on, `UnseededReadingsExcluded`, the class-side lemma ("What
-`parse_sound` and `parse_complete` still need").
+`parse_sound` and `parse_complete`.
 
 ## Trust
 

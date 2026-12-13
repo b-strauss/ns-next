@@ -148,9 +148,6 @@ theorem DerivationForest.append_nil :
   | .cons head tail => by
     rw [DerivationForest.append, DerivationForest.append_nil tail]
 
-theorem DerivationForest.append_cons (head : DerivationTree) (tail later : DerivationForest) :
-    (DerivationForest.cons head tail).append later = .cons head (tail.append later) := rfl
-
 theorem DerivationForest.ofReversed_append_forest :
     (children : List DerivationTree) → (built later : DerivationForest) →
       (DerivationForest.ofReversed children built).append later =
@@ -1329,18 +1326,6 @@ theorem Evaluates.choice_failure {alternatives : List PegExpression} {result : R
     ∀ alternative ∈ alternatives, Evaluates table tokens alternative input depth .failure := by
   cases evaluated with
   | choice evaluated => exact EvaluatesChoice.failure_each evaluated failed
-
-theorem Evaluates.level_failure {inner : PegExpression} {result : Result}
-    (evaluated : Evaluates table tokens (.level inner) input depth result)
-    (failed : result = .failure) :
-    Evaluates table tokens inner input (depth + 1) .failure := by
-  cases evaluated with
-  | levelTooDeep => cases failed
-  | level within innerEvaluated =>
-    rename_i innerResult
-    cases innerResult with
-    | failure => exact innerEvaluated
-    | _ => simp [levelResult] at failed
 
 theorem Evaluates.throwing_failure {inner : PegExpression} {rule : RefusalRule} {result : Result}
     (evaluated : Evaluates table tokens (.throwing inner rule) input depth result)

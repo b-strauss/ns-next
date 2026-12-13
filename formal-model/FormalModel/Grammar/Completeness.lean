@@ -352,12 +352,6 @@ theorem Placement.after_flat {placement : Placement} {part : PegExpression}
     (flat : part.flat = true) : placement.after part = placement := by
   simp [Placement.after, PegExpression.keepsDepth_of_flat part flat]
 
-theorem Placement.Allows.loose {placement : Placement} {ownerDepth depth : Nat}
-    (allows : placement.Allows ownerDepth depth) :
-    (⟨placement.levels, true⟩ : Placement).Allows ownerDepth depth := by
-  unfold Placement.Allows at allows ⊢
-  split at allows <;> simp_all <;> omega
-
 /-- Children that nest within the limit from one depth do from a
 shallower one. -/
 theorem ShallowAt.mono {shallower depth : Nat} {children : List DerivationTree}

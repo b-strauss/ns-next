@@ -4,17 +4,18 @@ import FormalModel.Grammar.PegTable
 /-!
 # One level deeper, without a labeled choice
 
-`docs/design/formal-model.md`, "What `parse_sound` and `parse_complete`
-still need": the PEG's meaning is not monotone in the depth, since a labeled choice may catch the nesting
-limit's throw one level deeper and take a later alternative where at
-the shallower depth its first succeeds. Without a labeled choice it is:
-a throw passes out of every ordered choice, repetition, optional part
-and predicate unchanged, so an expression whose reachable table holds no
-labeled choice answers one level deeper what it answers at its depth, a
-success one level deeper too, or the nesting limit's throw
-(`Evaluates.deeper`). The type grammar is such an expression
+`docs/design/formal-model.md`, "The class-side lemma": the PEG's
+meaning is not monotone in the depth, since a labeled choice may catch
+the nesting limit's throw one level deeper and take a later alternative
+where at the shallower depth its first succeeds. Without a labeled
+choice it is: a throw passes out of every ordered choice, repetition,
+optional part and predicate unchanged, so an expression whose reachable
+table holds no labeled choice answers one level deeper what it answers
+at its depth, a success one level deeper too, or the nesting limit's
+throw (`Evaluates.deeper`). The type grammar is such an expression
 (`typeGrammar_closed`), so the type arguments a primary reads one level
-deeper than an inheritance clause are the same.
+deeper than an inheritance clause are the same, or the deeper run
+throws (`optionalTypeArguments_shallower`, `ClassSide.lean`).
 -/
 
 namespace FormalModel.Grammar
@@ -98,9 +99,6 @@ def Result.deeper : Result → Result
 `shallow`: the same one level deeper, or the nesting limit's throw. -/
 def DeeperOrLimit (shallow deep : Result) : Prop :=
   deep = shallow.deeper ∨ deep = .thrown .nestingLimit
-
-theorem Result.deeper_failed {result : Result} : result.deeper.failed = result.failed := by
-  cases result <;> rfl
 
 theorem Result.deeper_of_failed {result : Result} {failed : Option RefusalRule}
     (notRead : result.failed = some failed) : result.deeper = result := by
