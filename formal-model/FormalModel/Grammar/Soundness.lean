@@ -42,29 +42,29 @@ position holds only the pieces of a split the run made and a depth only
 one the run reached. `Evaluates.items_derive` carries the question
 down the run (`AtVisited`) as it carries the derivation up.
 
-**The induction.** `calls_derive` proves `CallsDerive` at every size,
-by induction on the tree's weight: a child is a smaller tree. `evaluatesNode_derives` and
-`parse_derived` follow, and `parse_valid_of`, conditional on the
-question at what the run reaches (`ReachedPremises`), which is what
-remains of `parse_sound` (`formal-model.md`, "What `parse_sound` still
-needs").
+**The induction.** `calls_derive` proves `CallsDerive` at every size, by
+induction on the tree's weight: a child is a smaller tree.
+`evaluatesNode_derives` and `parse_derived` follow, and
+`parse_valid_of`, conditional on the question at what the run reaches
+(`ReachedPremises`), which is what remains of `parse_sound`
+(`formal-model.md`, "What `parse_sound` still needs").
 
 **The nesting bound and the placement.** One induction on the tree's
 weight, `calls_kept`, says what holds of every success entered within
-the limit: the run
-lays each node's children where the walks of `nestingDepth` and
-`Placed` stand them (`NodeLaid`) -- at the depth the run evaluated each
-at, inside the node's levels or beside them, and on the input the run
-read it from (`Spread`, `ChildrenLaid`) -- so that a fact that holds of
-every terminal and of every node whose children are laid holds of the
-tree. The kernel checks that every alternative opens its levels where
-`nestingWeight` counts them (`grammarTable_nestingShapes`), and the
-expression's setter keywords and the outer send's level are proved on
-their own. Two facts instantiate it: nesting within the limit
-(`calls_shallow`, `parse_shallow`, obligation (d)'s soundness half),
-and the placement (`calls_placed`, `parse_placed`), each node with a
-negative premise standing where the run took its second alternative, so
-that the question asked there is the premise.
+the limit: the run lays each node's children where the walks of
+`nestingDepth` and `Placed` stand them (`NodeLaid`) -- at the depth the
+run evaluated each at, inside the node's levels or beside them, and on
+the input the run read it from (`Spread`, `ChildrenLaid`) -- so that a
+fact that holds of every terminal and of every node whose children are
+laid holds of the tree. The kernel checks that every alternative opens
+its levels where `nestingWeight` counts them
+(`grammarTable_nestingShapes`), and the expression's setter keywords and
+the outer send's level are proved on their own. Two facts instantiate
+it: nesting within the limit (`calls_shallow`, `parse_shallow`,
+obligation (d)'s soundness half), and the placement (`calls_placed`,
+`parse_placed`), each node with a negative premise standing where the
+run took its second alternative, so that the question asked there is the
+premise.
 -/
 
 namespace FormalModel.Grammar
@@ -1418,11 +1418,13 @@ took the second alternative there (`SecondTaken`), no reading through
 the first nests within the limit from `depth` -- every one `readings`
 has from there nests beyond it, the negative premise `Placed` asks of
 the node (`FirstAlternativeTooDeep`). Asked only where the second
-alternative succeeds: where the first throws at a greedy tail -- `class
-A = x = (y) () : z` throws under the class side although a factory's
-prefix derives -- the second throws too, and the PEG takes neither.
-Discharging it is completeness at a lower weight, and asks nothing of
-the run around the evaluation; a reading beyond the limit it need not
+alternative succeeds: where the first throws at a greedy tail --
+`class A = x = (y) () : z` throws under the class side although a
+factory's prefix derives -- the second throws too, and the PEG takes
+neither. It needs the first alternative's completeness without a follow,
+which the completeness proved under `Follows` does not give
+(`formal-model.md`, "What `parse_sound` still needs"), and asks nothing
+of the run around the evaluation; a reading beyond the limit it need not
 exclude, since the premise does not ask that of the node. -/
 def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken)
     (readings : Readings) (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
@@ -3635,10 +3637,6 @@ theorem expression_laid
 
 /-! ### A forest's children -/
 
-theorem mem_ofReversed_nil {children : List DerivationTree} {child : DerivationTree} :
-    child ∈ (DerivationForest.ofReversed children .nil).toList ↔ child ∈ children := by
-  simp [DerivationForest.ofReversed_toList, DerivationForest.toList]
-
 theorem takeWhile_length_of_stop {predicate : DerivationTree → Bool} {stop : DerivationTree}
     (stops : predicate stop = false) :
     (before after : List DerivationTree) → (∀ child ∈ before, predicate child = true) →
@@ -3889,8 +3887,7 @@ theorem EvaluatesNode.secondTaken {nonterminal : Nonterminal} {input rest : Posi
     secondEvaluated⟩
 
 /-- Every success of a nonterminal entered within the limit is placed
-where the run
-evaluated it, wherever the first alternative is excluded within the
+where the run evaluated it, wherever the first alternative is excluded within the
 limit at what its run reaches (`FirstAlternativeExcluded`): each node
 with a negative premise stands at the depth and on the input of the
 evaluation that built it, the question asked there its premise. -/

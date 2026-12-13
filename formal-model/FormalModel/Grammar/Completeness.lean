@@ -7,10 +7,9 @@ Strong completeness (`docs/design/formal-model.md`, "What
 `parse_complete` still needs"): where the relation derives a nonterminal
 from a position, nesting within the limit and standing where it is
 entered as a valid tree's subtree does (`Placed`, decision 39), and
-what follows
-the derivation is a continuation its callers allow, the PEG answers the
-same tree and leaves the same input. This module proves it by induction on
-the tree, from obligations stated at the PEG's choice points, one for
+what follows the derivation is a continuation its callers allow, the
+PEG answers the same tree and leaves the same input. This module proves
+it by induction on the tree, from obligations stated at the PEG's choice points, one for
 each place where the PEG decides by its order, its greed or a predicate
 what the relation leaves open:
 
