@@ -818,18 +818,25 @@ theorem nodeResidue_empty (dialect : Dialect) (owner : Nonterminal) :
 
 /-! ## Strong completeness from the PEG points -/
 
+/-- The obligations at every alternative that is no PEG point, under
+the follow `Follows` from a start symbol whose follow holds the end of
+input: the checks settle every one (`nodeResidue_empty`). -/
+theorem nodeSites_of_start {dialect : Dialect} {tokens : Array GrammarToken}
+    {start : Nonterminal} (startEnds : (relationFollow start).has 53 = true) :
+    ∀ owner, NodeSites dialect tokens (Follows dialect start) owner :=
+  fun _ => nodeSites_of_residue startEnds (fun obligation member => by
+    rw [nodeResidue_empty] at member
+    cases member)
+
 /-- The obligations strong completeness needs, under the follow
 `Follows` from a start symbol whose follow holds the end of input, from
-completeness at every PEG point: every other obligation the checks
-settle (`nodeResidue_empty`). -/
+completeness at every PEG point (`nodeSites_of_start`). -/
 theorem completenessObligations_of_points {dialect : Dialect} {tokens : Array GrammarToken}
     {start : Nonterminal} (startEnds : (relationFollow start).has 53 = true)
     (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
       PointComplete dialect tokens (Follows dialect start) nonterminal alternative) :
     CompletenessObligations dialect tokens (Follows dialect start) :=
-  ⟨fun owner => nodeSites_of_residue startEnds (fun obligation member => by
-    rw [nodeResidue_empty] at member
-    cases member), points⟩
+  ⟨nodeSites_of_start startEnds, points⟩
 
 /-- Strong completeness from a start symbol of the book's, given
 completeness at every PEG point: where the tokens have a `Valid` tree,

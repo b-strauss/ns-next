@@ -36,6 +36,7 @@ import FormalModel.Grammar.SiteCheck
 import FormalModel.Grammar.Tables
 import FormalModel.Grammar.Points
 import FormalModel.Grammar.CompletenessExamples
+import FormalModel.Grammar.Exclusion
 
 /-!
 # The formal model of ns-next

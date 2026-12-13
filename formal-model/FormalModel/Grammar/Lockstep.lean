@@ -1542,13 +1542,15 @@ def callerPlaces (dialect : Dialect) (owner : Nonterminal) :
         (caller, place.2, pointPlacement caller == Placement.entry))
 
 /-- What follows a nonterminal: the end of input after the start symbol,
-or a place it stands, from `callerPlaces`, the items after it deriving
+an input its seed allows (`seedShapes`), or a place it stands, from
+`callerPlaces`, the items after it deriving
 what follows up to where the place's own nonterminal's follow goes on,
 every place among them followed; the place's alternative entered no
 shallower where the place stands at its depth. -/
 theorem Follows.callSite {dialect : Dialect} {start owner : Nonterminal} {depth : Nat}
     {final : List GrammarToken} (follows : Follows dialect start owner depth final) :
     (owner = start ∧ ∃ last, final = [last] ∧ last.kind = .endOfInput) ∨
+      (seedShapes owner).has (headShape final) = true ∨
       ∃ caller after flat callerDepth rest children,
         (caller, after, flat) ∈ callerPlaces dialect owner ∧
           DerivesItems dialect after final rest children ∧
@@ -1556,10 +1558,11 @@ theorem Follows.callSite {dialect : Dialect} {start owner : Nonterminal} {depth 
           (flat = true → depth ≤ callerDepth) ∧ Followed dialect start callerDepth rest after := by
   induction follows with
   | atEnd isEnd => exact .inl ⟨rfl, _, rfl, isEnd⟩
+  | seed seeded => exact .inr (.inl seeded)
   | @plain caller _ alternative expression after placement _ _ _ callerDepth _ found notPoint
       occurs derived shallow follows allows =>
-    refine .inr ⟨caller, after, placement == Placement.entry, callerDepth, _, _, ?_, derived,
-      shallow, follows, fun flat => ?_, ?_⟩
+    refine .inr (.inr ⟨caller, after, placement == Placement.entry, callerDepth, _, _, ?_,
+      derived, shallow, follows, fun flat => ?_, ?_⟩)
     · have inside := (List.getElem?_eq_some_iff.mp found).1
       refine List.mem_flatMap.mpr ⟨caller, List.mem_of_getElem? (allNonterminals_index caller),
         List.mem_append_left _ (List.mem_flatMap.mpr ⟨alternative, List.mem_range.mpr inside, ?_⟩)⟩
@@ -1578,8 +1581,8 @@ theorem Follows.callSite {dialect : Dialect} {start owner : Nonterminal} {depth 
         (.plain found notPoint placedOccurs laterDerived laterShallow follows
           (placed.allows_levels callerDepth))
   | @point caller _ items after _ _ _ callerDepth _ listed occurs derived shallow follows allows =>
-    refine .inr ⟨caller, after, pointPlacement caller == Placement.entry, callerDepth, _, _, ?_,
-      derived, shallow, follows, fun flat => ?_, ?_⟩
+    refine .inr (.inr ⟨caller, after, pointPlacement caller == Placement.entry, callerDepth, _,
+      _, ?_, derived, shallow, follows, fun flat => ?_, ?_⟩)
     · refine List.mem_flatMap.mpr ⟨caller, List.mem_of_getElem? (allNonterminals_index caller),
         List.mem_append_right _ (List.mem_flatMap.mpr ⟨items, listed, ?_⟩)⟩
       exact List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨occurs, by simp⟩, rfl⟩
@@ -1594,11 +1597,12 @@ theorem Follows.callSite {dialect : Dialect} {start owner : Nonterminal} {depth 
         (.point listed found laterDerived laterShallow follows
           ((pointPlacement caller).allows_levels callerDepth))
   | shallower _ inductionHypothesis =>
-    rcases inductionHypothesis with atEnd | ⟨caller, after, flat, callerDepth, rest, children,
-      member, derived, shallow, follows, deeper, followed⟩
+    rcases inductionHypothesis with atEnd | seeded | ⟨caller, after, flat, callerDepth, rest,
+      children, member, derived, shallow, follows, deeper, followed⟩
     · exact .inl atEnd
-    · exact .inr ⟨caller, after, flat, callerDepth, rest, children, member, derived, shallow,
-        follows, fun isFlat => by have := deeper isFlat; omega, followed⟩
+    · exact .inr (.inl seeded)
+    · exact .inr (.inr ⟨caller, after, flat, callerDepth, rest, children, member, derived,
+        shallow, follows, fun isFlat => by have := deeper isFlat; omega, followed⟩)
 
 /-! ## The clause -/
 
@@ -1784,10 +1788,12 @@ def endChecked (dialect : Dialect) (goal : Goal) : Bool :=
 
 /-- A step out of the items, where they run out: the end of input, if
 the owner may end it, and every place the owner stands
-(`callerPlaces`), the items after it next, at its nonterminal. -/
+(`callerPlaces`), the items after it next, at its nonterminal; never
+out of an owner with a seed (`seedShapes`), after which anything may
+follow. -/
 def callerStep (dialect : Dialect) (next : Lockstep) (armed pending : List Goal) (goal : Goal) :
     Bool :=
-  (goal.chosen ++ goal.later).isEmpty &&
+  (goal.chosen ++ goal.later).isEmpty && seedShapes goal.owner == 0 &&
     (!(relationFollow goal.owner).has 53 || endChecked dialect goal) &&
     (callerPlaces dialect goal.owner).all fun (caller, after, flat) =>
       next armed pending
@@ -2555,14 +2561,14 @@ theorem callerStep_sound (startEnds : (relationFollow start).has 53 = true)
   intro weight size calls input armedHold pendingHold final position depth ownerDepth light
     consumedBelow headroomBelow sharedBelow laid placed failed evaluated
   simp only [callerStep, Bool.and_eq_true, List.isEmpty_iff, List.append_eq_nil_iff] at checked
-  obtain ⟨⟨⟨noChosen, noLater⟩, ended⟩, each⟩ := checked
+  obtain ⟨⟨⟨⟨noChosen, noLater⟩, unseeded⟩, ended⟩, each⟩ := checked
   obtain ⟨middle, chosenChildren, laterChildren, chosenDerived, _, _, laterDerived, _, follows,
     _⟩ := laid
   rw [noChosen] at chosenDerived
   rw [noLater] at laterDerived
   cases chosenDerived
   cases laterDerived
-  rcases follows.callSite with ⟨rfl, last, rfl, isEnd⟩ |
+  rcases follows.callSite with ⟨rfl, last, rfl, isEnd⟩ | seeded |
     ⟨caller, after, flat, callerDepth, rest, children, member, derived, shallow, callerFollows,
       deeper, followed⟩
   · rcases Bool.or_eq_true _ _ |>.mp ended with notEnds | endFails
@@ -2577,6 +2583,9 @@ theorem callerStep_sound (startEnds : (relationFollow start).has 53 = true)
         · cases same
         · simp only [endChecked, headed, Bool.and_eq_true] at endFails
           exact Aim.holds_failure endFails.1
+  · simp only [beq_iff_eq] at unseeded
+    rw [unseeded, ShapeSet.has_zero] at seeded
+    cases seeded
   · exact sound _ _ _ (List.all_eq_true.mp each _ member) weight size calls input armedHold
       pendingHold rest position depth callerDepth light consumedBelow headroomBelow
       (fun sharing => by

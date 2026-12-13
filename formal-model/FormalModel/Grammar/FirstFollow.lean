@@ -563,6 +563,17 @@ def pointPlacement : Nonterminal → Placement
   | .primary => ⟨1, false⟩
   | _ => Placement.entry
 
+/-- The inputs a reading through the first alternative of the class
+declaration or the slot section may be followed by where the negative
+premise consults it (`FirstAlternativeTooDeep`): every input after a
+slot section, whose alternatives end at a bar, and every input after a
+class declaration that does not begin with `:`, where its last class
+body would read a class side. -/
+def seedShapes : Nonterminal → ShapeSet
+  | .slotSection => ShapeSet.everything
+  | .classDeclaration => ShapeSet.everything - 2 ^ 39
+  | _ => 0
+
 /-- `Follows dialect start nonterminal depth rest`: a derivation of
 `nonterminal` entered at `depth` may leave `rest` -- the start symbol,
 entered at depth 0, the end of input, and a nonterminal standing in an
@@ -601,6 +612,9 @@ inductive Follows (dialect : Dialect) (start : Nonterminal) :
   | shallower {called : Nonterminal} {depth : Nat} {middle : List GrammarToken}
       (deeper : Follows dialect start called (depth + 1) middle) :
       Follows dialect start called depth middle
+  | seed {called : Nonterminal} {depth : Nat} {middle : List GrammarToken}
+      (seeded : (seedShapes called).has (headShape middle) = true) :
+      Follows dialect start called depth middle
 
 /-- What a derivation of each nonterminal may leave begins with one of
 these shapes: the least solution over every place a nonterminal stands,
@@ -610,18 +624,18 @@ def relationFollow : Nonterminal → ShapeSet
   | .compilationUnit => 9007199254740992
   | .languageId => 3377700727160832
   | .classCategory => 1006632960
-  | .classDeclaration => 9041287302873086
-  | .inheritanceListAndOrBody => 9041287302873086
+  | .classDeclaration => 18013848753668095
+  | .inheritanceListAndOrBody => 18013848753668095
   | .inheritanceClause => 70507256872960
   | .inheritancePrefix => 1006764030
   | .message => 70507256872960
-  | .mixinApplications => 9041287302873086
-  | .classBody => 9041287302873086
+  | .mixinApplications => 18013848753668095
+  | .classBody => 18013848753668095
   | .classHeader => 2147483648
   | .instanceSide => 2147483648
   | .nestedClass => 34088048132094
   | .classSide => 2147483648
-  | .slotSection => 17882560176848894
+  | .slotSection => 18014398509481983
   | .slotDefinition => 3299541647358
   | .slotName => 43019399200766
   | .lazySlot => 34088048132094
@@ -730,6 +744,11 @@ theorem followClosed_plain {dialect : Dialect} {owner : Nonterminal} {alternativ
   rw [notPoint, Bool.false_or, found] at atIndex
   exact List.all_eq_true.mp atIndex place member
 
+/-- The follow table holds every input a seed allows. -/
+theorem followClosed_seed (called : Nonterminal) :
+    (seedShapes called).within (relationFollow called) = true := by
+  cases called <;> decide
+
 theorem followClosed_point {dialect : Dialect} {owner : Nonterminal} {items : List Item}
     (listed : items ∈ pointItems owner) {place : Nonterminal × List Item}
     (member : place ∈ occurrencesInItems items []) : placeClosed owner place = true := by
@@ -773,6 +792,7 @@ theorem follows_accounted {dialect : Dialect} {start : Nonterminal}
     have closed := followClosed_point (dialect := dialect) listed occurs
     exact ShapeSet.has_of_within closed (lookaheadSet_has derived inductionHypothesis)
   | shallower _ inductionHypothesis => exact inductionHypothesis
+  | @seed called _ _ seeded => exact ShapeSet.has_of_within (followClosed_seed called) seeded
 
 /-- What a derivation entered at one depth may leave, it may leave
 entered at every shallower depth. -/

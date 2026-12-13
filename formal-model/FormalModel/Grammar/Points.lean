@@ -2111,23 +2111,26 @@ section NegativePremises
 variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
 /-- The soundness of the first alternatives the negative premises
-consult: wherever the PEG's first alternative of the class declaration
-or of the slot section succeeds, entered within the limit, its tree is
-a reading `Valid`'s premises consult (`validReadings`), placed where it
-is entered, and nests within the limit. What the joint induction proves
-from soundness and completeness at lighter inputs; completeness at a
-second alternative rests on it, since its node's negative premise says
-no such reading nests within the limit.
+consult, on every input lighter than `bound`: wherever the PEG's first
+alternative of the class declaration or of the slot section succeeds,
+entered within the limit, its tree is a reading `Valid`'s premises
+consult (`validReadings`), placed where it is entered, and nests within
+the limit. Completeness at a second alternative rests on it, since its
+node's negative premise says no such reading nests within the limit;
+the induction on the input's weight proves it
+(`Exclusion.lean`, `firstAlternativesSound`).
 
 It is asked only where the input is no heavier than the tokens, the
 inputs the parse of the tokens reaches: the readings are taken one
 level above the tokens' weight (`validReadings`), which bounds the
 consultations below a reading only on such an input. -/
-def FirstAlternativesSound (dialect : Dialect) (tokens : Array GrammarToken) : Prop :=
+def FirstAlternativesSoundBelow (dialect : Dialect) (tokens : Array GrammarToken) (bound : Nat) :
+    Prop :=
   ∀ nonterminal first position depth children rest newDepth,
     hasNegativePremise nonterminal 1 = true →
     (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first →
     inputWeight (position.input tokens) ≤ inputWeight tokens.toList →
+    inputWeight (position.input tokens) < bound →
     depth ≤ nestingLimit →
     Evaluates (grammarTable dialect) tokens first position depth
       (.success children rest newDepth) →
@@ -2135,12 +2138,22 @@ def FirstAlternativesSound (dialect : Dialect) (tokens : Array GrammarToken) : P
         (.node nonterminal 0 (.ofReversed children .nil)) depth ∧
       depth + nestingDepth (.node nonterminal 0 (.ofReversed children .nil)) ≤ nestingLimit
 
+/-- Soundness below one bound is soundness below every lower one. -/
+theorem FirstAlternativesSoundBelow.mono {bound lower : Nat}
+    (sound : FirstAlternativesSoundBelow dialect tokens bound) (below : lower ≤ bound) :
+    FirstAlternativesSoundBelow dialect tokens lower :=
+  fun nonterminal first position depth children rest newDepth negative found heavy light =>
+    sound nonterminal first position depth children rest newDepth negative found heavy
+      (Nat.lt_of_lt_of_le light below)
+
 /-- A second alternative with a negative premise: its node stands where
 no reading through the first alternative nests within the limit, so
 the first alternative, whose success would be one
-(`FirstAlternativesSound`), fails or throws a label the labeled choice
+(`FirstAlternativesSoundBelow`), fails or throws a label the labeled choice
 catches, and the second reads what the relation derives. -/
-theorem secondAlternative_pointComplete (sound : FirstAlternativesSound dialect tokens)
+theorem secondAlternative_pointComplete {bound : Nat}
+    (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
+    (bounded : bound ≤ inputWeight tokens.toList)
     {nonterminal : Nonterminal} {first second : PegExpression}
     (negative : hasNegativePremise nonterminal 1 = true)
     (labeled : (grammarTable dialect nonterminal).alternativesOf.2 = true)
@@ -2154,8 +2167,8 @@ theorem secondAlternative_pointComplete (sound : FirstAlternativesSound dialect 
       Derives dialect nonterminal input rest (.node nonterminal 1 children) →
         DerivesItems dialect second.items input rest children)
     (opensNone : ∀ children, nestingWeight nonterminal 1 children = 0) :
-    PointComplete dialect tokens (Follows dialect start) nonterminal 1 := by
-  intro weight size bounded calls input rest children position depth heavy light derived follows
+    PointCompleteUpTo dialect tokens (Follows dialect start) bound nonterminal 1 := by
+  intro weight size belowBound calls input rest children position depth heavy light derived follows
     bound
     standing placed
   have closed := (grammarTable_admits dialect).closed
@@ -2187,7 +2200,8 @@ theorem secondAlternative_pointComplete (sound : FirstAlternativesSound dialect 
       | success firstChildren firstRest firstDepth =>
         exfalso
         obtain ⟨reading, shallow⟩ := sound nonterminal first position depth firstChildren
-          firstRest firstDepth negative firstFound (by rw [placed]; omega) within evaluated
+          firstRest firstDepth negative firstFound (by rw [placed]; omega) (by rw [placed]; omega)
+          within evaluated
         rw [placed] at reading
         have deep := tooDeep _ _ reading
         omega)
@@ -2205,9 +2219,10 @@ abbrev declarationWithoutFactory : PegExpression :=
 with one nests within the limit from where it stands. -/
 -- spec: syntax.class-declaration
 theorem classDeclaration_second_pointComplete (startEnds : (relationFollow start).has 53 = true)
-    (sound : FirstAlternativesSound dialect tokens) :
-    PointComplete dialect tokens (Follows dialect start) .classDeclaration 1 :=
-  secondAlternative_pointComplete sound (second := declarationWithoutFactory) rfl
+    {bound : Nat} (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
+    (bounded : bound ≤ inputWeight tokens.toList) :
+    PointCompleteUpTo dialect tokens (Follows dialect start) bound .classDeclaration 1 :=
+  secondAlternative_pointComplete sound bounded (second := declarationWithoutFactory) rfl
     rfl rfl rfl rfl (by cases dialect <;> decide)
     (sites_of_residue startEnds
       (placesFollowed_of_point (items := [.optional [.terminal .accessModifier], .token .classWord,
@@ -2236,9 +2251,10 @@ abbrev sequentialSection : PegExpression :=
 the limit from where it stands. -/
 -- spec: syntax.slot-section
 theorem slotSection_second_pointComplete (startEnds : (relationFollow start).has 53 = true)
-    (sound : FirstAlternativesSound dialect tokens) :
-    PointComplete dialect tokens (Follows dialect start) .slotSection 1 :=
-  secondAlternative_pointComplete sound (second := sequentialSection) rfl
+    {bound : Nat} (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
+    (bounded : bound ≤ inputWeight tokens.toList) :
+    PointCompleteUpTo dialect tokens (Follows dialect start) bound .slotSection 1 :=
+  secondAlternative_pointComplete sound bounded (second := sequentialSection) rfl
     rfl rfl rfl rfl (by cases dialect <;> decide)
     (sites_of_residue startEnds
       (placesFollowed_of_point (items := [.terminal .expectedBar, .many [.rule .slotDefinition],
@@ -2265,20 +2281,21 @@ variable {dialect : Dialect} {tokens : Array GrammarToken} {follow : Follow}
 
 /-- Completeness at one alternative is completeness at every alternative
 a derivation of the nonterminal can take, where it takes only that one. -/
-theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
+theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen bound : Nat}
     (only : ∀ input rest alternative children,
       Derives dialect nonterminal input rest (.node nonterminal alternative children) →
         alternative = chosen)
-    (complete : PointComplete dialect tokens follow nonterminal chosen) (alternative : Nat) :
-    PointComplete dialect tokens follow nonterminal alternative := by
+    (complete : PointCompleteUpTo dialect tokens follow bound nonterminal chosen)
+    (alternative : Nat) :
+    PointCompleteUpTo dialect tokens follow bound nonterminal alternative := by
   intro weight size bounded calls input rest children position depth heavy light derived
   have same := only _ _ _ _ derived
   subst same
   exact complete weight size bounded calls input rest children position depth heavy light derived
 
-/-- Strong completeness from a start symbol of the book's, given the
-soundness of the first alternatives the negative premises consult
-(`FirstAlternativesSound`): every PEG point proved.
+/-- Completeness at every PEG point on inputs no heavier than `bound`,
+given the soundness of the first alternatives the negative premises
+consult on those inputs (`FirstAlternativesSoundBelow`).
 
 `PointComplete` asks of the node that it stand where it is entered
 (`Placed`), so that the class declaration's and the slot section's
@@ -2290,56 +2307,55 @@ nests beyond the limit from the node's depth
 alternative, whose success would be such a reading within the limit,
 does not succeed. -/
 -- spec: syntax.peg
-theorem parse_complete_of_first_alternatives_sound {dialect : Dialect} {start : Nonterminal}
-    {tokens : List GrammarToken} {tree : DerivationTree}
-    (isStart : start = .compilationUnit ∨ start = .codeBody)
-    (sound : FirstAlternativesSound dialect tokens.toArray)
-    (valid : Valid dialect start tokens tree) :
-    ∃ last, parse dialect start tokens = .success tree [last] := by
-  have startEnds := relationFollow_start_ends isStart
-  refine parse_complete_of_points isStart ?_ valid
+theorem points_upTo {dialect : Dialect} {start : Nonterminal} {tokens : Array GrammarToken}
+    (startEnds : (relationFollow start).has 53 = true) {bound : Nat}
+    (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
+    (bounded : bound ≤ inputWeight tokens.toList) :
+    ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
+      PointCompleteUpTo dialect tokens (Follows dialect start) bound nonterminal alternative := by
   intro nonterminal alternative point
   cases nonterminal <;> simp only [pegPoint, reduceCtorEq] at point
   case compilationUnit =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
-      (compilationUnit_pointComplete startEnds) alternative
+      ((compilationUnit_pointComplete startEnds).mono bounded) alternative
   case languageId =>
     rcases alternative with _ | _ | alternative
-    · exact languageId_word_pointComplete
-    · exact languageId_name_pointComplete
+    · exact languageId_word_pointComplete.mono bounded
+    · exact languageId_name_pointComplete.mono bounded
     · intro _ _ _ _ _ _ _ _ _ _ _ derived
       cases derived
   case classDeclaration =>
     obtain rfl : alternative = 1 := by
       rcases alternative with _ | _ | alternative <;> simp_all
-    exact classDeclaration_second_pointComplete startEnds sound
+    exact classDeclaration_second_pointComplete startEnds sound bounded
   case inheritanceClause =>
     obtain rfl : alternative = 1 := by
       rcases alternative with _ | _ | alternative <;> simp_all
-    exact inheritanceClause_plain_pointComplete startEnds
+    exact (inheritanceClause_plain_pointComplete startEnds).mono bounded
   case slotSection =>
     obtain rfl : alternative = 1 := by
       rcases alternative with _ | _ | alternative <;> simp_all
-    exact slotSection_second_pointComplete startEnds sound
+    exact slotSection_second_pointComplete startEnds sound bounded
   case instanceSide =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived; rfl)
-      (instanceSide_pointComplete startEnds (instanceSideExclusion_holds startEnds)) alternative
+      ((instanceSide_pointComplete startEnds (instanceSideExclusion_holds startEnds)).mono
+        bounded) alternative
   case slotDefinition =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
-      (slotDefinition_pointComplete startEnds) alternative
+      ((slotDefinition_pointComplete startEnds).mono bounded) alternative
   case lazySlot =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
-      lazySlot_pointComplete alternative
+      (lazySlot_pointComplete.mono bounded) alternative
   case method =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
-      method_pointComplete alternative
+      (method_pointComplete.mono bounded) alternative
   case primary =>
     obtain rfl : alternative = 5 := by
       rcases alternative with _ | _ | _ | _ | _ | _ | alternative <;> simp_all
-    exact primary_super_pointComplete startEnds
+    exact (primary_super_pointComplete startEnds).mono bounded
   case doubleBarSelector =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
-      doubleBarSelector_pointComplete alternative
+      (doubleBarSelector_pointComplete.mono bounded) alternative
 
 end Remaining
 

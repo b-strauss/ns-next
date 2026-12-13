@@ -3,8 +3,9 @@ import FormalModel.Grammar.FrameLoop
 /-!
 # What the PEG derives, the relation derives
 
-The reference parser's soundness, up to one premise
-(`ReachedPremises`): a success of the PEG's meaning (`Evaluates`,
+The reference parser's soundness, up to the question asked at what the
+run reaches (`FirstAlternativeExcluded`), which `Exclusion.lean`
+answers: a success of the PEG's meaning (`Evaluates`,
 `Semantics.lean`) is a derivation of the declarative relation
 (`Derives`, `Derivation.lean`).
 
@@ -45,9 +46,8 @@ down the run (`AtVisited`) as it carries the derivation up.
 **The induction.** `calls_derive` proves `CallsDerive` at every size, by
 induction on the tree's weight: a child is a smaller tree.
 `evaluatesNode_derives` and `parse_derived` follow, and
-`parse_valid_of`, conditional on the question at what the run reaches
-(`ReachedPremises`), which is what remains of `parse_sound`
-(`formal-model.md`, "What `parse_sound` still needs").
+`parse_valid_of`, conditional on the question at what the run reaches,
+which `Exclusion.lean` answers (`parse_sound`).
 
 **The nesting bound and the placement.** One induction on the tree's
 weight, `calls_kept`, says what holds of every success entered within
@@ -1421,11 +1421,11 @@ the node (`FirstAlternativeTooDeep`). Asked only where the second
 alternative succeeds: where the first throws at a greedy tail --
 `class A = x = (y) () : z` throws under the class side although a
 factory's prefix derives -- the second throws too, and the PEG takes
-neither. It needs the first alternative's completeness without a follow,
-which the completeness proved under `Follows` does not give
-(`formal-model.md`, "What `parse_sound` still needs"), and asks nothing
-of the run around the evaluation; a reading beyond the limit it need not
-exclude, since the premise does not ask that of the node. -/
+neither. It rests on the first alternative's completeness under the
+follow its seed allows (`seedShapes`; `Exclusion.lean`,
+`firstAlternativeExcluded_of`), and asks nothing of the run around the
+evaluation; a reading beyond the limit it need not exclude, since the
+premise does not ask that of the node. -/
 def FirstAlternativeExcluded (dialect : Dialect) (tokens : Array GrammarToken)
     (readings : Readings) (nonterminal : Nonterminal) (input : Position) (depth : Nat) : Prop :=
   hasNegativePremise nonterminal 1 = true →
@@ -2788,17 +2788,6 @@ end Success
 
 /-! ## The parser's acceptance derives -/
 
-/-- `FirstAlternativeExcluded` at every evaluation the run of `start`
-from the tokens' start reaches, over the readings `Valid` places the
-tree with: what remains of `parse_sound`, which completeness at a lower
-weight discharges (`formal-model.md`, "What `parse_sound` still
-needs"). -/
-def ReachedPremises (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken) :
-    Prop :=
-  AtVisited (grammarTable dialect) tokens.toArray
-    (FirstAlternativeExcluded dialect tokens.toArray (readingsBelow (inputWeight tokens + 1)))
-    (.nonterminal start) ⟨[], 0⟩ 0
-
 /-- What `parse` accepts derives, its tree with no condition broken
 (`parse_evaluates`). -/
 -- spec: syntax.peg
@@ -3924,12 +3913,14 @@ theorem parse_shallow {dialect : Dialect} {start : Nonterminal} {tokens : List G
 /-- What `parse` accepts is placed, every node with a negative premise
 standing at the depth and on the input the PEG evaluated it at, wherever
 the first alternative is excluded within the limit at what its run
-reaches (`ReachedPremises`). -/
+reaches (`FirstAlternativeExcluded`). -/
 -- spec: syntax.class-declaration
 -- spec: syntax.slot-section
 theorem parse_placed {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {rest : List GrammarToken}
-    (premises : ReachedPremises dialect start tokens)
+    (premises : AtVisited (grammarTable dialect) tokens.toArray
+      (FirstAlternativeExcluded dialect tokens.toArray (readingsBelow (inputWeight tokens + 1)))
+      (.nonterminal start) ⟨[], 0⟩ 0)
     (accepted : parse dialect start tokens = .success tree rest) :
     Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree := by
   obtain ⟨_, _, _, _, _, _, evaluated⟩ := parse_evaluates accepted
@@ -3939,7 +3930,8 @@ theorem parse_placed {dialect : Dialect} {start : Nonterminal} {tokens : List Gr
   simpa [Position.input] using placed
 
 /-- What `parse` accepts is valid, wherever the first alternative is
-excluded within the limit at what its run reaches (`ReachedPremises`):
+excluded within the limit at what its run reaches
+(`FirstAlternativeExcluded`; `Exclusion.lean`, `parse_sound`):
 it derives (`parse_derived`), is placed (`parse_placed`) and nests no
 deeper than the limit (`parse_shallow`). -/
 -- spec: syntax.peg
@@ -3947,7 +3939,9 @@ deeper than the limit (`parse_shallow`). -/
 theorem parse_valid_of {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {rest : List GrammarToken}
     (startSymbol : isStartSymbol start = true)
-    (premises : ReachedPremises dialect start tokens)
+    (premises : AtVisited (grammarTable dialect) tokens.toArray
+      (FirstAlternativeExcluded dialect tokens.toArray (readingsBelow (inputWeight tokens + 1)))
+      (.nonterminal start) ⟨[], 0⟩ 0)
     (accepted : parse dialect start tokens = .success tree rest) :
     ∃ last, rest = [last] ∧ Valid dialect start tokens tree := by
   obtain ⟨last, restIs, isEnd, noCondition, derived⟩ := parse_derived accepted

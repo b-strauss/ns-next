@@ -100,7 +100,8 @@ def followStep (table : Array ShapeSet) : Array ShapeSet :=
 input. -/
 def computedFollow : Array ShapeSet :=
   iterateTable followStep tableRounds (tabulate fun nonterminal =>
-    if nonterminal == .compilationUnit || nonterminal == .codeBody then 2 ^ 53 else 0)
+    (if nonterminal == .compilationUnit || nonterminal == .codeBody then 2 ^ 53 else 0) |||
+      seedShapes nonterminal)
 
 /-! ## What the PEG's expressions do by their first token -/
 

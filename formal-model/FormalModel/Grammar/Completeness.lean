@@ -1787,12 +1787,10 @@ def NodeSites (dialect : Dialect) (tokens : Array GrammarToken) (follow : Follow
 /-- Completeness at a PEG point, where the relation states the PEG's
 decision as a premise of its own: the node reads what the relation
 derives through the alternative, given completeness below it -- on an
-input no heavier than the tokens, the inputs their parse reaches,
-where the readings the negative premises consult are bounded
-(`validReadings`). -/
-def PointComplete (dialect : Dialect) (tokens : Array GrammarToken)
-    (follow : Follow) (nonterminal : Nonterminal) (alternative : Nat) : Prop :=
-  ∀ weight size, weight ≤ inputWeight tokens.toList →
+input no heavier than `bound`. -/
+def PointCompleteUpTo (dialect : Dialect) (tokens : Array GrammarToken)
+    (follow : Follow) (bound : Nat) (nonterminal : Nonterminal) (alternative : Nat) : Prop :=
+  ∀ weight size, weight ≤ bound →
     CallsComplete (grammarTable dialect) tokens dialect follow weight size →
     ∀ input rest children position depth, inputWeight input ≤ weight →
       (DerivationTree.node nonterminal alternative children).walkWeight ≤ size →
@@ -1805,6 +1803,22 @@ def PointComplete (dialect : Dialect) (tokens : Array GrammarToken)
                 ∃ restPosition, EvaluatesNode (grammarTable dialect) tokens nonterminal position
                   depth (.success (.node nonterminal alternative children) restPosition) ∧
                   restPosition.input tokens = rest
+
+/-- Completeness at a PEG point on every input no heavier than the
+tokens, the inputs their parse reaches, where the readings the negative
+premises consult are bounded (`validReadings`). -/
+abbrev PointComplete (dialect : Dialect) (tokens : Array GrammarToken)
+    (follow : Follow) (nonterminal : Nonterminal) (alternative : Nat) : Prop :=
+  PointCompleteUpTo dialect tokens follow (inputWeight tokens.toList) nonterminal alternative
+
+/-- Completeness at a PEG point up to one bound is completeness up to
+every lower one. -/
+theorem PointCompleteUpTo.mono {dialect : Dialect} {tokens : Array GrammarToken}
+    {follow : Follow} {bound lower : Nat} {nonterminal : Nonterminal} {alternative : Nat}
+    (complete : PointCompleteUpTo dialect tokens follow bound nonterminal alternative)
+    (below : lower ≤ bound) :
+    PointCompleteUpTo dialect tokens follow lower nonterminal alternative :=
+  fun weight size bounded => complete weight size (Nat.le_trans bounded below)
 
 /-- What strong completeness still needs: the obligations at every
 alternative that is no PEG point, and completeness at every PEG point. -/
@@ -1914,16 +1928,20 @@ theorem node_complete {size depth : Nat}
   rw [DerivationForest.ofReversed_reverse_toList] at reached
   exact ⟨restPosition, reached, restPlaced⟩
 
-/-- Strong completeness, from the obligations: where the relation
-derives a nonterminal, leaving an input its follow allows, nesting
+/-- Strong completeness up to a bound, from the obligations at every
+alternative that is no PEG point and completeness at every PEG point up
+to the bound: where the relation derives a nonterminal from an input no
+heavier than the bound, leaving an input its follow allows, nesting
 within the limit from where it is entered and standing there
-(`Placed`), the PEG reads the same tree
-and leaves the same input -- by induction on the input's weight, up to
-the tokens' own, and within one weight on the tree's. -/
+(`Placed`), the PEG reads the same tree and leaves the same input -- by
+induction on the input's weight, and within one weight on the tree's. -/
 -- spec: syntax.peg
 -- spec: syntax.nesting-limit
-theorem calls_complete (obligations : CompletenessObligations dialect tokens follow) :
-    ∀ weight, weight ≤ inputWeight tokens.toList →
+theorem calls_complete_upTo (sites : ∀ nonterminal, NodeSites dialect tokens follow nonterminal)
+    {bound : Nat}
+    (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
+      PointCompleteUpTo dialect tokens follow bound nonterminal alternative) :
+    ∀ weight, weight ≤ bound →
       ∀ size, CallsComplete (grammarTable dialect) tokens dialect follow weight size := by
   intro weight
   induction weight using Nat.strongRecOn with
@@ -1948,12 +1966,21 @@ theorem calls_complete (obligations : CompletenessObligations dialect tokens fol
         omega
       cases point : pegPoint nonterminal alternative with
       | true =>
-        exact obligations.points nonterminal alternative point weight size bounded
+        exact points nonterminal alternative point weight size bounded
           inductionHypothesis
           input rest children position depth heavy light derived follows bound standing placed
       | false =>
-        exact node_complete inductionHypothesis (obligations.sites nonterminal) point derived
+        exact node_complete inductionHypothesis (sites nonterminal) point derived
           heavy follows light bound standing placed
+
+/-- Strong completeness, from the obligations, on every input no heavier
+than the tokens (`calls_complete_upTo`). -/
+-- spec: syntax.peg
+-- spec: syntax.nesting-limit
+theorem calls_complete (obligations : CompletenessObligations dialect tokens follow) :
+    ∀ weight, weight ≤ inputWeight tokens.toList →
+      ∀ size, CallsComplete (grammarTable dialect) tokens dialect follow weight size :=
+  calls_complete_upTo obligations.sites obligations.points
 
 end Calls
 
