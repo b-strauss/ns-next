@@ -33,6 +33,7 @@ import FormalModel.Grammar.Windows
 import FormalModel.Grammar.SiteCheck
 import FormalModel.Grammar.Tables
 import FormalModel.Grammar.Points
+import FormalModel.Grammar.CompletenessExamples
 
 /-!
 # The formal model of ns-next

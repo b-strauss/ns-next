@@ -1,5 +1,4 @@
 import FormalModel.Grammar.SiteCheck
-import FormalModel.Grammar.Examples
 
 /-!
 # Completeness at the PEG points
@@ -1531,33 +1530,6 @@ def pointResidue : Nonterminal → List Obligation
   | .instanceSide => [instanceSideExclusion]
   | _ => []
 
-/-- `class Pair = other = Object new () ()`, at whose tokens completeness
-at the class declaration's second alternative over every derivation
-failed: the declaration read without a factory does not stand at the
-tokens' start, since the reading with the factory `= other` nests within
-the limit from there and is placed, so that `PointComplete` asks nothing
-of it there. -/
--- spec: syntax.class-declaration
-theorem class_pair_second_alternative_does_not_stand (children : DerivationForest) :
-    ¬ Stands (validReadings Examples.classPairTokens.toArray) .newspeak3 0 Examples.classPairTokens
-      (.node .classDeclaration 1 children) := by
-  rintro ⟨⟨premise, _⟩, _⟩
-  have tooDeep := premise rfl _ _ (Examples.class_pair_factory_reading _ 0)
-  exact absurd tooDeep (by decide)
-
-/-- `|| a <A>||` in a code body, at whose tokens completeness at the
-slot section's second alternative over every derivation failed: the
-section read sequentially does not stand at the tokens' start, since
-the simultaneous reading nests within the limit from there and is
-placed. -/
--- spec: syntax.slot-section
-theorem simultaneous_section_sequential_does_not_stand (children : DerivationForest) :
-    ¬ Stands (validReadings Examples.simultaneousTypedTokens.toArray) .newspeak3 0
-      Examples.simultaneousTypedTokens (.node .slotSection 1 children) := by
-  rintro ⟨⟨premise, _⟩, _⟩
-  have tooDeep := premise rfl _ _ (Examples.simultaneous_section_reading _ 0)
-  exact absurd tooDeep (by decide)
-
 /-- Strong completeness from a start symbol of the book's, given the
 residue's obligations, those the points leave (`pointResidue`), and
 completeness at the four PEG points not yet proved: the compilation
@@ -1572,8 +1544,7 @@ from the node's input nests beyond the limit from the node's depth
 (`FirstAlternativeTooDeep`, decision 39) -- where the PEG's first
 alternative does not succeed. The tokens at which completeness over
 every derivation failed are outside them
-(`class_pair_second_alternative_does_not_stand`,
-`simultaneous_section_sequential_does_not_stand`). -/
+(`Grammar/CompletenessExamples.lean`). -/
 -- spec: syntax.peg
 theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}

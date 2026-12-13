@@ -1468,14 +1468,22 @@ every reading through the first alternative nests beyond the limit
 from where the node stands, which is where the PEG's first
 alternative fails or throws a label the choice catches. The tokens at
 which completeness over every derivation failed lie outside the two
-points' hypotheses (`class_pair_second_alternative_does_not_stand`,
-`simultaneous_section_sequential_does_not_stand`). An exclusion
-(`Excludes`) is handed the chosen derivation's children standing
-where the chosen alternative reads them (`PegExpression.childDepth`);
+points' hypotheses (`Grammar/CompletenessExamples.lean`'s
+`class_pair_second_alternative_does_not_stand` and
+`simultaneous_section_sequential_does_not_stand`). Every obligation
+is asked as stated wherever the tokens are valid, since
+`CallsComplete` holds there, an unplaced reading elsewhere in the text
+no longer making it vacuous. An exclusion (`Excludes`) is
+handed the chosen derivation's children standing where the chosen
+alternative reads them (`PegExpression.childDepth`), but no standing
+for what follows them, into which the earlier alternative may read;
 a stop, a `!` and an `&` (`FailsBefore`, `SucceedsBefore`) are handed
-no placement of what follows, since what follows runs at depths the
-item list does not fix, while the completeness they may rely on now
-asks one -- the one place the obligations ask more than before.
+no standing at all, since what follows runs at depths the item list
+does not fix. Open: the lockstep clause, which runs an earlier
+alternative against the chosen derivation and calls completeness on
+the subtrees they share, needs a standing for the continuation
+wherever a shared subtree lies past the chosen alternative's
+children; within them the chosen children's standing serves.
 
 **The lookahead's reading is not placed** (decision 39). `Placed`
 walks the derived tree's children only; the reading behind a lookahead
