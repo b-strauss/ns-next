@@ -174,7 +174,6 @@ theorem occurrencesInItem_shift : (item : Item) → (after later : List Item) �
     exact occurrencesInItems_shift inner (.many inner :: after) later
   | .choice alternatives, after, later => occurrencesInItemAlternatives_shift alternatives after later
   | .touching inner, after, later => occurrencesInItems_shift inner after later
-  | .followedBy _, _, _ => rfl
 
 theorem occurrencesInItems_shift : (items : List Item) → (after later : List Item) →
     occurrencesInItems items (after ++ later) =
@@ -577,10 +576,6 @@ theorem DerivesItems.trees {dialect : Dialect} {items : List Item}
     rcases DerivesItems.trees later tree member with leaf | ⟨_, _, _, mentioned, derives⟩
     · exact .inl leaf
     · exact .inr ⟨_, _, _, mentions_cons.mpr (.inr mentioned), derives⟩
-  | .followedBy _ later => fun tree member => by
-    rcases DerivesItems.trees later tree member with leaf | ⟨_, _, _, mentioned, derives⟩
-    · exact .inl leaf
-    · exact .inr ⟨_, _, _, mentions_cons.mpr (.inr mentioned), derives⟩
   | .manyMore again => fun tree member => by
     rcases DerivesItems.trees again tree member with leaf | ⟨_, _, _, mentioned, derives⟩
     · exact .inl leaf
@@ -732,7 +727,6 @@ def headSteps (dialect : Dialect) : Item → Option (List (List Item))
   | .many inner => some [inner ++ [.many inner], []]
   | .choice alternatives => some alternatives
   | .touching inner => some [inner]
-  | .followedBy _ => some [[]]
   | .terminal _ => none
 
 /-- A forest whose every tree is no heavier and nests no deeper than
@@ -815,10 +809,6 @@ theorem DerivesItems.step {dialect : Dialect} {head : Item} {tail : List Item}
     simp only [headSteps, Option.some.injEq] at steps
     subst steps
     exact ⟨_, by simp, _, later, Smaller.refl _⟩
-  | followedBy _ later =>
-    simp only [headSteps, Option.some.injEq] at steps
-    subst steps
-    exact ⟨[], by simp, _, later, Smaller.refl _⟩
 
 /-- An unfolding's places are followed where the item it replaces
 was. -/
@@ -892,13 +882,6 @@ theorem Followed.step {dialect : Dialect} {start : Nonterminal} {depth : Nat}
     refine Followed.of_subset (fun place inside => ?_) followed
     rw [occurrencesInItems_append] at inside
     simpa [occurrencesInItems, occurrencesInItem] using inside
-  | followedBy _ =>
-    simp only [headSteps, Option.some.injEq] at steps
-    subst steps
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-    subst member
-    exact Followed.of_subset tail followed
-
 /-! ## What the clause knows of the derivation -/
 
 /-- What the clause knows of the items it runs the PEG against, from
@@ -1487,7 +1470,6 @@ theorem occurrencesInItem_after {called : Nonterminal} {after : List Item}
       (called, after) ∈ occurrencesInItem item later → place ∈ occurrencesInItems after [] →
         place ∈ occurrencesInItem item later ∨ place ∈ occurrencesInItems later []
   | .terminal _, _, member, _ => by simp [occurrencesInItem] at member
-  | .followedBy _, _, member, _ => by simp [occurrencesInItem] at member
   | .symbol _, _, member, inside => by
     simp only [occurrencesInItem, List.mem_singleton, Prod.mk.injEq] at member
     obtain ⟨rfl, rfl⟩ := member
@@ -1719,7 +1701,6 @@ def Item.same : Item → Item → Bool
   | .many first, .many second => Item.sameAll first second
   | .choice first, .choice second => Item.sameAlternatives first second
   | .touching first, .touching second => Item.sameAll first second
-  | .followedBy first, .followedBy second => first == second
   | _, _ => false
 
 /-- Whether two lists of items are one. -/
@@ -1774,9 +1755,8 @@ theorem Item.eq_of_sameAll :
     (by intros; simp_all [Item.same]) (by intros; simp_all [Item.same])
     (by intros; simp_all [Item.same]) (by intros; simp_all [Item.same])
     (by intros; simp_all [Item.same]) (by intros; simp_all [Item.same])
-    (by intros; simp_all [Item.same])
     (by
-      intro first second _ _ _ _ _ _ _ same
+      intro first second _ _ _ _ _ _ same
       cases first <;> cases second <;> simp_all [Item.same])
     (by intros; simp_all [Item.sameAll]) (by intros; simp_all [Item.sameAll])
     (by intros; simp_all [Item.sameAll])
@@ -1942,7 +1922,7 @@ the two read alike or the PEG's nonterminal is no type, both where two
 types differ. -/
 def stepSide (part : PegExpression) (head : Item) : Side :=
   match part, head with
-  | _, .optional _ | _, .many _ | _, .choice _ | _, .touching _ | _, .followedBy _ => .item
+  | _, .optional _ | _, .many _ | _, .choice _ | _, .touching _ => .item
   | .terminal _, .terminal _ => .peg
   | .terminal _, .symbol _ => .item
   | .nonterminal called, .symbol derived =>

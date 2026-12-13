@@ -493,7 +493,6 @@ theorem DerivesItems.consumes {dialect : Dialect} {items : List Item}
   | .choiceFirst chosen => DerivesItems.consumes chosen
   | .choiceLater chosen => DerivesItems.consumes chosen
   | .touching _ later => DerivesItems.consumes later
-  | .followedBy _ later => DerivesItems.consumes later
 
 end
 

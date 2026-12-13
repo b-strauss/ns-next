@@ -85,7 +85,6 @@ theorem DerivesItems.append {first second : List Item} {input middle rest : List
     refine .touching joined ?_
     have whole := DerivesItems.append later final
     simpa only [List.append_assoc, List.append_eq] using whole
-  | .followedBy ahead later => .followedBy ahead (DerivesItems.append later final)
 termination_by structural initial
 
 /-- A derivation of two item lists one after the other splits where the
@@ -152,11 +151,6 @@ theorem DerivesItems.split : {items : List Item} → {input rest : List GrammarT
     obtain ⟨middle, firstChildren, secondChildren, initial, final, rfl⟩ :=
       DerivesItems.split later (inner ++ tail) second (by rw [tailIs]; simp)
     exact ⟨middle, firstChildren, secondChildren, .touching joined initial, final, rfl⟩
-  | _, _, _, _, .followedBy ahead later, _ :: tail, second, shape => by
-    obtain ⟨rfl, tailIs⟩ := List.cons.inj shape
-    obtain ⟨middle, firstChildren, secondChildren, initial, final, rfl⟩ :=
-      DerivesItems.split later tail second tailIs
-    exact ⟨middle, firstChildren, secondChildren, .followedBy ahead initial, final, rfl⟩
 termination_by structural _ _ _ _ derivation => derivation
 
 end Items

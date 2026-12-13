@@ -72,7 +72,6 @@ def Item.lookahead : Item → Lookahead
   | .many items => ⟨(itemsLookahead items).first, true⟩
   | .choice alternatives => alternativesLookahead alternatives
   | .touching items => itemsLookahead items
-  | .followedBy _ => ⟨0, true⟩
 
 /-- An item list's lookahead. -/
 def itemsLookahead : List Item → Lookahead
@@ -239,9 +238,6 @@ theorem DerivesItems.accounted {nodes : Nonterminal → Lookahead}
     have whole := DerivesItems.accounted accountedNodes later small
     rw [itemsLookahead_append] at whole
     simpa [itemsLookahead, Item.lookahead] using whole
-  | _, _, _, _, .followedBy _ later, small =>
-    Lookahead.andThen_later (by simp [Item.lookahead])
-      (DerivesItems.accounted accountedNodes later small)
 termination_by structural _ _ _ _ derivation => derivation
 
 /-- What a derivation of each nonterminal may begin with: the least

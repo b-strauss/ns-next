@@ -103,7 +103,6 @@ def derivationSteps (goalType : Expr) : MetaM (List (TacticM Unit)) := do
       | some ``Item.choice =>
         return [applyNamed ``DerivesItems.choiceFirst, applyNamed ``DerivesItems.choiceLater]
       | some ``Item.touching => return [applyNamed ``DerivesItems.touching]
-      | some ``Item.followedBy => return [applyNamed ``DerivesItems.followedBy]
       | _ => return []
     | _, _ => return []
   | some ``Matches =>

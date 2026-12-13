@@ -751,10 +751,11 @@ alternative of every production, in the book's order, every one holding
 in both dialects, since NewspeakNext has no production of its own yet
 (decision 33). An alternative's right-hand side is data, a list of
 `Item`s -- terminals, nonterminals, optional parts, repetitions, inner
-choices, joined parts and lookaheads -- which `DerivesItems` reads as a
+choices and joined parts -- which `DerivesItems` reads as a
 context-free grammar does: an optional part present or absent, a
-repetition any number of times, any alternative of a choice, a lookahead
-(`Item.followedBy`, `&x`) reading nothing where `x` derives. A terminal is read by
+repetition any number of times, any alternative of a choice. A
+predicate, `!x` or `&x`, is no item but a premise of the constructor
+(below). A terminal is read by
 `Matches`, whole or, at the two places decision 28 names, split: a
 `Terminal.closingAngle` reads a binary selector beginning with `>` as
 the `>` `splitClosingAngle` answers and leaves the rest of its terminals

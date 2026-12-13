@@ -346,10 +346,10 @@ def Terminal.accepts : Terminal → GrammarToken → Bool
 
 /-- A part of an alternative's right-hand side: a terminal, a
 nonterminal, an optional part `[x]`, a repetition `x*`, an inner choice
-`(a | b)`, a joined part `~ x`, whose first token touches the token
-before it, and a lookahead `&x`, which reads nothing but only derives
-where `x` derives from where it stands. A repetition `x+` is `x`
-followed by `x*`. -/
+`(a | b)` and a joined part `~ x`, whose first token touches the token
+before it. A repetition `x+` is `x` followed by `x*`. The book's
+predicates `!x` and `&x` are no items: a constructor states each as a
+premise of its own. -/
 -- spec: syntax.peg
 inductive Item where
   | terminal (terminal : Terminal)
@@ -358,7 +358,6 @@ inductive Item where
   | many (items : List Item)
   | choice (alternatives : List (List Item))
   | touching (items : List Item)
-  | followedBy (nonterminal : Nonterminal)
 
 /-- A token of exactly this kind. -/
 @[reducible] def Item.token (kind : TokenKind) : Item := .terminal (.kind kind)
@@ -1658,12 +1657,6 @@ inductive DerivesItems :
       (joined : beginsJoined input = true)
       (later : DerivesItems dialect (inner ++ items) input rest children) :
       DerivesItems dialect (.touching inner :: items) input rest children
-  | followedBy {dialect : Dialect} {nonterminal : Nonterminal} {items : List Item}
-      {input after rest : List GrammarToken} {aheadTree : DerivationTree}
-      {children : DerivationForest}
-      (ahead : Derives dialect nonterminal input after aheadTree)
-      (later : DerivesItems dialect items input rest children) :
-      DerivesItems dialect (.followedBy nonterminal :: items) input rest children
 
 end
 

@@ -1233,10 +1233,6 @@ theorem DerivesItems.readsSurely_le {items : List Item} {input rest : List Gramm
     simp only [List.countP_cons, List.countP_append, Item.readsSurely] at below ⊢
     simp at below ⊢
     omega
-  | .followedBy _ later => by
-    have below := DerivesItems.readsSurely_le later
-    simp only [List.countP_cons, Item.readsSurely]
-    simpa using below
 termination_by structural derived
 
 /-- A lazy slot or a method reads at least three terminals. -/
