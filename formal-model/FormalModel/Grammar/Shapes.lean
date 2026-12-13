@@ -454,16 +454,20 @@ theorem terminalStarts_of_split {terminal : Terminal} {token first : GrammarToke
   | closingAngle =>
     simp only [Terminal.split] at split
     have kind := (splitClosingAngle_covers split).1
-    unfold splitClosingAngle splitAfterFirst at split
+    unfold splitClosingAngle at split
     simp only [kind, beq_self_eq_true, ite_true] at split
     split at split
-    · rename_i firstCharacter characters textIs
-      split at split
-      · rename_i isAngle
-        subst isAngle
-        simp only [terminalStarts, ShapeSet.has_or, shapeOf, kind, selectorShape, textIs]
-        decide
-      · cases split
+    · rename_i madeFirst madeRest splitAfter
+      unfold splitAfterFirst at splitAfter
+      split at splitAfter
+      · rename_i firstCharacter characters textIs
+        split at splitAfter
+        · rename_i isAngle
+          subst isAngle
+          simp only [terminalStarts, ShapeSet.has_or, shapeOf, kind, selectorShape, textIs]
+          decide
+        · cases splitAfter
+      · cases splitAfter
     · cases split
   | expectedBar =>
     simp only [Terminal.split] at split

@@ -101,7 +101,14 @@ theorem Terminal.split_lighter {terminal : Terminal} {token first : GrammarToken
   | closingAngle =>
     simp only [Terminal.split, splitClosingAngle] at split
     split at split
-    · exact splitAfterFirst_lighter split
+    · split at split
+      · rename_i made madeRest splitAfter
+        split at split
+        · simp only [Option.some.injEq, Prod.mk.injEq] at split
+          obtain ⟨_, rfl⟩ := split
+          exact splitAfterFirst_lighter splitAfter
+        · cases split
+      · cases split
     · cases split
   | expectedBar =>
     simp only [Terminal.split, splitDoubleBar] at split

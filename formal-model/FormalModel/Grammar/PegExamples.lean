@@ -294,4 +294,64 @@ def memberShapes : List String :=
   let twice := s!"class A = () ( m = ( ) {member} n = ( ) )"
   module text == moduleWithoutCommitment text && module twice == moduleWithoutCommitment twice
 
+/-! ## A selector no lexer reads
+
+The binary selector `>=(1)):` is crafted: the lexical rules never read a
+bracket or a `:` as a selector's character. Read at a closing `>` as the
+`>` and what the lexical rules read from the rest, it would end the type
+of `m: x <T` with the method body `= (1)` and the instance side's `)`,
+and its `:` would open a class side, so that the class declaration's
+reading through the factory `= p` would be followed by `:` where the
+reference parser reads the declaration without its factory
+(`docs/design/formal-model.md`, "The two splits"). The closing `>`'s
+split refuses a rest holding a kind no selector's characters are read
+as, so no reading through the factory exists, and what the reference
+parser accepts is the declaration without it. -/
+
+/-- `class A = p = ( 1 ) ( m: x <T ⟪>=(1)):⟫ ( 1 ) ) ( )`, the binary
+selector `>=(1)):` crafted. -/
+def craftedSelectorTokens : List GrammarToken :=
+  [⟨.classWord, "class", 0, 5, false⟩, ⟨.identifier, "A", 6, 7, false⟩,
+    ⟨.equals, "=", 8, 9, false⟩, ⟨.identifier, "p", 10, 11, false⟩,
+    ⟨.equals, "=", 12, 13, false⟩, ⟨.leftParenthesis, "(", 14, 15, false⟩,
+    ⟨.decimalNumber, "1", 16, 17, false⟩, ⟨.rightParenthesis, ")", 18, 19, false⟩,
+    ⟨.leftParenthesis, "(", 20, 21, false⟩, ⟨.keyword, "m:", 22, 24, false⟩,
+    ⟨.identifier, "x", 25, 26, false⟩, ⟨.lessThan, "<", 27, 28, false⟩,
+    ⟨.identifier, "T", 28, 29, true⟩, ⟨.binarySelector, ">=(1)):", 30, 37, false⟩,
+    ⟨.leftParenthesis, "(", 38, 39, false⟩, ⟨.decimalNumber, "1", 40, 41, false⟩,
+    ⟨.rightParenthesis, ")", 42, 43, false⟩, ⟨.rightParenthesis, ")", 44, 45, false⟩,
+    ⟨.leftParenthesis, "(", 46, 47, false⟩, ⟨.rightParenthesis, ")", 48, 49, false⟩,
+    ⟨.endOfInput, "", 49, 49, true⟩]
+
+/-- The crafted selector. -/
+def craftedSelector : GrammarToken := ⟨.binarySelector, ">=(1)):", 30, 37, false⟩
+
+/-- The closing `>` does not split the crafted selector: its rest would
+hold brackets and a `:`. -/
+-- spec: syntax.closing-angle
+theorem craftedSelector_unsplit : splitClosingAngle craftedSelector = none := by
+  decide +kernel
+
+/-- So no derivation reads a closing `>` from it: the reading through
+the factory, which ended the type there, does not derive. -/
+-- spec: syntax.closing-angle
+theorem craftedSelector_unread {after : List GrammarToken} {later : List GrammarToken}
+    {token : GrammarToken} : ¬ Matches .closingAngle (craftedSelector :: later) after token := by
+  intro matched
+  cases matched with
+  | whole accepted => simp [Terminal.accepts, craftedSelector] at accepted
+  | closingAngleSplit split => simp [craftedSelector_unsplit] at split
+
+/-- Whether a compilation unit's tree reads its class declaration
+without the factory. -/
+def withoutFactoryAtRoot : DerivationTree → Bool
+  | .node .compilationUnit 0 (.cons (.node .classDeclaration 1 _) _) => true
+  | _ => false
+
+-- The reference parser reads the declaration without its factory, the
+-- crafted selector a binary operator of the class header's expression.
+#guard match parse .newspeak3 .compilationUnit craftedSelectorTokens with
+  | .success tree [last] => withoutFactoryAtRoot tree && last.kind == .endOfInput
+  | _ => false
+
 end FormalModel.Grammar.PegExamples

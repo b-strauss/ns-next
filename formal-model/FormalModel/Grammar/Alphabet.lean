@@ -329,33 +329,58 @@ theorem splitAfterFirst_covers {kind : TokenKind} {character : Char}
     · cases split
   · cases split
 
+/-- The kinds the lexical rules read a binary selector's characters
+after its first as: special characters alone make a binary selector, an
+`=`, a `<`, a `>`, a `|` or a `||`, and never a bracket, a `:`, a `.` or
+a `^`. -/
+def continuesSelector : TokenKind → Bool
+  | .binarySelector | .equals | .lessThan | .greaterThan | .bar | .doubleBar => true
+  | _ => false
+
 /-- Decision 28's closing `>`: a binary selector that begins with `>`,
 where a type, a class's type parameters in Bracha §6's form or a pattern
 literal closes, is the `>` and the tokens the lexical rules read from
 the rest of its characters, each joined to the one before it; none for
-any other token. The answer is checked to cover the token, which it
-does for every binary selector the lexer reads: `>>` is two `>`, `>>=`
-the `>` and the selector `>=`, which a closing `>` further out may split
+any other token. The answer is checked to cover the token, and each
+token of the rest to be of a kind a selector's characters are read as
+(`continuesSelector`), as the bar's split checks its rest; both hold for
+every binary selector the lexer reads: `>>` is two `>`, `>>=` the `>`
+and the selector `>=`, which a closing `>` further out may split
 again. -/
 -- spec: syntax.closing-angle
 def splitClosingAngle (token : GrammarToken) : Option (GrammarToken × List GrammarToken) :=
-  if token.kind == .binarySelector then splitAfterFirst .greaterThan '>' token else none
+  if token.kind == .binarySelector then
+    match splitAfterFirst .greaterThan '>' token with
+    | some (first, rest) =>
+      if rest.all (fun later => continuesSelector later.kind) then some (first, rest) else none
+    | none => none
+  else none
 
 /-- The closing `>` and the rest cover the selector they split: the `>`
 first, at the selector's start and joined as it was, then what the lexer
 reads from the selector's other characters, each joined to the one
-before it, spelled together as the selector and covering exactly its
-bytes. -/
+before it and of a kind a selector's characters are read as, spelled
+together as the selector and covering exactly its bytes. -/
 -- spec: syntax.closing-angle
 theorem splitClosingAngle_covers {token first : GrammarToken} {rest : List GrammarToken}
     (split : splitClosingAngle token = some (first, rest)) :
     token.kind = .binarySelector ∧ first.kind = .greaterThan ∧ first.text = ">" ∧
-      first.stop = first.start + 1 ∧ SplitCovers token first rest := by
+      first.stop = first.start + 1 ∧ (∀ later ∈ rest, continuesSelector later.kind = true) ∧
+      SplitCovers token first rest := by
   unfold splitClosingAngle at split
   split at split
   · rename_i selector
-    obtain ⟨kind, spelled, stops, covers⟩ := splitAfterFirst_covers split
-    exact ⟨by simpa using selector, kind, by rw [spelled], stops, covers⟩
+    split at split
+    · rename_i madeFirst madeRest splitAfter
+      split at split
+      · rename_i kinds
+        simp only [Option.some.injEq, Prod.mk.injEq] at split
+        obtain ⟨rfl, rfl⟩ := split
+        obtain ⟨kind, spelled, stops, covers⟩ := splitAfterFirst_covers splitAfter
+        exact ⟨by simpa using selector, kind, by rw [spelled], stops,
+          fun later member => List.all_eq_true.mp kinds later member, covers⟩
+      · cases split
+    · cases split
   · cases split
 
 /-- Decision 28's bar: where a `|` is expected, the token `||` is two

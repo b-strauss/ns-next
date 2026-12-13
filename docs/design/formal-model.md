@@ -128,7 +128,10 @@ its own and every selector the grammar's join, rebuilt the first
 batch's core for the same language, and refusing the reading left a
 deviation from the canonical grammar. Extended with the user the same
 day from the closing `>` to the bar, as Bracha, whose grammar has no
-`||` token).
+`||` token. On 2026-12-13 the closing `>`'s split was held to the kinds
+a lexed selector's characters are read as, so that a token list no
+lexer makes splits into no bracket and no `:`; its reasons, the JLS's
+split and a context-free lexer, stand, and no text reads otherwise).
 
 **The lexer in two levels.** Lexically, a declarative segmentation of a
 text into tokens, whitespace and comments -- maximal munch, the book's
@@ -649,7 +652,22 @@ characters after the first, moved behind it, every later terminal is
 joined to the one before it, and together they are spelled as the token
 and cover exactly its bytes. The rest is checked to cover the token,
 rather than the lexer proved to read a selector's characters as
-touching tokens, so that the theorem holds for any terminal;
+touching tokens, so that the theorem holds for any terminal; and each
+terminal of the closing `>`'s rest is checked to be of a kind the
+lexical rules read a selector's characters as (`continuesSelector`: a
+binary selector, `=`, `<`, `>`, `|` or `||`), as the bar's split checks
+that its rest is one `|`. Every selector the lexer reads passes the
+check, so no text reads otherwise; a token list no lexer makes, a
+selector spelled `>=(1)):`, is not split, where its rest would hand
+the grammar brackets and a `:` a lexed selector never holds -- the
+second alternative of a class declaration would then read as one
+operator what the first reads as a method's body, the instance side's
+end and a class side (`PegExamples.lean`, `craftedSelector_unread`).
+So a split's rest holds no bracket, which the class declaration's
+proof relies on ("What `parse_sound` and `parse_complete` still
+need"), as javac splits `>>` only into
+`>` tokens and `ns-syntax` relies on the lexer's spelling
+(`Parser::take_closing_angle`);
 `splitClosingAngle_twice`, `_equals`, `_double_bar` and `_again`
 compute the cases the book names, `>>`, `>=`, `>||` and `>>=`, and
 `splitDoubleBar_two_bars` the `||`.
@@ -1294,12 +1312,10 @@ obstacles stand in the way of the proof:
   and two balanced lists from one start, each followed by a closing
   bracket, are one (`balanced_closing_unique`). Locating where the
   second alternative's primary ends needs the frontier's profile
-  carried over to the input it consumes, and a split breaks that: the
-  piece of a closing `>` is a `>`, but what follows it is what the
-  lexer reads from the selector's other characters, and the grammar
-  takes any list of tokens -- a binary selector spelled `>(` splits into
-  `>` and `(`. The carry-over holds for every list the lexer makes and
-  is false for the grammar's tokens in general.
+  carried over to the input it consumes; since a split's pieces are a
+  `>` or a `|` and a rest of the kinds `continuesSelector` allows
+  (decision 28), no split reads a bracket, and the carry-over holds for
+  every list of tokens. It is not built yet.
 - The depths. The second alternative's primary runs one level deeper
   than the first alternative's class header, inside the primary's
   level. Evaluation is not monotone in the depth: a labeled choice
