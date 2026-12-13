@@ -75,9 +75,7 @@ theorem alternativesOf_leftCalls {nullable : List Nonterminal} {production expre
     ∀ callee ∈ expression.leftCalls nullable, callee ∈ production.leftCalls nullable := by
   intro callee calls
   cases production with
-  | choice alternatives =>
-    simp only [PegExpression.leftCalls]
-    exact choiceLeftCalls_of_mem member callee calls
+  | choice alternatives
   | labeledChoice alternatives =>
     simp only [PegExpression.leftCalls]
     exact choiceLeftCalls_of_mem member callee calls
@@ -140,10 +138,7 @@ theorem tailShape_toExpression {nonterminal : Nonterminal} :
     simp only [tailShape] at found
     have described := tailShapeOfItems_toExpression found
     simpa using described
-  | .optional inner, shape, found => by
-    simp only [tailShape, Option.map_eq_some_iff] at found
-    obtain ⟨innerShape, innerFound, rfl⟩ := found
-    simp only [TailShape.toExpression, tailShape_toExpression innerFound]
+  | .optional inner, shape, found
   | .throwing inner rule, shape, found => by
     simp only [tailShape, Option.map_eq_some_iff] at found
     obtain ⟨innerShape, innerFound, rfl⟩ := found
@@ -204,9 +199,7 @@ theorem resolveLayers_append :
   | .optional .. :: others, outer, some rule => by
     simp only [List.cons_append, resolveLayers]
     exact resolveLayers_append others outer (some rule)
-  | .throwing _ :: others, outer, none => by
-    simp only [List.cons_append, resolveLayers]
-    exact resolveLayers_append others outer _
+  | .throwing _ :: others, outer, none
   | .throwing _ :: others, outer, some _ => by
     simp only [List.cons_append, resolveLayers]
     exact resolveLayers_append others outer _
@@ -1211,9 +1204,7 @@ theorem descend_sound (admits : Admits table rank top) (nonterminal : Nontermina
         exact ⟨mine ++ children, completedDepth, by simp [reachedIs],
           .sequence (EvaluatesSequence.append_success evaluated
             (EvaluatesSequence.single lastEvaluated))⟩
-      | failed =>
-        exact .sequence (EvaluatesSequence.append_success evaluated
-          (EvaluatesSequence.single innerSound))
+      | failed
       | thrownOut rule =>
         exact .sequence (EvaluatesSequence.append_success evaluated
           (EvaluatesSequence.single innerSound))
@@ -1265,9 +1256,7 @@ theorem descend_sound (admits : Admits table rank top) (nonterminal : Nontermina
       dsimp only [DescentSound] at innerSound ⊢
       obtain ⟨mine, newDepth, reachedIs, evaluated⟩ := innerSound
       exact ⟨mine, newDepth, reachedIs, .throwing evaluated⟩
-    | failed =>
-      dsimp only [DescentSound] at innerSound ⊢
-      exact .throwing innerSound
+    | failed
     | thrownOut thrownRule =>
       dsimp only [DescentSound] at innerSound ⊢
       exact .throwing innerSound

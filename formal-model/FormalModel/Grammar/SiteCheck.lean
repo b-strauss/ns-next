@@ -145,10 +145,7 @@ def residue (dialect : Dialect) (owner : Nonterminal) (placement : Placement) :
   | .choice alternatives, later => residueChoice dialect owner placement false [] alternatives later
   | .labeledChoice alternatives, later =>
     residueChoice dialect owner placement true [] alternatives later
-  | .star inner, later =>
-    residue dialect owner (placement.after inner) inner (.many inner.items :: later) ++
-      unlessChecked (failsSettled dialect owner (placement.after inner) inner later)
-        (.fails (placement.after inner) inner later)
+  | .star inner, later
   | .plus inner, later =>
     residue dialect owner (placement.after inner) inner (.many inner.items :: later) ++
       unlessChecked (failsSettled dialect owner (placement.after inner) inner later)

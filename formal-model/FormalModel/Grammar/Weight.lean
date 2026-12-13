@@ -156,14 +156,8 @@ theorem resolveLayers_weighed {tokens : Array GrammarToken} :
     simp only [resolveLayers, Sum.inl.injEq, Prod.mk.injEq] at resolved
     obtain ⟨rfl, rfl, rfl⟩ := resolved
     exact weighed _ (List.mem_cons_self ..)
-  | .optional .. :: outer, some _, _, _, _, weighed, resolved => by
-    simp only [resolveLayers] at resolved
-    exact resolveLayers_weighed (fun layer member => weighed layer (List.mem_cons_of_mem _ member))
-      resolved
-  | .throwing _ :: outer, none, _, _, _, weighed, resolved => by
-    simp only [resolveLayers] at resolved
-    exact resolveLayers_weighed (fun layer member => weighed layer (List.mem_cons_of_mem _ member))
-      resolved
+  | .optional .. :: outer, some _, _, _, _, weighed, resolved
+  | .throwing _ :: outer, none, _, _, _, weighed, resolved
   | .throwing _ :: outer, some _, _, _, _, weighed, resolved => by
     simp only [resolveLayers] at resolved
     exact resolveLayers_weighed (fun layer member => weighed layer (List.mem_cons_of_mem _ member))
@@ -290,10 +284,7 @@ theorem evaluate_weighed (expression : PegExpression) (input : Position)
     generalize evaluate table rank top tokens inner input remaining bound depth = outcome
       at inner_weighed ⊢
     cases outcome <;> first | exact inner_weighed | exact weighed
-  | notFollowedBy inner =>
-    rw [evaluate]
-    generalize evaluate table rank top tokens inner input remaining bound depth = outcome
-    cases outcome <;> first | trivial | exact weighed
+  | notFollowedBy inner
   | followedBy inner =>
     rw [evaluate]
     generalize evaluate table rank top tokens inner input remaining bound depth = outcome

@@ -486,9 +486,7 @@ def Sites (placement : Placement) : PegExpression → List Item → Prop
   | .sequence parts, later => SitesSequence placement parts later
   | .choice alternatives, later => SitesChoice placement false [] alternatives later
   | .labeledChoice alternatives, later => SitesChoice placement true [] alternatives later
-  | .star inner, later =>
-    Sites (placement.after inner) inner (.many inner.items :: later) ∧
-      FailsBefore table tokens dialect follow owner (placement.after inner) inner later
+  | .star inner, later
   | .plus inner, later =>
     Sites (placement.after inner) inner (.many inner.items :: later) ∧
       FailsBefore table tokens dialect follow owner (placement.after inner) inner later

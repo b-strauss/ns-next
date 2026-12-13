@@ -725,9 +725,7 @@ theorem EvaluatesStar.items_derive
     refine ⟨found ++ firstChildren, by simp only [List.append_assoc], ?_⟩
     rw [DerivationForest.ofReversed_append]
     exact .manyMore firstDerived
-  | .unconsumed _ _ => by
-    cases succeeded
-    exact ⟨[], rfl, .manyDone after⟩
+  | .unconsumed _ _
   | .fails _ => by
     cases succeeded
     exact ⟨[], rfl, .manyDone after⟩
@@ -2471,9 +2469,7 @@ theorem EvaluatesStar.members_committed
         rcases List.mem_append.mp member with inFirst | inEarlier
         · exact firstCommitted child inFirst
         · exact earlier child inEarlier)
-  | .unconsumed _ _ => by
-    cases succeeded
-    exact earlier
+  | .unconsumed _ _
   | .fails _ => by
     cases succeeded
     exact earlier
@@ -3370,9 +3366,7 @@ theorem EvaluatesStar.setters {inner : PegExpression} {input : Position} {depth 
         exact ⟨token, rfl, isKind⟩
     | failure => trivial
     | thrown => trivial
-  | .unconsumed _ _ => by
-    intro within
-    exact ⟨[], rfl, (fun _ member => by cases member), rfl, within, rfl⟩
+  | .unconsumed _ _
   | .fails _ => by
     intro within
     exact ⟨[], rfl, (fun _ member => by cases member), rfl, within, rfl⟩

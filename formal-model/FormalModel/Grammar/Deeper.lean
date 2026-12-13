@@ -208,20 +208,7 @@ theorem Evaluates.deeper (closed : LabelFreeClosed table allowed) {expression : 
       exact EvaluatesStar.deeper closed (by simpa [PegExpression.labelFree] using free) more more'
         sameDepth
     · cases limit
-  | .plusMore inner consumed _, .plusOnce inner' unconsumed => by
-    rcases Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner'
-      isDeeper with same | limit
-    · simp only [Result.deeper, Result.success.injEq] at same
-      obtain ⟨sameChildren, sameRest, sameDepth⟩ := same
-      subst sameChildren sameRest
-      exact absurd consumed unconsumed
-    · cases limit
-  | .plusMore inner _ _, .plusFails inner' notRead => by
-    rcases Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner'
-      isDeeper with same | limit
-    · subst same
-      cases notRead
-    · exact .inr limit
+  | .plusMore inner consumed _, .plusOnce inner' unconsumed
   | .plusOnce inner unconsumed, .plusMore inner' consumed _ => by
     rcases Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner'
       isDeeper with same | limit
@@ -230,21 +217,16 @@ theorem Evaluates.deeper (closed : LabelFreeClosed table allowed) {expression : 
       subst sameChildren sameRest
       exact absurd consumed unconsumed
     · cases limit
-  | .plusOnce inner _, .plusOnce inner' _ =>
-    Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner' isDeeper
+  | .plusMore inner _ _, .plusFails inner' notRead
   | .plusOnce inner _, .plusFails inner' notRead => by
     rcases Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner'
       isDeeper with same | limit
     · subst same
       cases notRead
     · exact .inr limit
-  | .plusFails inner notRead, .plusMore inner' _ _ => by
-    rcases Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner'
-      isDeeper with same | limit
-    · rw [Result.deeper_of_failed notRead] at same
-      subst same
-      cases notRead
-    · cases limit
+  | .plusOnce inner _, .plusOnce inner' _ =>
+    Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner' isDeeper
+  | .plusFails inner notRead, .plusMore inner' _ _
   | .plusFails inner notRead, .plusOnce inner' _ => by
     rcases Evaluates.deeper closed (by simpa [PegExpression.labelFree] using free) inner inner'
       isDeeper with same | limit
@@ -391,20 +373,7 @@ theorem EvaluatesStar.deeper (closed : LabelFreeClosed table allowed)
       subst sameChildren sameRest
       exact EvaluatesStar.deeper closed free again again' sameDepth
     · cases limit
-  | .more inner consumed _, .unconsumed inner' notConsumed => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | limit
-    · simp only [Result.deeper, Result.success.injEq] at same
-      obtain ⟨sameChildren, sameRest, sameDepth⟩ := same
-      subst sameChildren sameRest
-      exact absurd consumed notConsumed
-    · cases limit
-  | .more inner _ _, .fails inner' => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | same <;> cases same
-  | .more inner _ _, .throws inner' => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | limit
-    · cases same
-    · cases limit
-      exact .inr rfl
+  | .more inner consumed _, .unconsumed inner' notConsumed
   | .unconsumed inner notConsumed, .more inner' consumed _ => by
     rcases Evaluates.deeper closed free inner inner' isDeeper with same | limit
     · simp only [Result.deeper, Result.success.injEq] at same
@@ -412,30 +381,23 @@ theorem EvaluatesStar.deeper (closed : LabelFreeClosed table allowed)
       subst sameChildren sameRest
       exact absurd consumed notConsumed
     · cases limit
-  | .unconsumed _ _, .unconsumed _ _ => by subst isDeeper; exact .inl rfl
-  | .unconsumed inner _, .fails inner' => by
+  | .more inner _ _, .fails inner'
+  | .unconsumed inner _, .fails inner'
+  | .fails inner, .more inner' _ _
+  | .fails inner, .unconsumed inner' _
+  | .throws inner, .more inner' _ _
+  | .throws inner, .unconsumed inner' _
+  | .throws inner, .fails inner' => by
     rcases Evaluates.deeper closed free inner inner' isDeeper with same | same <;> cases same
-  | .unconsumed inner _, .throws inner' => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | limit
-    · cases same
-    · cases limit
-      exact .inr rfl
-  | .fails inner, .more inner' _ _ => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | same <;> cases same
-  | .fails inner, .unconsumed inner' _ => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | same <;> cases same
-  | .fails _, .fails _ => by subst isDeeper; exact .inl rfl
+  | .more inner _ _, .throws inner'
+  | .unconsumed inner _, .throws inner'
   | .fails inner, .throws inner' => by
     rcases Evaluates.deeper closed free inner inner' isDeeper with same | limit
     · cases same
     · cases limit
       exact .inr rfl
-  | .throws inner, .more inner' _ _ => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | same <;> cases same
-  | .throws inner, .unconsumed inner' _ => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | same <;> cases same
-  | .throws inner, .fails inner' => by
-    rcases Evaluates.deeper closed free inner inner' isDeeper with same | same <;> cases same
+  | .unconsumed _ _, .unconsumed _ _ => by subst isDeeper; exact .inl rfl
+  | .fails _, .fails _ => by subst isDeeper; exact .inl rfl
   | .throws inner, .throws inner' => by
     rcases Evaluates.deeper closed free inner inner' isDeeper with same | limit
     · cases same
@@ -506,7 +468,8 @@ theorem EvaluatesAlternatives.deeper (closed : LabelFreeClosed table allowed)
       simp only [afterFailure_unlabeled_thrown, AfterFailure.levelFails.injEq] at decided
       subst decided
       exact .inr rfl
-  | .next found evaluated notRead _ _, .succeeded found' evaluated' => by
+  | .next found evaluated notRead _ _, .succeeded found' evaluated'
+  | .fails found evaluated notRead _, .succeeded found' evaluated' => by
     have sameExpression := Option.some.inj (found'.symm.trans found)
     subst sameExpression
     rcases Evaluates.deeper closed (free _ (List.mem_of_getElem? found)) evaluated evaluated'
@@ -550,15 +513,6 @@ theorem EvaluatesAlternatives.deeper (closed : LabelFreeClosed table allowed)
       simp only [afterFailure_unlabeled_thrown, AfterFailure.levelFails.injEq] at decided'
       subst decided'
       exact .inr rfl
-  | .fails found evaluated notRead _, .succeeded found' evaluated' => by
-    have sameExpression := Option.some.inj (found'.symm.trans found)
-    subst sameExpression
-    rcases Evaluates.deeper closed (free _ (List.mem_of_getElem? found)) evaluated evaluated'
-      isDeeper with same | limit
-    · rw [Result.deeper_of_failed notRead] at same
-      subst same
-      cases notRead
-    · cases limit
   | .fails found evaluated notRead decided, .next found' evaluated' notRead' decided' _ => by
     have sameExpression := Option.some.inj (found'.symm.trans found)
     subst sameExpression

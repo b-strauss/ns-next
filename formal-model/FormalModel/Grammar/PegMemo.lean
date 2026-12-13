@@ -435,34 +435,7 @@ theorem evaluateMemo_agrees (expression : PegExpression) (input : Position)
         agree valid'
     | failure => agree valid'
     | thrown rule => agree valid'
-  | optional inner =>
-    rw [evaluateMemo, evaluate]
-    obtain ⟨same, valid'⟩ := evaluateMemo_agrees inner input remaining bound depth memo valid
-    generalize evaluateMemo table rank top tokens inner input remaining bound depth memo = result
-      at same valid' ⊢
-    obtain ⟨outcome, memo'⟩ := result
-    dsimp only at same valid' ⊢
-    rw [← same]
-    cases outcome <;> agree valid'
-  | notFollowedBy inner =>
-    rw [evaluateMemo, evaluate]
-    obtain ⟨same, valid'⟩ := evaluateMemo_agrees inner input remaining bound depth memo valid
-    generalize evaluateMemo table rank top tokens inner input remaining bound depth memo = result
-      at same valid' ⊢
-    obtain ⟨outcome, memo'⟩ := result
-    dsimp only at same valid' ⊢
-    rw [← same]
-    cases outcome <;> agree valid'
-  | followedBy inner =>
-    rw [evaluateMemo, evaluate]
-    obtain ⟨same, valid'⟩ := evaluateMemo_agrees inner input remaining bound depth memo valid
-    generalize evaluateMemo table rank top tokens inner input remaining bound depth memo = result
-      at same valid' ⊢
-    obtain ⟨outcome, memo'⟩ := result
-    dsimp only at same valid' ⊢
-    rw [← same]
-    cases outcome <;> agree valid'
-  | throwing inner rule =>
+  | optional inner | notFollowedBy inner | followedBy inner | throwing inner _ =>
     rw [evaluateMemo, evaluate]
     obtain ⟨same, valid'⟩ := evaluateMemo_agrees inner input remaining bound depth memo valid
     generalize evaluateMemo table rank top tokens inner input remaining bound depth memo = result

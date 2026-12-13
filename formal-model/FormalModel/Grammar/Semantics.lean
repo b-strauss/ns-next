@@ -551,23 +551,16 @@ theorem EvaluatesAlternatives.deterministic {nonterminal : Nonterminal}
     cases found'
     cases Evaluates.deterministic evaluated evaluated'
     rfl
-  | .succeeded found evaluated, .next found' evaluated' notRead _ _ => by
-    rw [found] at found'
-    cases found'
-    cases Evaluates.deterministic evaluated evaluated'
-    cases notRead
-  | .succeeded found evaluated, .fails found' evaluated' notRead _ => by
+  | .succeeded found evaluated, .next found' evaluated' notRead _ _
+  | .succeeded found evaluated, .fails found' evaluated' notRead _
+  | .next found evaluated notRead _ _, .succeeded found' evaluated'
+  | .fails found evaluated notRead _, .succeeded found' evaluated' => by
     rw [found] at found'
     cases found'
     cases Evaluates.deterministic evaluated evaluated'
     cases notRead
   | .next found _ _ _ _, .outside past => by
     rw [List.getElem?_eq_none past] at found; cases found
-  | .next found evaluated notRead _ _, .succeeded found' evaluated' => by
-    rw [found] at found'
-    cases found'
-    cases Evaluates.deterministic evaluated evaluated'
-    cases notRead
   | .next found evaluated notRead decided more, .next found' evaluated' notRead' decided' more' => by
     rw [found] at found'
     cases found'
@@ -577,7 +570,8 @@ theorem EvaluatesAlternatives.deterministic {nonterminal : Nonterminal}
     rw [decided] at decided'
     cases decided'
     exact EvaluatesAlternatives.deterministic more more'
-  | .next found evaluated notRead decided _, .fails found' evaluated' notRead' decided' => by
+  | .next found evaluated notRead decided _, .fails found' evaluated' notRead' decided'
+  | .fails found evaluated notRead decided, .next found' evaluated' notRead' decided' _ => by
     rw [found] at found'
     cases found'
     cases Evaluates.deterministic evaluated evaluated'
@@ -587,19 +581,6 @@ theorem EvaluatesAlternatives.deterministic {nonterminal : Nonterminal}
     cases decided'
   | .fails found _ _ _, .outside past => by
     rw [List.getElem?_eq_none past] at found; cases found
-  | .fails found evaluated notRead _, .succeeded found' evaluated' => by
-    rw [found] at found'
-    cases found'
-    cases Evaluates.deterministic evaluated evaluated'
-    cases notRead
-  | .fails found evaluated notRead decided, .next found' evaluated' notRead' decided' _ => by
-    rw [found] at found'
-    cases found'
-    cases Evaluates.deterministic evaluated evaluated'
-    rw [notRead] at notRead'
-    cases notRead'
-    rw [decided] at decided'
-    cases decided'
   | .fails found evaluated notRead decided, .fails found' evaluated' notRead' decided' => by
     rw [found] at found'
     cases found'

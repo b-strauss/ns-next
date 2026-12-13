@@ -742,7 +742,8 @@ theorem DerivesItems.step {dialect : Dialect} {head : Item} {tail : List Item}
     simp only [headSteps, Option.some.injEq] at steps
     subst steps
     exact ⟨_, by simp, _, present.append later, Smaller.refl _⟩
-  | optionalAbsent later =>
+  | optionalAbsent later
+  | manyDone later =>
     simp only [headSteps, Option.some.injEq] at steps
     subst steps
     exact ⟨[], by simp, _, later, Smaller.refl _⟩
@@ -751,10 +752,6 @@ theorem DerivesItems.step {dialect : Dialect} {head : Item} {tail : List Item}
     subst steps
     refine ⟨_, List.mem_cons_self .., _, ?_, Smaller.refl _⟩
     simpa only [List.append_assoc, List.singleton_append] using again
-  | manyDone later =>
-    simp only [headSteps, Option.some.injEq] at steps
-    subst steps
-    exact ⟨[], by simp, _, later, Smaller.refl _⟩
   | choiceFirst chosen =>
     simp only [headSteps, Option.some.injEq] at steps
     subst steps
@@ -1137,9 +1134,7 @@ theorem EvaluatesLabeled.keeps : {alternatives : List PegExpression} → {input 
       PegExpression.allKeepDepth alternatives = true → ∀ children rest newDepth,
         result = .success children rest newDepth → newDepth = depth
   | _, _, _, pending, _, .nil, _, _, _, _, same => by cases pending <;> cases same
-  | _, _, _, _, _, .failed _ more, keeps, children, rest, newDepth, same => by
-    simp only [PegExpression.allKeepDepth, Bool.and_eq_true] at keeps
-    exact EvaluatesLabeled.keeps more keeps.2 children rest newDepth same
+  | _, _, _, _, _, .failed _ more, keeps, children, rest, newDepth, same
   | _, _, _, _, _, .thrown _ more, keeps, children, rest, newDepth, same => by
     simp only [PegExpression.allKeepDepth, Bool.and_eq_true] at keeps
     exact EvaluatesLabeled.keeps more keeps.2 children rest newDepth same
@@ -2302,10 +2297,7 @@ theorem followedBy_sound (sound : NextSound dialect tokens start next) {inner : 
         exact apply _ restChecked consumedBelow headroomBelow sharedBelow laid placed failed
           (more.mono lower)
       · simp [followedByResult, Result.failed] at notRead
-    | failure =>
-      rcases outcome with ⟨_, _, _, same, _⟩ | ⟨_, rfl⟩
-      · cases same
-      · exact declined (by simp [Result.failed])
+    | failure
     | thrown =>
       rcases outcome with ⟨_, _, _, same, _⟩ | ⟨_, rfl⟩
       · cases same
@@ -2377,10 +2369,7 @@ theorem level_sound (sound : NextSound dialect tokens start next) {inner : PegEx
         obtain ⟨rfl, rfl, rfl⟩ := same
         exact apply failed (.cons (by omega) innerEvaluated (more.mono (Nat.le_succ _)))
       · simp [levelResult, Result.failed] at notRead
-    | failure =>
-      rcases outcome with ⟨_, _, _, same, _⟩ | ⟨_, rfl⟩
-      · cases same
-      · exact apply _ (.stops (by omega) innerEvaluated (by simp [Result.failed, levelResult]))
+    | failure
     | thrown =>
       rcases outcome with ⟨_, _, _, same, _⟩ | ⟨_, rfl⟩
       · cases same

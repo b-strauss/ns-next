@@ -176,7 +176,8 @@ theorem DerivesItems.accounted {nodes : Nonterminal → Lookahead}
     · exact Lookahead.andThen_head (by simpa [Item.lookahead] using first)
     · rw [← same] at laterAccounted
       exact Lookahead.andThen_later (by simp [Item.lookahead]) laterAccounted
-  | _, _, _, _, .optionalAbsent later, small =>
+  | _, _, _, _, .optionalAbsent later, small
+  | _, _, _, _, .manyDone later, small =>
     Lookahead.andThen_later (by simp [Item.lookahead])
       (DerivesItems.accounted accountedNodes later small)
   | _, _, _, _, .manyMore (inner := inner) (items := items) again, small => by
@@ -190,9 +191,6 @@ theorem DerivesItems.accounted {nodes : Nonterminal → Lookahead}
     · right
       simp only [Lookahead.andThen, Item.lookahead, Bool.true_and, Bool.and_eq_true] at nullable ⊢
       exact ⟨nullable.2, same⟩
-  | _, _, _, _, .manyDone later, small =>
-    Lookahead.andThen_later (by simp [Item.lookahead])
-      (DerivesItems.accounted accountedNodes later small)
   | _, _, _, _, .choiceFirst (first := chosen) (others := others) (items := items) picked,
       small => by
     have whole := DerivesItems.accounted accountedNodes picked small

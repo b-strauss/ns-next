@@ -430,18 +430,8 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
     obtain ⟨_, _, _, rfl, _, secondTail⟩ := primaryItems.after_whole rfl
     have secondWhole := secondTail.append secondLater
     cases primary with
-    | primaryName items =>
-      obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
-      cases same
-      obtain ⟨_, _, _, _, firstAfter, secondAfter⟩ := optionalTypeArguments_agree
-        (tail.append firstLater) secondWhole (by decide) (by decide) (by decide) (by decide)
-      exact walk firstAfter secondAfter
-    | primarySelf items =>
-      obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
-      cases same
-      obtain ⟨_, _, _, _, firstAfter, secondAfter⟩ := optionalTypeArguments_agree
-        (tail.append firstLater) secondWhole (by decide) (by decide) (by decide) (by decide)
-      exact walk firstAfter secondAfter
+    | primaryName items
+    | primarySelf items
     | primarySuper items _ =>
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
       cases same
@@ -1535,10 +1525,7 @@ theorem prefixed_built {clauseStart afterPrefix final bodyRest : Position}
   cases star with
   | star repeated =>
   cases repeated with
-  | fails _ =>
-    have bodyHas := body.success_has
-    rw [placed] at bodyHas
-    exact (heads_disjoint nameHas bodyHas (by cases dialect <;> decide)).elim
+  | fails _
   | unconsumed _ _ =>
     have bodyHas := body.success_has
     rw [placed] at bodyHas

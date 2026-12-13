@@ -1197,7 +1197,8 @@ theorem DerivesItems.readsSurely_le {items : List Item} {input rest : List Gramm
       List.length_append]
     simp
     omega
-  | .optionalAbsent later => by
+  | .optionalAbsent later
+  | .manyDone later => by
     have below := DerivesItems.readsSurely_le later
     simp only [List.countP_cons, Item.readsSurely]
     simpa using below
@@ -1206,10 +1207,6 @@ theorem DerivesItems.readsSurely_le {items : List Item} {input rest : List Gramm
     simp only [List.countP_cons, List.countP_append, Item.readsSurely] at below ⊢
     simp at below ⊢
     omega
-  | .manyDone later => by
-    have below := DerivesItems.readsSurely_le later
-    simp only [List.countP_cons, Item.readsSurely]
-    simpa using below
   | .choiceFirst (first := first) (others := others) chosen => by
     have below := DerivesItems.readsSurely_le chosen
     rw [List.countP_append] at below
@@ -1868,18 +1865,7 @@ theorem unitBody_begins {input rest : List GrammarToken} {children : DerivationF
           (first.kind = .classWord ∨ TokenCondition.isAccessModifier first = true) := by
     intro input rest tree derives
     cases derives with
-    | classDeclarationWithFactory items =>
-      cases items with
-      | optionalPresent present _ =>
-        cases present with
-        | terminal matched _ =>
-          cases matched with
-          | whole accepted => exact ⟨_, _, rfl, .inr accepted⟩
-      | optionalAbsent later =>
-        cases later with
-        | terminal matched _ =>
-          cases matched with
-          | whole accepted => exact ⟨_, _, rfl, .inl (by simpa [Terminal.accepts] using accepted)⟩
+    | classDeclarationWithFactory items
     | classDeclarationWithoutFactory items =>
       cases items with
       | optionalPresent present _ =>

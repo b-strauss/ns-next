@@ -184,10 +184,7 @@ theorem itemProfile_lowest {pair : BracketPair} :
     simp only [itemProfile, Option.some.injEq] at equal
     subst equal
     exact Int.le_refl _
-  | .optional _, _, equal => by
-    simp only [itemProfile] at equal
-    rw [(balancedPart_eq_some equal).2]
-    exact Int.le_refl _
+  | .optional _, _, equal
   | .many _, _, equal => by
     simp only [itemProfile] at equal
     rw [(balancedPart_eq_some equal).2]

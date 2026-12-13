@@ -648,9 +648,7 @@ theorem EvaluatesStar.obeys (closedNodes : StartsClosed table nodes nullable)
       · exact againObeys.never (by simp [startsOf, may])
       · rw [has_if_false parts.2 may] at consuming
         cases consuming
-  | _, .unconsumed _ _ =>
-    ⟨fun outside => not_has_everything (by simpa [startsOf] using outside), fun _ => rfl,
-      fun _ => trivial, fun _ => trivial⟩
+  | _, .unconsumed _ _
   | _, .fails _ =>
     ⟨fun outside => not_has_everything (by simpa [startsOf] using outside), fun _ => rfl,
       fun _ => trivial, fun _ => trivial⟩

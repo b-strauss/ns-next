@@ -411,9 +411,7 @@ theorem terminalStarts_of_accepts {terminal : Terminal} {token : GrammarToken}
     simp only [Terminal.accepts, TokenCondition.isSelectorButNotMinus, Bool.and_eq_true,
       beq_iff_eq] at accepted
     exact kindShapes_of_kind accepted.1
-  | closingAngle =>
-    simp only [Terminal.accepts, beq_iff_eq] at accepted
-    simp [terminalStarts, ShapeSet.has_or, kindShapes_of_kind accepted]
+  | closingAngle
   | expectedBar =>
     simp only [Terminal.accepts, beq_iff_eq] at accepted
     simp [terminalStarts, ShapeSet.has_or, kindShapes_of_kind accepted]
