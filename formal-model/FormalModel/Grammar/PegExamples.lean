@@ -236,4 +236,62 @@ named `class`, which no name follows, is accepted. -/
 #guard accepted "class A = () ( class where = () () )"
 #guard accepted "class A = () ( foo where { T :: receiverType } = ( ^1 ) )"
 
+/-! The instance side's `!([accessModifier] "class" name)` before its
+lazy slot or method writes the nested class's commitment as a predicate
+(`r[syntax.instance-side]`) and changes no input's result: where it
+fails, `nestedClass` has succeeded or thrown already. The table without
+it answers every member shape as the table does. -/
+
+/-- The table with the instance side written without its predicate. -/
+def tableWithoutCommitment (dialect : Dialect) : Nonterminal → PegExpression
+  | .instanceSide =>
+    .star (.choice [.rule .nestedClass, .labeledChoice [.rule .lazySlot, .rule .method]])
+  | other => grammarTable dialect other
+
+/-- A module parsed as `parse` does, over `tableWithoutCommitment`. -/
+def moduleWithoutCommitment (text : String) : ParseResult :=
+  match FormalModel.Lexical.lex text with
+  | .ok pieces =>
+    let tokens := tokensOf text pieces
+    let table := tableWithoutCommitment (moduleDialect tokens)
+    let terminals := tokens.toArray
+    let (alternatives, labeled) := (table .compilationUnit).alternativesOf
+    match step table grammarRank grammarTop terminals .compilationUnit alternatives labeled
+        (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 with
+    | .success tree rest _ =>
+      match rest.input terminals with
+      | [last] =>
+        if last.kind == .endOfInput then
+          match firstCondition tree with
+          | some rule => .thrown rule
+          | none => .success tree [last]
+        else .thrown .compilationUnit
+      | _ => .thrown .compilationUnit
+    | .failure => .thrown .compilationUnit
+    | .thrown rule => .thrown rule
+  | .error _ => .failure
+
+/-- Instance-side members of every shape the predicate tells apart: a
+nested class with and without an access modifier, refused ones among
+them, methods and lazy slots that begin with `class`, an access
+modifier, `lazy` or a name, and a member that is neither. -/
+def memberShapes : List String :=
+  ["class B = () ()", "public class B = () ()", "private class B = Object () ()",
+    "class B = p ()", "public class B", "class B", "class where = () ()",
+    "class class = () ()", "class public = () ()", "protected class lazy = () ()",
+    "class where { T :: receiverType } = ( ^1 )",
+    "public class where { T :: receiverType } = ( ^1 )",
+    "private class where { T :: receiverType } = ( ^1 )",
+    "class = ( ^1 )", "class: x = ( ^1 )", "public class = ( ^1 )",
+    "public class: x = ( ^1 )", "class + x = ( ^1 )", "public public class B = () ()",
+    "lazy x = 1.", "lazy public x = 1.", "public lazy x = 1.", "lazy public = 1.",
+    "lazy where { T :: receiverType } = ( ^1 )", "lazy = ( ^1 )", "public = ( ^1 )",
+    "foo = ( ^1 )", "public foo = ( ^1 )", "foo where { T :: receiverType } = ( ^1 )",
+    "x = 1.", "| x |", "^1"]
+
+#guard memberShapes.all fun member =>
+  let text := s!"class A = () ( {member} )"
+  let twice := s!"class A = () ( m = ( ) {member} n = ( ) )"
+  module text == moduleWithoutCommitment text && module twice == moduleWithoutCommitment twice
+
 end FormalModel.Grammar.PegExamples

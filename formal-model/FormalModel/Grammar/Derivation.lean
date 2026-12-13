@@ -460,9 +460,9 @@ def beginsWithClassHead : List GrammarToken → Bool
   | _ => false
 
 /-- Whether a member of an instance side is a nested class or begins
-otherwise than one (`beginsWithClassHead`): the commitment of
-`nestedClass`'s lookahead, which the instance side's other members are
-tried behind (`r[syntax.instance-side]`). -/
+otherwise than one (`beginsWithClassHead`): the commitment the
+instance side's predicate `!([accessModifier] "class" name)` writes
+before its other members (`r[syntax.instance-side]`). -/
 -- spec: syntax.instance-side
 def memberCommitted : DerivationTree → Bool
   | .node .nestedClass _ _ => true
@@ -768,9 +768,10 @@ inductive Derives :
           .optional [.rule .expression, .many [.token .dot, .rule .expression],
             .optional [.token .dot]]] input rest children) :
       Derives dialect .classHeader input rest (.node .classHeader 0 children)
-  /-- `instanceSide → (nestedClass | (lazySlot /{L} method))*`, where a
-  member that begins `[accessModifier] "class" name` is a nested class
-  (`nestedClass`'s lookahead). -/
+  /-- `instanceSide → (nestedClass | !([accessModifier] "class" name)
+  (lazySlot /{L} method))*`: a member that begins `[accessModifier]
+  "class" name` is a nested class, the predicate a premise over the
+  terminals each other member read (`membersCommitted`). -/
   | instanceSide {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect
@@ -778,7 +779,8 @@ inductive Derives :
         input rest children)
       (committed : membersCommitted children = true) :
       Derives dialect .instanceSide input rest (.node .instanceSide 0 children)
-  /-- `nestedClass → classDeclaration`. -/
+  /-- `nestedClass → &([accessModifier] "class" name) classDeclaration`,
+  the lookahead implied by the class declaration's own first tokens. -/
   | nestedClass {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect [.rule .classDeclaration] input rest children) :

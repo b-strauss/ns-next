@@ -24,15 +24,17 @@ variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
 /-- A repetition reads every iteration the relation derives, each
 reading something, and stops where its expression fails at the input
 the derivation leaves: the stop asked only there, where a point's
-constructor states it. -/
+constructor states it, and each iteration's children `admitted` where
+the constructor's premise says so of every child. -/
 theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNonterminals table))
-    {depth : Nat} {inner : PegExpression}
+    {depth : Nat} {inner : PegExpression} {admitted : DerivationTree → Prop}
     (readsSomething : inner.nullableWith (nullableNonterminals table) = false)
     {later : List Item} {ownerDepth weight size : Nat} {middle : List GrammarToken}
     (innerComplete : ∀ input after children position, inputWeight input ≤ weight →
       DerivesItems dialect inner.items input after children →
         Continued dialect follow owner (.many inner.items :: later) after ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
+            (∀ child ∈ children.toList, admitted child) →
             ShallowAt depth children.toList → position.input tokens = input →
               ∃ rest, Evaluates table tokens inner position depth
                 (.success children.toList.reverse rest depth) ∧ rest.input tokens = after)
@@ -43,6 +45,7 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
       DerivesItems dialect [.many inner.items] input middle children →
         Continued dialect follow owner later middle ownerDepth →
           (∀ child ∈ children.toList, child.walkWeight < size) →
+            (∀ child ∈ children.toList, admitted child) →
             ShallowAt depth children.toList → ShallowAt ownerDepth children.toList →
               position.input tokens = input →
               ∃ rest, EvaluatesStar table tokens inner position depth accumulated
@@ -51,8 +54,8 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
   intro measure
   induction measure using Nat.strongRecOn with
   | _ measure lighterHypothesis =>
-    intro input children position accumulated light heavy derived continued small shallow
-      ownerShallow placed
+    intro input children position accumulated light heavy derived continued small admittedChildren
+      shallow ownerShallow placed
     cases derived with
     | manyDone final =>
       cases final
@@ -60,12 +63,13 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
     | manyMore again =>
       obtain ⟨afterFirst, firstChildren, laterChildren, initial, final, rfl⟩ :=
         DerivesItems.split again inner.items [.many inner.items] rfl
-      rw [DerivationForest.toList_append] at small shallow ownerShallow
+      rw [DerivationForest.toList_append] at small admittedChildren shallow ownerShallow
       obtain ⟨firstRest, firstEvaluated, firstPlaced⟩ :=
         innerComplete input afterFirst firstChildren position heavy initial
           (Continued.append final
             (fun child member => ownerShallow child (List.mem_append_right _ member)) continued)
           (fun child member => small child (List.mem_append_left _ member))
+          (fun child member => admittedChildren child (List.mem_append_left _ member))
           (fun child member => shallow child (List.mem_append_left _ member)) placed
       have consumed := Evaluates.consumes closed readsSomething firstEvaluated
       have lighterInput : inputWeight afterFirst < measure := by
@@ -77,6 +81,7 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
           firstRest (firstChildren.toList.reverse ++ accumulated) (Nat.le_refl _)
           (Nat.le_trans (DerivesItems.lighter initial) heavy) final continued
           (fun child member => small child (List.mem_append_right _ member))
+          (fun child member => admittedChildren child (List.mem_append_right _ member))
           (fun child member => shallow child (List.mem_append_right _ member))
           (fun child member => ownerShallow child (List.mem_append_right _ member)) firstPlaced
       refine ⟨rest, ?_, restPlaced⟩
@@ -149,10 +154,11 @@ theorem doubleBarSelector_pointComplete :
         (fun child member => small child (List.mem_append_left _ member))
         (fun child member => shallow child (List.mem_append_left _ member)) placed
     obtain ⟨starRest, starEvaluated, starPlaced⟩ :=
-      EvaluatesStar.complete_until (owner := .doubleBarSelector) (later := []) closed
+      EvaluatesStar.complete_until (owner := .doubleBarSelector) (later := [])
+        (admitted := fun _ => True) closed
         (by cases dialect <;> decide)
         (fun innerInput after innerChildren innerPosition innerHeavy innerDerived innerContinued
-          innerSmall innerShallow innerPlaced =>
+          innerSmall _ innerShallow innerPlaced =>
           Evaluates.complete_flat calls closed within (ownerDepth := depth)
             (placement := Placement.entry) (Placement.entry_allows depth)
             (expression := .touching (.rule .specialToken)) rfl (by cases dialect <;> decide)
@@ -168,6 +174,7 @@ theorem doubleBarSelector_pointComplete :
         (inputWeight afterBar) afterBar starChildren barRest [] (Nat.le_refl _)
         (Nat.le_trans (DerivesItems.lighter barPart) heavy) starPart (Continued.ofFollow follows)
         (fun child member => small child (List.mem_append_right _ member))
+        (fun _ _ => trivial)
         (fun child member => shallow child (List.mem_append_right _ member))
         (fun child member => shallow child (List.mem_append_right _ member)) barPlaced
     refine ⟨starRest, ?_, starPlaced⟩
@@ -1097,6 +1104,378 @@ theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow start
 
 end Inheritance
 
+section InstanceSide
+
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
+
+/-- Whether an item is a terminal. -/
+def Item.isTerminal : Item → Bool
+  | .terminal _ => true
+  | _ => false
+
+/-- Whether an item reads a terminal wherever it derives: a terminal, or
+a choice each of whose alternatives names one outright. -/
+def Item.readsSurely : Item → Bool
+  | .terminal _ => true
+  | .choice alternatives => alternatives.all fun alternative => alternative.any Item.isTerminal
+  | _ => false
+
+/-- A choice whose alternatives each name a terminal outright reads one
+in each alternative: the alternative names at least one item that reads
+surely. -/
+theorem readsSurely_first {first : List Item} {others : List (List Item)}
+    (surely : (Item.choice (first :: others)).readsSurely = true) :
+    1 ≤ first.countP Item.readsSurely := by
+  simp only [Item.readsSurely, List.all_cons, Bool.and_eq_true, List.any_eq_true] at surely
+  obtain ⟨⟨item, member, isTerminal⟩, _⟩ := surely
+  refine List.countP_pos_iff.mpr ⟨item, member, ?_⟩
+  cases item <;> simp_all [Item.readsSurely, Item.isTerminal]
+
+theorem readsSurely_others {first : List Item} {others : List (List Item)}
+    (surely : (Item.choice (first :: others)).readsSurely = true) :
+    (Item.choice others).readsSurely = true := by
+  simp only [Item.readsSurely, List.all_cons, Bool.and_eq_true] at surely ⊢
+  exact surely.2
+
+/-- Every item that reads surely reads a terminal of the frontier: a
+derivation's frontier holds at least as many terminals as its items
+read surely. -/
+theorem DerivesItems.readsSurely_le {items : List Item} {input rest : List GrammarToken}
+    {children : DerivationForest}
+    (derived : DerivesItems dialect items input rest children) :
+    items.countP Item.readsSurely ≤ children.frontier.length :=
+  match derived with
+  | .done => by simp
+  | .terminal _ later => by
+    have below := DerivesItems.readsSurely_le later
+    simp only [List.countP_cons, Item.readsSurely, DerivationForest.frontier,
+      DerivationTree.frontier, List.length_append, List.length_singleton]
+    simp
+    omega
+  | .symbol _ later => by
+    have below := DerivesItems.readsSurely_le later
+    simp only [List.countP_cons, Item.readsSurely, DerivationForest.frontier, List.length_append]
+    simp
+    omega
+  | .optionalPresent _ later => by
+    have below := DerivesItems.readsSurely_le later
+    simp only [List.countP_cons, Item.readsSurely, DerivationForest.frontier_append,
+      List.length_append]
+    simp
+    omega
+  | .optionalAbsent later => by
+    have below := DerivesItems.readsSurely_le later
+    simp only [List.countP_cons, Item.readsSurely]
+    simpa using below
+  | .manyMore again => by
+    have below := DerivesItems.readsSurely_le again
+    simp only [List.countP_cons, List.countP_append, Item.readsSurely] at below ⊢
+    simp at below ⊢
+    omega
+  | .manyDone later => by
+    have below := DerivesItems.readsSurely_le later
+    simp only [List.countP_cons, Item.readsSurely]
+    simpa using below
+  | .choiceFirst (first := first) (others := others) chosen => by
+    have below := DerivesItems.readsSurely_le chosen
+    rw [List.countP_append] at below
+    rw [List.countP_cons]
+    cases surely : (Item.choice (first :: others)).readsSurely with
+    | false => simp; omega
+    | true =>
+      have atLeast := readsSurely_first surely
+      simp
+      omega
+  | .choiceLater (first := first) (others := others) chosen => by
+    have below := DerivesItems.readsSurely_le chosen
+    rw [List.countP_cons] at below ⊢
+    cases surely : (Item.choice (first :: others)).readsSurely with
+    | false => simp at below ⊢; omega
+    | true =>
+      rw [readsSurely_others surely] at below
+      simpa using below
+  | .touching _ later => by
+    have below := DerivesItems.readsSurely_le later
+    simp only [List.countP_cons, List.countP_append, Item.readsSurely] at below ⊢
+    simp at below ⊢
+    omega
+  | .followedBy _ later => by
+    have below := DerivesItems.readsSurely_le later
+    simp only [List.countP_cons, Item.readsSurely]
+    simpa using below
+termination_by structural derived
+
+/-- A lazy slot or a method reads at least three terminals. -/
+theorem member_frontier_long {nonterminal : Nonterminal} {input rest : List GrammarToken}
+    {tree : DerivationTree} (which : nonterminal = .lazySlot ∨ nonterminal = .method)
+    (derives : Derives dialect nonterminal input rest tree) : 3 ≤ tree.frontier.length := by
+  rcases which with rfl | rfl <;> cases derives <;>
+    · simp only [DerivationTree.frontier]
+      refine Nat.le_trans ?_ (DerivesItems.readsSurely_le ‹DerivesItems _ _ _ _ _›)
+      decide
+
+/-- A token no split applies to is read whole, as the terminal it is. -/
+theorem consumeTerminal_unsplit {first terminal : GrammarToken} {later after : List GrammarToken}
+    (consumed : consumeTerminal (first :: later) terminal = some after)
+    (notSelector : first.kind ≠ .binarySelector) (notDoubleBar : first.kind ≠ .doubleBar) :
+    terminal = first ∧ after = later := by
+  by_cases same : first = terminal
+  · subst same
+    simp only [consumeTerminal, ↓reduceIte, Option.some.injEq] at consumed
+    exact ⟨rfl, consumed.symm⟩
+  · have angle : splitClosingAngle first = none := by
+      simp [splitClosingAngle, notSelector]
+    have bar : splitDoubleBar first = none := by
+      simp [splitDoubleBar, notDoubleBar]
+    simp [consumeTerminal, same, angle, bar] at consumed
+
+theorem isName_unsplit {token : GrammarToken} (named : TokenCondition.isName token = true) :
+    token.kind ≠ .binarySelector ∧ token.kind ≠ .doubleBar := by
+  simp only [TokenCondition.isName, Bool.or_eq_true, beq_iff_eq] at named
+  constructor <;> intro kindIs <;> rw [kindIs] at named <;> simp at named
+
+theorem isAccessModifier_unsplit {token : GrammarToken}
+    (modifier : TokenCondition.isAccessModifier token = true) :
+    token.kind ≠ .binarySelector ∧ token.kind ≠ .doubleBar := by
+  simp only [TokenCondition.isAccessModifier, Bool.or_eq_true, beq_iff_eq] at modifier
+  constructor <;> intro kindIs <;> rw [kindIs] at modifier <;> simp at modifier
+
+/-- An input that begins as a nested class begins with words no split
+applies to, so terminals a derivation read from it, three at least,
+begin so too: the converse of `beginsWithClassHead_of_consumed`. -/
+theorem beginsWithClassHead_of_reading {input after terminals : List GrammarToken}
+    (consumed : consumeAll input terminals = some after) (long : 3 ≤ terminals.length)
+    (head : beginsWithClassHead input = true) : beginsWithClassHead terminals = true := by
+  obtain ⟨one, two, three, more, rfl⟩ :
+      ∃ one two three more, terminals = one :: two :: three :: more := by
+    match terminals, long with
+    | one :: two :: three :: more, _ => exact ⟨one, two, three, more, rfl⟩
+    | [], long => simp at long
+    | [_], long => simp at long
+    | [_, _], long => simp at long
+  match input, head with
+  | first :: second :: later, head =>
+    simp only [consumeAll, Option.bind_eq_some_iff] at consumed
+    obtain ⟨afterOne, oneConsumed, afterOneStep⟩ := consumed
+    obtain ⟨afterTwo, twoConsumed, afterTwoStep⟩ := afterOneStep
+    obtain ⟨afterThree, threeConsumed, _⟩ := afterTwoStep
+    have classUnsplit : ∀ token : GrammarToken, token.kind = .classWord →
+        token.kind ≠ .binarySelector ∧ token.kind ≠ .doubleBar := fun token kindIs => by
+      rw [kindIs]; exact ⟨by decide, by decide⟩
+    simp only [beginsWithClassHead, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at head
+    rcases head with ⟨firstClass, secondName⟩ | ⟨⟨firstModifier, secondClass⟩, laterName⟩
+    · obtain ⟨rfl, rfl⟩ := consumeTerminal_unsplit oneConsumed (classUnsplit _ firstClass).1
+        (classUnsplit _ firstClass).2
+      obtain ⟨rfl, rfl⟩ := consumeTerminal_unsplit twoConsumed (isName_unsplit secondName).1
+        (isName_unsplit secondName).2
+      simp [beginsWithClassHead, firstClass, secondName]
+    · match later, laterName with
+      | name :: _, named =>
+        obtain ⟨rfl, rfl⟩ := consumeTerminal_unsplit oneConsumed
+          (isAccessModifier_unsplit firstModifier).1 (isAccessModifier_unsplit firstModifier).2
+        obtain ⟨rfl, rfl⟩ := consumeTerminal_unsplit twoConsumed (classUnsplit _ secondClass).1
+          (classUnsplit _ secondClass).2
+        obtain ⟨rfl, rfl⟩ := consumeTerminal_unsplit threeConsumed (isName_unsplit named).1
+          (isName_unsplit named).2
+        simp [beginsWithClassHead, firstModifier, secondClass, named]
+
+/-- A committed lazy slot or method stands where no class head begins
+the input: its frontier begins otherwise, and is three terminals long
+at least, read whole wherever a class head stood. -/
+theorem committed_member_not_head {nonterminal : Nonterminal} {input rest : List GrammarToken}
+    {tree : DerivationTree} (which : nonterminal = .lazySlot ∨ nonterminal = .method)
+    (derives : Derives dialect nonterminal input rest tree)
+    (committed : memberCommitted tree = true) : beginsWithClassHead input = false := by
+  cases headIs : beginsWithClassHead input with
+  | false => rfl
+  | true =>
+    have frontierHead := beginsWithClassHead_of_reading (Derives.consumes derives)
+      (member_frontier_long which derives) headIs
+    rcases which with rfl | rfl <;> cases derives <;> simp_all [memberCommitted]
+
+/-- The class head's parts succeed only where a class head begins the
+input. -/
+theorem classHead_success_begins {table : Nonterminal → PegExpression} {position rest : Position}
+    {depth newDepth : Nat} {children : List DerivationTree}
+    (evaluated : Evaluates table tokens (.sequence classHeadParts) position depth
+      (.success children rest newDepth)) :
+    beginsWithClassHead (position.input tokens) = true := by
+  obtain ⟨_, optionalRest, _, optionalEvaluated, afterOptional⟩ :=
+    EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+  obtain ⟨_, classRest, _, classEvaluated, afterClass⟩ :=
+    EvaluatesSequence.cons_success afterOptional rfl
+  obtain ⟨_, _, _, nameEvaluated, _⟩ := EvaluatesSequence.cons_success afterClass rfl
+  obtain ⟨classToken, classRead, _⟩ := Evaluates.terminal_success classEvaluated rfl
+  obtain ⟨nameToken, nameRead, _⟩ := Evaluates.terminal_success nameEvaluated rfl
+  obtain ⟨classInput, classAccepted⟩ := readAt_some_whole (by decide) classRead
+  obtain ⟨nameInput, nameAccepted⟩ := readAt_some_whole (by decide) nameRead
+  simp only [Terminal.accepts, beq_iff_eq] at classAccepted nameAccepted
+  rcases Evaluates.optional_success optionalEvaluated rfl with present | ⟨_, _, restIs, _⟩
+  · obtain ⟨modifier, modifierRead, _⟩ := Evaluates.terminal_success present rfl
+    obtain ⟨modifierInput, modifierAccepted⟩ := readAt_some_whole (by decide) modifierRead
+    simp only [Terminal.accepts] at modifierAccepted
+    rw [modifierInput, classInput, nameInput]
+    simp [beginsWithClassHead, modifierAccepted, classAccepted, nameAccepted]
+  · rw [restIs] at classInput
+    rw [classInput, nameInput]
+    simp [beginsWithClassHead, classAccepted, nameAccepted]
+
+/-- The class head's parts fail where no class head begins the input:
+they throw nothing. -/
+theorem classHead_fails {position : Position} {depth : Nat}
+    (absent : beginsWithClassHead (position.input tokens) = false) :
+    Evaluates (grammarTable dialect) tokens (.sequence classHeadParts) position depth .failure := by
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
+    (.sequence classHeadParts) position depth
+  cases result with
+  | failure => exact evaluated
+  | success =>
+    rw [classHead_success_begins evaluated] at absent
+    cases absent
+  | thrown =>
+    have obeys := Evaluates.obeys (grammarStarts_closed dialect)
+      (grammarTable_admits dialect).closed evaluated
+    exact (obeys.never (by cases dialect <;> decide)).elim
+
+/-- `nestedClass` fails plainly where no class head begins the input:
+its lookahead fails. -/
+theorem nestedClass_fails {position : Position} {depth : Nat}
+    (absent : beginsWithClassHead (position.input tokens) = false) :
+    Evaluates (grammarTable dialect) tokens (.rule .nestedClass) position depth .failure := by
+  have lookFailed : Evaluates (grammarTable dialect) tokens
+      (.followedBy (.sequence classHeadParts)) position depth .failure :=
+    Evaluates.followedBy (classHead_fails absent)
+  have node : EvaluatesAlternatives (grammarTable dialect) tokens .nestedClass
+      (grammarTable dialect .nestedClass).alternativesOf.1
+      (grammarTable dialect .nestedClass).alternativesOf.2 0 none position depth .failure :=
+    .fails (levelResult := none)
+      (expression := .sequence [.followedBy (.sequence classHeadParts),
+        .level (.rule .classDeclaration)])
+      (by simp [grammarTable, PegExpression.alternativesOf])
+      (Evaluates.sequence (.stops lookFailed rfl)) rfl rfl
+  exact Evaluates.nonterminal node
+
+/-- The obligation the instance side's completeness rests on, at the
+place its labeled choice stands: the lazy slot declines wherever the
+method behind it derives. A lazy slot may throw where a method
+derives -- `lazy where {` throws `syntax.lazy-slot` at `{`, where the
+method `lazy where { T :: receiverType } = ( ^1 )` derives -- so the
+first token does not settle it. -/
+def instanceSideExclusion : Obligation :=
+  .excludes Placement.entry true (.rule .lazySlot) (.rule .method) [.many instanceMember.items]
+
+/-- An instance side: the PEG reads every member the relation derives --
+a nested class by the induction, a lazy slot or a method, which begins
+with no class head by the constructor's premise, behind `nestedClass`'s
+plain failure and `!([accessModifier] "class" name)` -- and stops at
+the `)` that follows, given the lazy slot's exclusion by the method. -/
+-- spec: syntax.instance-side
+theorem instanceSide_pointComplete (startEnds : (relationFollow start).has 53 = true)
+    (exclusion : instanceSideExclusion.Holds dialect tokens start .instanceSide) :
+    PointComplete dialect tokens (Follows dialect start) .instanceSide 0 := by
+  intro weight size calls input rest children position depth heavy light derived follows bound
+    placed
+  have closed := (grammarTable_admits dialect).closed
+  have within : depth ≤ nestingLimit := by omega
+  have small := small_of_node light
+  have shallow := shallow_of_flat_node bound
+  have sitesOf : ∀ called, called = .nestedClass ∨ called = .lazySlot ∨ called = .method →
+      Sites (grammarTable dialect) tokens dialect (Follows dialect start) .instanceSide
+        Placement.entry (.rule called) [.many instanceMember.items] :=
+    fun called member _ _ _ allows ⟨_, _, placeDerived, placeShallow, placeFollows⟩ =>
+      .point (owner := .instanceSide) (items := [.many instanceMember.items])
+        (by simp [pointItems, PegExpression.items, PegExpression.itemsOfAlternatives,
+          PegExpression.itemsOfSequence])
+        (by rcases member with rfl | rfl | rfl <;>
+          simp [occurrencesInItems, occurrencesInItem, occurrencesInItemAlternatives,
+            PegExpression.items, PegExpression.itemsOfAlternatives,
+            PegExpression.itemsOfSequence])
+        placeDerived placeShallow placeFollows (by simpa [pointPlacement] using allows)
+  cases derived with
+  | instanceSide items committed =>
+    have admitted : ∀ child ∈ children.toList, memberCommitted child = true := by
+      simpa [membersCommitted, List.all_eq_true] using committed
+    obtain ⟨starRest, starEvaluated, starPlaced⟩ :=
+      EvaluatesStar.complete_until (owner := .instanceSide) (later := []) (inner := instanceMember)
+        (admitted := fun child => memberCommitted child = true) closed
+        (by cases dialect <;> decide)
+        (fun memberInput after memberChildren memberPosition memberHeavy memberDerived
+          memberContinued memberSmall memberAdmitted memberShallow memberPlaced => by
+          cases memberDerived with
+          | choiceFirst chosen =>
+            obtain ⟨nestedRest, nestedEvaluated, nestedPlaced⟩ :=
+              Evaluates.complete_flat calls closed within (ownerDepth := depth)
+                (placement := Placement.entry) (Placement.entry_allows depth)
+                (expression := .rule .nestedClass) rfl rfl (sitesOf _ (.inl rfl)) chosen
+                memberHeavy memberContinued memberSmall memberShallow memberPlaced
+            exact ⟨nestedRest, .choice (.decided nestedEvaluated (by simp [Result.failed])),
+              nestedPlaced⟩
+          | choiceLater chosen =>
+            cases chosen with
+            | choiceLater more => cases more
+            | choiceFirst inner =>
+              have absent : beginsWithClassHead memberInput = false := by
+                cases inner with
+                | choiceFirst lazyChosen =>
+                  cases lazyChosen with
+                  | symbol derives final =>
+                    cases final
+                    exact committed_member_not_head (.inl rfl) derives
+                      (memberAdmitted _ (by simp [DerivationForest.toList]))
+                | choiceLater methodChosen =>
+                  cases methodChosen with
+                  | choiceLater exhausted => cases exhausted
+                  | choiceFirst methodItems =>
+                    cases methodItems with
+                    | symbol derives final =>
+                      cases final
+                      exact committed_member_not_head (.inr rfl) derives
+                        (memberAdmitted _ (by simp [DerivationForest.toList]))
+              rw [← memberPlaced] at absent
+              obtain ⟨labeledRest, labeledEvaluated, labeledPlaced⟩ :=
+                Evaluates.complete_flat calls closed within (ownerDepth := depth)
+                  (placement := Placement.entry) (Placement.entry_allows depth)
+                  (expression := .labeledChoice [.rule .lazySlot, .rule .method]) rfl
+                  (by cases dialect <;> decide)
+                  (by
+                    refine ⟨sitesOf _ (Or.inr (Or.inl rfl)), (fun _ member => by cases member), ?_⟩
+                    refine ⟨sitesOf _ (Or.inr (Or.inr rfl)), ?_, trivial⟩
+                    intro previous member
+                    simp only [List.nil_append, List.mem_singleton] at member
+                    subst member
+                    exact exclusion)
+                  inner memberHeavy memberContinued memberSmall memberShallow memberPlaced
+              have guarded : Evaluates (grammarTable dialect) tokens
+                  (.sequence [.notFollowedBy (.sequence classHeadParts),
+                    .labeledChoice [.rule .lazySlot, .rule .method]]) memberPosition depth
+                  (.success memberChildren.toList.reverse labeledRest depth) := by
+                refine Evaluates.sequence (.cons (Evaluates.notFollowedBy (classHead_fails absent))
+                  (.cons labeledEvaluated ?_))
+                simpa using (EvaluatesSequence.nil (table := grammarTable dialect)
+                  (tokens := tokens) (input := labeledRest) (depth := depth)
+                  (accumulated := memberChildren.toList.reverse))
+              exact ⟨labeledRest, .choice (.failed (nestedClass_fails absent)
+                (.decided guarded (by simp [Result.failed]))), labeledPlaced⟩)
+        (fun stopPosition stopPlaced =>
+          failsBefore_of_checked (owner := .instanceSide) (placement := Placement.entry) startEnds
+            (by cases dialect <;> decide) weight size calls rest stopPosition depth depth
+            (Nat.le_trans (DerivesItems.lighter items) heavy) (Placement.entry_allows depth)
+            within (Continued.ofFollow follows) stopPlaced)
+        (inputWeight input) input children position [] (Nat.le_refl _) heavy items
+        (Continued.ofFollow follows) small admitted shallow shallow placed
+    refine ⟨starRest, ?_, starPlaced⟩
+    have reached := EvaluatesAlternatives.reach (nonterminal := .instanceSide)
+      (table := grammarTable dialect) (alternatives := (grammarTable dialect
+        .instanceSide).alternativesOf.1) (labeled := (grammarTable dialect
+        .instanceSide).alternativesOf.2) (target := 0)
+      (by simp [grammarTable, PegExpression.alternativesOf]) (Evaluates.star starEvaluated)
+      (fun _ _ below => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
+    simp only [List.append_nil] at reached
+    rw [DerivationForest.ofReversed_reverse_toList] at reached
+    exact reached
+
+end InstanceSide
+
 section Remaining
 
 variable {dialect : Dialect} {tokens : Array GrammarToken} {follow : Follow}
@@ -1114,11 +1493,19 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
   subst same
   exact complete weight size calls input rest children position depth heavy light derived
 
+/-- The obligations the proofs at the PEG points leave, which the first
+token does not settle: the instance side's lazy slot against its method
+(`instanceSideExclusion`). The uniform checker empties them as it
+empties `nodeResidue`. -/
+def pointResidue : Nonterminal → List Obligation
+  | .instanceSide => [instanceSideExclusion]
+  | _ => []
+
 /-- Strong completeness from a start symbol of the book's, given the
-residue's obligations and completeness at the five PEG points not yet
-proved: the compilation unit, the class declaration and the slot
-section without their first alternatives, the instance side, and
-`super`'s send.
+residue's obligations, those the points leave (`pointResidue`), and
+completeness at the four PEG points not yet proved: the compilation
+unit, the class declaration and the slot section without their first
+alternatives, and `super`'s send.
 
 The completeness `parse_complete_of` derives from these is over the
 relation alone and does not yet use the placement `Valid` gives
@@ -1135,14 +1522,14 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
     (residues : ∀ owner, ∀ obligation ∈ nodeResidue dialect owner,
       obligation.Holds dialect tokens.toArray start owner)
+    (pointResidues : ∀ owner, ∀ obligation ∈ pointResidue owner,
+      obligation.Holds dialect tokens.toArray start owner)
     (unit : ∀ alternative, PointComplete dialect tokens.toArray
       (Follows dialect start) .compilationUnit alternative)
     (declaration : PointComplete dialect tokens.toArray
       (Follows dialect start) .classDeclaration 1)
     (slots : PointComplete dialect tokens.toArray
       (Follows dialect start) .slotSection 1)
-    (members : PointComplete dialect tokens.toArray
-      (Follows dialect start) .instanceSide 0)
     (superSend : PointComplete dialect tokens.toArray
       (Follows dialect start) .primary 5)
     (valid : Valid dialect start tokens tree) :
@@ -1171,8 +1558,9 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
       rcases alternative with _ | _ | alternative <;> simp_all
     exact slots
   case instanceSide =>
-    exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived; rfl) members
-      alternative
+    exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived; rfl)
+      (instanceSide_pointComplete startEnds
+        (pointResidues .instanceSide _ (List.mem_singleton_self _))) alternative
   case slotDefinition =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
       (slotDefinition_pointComplete startEnds) alternative

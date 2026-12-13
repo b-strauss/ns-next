@@ -276,6 +276,41 @@ def publicMethodTokens : List GrammarToken :=
     ⟨.rightParenthesis, ")", 14, 15, false⟩,
     ⟨.endOfInput, "", 15, 15, true⟩]
 
+/-- The terminals of `class where { T :: receiverType } = ( ^1 )`. -/
+def classWhereMethodTokens : List GrammarToken :=
+  [⟨.classWord, "class", 0, 5, false⟩,
+    ⟨.identifier, "where", 6, 11, false⟩,
+    ⟨.leftBrace, "{", 12, 13, false⟩,
+    ⟨.identifier, "T", 14, 15, false⟩,
+    ⟨.colon, ":", 16, 17, false⟩,
+    ⟨.colon, ":", 17, 18, true⟩,
+    ⟨.identifier, "receiverType", 19, 31, false⟩,
+    ⟨.rightBrace, "}", 32, 33, false⟩,
+    ⟨.equals, "=", 34, 35, false⟩,
+    ⟨.leftParenthesis, "(", 36, 37, false⟩,
+    ⟨.caret, "^", 38, 39, false⟩,
+    ⟨.decimalNumber, "1", 39, 40, true⟩,
+    ⟨.rightParenthesis, ")", 41, 42, false⟩,
+    ⟨.endOfInput, "", 42, 42, true⟩]
+
+/-- The terminals of `public class where { T :: receiverType } = ( ^1 )`. -/
+def publicClassWhereMethodTokens : List GrammarToken :=
+  [⟨.publicWord, "public", 0, 6, false⟩,
+    ⟨.classWord, "class", 7, 12, false⟩,
+    ⟨.identifier, "where", 13, 18, false⟩,
+    ⟨.leftBrace, "{", 19, 20, false⟩,
+    ⟨.identifier, "T", 21, 22, false⟩,
+    ⟨.colon, ":", 23, 24, false⟩,
+    ⟨.colon, ":", 24, 25, true⟩,
+    ⟨.identifier, "receiverType", 26, 38, false⟩,
+    ⟨.rightBrace, "}", 39, 40, false⟩,
+    ⟨.equals, "=", 41, 42, false⟩,
+    ⟨.leftParenthesis, "(", 43, 44, false⟩,
+    ⟨.caret, "^", 45, 46, false⟩,
+    ⟨.decimalNumber, "1", 46, 47, true⟩,
+    ⟨.rightParenthesis, ")", 48, 49, false⟩,
+    ⟨.endOfInput, "", 49, 49, true⟩]
+
 /-- The terminals of `[:x | || x + 1]`. -/
 def blockDoubleBarTokens : List GrammarToken :=
   [⟨.leftBracket, "[", 0, 1, false⟩,
@@ -761,6 +796,38 @@ def simultaneousTypedTree : DerivationTree :=
       leaf ⟨.bar, "|", 9, 10, true⟩],
     node .statements 2 []]
 
+/-- The class side's tree of `class where { T :: receiverType } = ( ^1 )`:
+one method, its unary pattern `class` and a where clause. -/
+def classWhereMethodTree : DerivationTree :=
+  node .classSide 0 [
+    node .method 0 [
+      node .messagePattern 0 [
+        node .unaryPattern 0 [
+          leaf ⟨.classWord, "class", 0, 5, false⟩],
+        node .whereClause 0 [
+          leaf ⟨.identifier, "where", 6, 11, false⟩,
+          leaf ⟨.leftBrace, "{", 12, 13, false⟩,
+          node .whereClauseEntry 1 [
+            leaf ⟨.identifier, "T", 14, 15, false⟩,
+            leaf ⟨.colon, ":", 16, 17, false⟩,
+            leaf ⟨.colon, ":", 17, 18, true⟩,
+            node .inferenceExpr 2 [
+              node .receiverTypeInferenceExpr 0 [
+                leaf ⟨.identifier, "receiverType", 19, 31, false⟩]]],
+          leaf ⟨.rightBrace, "}", 32, 33, false⟩]],
+      leaf ⟨.equals, "=", 34, 35, false⟩,
+      leaf ⟨.leftParenthesis, "(", 36, 37, false⟩,
+      node .codeBody 0 [
+        node .statements 0 [
+          leaf ⟨.caret, "^", 38, 39, false⟩,
+          node .expression 0 [
+            node .sendExpression 1 [
+              node .primary 2 [
+                node .literal 0 [
+                  node .number 0 [
+                    leaf ⟨.decimalNumber, "1", 39, 40, true⟩]]]]]]],
+      leaf ⟨.rightParenthesis, ")", 41, 42, false⟩]]
+
 /-- The tree of `run ^<Integer>= ( ^1 )`. -/
 def returnTypeMethodTree : DerivationTree :=
   node .method 0 [
@@ -977,6 +1044,39 @@ theorem public_method_is_no_member (dialect : Dialect) (rest : List GrammarToken
     rest = publicMethodTokens := by
   unfold publicMethodTokens at derivation ⊢
   refute_derivation
+
+/-- `class where { T :: receiverType } = ( ^1 )` is no member of an
+instance side (`r[syntax.instance-side]`): it is a method, `class` its
+unary pattern, but it begins `"class" name`, so the instance side reads
+it only as a nested class, and no class declaration derives from it --
+`{` stands where its `=` must. The instance side derives none of it. -/
+-- spec: syntax.instance-side
+theorem class_where_method_is_no_member (dialect : Dialect) (rest : List GrammarToken)
+    (tree : DerivationTree)
+    (derivation : Derives dialect .instanceSide classWhereMethodTokens rest tree) :
+    rest = classWhereMethodTokens := by
+  unfold classWhereMethodTokens at derivation ⊢
+  refute_derivation
+
+/-- With an access modifier before it, the method is no member either:
+`[accessModifier] "class" name` begins it (`r[syntax.instance-side]`). -/
+-- spec: syntax.instance-side
+theorem public_class_where_method_is_no_member (dialect : Dialect) (rest : List GrammarToken)
+    (tree : DerivationTree)
+    (derivation : Derives dialect .instanceSide publicClassWhereMethodTokens rest tree) :
+    rest = publicClassWhereMethodTokens := by
+  unfold publicClassWhereMethodTokens at derivation ⊢
+  refute_derivation
+
+/-- On a class side, which declares no nested class, the same text is a
+method (`r[syntax.class-side]`, `r[syntax.instance-side]`). -/
+-- spec: syntax.class-side
+-- spec: syntax.instance-side
+theorem class_where_method_on_class_side :
+    Derives .newspeak3 .classSide classWhereMethodTokens [⟨.endOfInput, "", 42, 42, true⟩]
+      classWhereMethodTree := by
+  unfold classWhereMethodTokens
+  derive_tree
 
 /-- From `|| x + 1]` no simultaneous slot section derives: after its two
 bars, `x` is a slot and `+` neither a slot nor the closing bar. -/

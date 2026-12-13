@@ -807,6 +807,16 @@ theorem Evaluates.notFollowedBy_success {inner : PegExpression} {result : Result
     | success => cases succeeded
     | thrown => cases succeeded
 
+theorem Evaluates.notFollowedBy_success_depth {inner : PegExpression} {input rest : Position}
+    {depth newDepth : Nat} {children : List DerivationTree} {result : Result}
+    (evaluated : Evaluates table tokens (.notFollowedBy inner) input depth result)
+    (succeeded : result = .success children rest newDepth) :
+    children = [] ∧ rest = input ∧ newDepth = depth := by
+  cases evaluated with
+  | notFollowedBy innerEvaluated =>
+    rename_i innerResult
+    cases innerResult <;> simp_all [notFollowedByResult]
+
 theorem Evaluates.followedBy_success {inner : PegExpression} {result : Result}
     (evaluated : Evaluates table tokens (.followedBy inner) input depth result)
     (succeeded : result = .success children rest newDepth) :
@@ -2344,47 +2354,27 @@ theorem classHead_reads {table : Nonterminal → PegExpression} {position : Posi
       have afterNameRead := EvaluatesSequence.cons_known nameRead afterClassWord
       simpa [optionalResult] using afterNameRead
 
-/-- `nestedClass` fails plainly only where no class head begins the
-input: past `&([accessModifier] "class" name)`, the class declaration's
-second alternative throws wherever its first fails. -/
-theorem nestedClass_failure_not_head {position : Position} {depth : Nat}
-    (failed : Evaluates (grammarTable dialect) tokens (.rule .nestedClass) position depth
+/-- `![accessModifier] "class" name` succeeds only where no class head
+begins the input: where one does, the class head's parts read it. -/
+theorem classHead_absent {position : Position} {depth : Nat}
+    (failed : Evaluates (grammarTable dialect) tokens (.sequence classHeadParts) position depth
       .failure) :
     beginsWithClassHead (position.input tokens) = false := by
   cases head : beginsWithClassHead (position.input tokens) with
   | false => rfl
   | true =>
     exfalso
-    have node := Evaluates.nonterminal_failure failed rfl
-    have sequenceFailed : Evaluates (grammarTable dialect) tokens
-        (.sequence [.followedBy (.sequence classHeadParts), .level (.rule .classDeclaration)])
-        position depth .failure :=
-      EvaluatesAlternatives.failure_plain node (by simp [grammarTable, PegExpression.alternativesOf])
-        rfl 0 (Nat.le_refl _) _ (by simp [grammarTable, PegExpression.alternativesOf])
-    obtain ⟨headChildren, headRest, reads⟩ :=
-      classHead_reads (table := grammarTable dialect) (depth := depth + 1) head
-    rcases EvaluatesSequence.cons_failure (Evaluates.sequence_failure sequenceFailed rfl) rfl with
-      lookFailed | ⟨_, _, _, lookSucceeded, levelSequence⟩
-    · obtain ⟨_, lookRest, lookReads⟩ :=
-        classHead_reads (table := grammarTable dialect) (depth := depth) head
-      have innerFailed := Evaluates.sequence_failure (Evaluates.followedBy_failure lookFailed rfl)
-        rfl
-      exact EvaluatesSequence.nil_failure
-        (lookReads [] [] .failure (by simpa only [List.append_nil] using innerFailed)) rfl
-    · obtain ⟨_, rfl, rfl⟩ := Evaluates.followedBy_success_depth lookSucceeded rfl
-      rcases EvaluatesSequence.cons_failure levelSequence rfl with levelFailed | ⟨_, _, _, _, ended⟩
-      · have declarationNode := Evaluates.nonterminal_failure
-          (Evaluates.level_failure levelFailed rfl) rfl
-        have secondFailed := (EvaluatesAlternatives.failure_labeled declarationNode
-          (by simp [grammarTable, PegExpression.alternativesOf]) rfl).2 1 (Nat.zero_le _) _ rfl
-        have afterHead := reads [_, _, _] [] .failure (Evaluates.sequence_failure secondFailed rfl)
-        exact EvaluatesSequence.not_failure afterHead rfl rfl
-      · exact EvaluatesSequence.nil_failure ended rfl
+    obtain ⟨_, _, reads⟩ := classHead_reads (table := grammarTable dialect) (depth := depth) head
+    exact EvaluatesSequence.nil_failure
+      (reads [] [] .failure (by simpa only [List.append_nil] using
+        Evaluates.sequence_failure failed rfl)) rfl
 
 /-- An instance side's member: a nested class, or a lazy slot or a
 method behind it. -/
 abbrev instanceMember : PegExpression :=
-  .choice [.rule .nestedClass, .labeledChoice [.rule .lazySlot, .rule .method]]
+  .choice [.rule .nestedClass,
+    .sequence [.notFollowedBy (.sequence classHeadParts),
+      .labeledChoice [.rule .lazySlot, .rule .method]]]
 
 /-- A labeled choice of nonterminals that succeeded: one of them took
 its one child, a derivation from the input. -/
@@ -2424,9 +2414,9 @@ theorem EvaluatesLabeled.rule_derives
 termination_by structural evaluated
 
 /-- A member the instance side read is committed (`memberCommitted`): a
-nested class, or a lazy slot or a method read where `nestedClass` failed
-plainly, so where no class head begins the input, and so read from
-terminals that do not begin as one. -/
+nested class, or a lazy slot or a method read behind
+`!([accessModifier] "class" name)`, so where no class head begins the
+input, and so read from terminals that do not begin as one. -/
 theorem instanceMember_committed
     (calls : CallsDerive (grammarTable dialect) tokens dialect question weight size)
     {position memberRest : Position} {depth memberDepth : Nat}
@@ -2445,14 +2435,24 @@ theorem instanceMember_committed
     rw [List.mem_singleton] at member
     subst member
     rfl
-  · rcases EvaluatesChoice.cons_success more rfl with labeled | ⟨_, none⟩
-    · have notHead := nestedClass_failure_not_head nestedFailed
-      cases labeled with
-      | labeledChoice labeledEvaluated =>
-        obtain ⟨_, tree, rfl, derived⟩ := EvaluatesLabeled.rule_derives calls labeledEvaluated rfl
+  · rcases EvaluatesChoice.cons_success more rfl with guarded | ⟨_, none⟩
+    · obtain ⟨guardChildren, guardRest, guardDepth, guardEvaluated, labeledSequence⟩ :=
+        EvaluatesSequence.cons_success (Evaluates.sequence_success guarded) rfl
+      have guardSame := Evaluates.notFollowedBy_success_depth guardEvaluated rfl
+      obtain ⟨headFailed, _, _⟩ := Evaluates.notFollowedBy_success guardEvaluated rfl
+      obtain ⟨rfl, rfl, rfl⟩ := guardSame
+      have notHead := classHead_absent headFailed
+      obtain ⟨labeledChildren, labeledRest, labeledDepth, labeledEvaluated, ended⟩ :=
+        EvaluatesSequence.cons_success labeledSequence rfl
+      obtain ⟨rfl, rfl, rfl⟩ := EvaluatesSequence.nil_success ended rfl
+      simp only [List.append_nil] at small ⊢
+      cases labeledEvaluated with
+      | labeledChoice inner =>
+        obtain ⟨_, tree, rfl, derived⟩ := EvaluatesLabeled.rule_derives calls inner rfl
           (by simp)
           (fun _ _ _ visits => asked _ _ _ (.choiceNext nestedFailed
-            (.choiceFirst (.labeledChoice labeledEvaluated) visits))) light small
+            (.choiceFirst guarded (.sequenceTail guardEvaluated
+              (.sequenceHead (.labeledChoice inner) visits))))) light small
         intro child member
         rw [List.mem_singleton] at member
         subst member
@@ -2529,7 +2529,8 @@ theorem bridge_instanceSide
   subst found
   have derived := Evaluates.items_derive calls evaluated rfl asked light small (later := []) .done
   refine .instanceSide (by
-    simpa [PegExpression.items, PegExpression.itemsOfAlternatives] using derived) ?_
+    simpa [PegExpression.items, PegExpression.itemsOfAlternatives,
+      PegExpression.itemsOfSequence] using derived) ?_
   cases evaluated with
   | star starEvaluated =>
     have committed := EvaluatesStar.members_committed calls starEvaluated rfl rfl asked light
@@ -3222,16 +3223,6 @@ theorem levelResult_success_depth {depth newDepth : Nat} {result : Result}
     (succeeded : levelResult depth result = .success children rest newDepth) :
     newDepth = depth ∧ ∃ innerDepth, result = .success children rest innerDepth := by
   cases result <;> simp_all [levelResult]
-
-theorem Evaluates.notFollowedBy_success_depth {inner : PegExpression} {input rest : Position}
-    {depth newDepth : Nat} {children : List DerivationTree} {result : Result}
-    (evaluated : Evaluates table tokens (.notFollowedBy inner) input depth result)
-    (succeeded : result = .success children rest newDepth) :
-    children = [] ∧ rest = input ∧ newDepth = depth := by
-  cases evaluated with
-  | notFollowedBy innerEvaluated =>
-    rename_i innerResult
-    cases innerResult <;> simp_all [notFollowedByResult]
 
 /-- One level around a flat expression: its children nest from one level
 deeper, and the level fits. -/

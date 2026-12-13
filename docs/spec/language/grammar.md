@@ -50,9 +50,11 @@ where `p1` throws a label of `L`, `p2` is tried, its derivation standing
 where it derives, and where it fails or throws, the refusal is `p1`'s
 label -- a variant of the paper's choice, which answers `p2`'s outcome
 there. `p1 /{L} p2 /{L} p3` is `p1 /{L} (p2 /{L} p3)`. A predicate that
-only restates an optional part's greedy commitment, `!accessModifier
-slotName` beside `accessModifier slotName^r`, keeps the labels from
-deciding what the optional part would. Every choice whose first alternative can throw a label while a
+only restates a commitment -- an optional part's greedy one,
+`!accessModifier slotName` beside `accessModifier slotName^r`, or a
+nested class's, `!([accessModifier] "class" name)` before an instance
+side's other members ([`syntax.instance-side`](#r-syntax.instance-side))
+-- keeps the labels from deciding what the commitment would. Every choice whose first alternative can throw a label while a
 later alternative can still derive is written as a labeled choice, `L`
 the labels that can be thrown beneath its first alternative; every other
 throw stands only where no alternative, optional part or repetition
@@ -322,17 +324,21 @@ The instance side is any number of members, each a nested class, a lazy
 slot or a method, tried in that order, with nothing between them: a dot
 between two members is refused, ``no `.` stands between a class's
 members (§6.3)``. A member that begins `[accessModifier] class name` is
-a nested class, never a lazy slot or a method: past those words the
-class declaration throws wherever it fails
-([`syntax.class-declaration`](#r-syntax.class-declaration)), so that
+a nested class, never a lazy slot or a method: the lazy slot and the
+method are read only where those words do not begin the member, the
+predicate `!([accessModifier] "class" name)`, so that
 `class where { T :: receiverType } = ( ^1 )` is refused on an instance
-side and is a method on a class side
-([`syntax.class-side`](#r-syntax.class-side)), while `class = ( ^1 )`
-and `class: x = ( ^1 )`, where no name follows `class`, are methods.
+side, where it is no class declaration
+([`syntax.class-declaration`](#r-syntax.class-declaration)), and is a
+method on a class side ([`syntax.class-side`](#r-syntax.class-side)),
+while `class = ( ^1 )` and `class: x = ( ^1 )`, where no name follows
+`class`, are methods. A nested class is read past the same words, where
+its level is entered
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)).
 
 ```text
-instanceSide → (nestedClass | (lazySlot /{L} method))*
-nestedClass → classDeclaration
+instanceSide → (nestedClass | !([accessModifier] "class" name) (lazySlot /{L} method))*
+nestedClass → &([accessModifier] "class" name) classDeclaration
 ```
 
 r[syntax.class-side]

@@ -278,11 +278,17 @@ class declaration throws wherever it fails, so the PEG never reads such
 a member as a lazy slot or a method, and `ns-syntax`, which tries a
 nested class first on the same three tokens, refuses it alike: `class
 where { T :: receiverType } = ( ^1 )` is refused on an instance side.
-The relation states the commitment as a premise of `instanceSide` over
-the members' frontiers rather than as a change to `method`, since the
-class side, which declares no nested class, reads the same text as a
-method; `class = ( ^1 )` and `class: x = ( ^1 )`, where no name
-follows, stay methods on both sides.
+The book and the table write the commitment as a predicate,
+`!([accessModifier] "class" name)` before the lazy slot and the method,
+since a throw that decided a derivation would break `r[syntax.peg]`'s
+promise that the labels change none; the predicate changes no input's
+result, since where it fails `nestedClass` has succeeded or thrown
+already, which `PegExamples.lean` checks over the members' shapes
+against the table without it. The relation states the commitment as a
+premise of `instanceSide` over the members' frontiers rather than as a
+change to `method`, since the class side, which declares no nested
+class, reads the same text as a method; `class = ( ^1 )` and `class: x
+= ( ^1 )`, where no name follows, stay methods on both sides.
 
 **The second alternative is barred only within the limit** (decision
 39, the user's decision of 2026-12-13, `r[syntax.class-declaration]`,
@@ -823,8 +829,9 @@ each a premise of the constructor that implements it:
   modifier unless they take it as theirs;
 - a nested class's commitment (decision 38): a member of an instance
   side that begins `[accessModifier] "class" name` is a nested class
-  (`&([accessModifier] "class" name)`, `membersCommitted`), a premise
-  over the terminals each other member read, its frontier;
+  (`!([accessModifier] "class" name)` before the other members,
+  `membersCommitted`), a premise over the terminals each other member
+  read, its frontier;
 - a `||` selector takes every special token joined after it.
 
 `super` and an outer send read no message: `super` is a primary a
@@ -1099,9 +1106,9 @@ language id's two forms, the inheritance clause without a prefix, the
 access modifier a method, a lazy slot or a slot definition did not take,
 the lookahead after `super`, whose message stands on a lighter input,
 the end of a `||` selector's joined special tokens, and an instance
-side's members, each a nested class or read where `nestedClass` failed
-plainly -- where no `[accessModifier] "class" name` begins the input, so
-from terminals that do not begin so (`instanceMember_committed`,
+side's members, each a nested class or read behind `!([accessModifier]
+"class" name)` -- where no class head begins the input, so from
+terminals that do not begin so (`instanceMember_committed`,
 `Derives.consumes`). The class declaration's and the slot section's
 second alternatives need nothing: their negative premise is the
 placement's (decision 39). A question can be carried down the run as the
@@ -1381,7 +1388,7 @@ nonterminal stands in the alternative (`PlacesFollowed`), which
 the constructor states is read through `EvaluatesStar.complete_until`,
 which asks the stop only at the input the derivation leaves.
 A flat part whose places a constructor's items list is served by
-`placesFollowed_of_point`. Six points are proved so, each from its
+`placesFollowed_of_point`. Seven points are proved so, each from its
 constructors' premises: `doubleBarSelector_pointComplete`, its stop
 from `beginsWithJoinedSpecialToken` (`joinedSpecialToken_fails`);
 `languageId_word_pointComplete` and `languageId_name_pointComplete`,
@@ -1394,11 +1401,23 @@ the one the constructor reads and fails where it says none stands
 (`accessModifier_fails`); and
 `inheritanceClause_plain_pointComplete`, whose `!` passes and whose
 first alternative fails where no prefix word begins the clause
-(`prefixWords_fail`, `inheritancePrefix_fails`).
+(`prefixWords_fail`, `inheritancePrefix_fails`); and
+`instanceSide_pointComplete`, whose members a nested class reads by
+the induction and a lazy slot or a method behind `nestedClass`'s plain
+failure (`nestedClass_fails`) and the `!` (`classHead_fails`), both
+from `membersCommitted`: a committed member's frontier begins with no
+class head and is three terminals long at least
+(`member_frontier_long`), so its input begins with none
+(`beginsWithClassHead_of_reading`). The instance side rests on one
+obligation the first token does not settle, the lazy slot against the
+method -- `lazy where {` throws where the method `lazy where { T ::
+receiverType } = ( ^1 )` derives -- which `pointResidue` lists, at the
+place it stands (`instanceSideExclusion`), for the uniform check to
+discharge as it discharges `nodeResidue`.
 `parse_complete_of_open_points` states strong completeness under the
-residue's obligations and completeness at the five points still open:
-the compilation unit, the class declaration's and the slot section's
-second alternatives, the instance side, and `super`'s send.
+residue's obligations, `pointResidue`'s, and completeness at the four
+points still open: the compilation unit, the class declaration's and
+the slot section's second alternatives, and `super`'s send.
 
 **The placement in completeness, open** (decision 39). `CallsComplete`
 and `PointComplete` are stated over every derivation and do not yet

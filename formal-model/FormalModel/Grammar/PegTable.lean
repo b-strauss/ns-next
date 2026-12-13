@@ -162,7 +162,11 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .star (.sequence [.token .dot, headerExpressionBegins, .rule .expression]),
         .optional (.token .dot)])]
   | .instanceSide =>
-    .star (.choice [.rule .nestedClass, .labeledChoice [.rule .lazySlot, .rule .method]])
+    .star (.choice [.rule .nestedClass,
+      .sequence [
+        .notFollowedBy (.sequence [.optional (.terminal .accessModifier), .token .classWord,
+          .terminal .name]),
+        .labeledChoice [.rule .lazySlot, .rule .method]]])
   | .nestedClass =>
     .sequence [
       .followedBy (.sequence [.optional (.terminal .accessModifier), .token .classWord,
