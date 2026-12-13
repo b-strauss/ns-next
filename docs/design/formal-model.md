@@ -270,6 +270,19 @@ module its frame stands in. Two decisions with the user on 2026-12-11:
   reference module write `Newspeak3`, and of the goldens one writes
   `Newspeak3` and one `NewspeakNext`.
 
+**An instance side's member that begins as a nested class is one**
+(decision 38, the user's decision of 2026-12-13,
+`r[syntax.instance-side]`). After `[accessModifier] "class" name` the
+class declaration throws wherever it fails, so the PEG never reads such
+a member as a lazy slot or a method, and `ns-syntax`, which tries a
+nested class first on the same three tokens, refuses it alike: `class
+where { T :: receiverType } = ( ^1 )` is refused on an instance side.
+The relation states the commitment as a premise of `instanceSide` over
+the members' frontiers rather than as a change to `method`, since the
+class side, which declares no nested class, reads the same text as a
+method; `class = ( ^1 )` and `class: x = ( ^1 )`, where no name
+follows, stay methods on both sides.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
@@ -770,6 +783,10 @@ each a premise of the constructor that implements it:
   a lazy slot's name after `lazy` (`"lazy" [accessModifier]`) and a
   method (`[accessModifier] messagePattern`) begin with no access
   modifier unless they take it as theirs;
+- a nested class's commitment (decision 38): a member of an instance
+  side that begins `[accessModifier] "class" name` is a nested class
+  (`&([accessModifier] "class" name)`, `membersCommitted`), a premise
+  over the terminals each other member read, its frontier;
 - a `||` selector takes every special token joined after it.
 
 `super` and an outer send read no message: `super` is a primary a
@@ -1036,14 +1053,18 @@ and `Evaluates.items_derive` proves, by structural recursion over the
 meaning, that a success derives its erased items wherever every
 nonterminal it called derives its tree (`CallsDerive`). Where the
 relation's constructor is the alternative's items, `derives_of_items`
-makes the node at once; at the ten PEG points (`pegPoint`) a bridge
+makes the node at once; at the eleven PEG points (`pegPoint`) a bridge
 reads the premise off the predicate the PEG checked: the compilation
 unit's guard and the language id it did or did not find
 (`bridge_compilationUnit`, `languageId_failure_not_begins`), the
 language id's two forms, the inheritance clause without a prefix, the
 access modifier a method, a lazy slot or a slot definition did not
 take, the lookahead after `super`, whose message stands on a lighter
-input, and the end of a `||` selector's joined special tokens. The
+input, the end of a `||` selector's joined special tokens, and an
+instance side's members, each a nested class or read where
+`nestedClass` failed plainly -- where no `[accessModifier] "class"
+name` begins the input, so from terminals that do not begin so
+(`instanceMember_committed`, `Derives.consumes`). The
 class declaration's and the slot section's second alternatives take
 their negative premise from `NegativePremises`, asked at the evaluation
 itself. The question is carried down the run as the derivation is
@@ -1273,8 +1294,8 @@ what follows begins, a `&x` that surely succeeds there, an earlier
 alternative that can only fail where the later one and what follows
 begin (`failsBefore_of_checked`, `succeedsBefore_of_checked`,
 `excludes_of_checked`) -- and lists what remains, `nodeResidue`, which
-the kernel finds empty but at the eighteen nonterminals of
-`residueOwners` (`nodeResidue_outside`), 49 obligations in each
+the kernel finds empty but at the seventeen nonterminals of
+`residueOwners` (`nodeResidue_outside`), 47 obligations in each
 dialect. Few of them need more than a few tokens:
 
 - a unary message against a keyword message's generic selector,
@@ -1296,10 +1317,9 @@ dialect. Few of them need more than a few tokens:
   two stops of its binary messages; `inferenceExpr`'s alternatives,
   levels told from a message inference, whose selector may be a name,
   by the second token, and `primary`'s, by the first, both throwing
-  at the limit; `instanceSide`'s lazy slot against a method and its
-  nested class against both, the `&` before `nestedClass`'s
-  declaration, and the stops of `classHeader`'s and `tuple`'s
-  separators, which the token after a `.` decides.
+  at the limit; the `&` before `nestedClass`'s declaration, and the
+  stops of `classHeader`'s and `tuple`'s separators, which the token
+  after a `.` decides.
 
 **The k-token check.** `Grammar/Windows.lean` bounds the PEG by the
 input's first tokens, as many as a window holds: a window (`Window`) is
@@ -1354,9 +1374,9 @@ the one the constructor reads and fails where it says none stands
 first alternative fails where no prefix word begins the clause
 (`prefixWords_fail`, `inheritancePrefix_fails`).
 `parse_complete_of_open_points` states strong completeness under the
-residue's obligations and completeness at the four points still open:
+residue's obligations and completeness at the five points still open:
 the compilation unit, the class declaration's and the slot section's
-second alternatives, and `super`'s send.
+second alternatives, the instance side, and `super`'s send.
 
 **The literal tables.** The kernel checks the four tables the analyses
 read -- `relationLookahead`, `relationFollow`, `grammarStarts` and

@@ -520,7 +520,7 @@ places their nonterminals stand are what `Follows` follows there.
 Written by hand, they are kept in step with those constructors --
 `compilationUnitWithLanguageId`, `compilationUnitWithoutLanguageId`,
 `classDeclarationWithoutFactory`, `inheritanceClausePlain`,
-`slotSectionSequential`, `slotDefinitionWithModifier`,
+`instanceSide`, `slotSectionSequential`, `slotDefinitionWithModifier`,
 `slotDefinitionWithoutModifier`, `lazySlotAlone`, `lazySlotLazyFirst`,
 `lazySlotModifierFirst`, `methodWithModifier`,
 `methodWithoutModifier`, `primarySuper` and `doubleBarSelector` --
@@ -535,6 +535,8 @@ def pointItems : Nonterminal → List (List Item)
       .optional [.rule .classTypeParameters], .token .equals, .rule .inheritanceListAndOrBody]]
   | .inheritanceClause =>
     [[.terminal .name, .optional [.rule .typeArguments], .optional [.rule .message]]]
+  | .instanceSide =>
+    [[.many [.choice [[.rule .nestedClass], [.choice [[.rule .lazySlot], [.rule .method]]]]]]]
   | .slotSection =>
     [[.terminal .expectedBar, .many [.rule .slotDefinition], .terminal .expectedBar]]
   | .slotDefinition =>

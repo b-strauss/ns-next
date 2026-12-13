@@ -220,4 +220,20 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard module s!"class A = () ( {repeated 127 "class C = p = S () ( "}m = ( ){repeated 127 " ) ()"} )" ==
   .thrown .instanceSide
 
+/-! An instance side's member that begins `[accessModifier] "class"
+name` is a nested class (`r[syntax.instance-side]`): a method that
+begins so is refused there and accepted on a class side, and a method
+named `class`, which no name follows, is accepted. -/
+
+#guard module "class A = () ( class where { T :: receiverType } = ( ^1 ) )" ==
+  .thrown .classDeclaration
+#guard module "class A = () ( public class where { T :: receiverType } = ( ^1 ) )" ==
+  .thrown .classDeclaration
+#guard accepted "class A = () () : ( class where { T :: receiverType } = ( ^1 ) )"
+#guard accepted "class A = () ( class = ( ^1 ) )"
+#guard accepted "class A = () ( class: x = ( ^1 ) )"
+#guard accepted "class A = () ( public class = ( ^1 ) )"
+#guard accepted "class A = () ( class where = () () )"
+#guard accepted "class A = () ( foo where { T :: receiverType } = ( ^1 ) )"
+
 end FormalModel.Grammar.PegExamples

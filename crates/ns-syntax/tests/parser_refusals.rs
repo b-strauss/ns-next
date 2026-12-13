@@ -533,6 +533,28 @@ fn a_class_side_and_an_instance_side_are_refused_under_their_rules() {
     assert_refused(&nested, "class nesting too deep", "syntax.nesting-limit");
 }
 
+// spec: syntax.instance-side
+// spec: syntax.class-side
+// spec: syntax.class-declaration
+#[test]
+fn an_instance_side_member_that_begins_as_a_nested_class_is_one() {
+    assert_refused(
+        "class A = () ( class where { T :: receiverType } = ( ^1 ) )",
+        "expected Equals, found LeftBrace",
+        "syntax.class-declaration",
+    );
+    assert_refused(
+        "class A = () ( public class where { T :: receiverType } = ( ^1 ) )",
+        "expected Equals, found LeftBrace",
+        "syntax.class-declaration",
+    );
+    assert_accepted("class A = () () : ( class where { T :: receiverType } = ( ^1 ) )");
+    assert_accepted("class A = () ( class = ( ^1 ) )");
+    assert_accepted("class A = () ( class: x = ( ^1 ) )");
+    assert_accepted("class A = () ( public class = ( ^1 ) )");
+    assert_accepted("class A = () ( class where = () () )");
+}
+
 // spec: syntax.slot-section
 // spec: syntax.slot-definition
 // spec: syntax.lazy-slot

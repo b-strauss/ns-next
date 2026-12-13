@@ -193,6 +193,21 @@ def DerivationForest.toList : DerivationForest → List DerivationTree
   | .nil => []
   | .cons head tail => head :: tail.toList
 
+mutual
+
+/-- Every terminal a tree read, in order: its leaves and its nodes'
+leaves, a split's pieces as the derivation read them. -/
+def DerivationTree.frontier : DerivationTree → List GrammarToken
+  | .leaf token => [token]
+  | .node _ _ children => children.frontier
+
+/-- Every terminal a forest's trees read, in order. -/
+def DerivationForest.frontier : DerivationForest → List GrammarToken
+  | .nil => []
+  | .cons head tail => head.frontier ++ tail.frontier
+
+end
+
 /-! ## The conditions on a terminal
 
 `ECMA-262`'s "but not": the token-local side conditions, each a
@@ -383,6 +398,28 @@ inductive Matches : Terminal → List GrammarToken → List GrammarToken → Gra
       (split : splitDoubleBar token = some (first, more)) :
       Matches .expectedBar (token :: rest) (more ++ rest) first
 
+/-- The input left after a derivation read `terminal` from `input`: the
+token itself, or the first piece of a split (`Matches`), the pieces
+after it left in front of the input. A split's piece is a `>` or a `|`,
+of a kind the token it splits never has, so the two never meet. -/
+def consumeTerminal : List GrammarToken → GrammarToken → Option (List GrammarToken)
+  | [], _ => none
+  | token :: later, terminal =>
+    if token = terminal then some later
+    else
+      match splitClosingAngle token with
+      | some (first, more) => if first = terminal then some (more ++ later) else none
+      | none =>
+        match splitDoubleBar token with
+        | some (first, more) => if first = terminal then some (more ++ later) else none
+        | none => none
+
+/-- The input left after a derivation read `terminals` from `input`, one
+after another (`consumeTerminal`). -/
+def consumeAll : List GrammarToken → List GrammarToken → Option (List GrammarToken)
+  | input, [] => some input
+  | input, terminal :: later => (consumeTerminal input terminal).bind (consumeAll · later)
+
 /-! ## The lookaheads a premise reads
 
 Each is a Boolean function of the tokens from a position on, the PEG's
@@ -416,6 +453,36 @@ def languageIdFollows : List GrammarToken → Bool
         | name :: _ => first.kind == .classWord && TokenCondition.isName name
         | [] => false)
   | [] => false
+
+/-- `[accessModifier] "class" name` at the tokens' start: what begins a
+nested class (`nestedClass`'s lookahead), an access modifier taken
+whenever one stands first. A member of an instance side that begins so
+is a nested class, so that `class where { T :: receiverType } = ( ^1 )`
+is no method (`r[syntax.instance-side]`). -/
+-- spec: syntax.instance-side
+def beginsWithClassHead : List GrammarToken → Bool
+  | first :: second :: later =>
+    (first.kind == .classWord && TokenCondition.isName second) ||
+      (TokenCondition.isAccessModifier first && second.kind == .classWord &&
+        match later with
+        | name :: _ => TokenCondition.isName name
+        | [] => false)
+  | _ => false
+
+/-- Whether a member of an instance side is a nested class or begins
+otherwise than one (`beginsWithClassHead`): the commitment of
+`nestedClass`'s lookahead, which the instance side's other members are
+tried behind (`r[syntax.instance-side]`). -/
+-- spec: syntax.instance-side
+def memberCommitted : DerivationTree → Bool
+  | .node .nestedClass _ _ => true
+  | member => !beginsWithClassHead member.frontier
+
+/-- Whether every member of an instance side is committed
+(`memberCommitted`). -/
+-- spec: syntax.instance-side
+def membersCommitted (children : DerivationForest) : Bool :=
+  children.toList.all memberCommitted
 
 /-- Whether a language id begins the tokens: a leading `class` or access
 modifier is the language id exactly when a class category or a class
@@ -515,6 +582,9 @@ language, the constructor carries it as a premise:
   `lazy` and a method begin with no access modifier unless they take it
   as theirs (`!accessModifier`, `"lazy" [accessModifier]`,
   `[accessModifier] messagePattern`);
+- a nested class's commitment: a member of an instance side that begins
+  `[accessModifier] "class" name` is a nested class
+  (`&([accessModifier] "class" name)`, `membersCommitted`);
 - a `||` selector's greedy join.
 
 `super` is followed by a message, which the primary does not read: the
@@ -715,12 +785,15 @@ inductive Derives (lower : Lower) :
           .optional [.rule .expression, .many [.token .dot, .rule .expression],
             .optional [.token .dot]]] input rest children) :
       Derives lower dialect .classHeader input rest (.node .classHeader 0 children)
-  /-- `instanceSide → (nestedClass | (lazySlot /{L} method))*`. -/
+  /-- `instanceSide → (nestedClass | (lazySlot /{L} method))*`, where a
+  member that begins `[accessModifier] "class" name` is a nested class
+  (`nestedClass`'s lookahead). -/
   | instanceSide {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems lower dialect
         [.many [.choice [[.rule .nestedClass], [.choice [[.rule .lazySlot], [.rule .method]]]]]]
-        input rest children) :
+        input rest children)
+      (committed : membersCommitted children = true) :
       Derives lower dialect .instanceSide input rest (.node .instanceSide 0 children)
   /-- `nestedClass → classDeclaration`. -/
   | nestedClass {dialect : Dialect} {input rest : List GrammarToken}

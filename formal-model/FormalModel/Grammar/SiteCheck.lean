@@ -487,7 +487,7 @@ theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken} {
 /-- The nonterminals whose alternatives that are no PEG point leave
 obligations the first token does not settle. -/
 def residueOwners : List Nonterminal :=
-  [.classDeclaration, .message, .classHeader, .instanceSide, .nestedClass, .messagePattern,
+  [.classDeclaration, .message, .classHeader, .nestedClass, .messagePattern,
     .blockArgTypes, .whereClauseEntry, .setterBound, .inferenceExpr, .keywordArgument,
     .sendExpression, .messages, .binaryMessage, .keywordMessage, .cascade, .primary, .tuple]
 

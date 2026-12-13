@@ -85,36 +85,6 @@ theorem EvaluatesStar.complete_until (closed : NullableClosed table (nullableNon
 
 end Repetition
 
-section Reading
-
-variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
-
-/-- The terminal at a position whose input begins with a token. -/
-theorem Position.next_of_input {position : Position} {token : GrammarToken}
-    {after : List GrammarToken} (placed : position.input tokens = token :: after) :
-    ∃ rest, position.next tokens = some (token, rest) ∧ rest.input tokens = after := by
-  cases found : position.next tokens with
-  | none =>
-    rw [Position.next_none found] at placed
-    cases placed
-  | some pair =>
-    obtain ⟨first, rest⟩ := pair
-    have input := Position.next_input found
-    rw [placed, List.cons.injEq] at input
-    obtain ⟨rfl, same⟩ := input
-    exact ⟨rest, rfl, same.symm⟩
-
-/-- A terminal reads a token it accepts whole. -/
-theorem Evaluates.terminal_accepts {terminal : Terminal} {position : Position} {depth : Nat}
-    {token : GrammarToken} {after : List GrammarToken}
-    (placed : position.input tokens = token :: after) (accepted : terminal.accepts token = true) :
-    ∃ rest, Evaluates table tokens (.terminal terminal) position depth
-      (.success [.leaf token] rest depth) ∧ rest.input tokens = after := by
-  obtain ⟨rest, found, restPlaced⟩ := Position.next_of_input placed
-  exact ⟨rest, .terminal (by simp [readAt, found, accepted]), restPlaced⟩
-
-end Reading
-
 section DoubleBar
 
 variable {dialect : Dialect} {tokens : Array GrammarToken} {lower : Lower} {start : Nonterminal}
@@ -1145,9 +1115,10 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
   exact complete weight size calls input rest children position depth heavy light derived
 
 /-- Strong completeness from a start symbol of the book's, given the
-residue's obligations and completeness at the four PEG points not yet
+residue's obligations and completeness at the five PEG points not yet
 proved: the compilation unit, the class declaration and the slot
-section without their first alternatives, and `super`'s send. -/
+section without their first alternatives, the instance side, and
+`super`'s send. -/
 -- spec: syntax.peg
 theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
@@ -1161,6 +1132,8 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
       (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .classDeclaration 1)
     (slots : PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
       (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .slotSection 1)
+    (members : PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
+      (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .instanceSide 0)
     (superSend : PointComplete dialect tokens.toArray (derivesBelow (inputWeight tokens + 1))
       (Follows (derivesBelow (inputWeight tokens + 1)) dialect start) .primary 5)
     (valid : Valid dialect start tokens tree) :
@@ -1188,6 +1161,9 @@ theorem parse_complete_of_open_points {dialect : Dialect} {start : Nonterminal}
     obtain rfl : alternative = 1 := by
       rcases alternative with _ | _ | alternative <;> simp_all
     exact slots
+  case instanceSide =>
+    exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived; rfl) members
+      alternative
   case slotDefinition =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
       (slotDefinition_pointComplete startEnds) alternative

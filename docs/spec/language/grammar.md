@@ -125,7 +125,9 @@ a declaration, [`syntax.peg`](#r-syntax.peg) decides: an access modifier's
 word standing first in a slot or a method is the modifier, so it names a
 slot, a temporary or a method only behind one -- `| public public = 1. |`
 and `public private = ( ^1 )` are accepted, `| public |` and
-`public = ( ^1 )` are refused.
+`public = ( ^1 )` are refused; and a member of an instance side that
+begins `[accessModifier] class name` is a nested class
+([`syntax.instance-side`](#r-syntax.instance-side)).
 
 r[syntax.nesting-limit]
 Primaries, class declarations, chains of setter keywords, pattern
@@ -315,7 +317,14 @@ r[syntax.instance-side]
 The instance side is any number of members, each a nested class, a lazy
 slot or a method, tried in that order, with nothing between them: a dot
 between two members is refused, ``no `.` stands between a class's
-members (§6.3)``.
+members (§6.3)``. A member that begins `[accessModifier] class name` is
+a nested class, never a lazy slot or a method: past those words the
+class declaration throws wherever it fails
+([`syntax.class-declaration`](#r-syntax.class-declaration)), so that
+`class where { T :: receiverType } = ( ^1 )` is refused on an instance
+side and is a method on a class side
+([`syntax.class-side`](#r-syntax.class-side)), while `class = ( ^1 )`
+and `class: x = ( ^1 )`, where no name follows `class`, are methods.
 
 ```text
 instanceSide → (nestedClass | (lazySlot /{L} method))*
