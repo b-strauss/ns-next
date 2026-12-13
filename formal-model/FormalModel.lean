@@ -29,6 +29,7 @@ import FormalModel.Grammar.Completeness
 import FormalModel.Grammar.Shapes
 import FormalModel.Grammar.FirstFollow
 import FormalModel.Grammar.Starts
+import FormalModel.Grammar.Windows
 import FormalModel.Grammar.SiteCheck
 import FormalModel.Grammar.Tables
 import FormalModel.Grammar.Points
