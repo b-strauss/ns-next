@@ -3,11 +3,10 @@ import FormalModel.Grammar.Levels
 /-!
 # Every derivation is bracket-balanced
 
-`docs/design/formal-model.md`, "What `parse_sound` and `parse_complete`
-still need": where the first alternative of a class declaration throws
-at its class side,
-the second alternative reads the same tokens otherwise, and where what
-it reads ends is located by the brackets around it. Every production of the
+`docs/design/formal-model.md`, "The class-side lemma": where the first
+alternative of a class declaration throws at its class side, the second
+alternative reads the same tokens otherwise, and where what it reads
+ends is located by the brackets around it. Every production of the
 grammar writes its parentheses, square brackets and braces in pairs,
 each optional part, repetition and alternative of a choice balanced on
 its own, so every derivation's frontier is balanced in each pair: as

@@ -3,8 +3,8 @@ import FormalModel.Grammar.Soundness
 /-!
 # The reference parser's completeness, reduced to its choice points
 
-Strong completeness (`docs/design/formal-model.md`, "What
-`parse_complete` still needs"): where the relation derives a nonterminal
+Strong completeness (`docs/design/formal-model.md`, "Completeness
+reduced to its obligations"): where the relation derives a nonterminal
 from a position, nesting within the limit and standing where it is
 entered as a valid tree's subtree does (`Placed`, decision 39), and
 what follows the derivation is a continuation its callers allow, the
