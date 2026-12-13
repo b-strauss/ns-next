@@ -2131,6 +2131,21 @@ the 14 minutes its first run took. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.
 
+The model is about 38,200 lines of Lean: 7,700 in the lexical
+model's 11 modules, 29,900 in the grammar's 31 -- a fifth of them
+the alphabet, the abstract syntax, the relation, the PEG table and the
+examples, the rest the reference parser's proofs -- and the
+executables'. It declares 10,915 constants, 5,384 of them theorems.
+On the development machine `lake build` from a clean library takes
+about two minutes, its longest modules the lexical model's
+generated-text steps (`GenerateSteps.lean`) and the grammar's examples
+rather than its largest proofs; a change to one proof module rebuilds
+it and what imports it in seconds, and `check-axioms` takes about
+three and a half minutes. A proof over every alternative of the
+relation is one induction over its mutual recursor
+(`Derives.consumes`, `DerivesItems.profile`), and the arms of a case
+analysis that end alike share one body.
+
 
 ## Prior art
 
