@@ -1843,11 +1843,14 @@ runs:
 
 - a constant a module of the model declares that depends on an axiom
   beyond `propext`, `Classical.choice` and `Quot.sound`, a `sorry`'s
-  or a `native_decide`'s among them, found by Lean's `collectAxioms`
-  over every constant -- theorems, definitions, instances, inductive
-  types and what the elaborator generates beside them, whatever their
-  namespace, `private` ones included -- since a definition or an
-  instance can hold a proof as a theorem does;
+  or a `native_decide`'s among them, found over every constant --
+  theorems, definitions, instances, inductive types and what the
+  elaborator generates beside them, whatever their namespace,
+  `private` ones included -- since a definition or an instance can
+  hold a proof as a theorem does: one walk over every constant's type
+  and value decides, each constant met once, and only where it finds
+  such an axiom is each constant walked on its own by Lean's
+  `collectAxioms`, which names every one;
 - a constant of the model with `implemented_by` or `extern`, whose
   compiled code is another function than the one the proofs speak of,
   so that `lex-file` and the differential run would run a lexer nothing
@@ -2131,17 +2134,21 @@ the 14 minutes its first run took. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.
 
-The model is about 38,200 lines of Lean: 7,700 in the lexical
+The model is about 38,250 lines of Lean: 7,700 in the lexical
 model's 11 modules, 29,900 in the grammar's 31 -- a fifth of them
 the alphabet, the abstract syntax, the relation, the PEG table and the
 examples, the rest the reference parser's proofs -- and the
-executables'. It declares 10,915 constants, 5,384 of them theorems.
+executables'. It declares 10,916 constants, 5,384 of them theorems.
 On the development machine `lake build` from a clean library takes
-about two minutes, its longest modules the lexical model's
-generated-text steps (`GenerateSteps.lean`) and the grammar's examples
-rather than its largest proofs; a change to one proof module rebuilds
-it and what imports it in seconds, and `check-axioms` takes about
-three and a half minutes. A proof by induction over every
+about two minutes, the length of the chain of imports from the
+lexical model's determinism through the reference parser's proofs to
+`Composition.lean`, each module of which waits for the one before; the
+longest modules off that chain, the lexical model's generated-text
+steps (`GenerateSteps.lean`) and the grammar's examples, finish while
+it runs. A change to one proof module rebuilds it and what imports it
+in seconds, and `check-axioms` takes seconds, reading the library's
+environment and compiling none of its modules to native code. A
+proof by induction over every
 alternative of the relation is one induction over its mutual recursor
 (`Derives.consumes`, `DerivesItems.profile`), and the arms of a case
 analysis that end alike share one body.
