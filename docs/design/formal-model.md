@@ -1324,8 +1324,10 @@ place's placement puts it, what the items after it derive nesting
 within the limit from the alternative's depth, followed by what the
 alternative's own nonterminal may leave from there, and what a
 derivation entered deeper may leave, one entered shallower may leave
-too (`Follows.shallower`), which widens the follow and so weakens
-`CallsComplete`'s premise and strengthens every obligation -- and
+too (`Follows.shallower`), which widens the follow: every obligation
+grows stronger, and `CallsComplete`'s premise easier to meet, a side
+the lockstep clause relies on, so that completeness is to be proved
+over the wider follow -- and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
 what each nonterminal's derivations begin with, and `relationFollow`,
 what each may leave, both computed once and checked closed by the kernel
@@ -1395,7 +1397,11 @@ dialect, so that `nodeResidue` is empty but at the three nonterminals
 of `residueOwners` (`nodeResidue_outside`), three obligations in each
 dialect (`residueCount_check`):
 
-- the two- and three-token items, the unary message against a
+- the items two or three tokens settle -- alternatives that share a
+  leading `<-:` or `name`, or that part at the token after a `.`, in
+  `message`, `messages`, `cascade`, `keywordMessage`,
+  `keywordArgument`, `inferenceExpr`, `classDeclaration`,
+  `classHeader` and `tuple` --, the unary message against a
   keyword message's generic selector after a whole `typeArguments`,
   the type terms first in `blockArgTypes` and `setterBound`, and
   `nestedClass`'s `&` are settled;
@@ -1420,12 +1426,14 @@ as a premise of the constructor, which holds of the derivation at hand
 and not of every input the follow allows, so that a point's decision is
 no obligation of `Sites` but is proved from that premise, in
 `Grammar/Points.lean`. The site check serves a point's other parts:
-`sites_of_residue` asks only that `Follows` follow every place a
+`sites_of_residue` asks that `Follows` follow every place a
 nonterminal stands in the alternative (`PlacesFollowed`), which
 `Follows.plain` gives at an alternative that is no point and
-`Follows.point`, through `pointItems`, at one. A repetition whose stop
-the constructor states is read through `EvaluatesStar.complete_until`,
-which asks the stop only at the input the derivation leaves.
+`Follows.point`, through `pointItems`, at one, and that every place
+after the obligation stand in the alternative too (`PlacedIn`). A
+repetition whose stop the constructor states is read through
+`EvaluatesStar.complete_until`, which asks the stop only at the input
+the derivation leaves.
 A flat part whose places a constructor's items list is served by
 `placesFollowed_of_point`. Seven points are proved so, each from its
 constructors' premises: `doubleBarSelector_pointComplete`, its stop
@@ -1524,7 +1532,8 @@ be, by the same iterations in Lean's interpreter, and holds every
 literal to it with `#guard`, so that a grammar change that leaves a
 table sound but no longer the least fails the build, naming the table;
 its last check then fails with the computed tables as the Lean source
-of the literals, which replaces them. No proof depends on the iterations.
+of the literals, which replaces them. No proof depends on the
+iterations.
 `FirstAlternativeExcluded` is discharged from completeness once that
 holds for a prefix with any continuation the second alternative's
 success allows, and obligation (c) follows from `parse_complete` with
