@@ -1535,6 +1535,304 @@ theorem instanceSide_pointComplete (startEnds : (relationFollow start).has 53 = 
 
 end InstanceSide
 
+section SuperSend
+
+variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
+
+/-- A level around a flat part of a point's alternative whose places a
+constructor's items list, at a point whose nonterminals stand inside
+that level: `Follows.point` follows every place. -/
+theorem placesFollowed_of_level_point {owner : Nonterminal} {inner : PegExpression}
+    {items : List Item} (listed : items ∈ pointItems owner)
+    (deeper : pointPlacement owner = Placement.entry.deeper) (flat : inner.flat = true)
+    (covered : ∀ place ∈ occurrencesIn inner [], place ∈ occurrencesInItems items []) :
+    PlacesFollowed dialect start owner (.level inner) := by
+  intro called after placed occurs middle rest children ownerDepth depth derived shallow follows
+    allows
+  cases occurs with
+  | level within =>
+    have same := OccursIn.placed_of_flat within flat
+    subst same
+    exact .point listed (covered _ within.listed) derived shallow follows
+      (by rw [deeper]; exact allows)
+
+/-- A repetition never fails: it ends where its part does not go on. -/
+theorem EvaluatesStar.not_failure {table : Nonterminal → PegExpression} {inner : PegExpression}
+    {input : Position} {depth : Nat} {accumulated : List DerivationTree} {result : Result}
+    (evaluated : EvaluatesStar table tokens inner input depth accumulated result) :
+    result ≠ .failure :=
+  match evaluated with
+  | .more _ _ again => EvaluatesStar.not_failure again
+  | .unconsumed .. => nofun
+  | .fails _ => nofun
+  | .throws _ => nofun
+termination_by structural evaluated
+
+/-- `operandBegins` succeeds where `beginsWithOperand` holds. -/
+theorem operandBegins_succeeds {position : Position} {depth : Nat}
+    (begins : beginsWithOperand (position.input tokens) = true) :
+    ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens operandBegins position
+      depth (.success children rest newDepth) := by
+  have never : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+      operandBegins).mayThrow = false := by cases dialect <;> decide
+  unfold operandBegins at never ⊢
+  cases placed : position.input tokens with
+  | nil => rw [placed] at begins; cases begins
+  | cons first later =>
+    rw [placed] at begins
+    simp only [beginsWithOperand, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at begins
+    rcases begins with (((((((((name | string) | decimal) | radix) | symbol) | parenthesis) |
+      bracket) | brace) | angle) | ⟨⟨minus, spelled⟩, number⟩)
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .name) (depth := depth) placed (by simpa [Terminal.accepts] using name)
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .string) (depth := depth) placed (by simpa [Terminal.accepts] using string)
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .decimalNumber) (depth := depth) placed
+        (by simp [Terminal.accepts, decimal])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .radixNumber) (depth := depth) placed
+        (by simp [Terminal.accepts, radix])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .symbol) (depth := depth) placed (by simp [Terminal.accepts, symbol])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .leftParenthesis) (depth := depth) placed
+        (by simp [Terminal.accepts, parenthesis])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .leftBracket) (depth := depth) placed
+        (by simp [Terminal.accepts, bracket])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .leftBrace) (depth := depth) placed
+        (by simp [Terminal.accepts, brace])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .lessThan) (depth := depth) placed
+        (by simp [Terminal.accepts, angle])
+      exact choice_succeeds (by simp) never read
+    · cases later with
+      | nil => simp at number
+      | cons numberToken others =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at number
+        obtain ⟨joined, isDecimal⟩ := number
+        obtain ⟨minusRest, minusRead, minusPlaced⟩ := Evaluates.terminal_accepts
+          (table := grammarTable dialect) (terminal := .selector "-") (depth := depth) placed
+          (by simp [Terminal.accepts, minus, spelled])
+        obtain ⟨_, numberRead, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+          (terminal := .kind .decimalNumber) (depth := depth) minusPlaced
+          (by simp [Terminal.accepts, isDecimal])
+        have touched : beginsTouching tokens minusRest = true := by
+          obtain ⟨_, found, _⟩ := Position.next_of_input minusPlaced
+          simp [beginsTouching, found, joined]
+        exact choice_succeeds (by simp) never
+          (Evaluates.sequence (.cons minusRead (.cons (Evaluates.touching touched numberRead) .nil)))
+
+/-- `(binarySelector | "=" | "<" | ">" | "|")`, the binary operators
+`messageBegins` reads as one token. -/
+abbrev singleOperator : PegExpression :=
+  .choice [.token .binarySelector, .token .equals, .token .lessThan, .token .greaterThan,
+    .token .bar]
+
+/-- `messageBegins` after its optional `<-:`. -/
+abbrev messageAfterOperator : PegExpression :=
+  .choice [.terminal .name, .token .keyword, .sequence [singleOperator, operandBegins],
+    .sequence [.token .doubleBar, .star (.touching (.rule .specialToken)), operandBegins]]
+
+/-- `messageBegins` after its optional `<-:` succeeds where
+`beginsWithMessageAfterOperator` holds. -/
+theorem messageAfterOperator_succeeds {position : Position} {depth : Nat}
+    (begins : beginsWithMessageAfterOperator (position.input tokens) = true) :
+    ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens messageAfterOperator
+      position depth (.success children rest newDepth) := by
+  have never : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+      messageAfterOperator).mayThrow = false := by cases dialect <;> decide
+  cases placed : position.input tokens with
+  | nil => rw [placed] at begins; cases begins
+  | cons first later =>
+    rw [placed] at begins
+    simp only [beginsWithMessageAfterOperator, Bool.or_eq_true, Bool.and_eq_true,
+      beq_iff_eq] at begins
+    rcases begins with ((name | keyword) | ⟨selector, operand⟩) | ⟨bar, operand⟩
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .name) (depth := depth) placed (by simpa [Terminal.accepts] using name)
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .keyword) (depth := depth) placed
+        (by simp [Terminal.accepts, keyword])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, selectorRest, selectorDepth, selectorEvaluated⟩ :
+          ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens singleOperator
+            position depth (.success children rest newDepth) := by
+        have selectorNever : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+            singleOperator).mayThrow = false := by cases dialect <;> decide
+        rcases selector with (((same | same) | same) | same) | same <;>
+          obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+            (terminal := .kind first.kind) (depth := depth) placed (by simp [Terminal.accepts]) <;>
+          rw [same] at read <;>
+          exact choice_succeeds (by simp) selectorNever read
+      have selectorPlaced : selectorRest.input tokens = later := by
+        obtain ⟨alternative, member, read⟩ :=
+          EvaluatesChoice.decided_member (Evaluates.choice_success selectorEvaluated rfl) nofun
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+        rcases member with rfl | rfl | rfl | rfl | rfl <;>
+          obtain ⟨_, inputIs, _⟩ := Evaluates.terminal_whole (by decide) read <;>
+          rw [placed] at inputIs <;>
+          exact (List.cons.inj inputIs).2.symm
+      obtain ⟨_, _, _, operandEvaluated⟩ := operandBegins_succeeds (dialect := dialect)
+        (depth := selectorDepth) (by rw [selectorPlaced]; exact operand)
+      exact choice_succeeds (by simp) never
+        (Evaluates.sequence (.cons selectorEvaluated (.cons operandEvaluated .nil)))
+    · obtain ⟨barRest, barRead, barPlaced⟩ := Evaluates.terminal_accepts
+        (table := grammarTable dialect) (terminal := .kind .doubleBar) (depth := depth) placed
+        (by simp [Terminal.accepts, bar])
+      obtain ⟨starResult, starEvaluated⟩ := Evaluates.total (tokens := tokens)
+        (grammarTable_admits dialect) (.star (.touching (.rule .specialToken))) barRest depth
+      cases starResult with
+      | failure =>
+        cases starEvaluated with
+        | star starred => exact absurd rfl (EvaluatesStar.not_failure starred)
+      | thrown =>
+        exact ((Evaluates.obeys (grammarStarts_closed dialect)
+          (grammarTable_admits dialect).closed starEvaluated).never
+          (by cases dialect <;> decide)).elim
+      | success starChildren starRest starDepth =>
+        have starPlaced : starRest.input tokens = afterJoinedSpecialTokens later := by
+          cases starEvaluated with
+          | star starred => rw [EvaluatesStar.joinedSpecialTokens_rest starred rfl rfl, barPlaced]
+        obtain ⟨_, _, _, operandEvaluated⟩ := operandBegins_succeeds (dialect := dialect)
+          (depth := starDepth) (by rw [starPlaced]; exact operand)
+        exact choice_succeeds (by simp) never
+          (Evaluates.sequence (.cons barRead (.cons starEvaluated (.cons operandEvaluated .nil))))
+
+/-- `messageBegins` succeeds where `beginsWithMessage` holds. -/
+theorem messageBegins_succeeds {position : Position} {depth : Nat}
+    (begins : beginsWithMessage (position.input tokens) = true) :
+    ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens messageBegins position
+      depth (.success children rest newDepth) := by
+  cases placed : position.input tokens with
+  | nil => rw [placed] at begins; cases begins
+  | cons first later =>
+    rw [placed] at begins
+    simp only [beginsWithMessage] at begins
+    by_cases operator : first.kind = .eventualSendOperator
+    · simp only [operator, beq_self_eq_true, ↓reduceIte] at begins
+      obtain ⟨operatorRest, operatorRead, operatorPlaced⟩ := Evaluates.terminal_accepts
+        (table := grammarTable dialect) (terminal := .kind .eventualSendOperator) (depth := depth)
+        placed (by simp [Terminal.accepts, operator])
+      obtain ⟨_, _, _, afterEvaluated⟩ := messageAfterOperator_succeeds (dialect := dialect)
+        (depth := depth) (by rw [operatorPlaced]; exact begins)
+      have optionalRead : Evaluates (grammarTable dialect) tokens
+          (.optional (.token .eventualSendOperator)) position depth
+          (.success [.leaf first] operatorRest depth) := Evaluates.optional operatorRead
+      exact ⟨_, _, _, Evaluates.sequence (.cons optionalRead (.cons afterEvaluated .nil))⟩
+    · have notOperator : (first.kind == .eventualSendOperator) = false := by simpa using operator
+      simp only [notOperator, Bool.false_eq_true, ↓reduceIte] at begins
+      obtain ⟨_, found, _⟩ := Position.next_of_input placed
+      have operatorFails : Evaluates (grammarTable dialect) tokens (.token .eventualSendOperator)
+          position depth .failure :=
+        .terminalFails (by simp [readAt, found, Terminal.accepts, Terminal.split, operator])
+      obtain ⟨_, _, _, afterEvaluated⟩ := messageAfterOperator_succeeds (dialect := dialect)
+        (depth := depth) (by rw [placed]; exact begins)
+      have optionalRead : Evaluates (grammarTable dialect) tokens
+          (.optional (.token .eventualSendOperator)) position depth (.success [] position depth) :=
+        Evaluates.optional operatorFails
+      exact ⟨_, _, _, Evaluates.sequence (.cons optionalRead (.cons afterEvaluated .nil))⟩
+
+/-- `"super" [typeArguments]`, which the primary reads inside its
+level. -/
+abbrev superWithTypeArguments : PegExpression :=
+  .sequence [.word "super", .optional (.rule .typeArguments)]
+
+/-- A `super` send's primary: the PEG reads `super` and its type
+arguments inside the level the primary opens, and the `&` the
+constructor's `beginsWithMessage` passes; the earlier alternatives fail
+at `super`, which none of them begins with. -/
+-- spec: syntax.super
+theorem primary_super_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+    PointComplete dialect tokens (Follows dialect start) .primary 5 := by
+  intro weight size calls input rest children position depth heavy light derived follows bound
+    standing placed
+  have closed := (grammarTable_admits dialect).closed
+  cases derived with
+  | primarySuper items begins =>
+    have superShape : shapeAt tokens position = identifierShape "super" := by
+      match items with
+      | .terminal (.whole accepted) _ =>
+        simp only [Terminal.accepts, TokenCondition.isWord, Bool.and_eq_true,
+          beq_iff_eq] at accepted
+        simp [shapeAt, placed, headShape, shapeOf, accepted]
+    have opened : nestingWeight .primary 5 children = 1 := rfl
+    have shallow := shallow_of_wrapped_node (by decide) opened bound
+    have wrappedStanding := Stands.wrapped_children standing (by decide) opened
+    have deep := nestingWeight_le_nestingDepth .primary 5 children
+    rw [opened] at deep
+    have within : ¬ nestingLimit ≤ depth := by omega
+    have superSites : Sites (grammarTable dialect) tokens dialect (Follows dialect start)
+        .primary Placement.entry.deeper superWithTypeArguments [] :=
+      sites_of_residue startEnds
+        (placesFollowed_of_level_point (items := [.word "super", .optional [.rule .typeArguments]])
+          (by simp [pointItems]) rfl rfl (by
+            intro place member
+            simp [occurrencesIn, occurrencesInSequence, PegExpression.itemsOfSequence] at member
+            simp only [occurrencesInItems, occurrencesInItem]
+            simp [member]))
+        Placement.entry.deeper superWithTypeArguments [] (fun _ _ _ occurs => .level occurs)
+        (fun _ _ member => by simp [occurrencesInItems] at member) (by
+          have empty : residue dialect .primary Placement.entry.deeper superWithTypeArguments [] =
+              [] := by
+            cases dialect <;> decide
+          rw [empty]
+          simp)
+    obtain ⟨superRest, superEvaluated, superPlaced⟩ :=
+      Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth)
+        (placement := Placement.entry.deeper)
+        (by simp [Placement.Allows, Placement.deeper, Placement.entry])
+        (expression := superWithTypeArguments) rfl (by cases dialect <;> decide) superSites
+        (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using items) heavy
+        (Continued.ofFollow follows) (small_of_node light) shallow wrappedStanding placed
+    obtain ⟨_, _, _, aheadEvaluated⟩ := messageBegins_succeeds (dialect := dialect)
+      (depth := depth) (by rw [superPlaced]; exact begins)
+    refine ⟨superRest, ?_, superPlaced⟩
+    have levelEvaluated := Evaluates.level within superEvaluated
+    have aheadThrowing := Evaluates.throwing (rule := .super) (Evaluates.followedBy aheadEvaluated)
+    simp only [levelResult, followedByResult, throwingResult] at levelEvaluated aheadThrowing
+    have evaluated := Evaluates.sequence (.cons levelEvaluated (.cons aheadThrowing .nil))
+    have reached := EvaluatesAlternatives.reach (nonterminal := .primary)
+      (table := grammarTable dialect)
+      (alternatives := (grammarTable dialect .primary).alternativesOf.1)
+      (labeled := (grammarTable dialect .primary).alternativesOf.2) (target := 5)
+      (by simp [grammarTable, PegExpression.alternativesOf]) evaluated
+      (fun earlier earlierExpression below earlierFound => by
+        have isLevel : ∃ inner, earlierExpression = .level inner ∧
+            (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+              inner).mayNotFail.has (identifierShape "super") = false := by
+          rcases earlier with _ | _ | _ | _ | _ | earlier <;>
+            simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.some.injEq] at earlierFound
+          all_goals first
+            | omega
+            | (subst earlierFound; exact ⟨_, rfl, by cases dialect <;> decide⟩)
+        obtain ⟨inner, rfl, innerFails⟩ := isLevel
+        obtain ⟨innerResult, innerEvaluated⟩ := Evaluates.total (tokens := tokens)
+          (grammarTable_admits dialect) inner position (depth + 1)
+        have failed : innerResult = .failure :=
+          (Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
+            innerEvaluated).mayNotFail (by rw [superShape]; exact innerFails)
+        subst failed
+        refine ⟨_, Evaluates.level within innerEvaluated, ?_⟩
+        simp [levelResult, Declines, grammarTable, PegExpression.alternativesOf]) 5 0 none rfl
+    simp only [List.append_nil, List.nil_append] at reached
+    rw [DerivationForest.ofReversed_reverse_toList] at reached
+    exact reached
+
+end SuperSend
+
 section CompilationUnit
 
 variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
@@ -1967,8 +2265,7 @@ theorem pointComplete_of_only {nonterminal : Nonterminal} {chosen : Nat}
 
 /-- Strong completeness from a start symbol of the book's, given the
 soundness of the first alternatives the negative premises consult
-(`FirstAlternativesSound`) and completeness at the one PEG point not
-yet proved, `super`'s send.
+(`FirstAlternativesSound`): every PEG point proved.
 
 `PointComplete` asks of the node that it stand where it is entered
 (`Stands`), so that the class declaration's and the slot section's
@@ -1980,12 +2277,10 @@ nests beyond the limit from the node's depth
 alternative, whose success would be such a reading within the limit,
 does not succeed. -/
 -- spec: syntax.peg
-theorem parse_complete_of_super_send {dialect : Dialect} {start : Nonterminal}
+theorem parse_complete_of_first_alternatives_sound {dialect : Dialect} {start : Nonterminal}
     {tokens : List GrammarToken} {tree : DerivationTree}
     (isStart : start = .compilationUnit ∨ start = .codeBody)
     (sound : FirstAlternativesSound dialect tokens.toArray)
-    (superSend : PointComplete dialect tokens.toArray
-      (Follows dialect start) .primary 5)
     (valid : Valid dialect start tokens tree) :
     ∃ last, parse dialect start tokens = .success tree [last] := by
   have startEnds := relationFollow_start_ends isStart
@@ -2028,7 +2323,7 @@ theorem parse_complete_of_super_send {dialect : Dialect} {start : Nonterminal}
   case primary =>
     obtain rfl : alternative = 5 := by
       rcases alternative with _ | _ | _ | _ | _ | _ | alternative <;> simp_all
-    exact superSend
+    exact primary_super_pointComplete startEnds
   case doubleBarSelector =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
       doubleBarSelector_pointComplete alternative

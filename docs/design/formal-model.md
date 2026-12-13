@@ -1352,10 +1352,11 @@ derivation entered deeper may leave, one entered shallower may leave
 too (`Follows.shallower`), which widens the follow. Both sides of an
 obligation widen with it: what it asks of the PEG is asked at more
 depths, and the `CallsComplete` it assumes covers more contexts, a
-side the lockstep clause relies on. Completeness is therefore to be
-proved over the wider follow, a burden that now falls on the
-`PointComplete` of the points still open and on the joint induction
-(`Follows.shallower`'s case in "Not proved either") -- and
+side the lockstep clause relies on. Completeness is therefore proved
+over the wider follow: every point's `PointComplete` holds over it, the
+class declaration's and the slot section's under the premise
+`FirstAlternativesSound` (`Follows.shallower`'s case in "Not proved
+either") -- and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
 what each nonterminal's derivations begin with, and `relationFollow`,
 what each may leave, both computed once and checked closed by the kernel
@@ -1471,7 +1472,8 @@ repetition whose stop the constructor states is read through
 `EvaluatesStar.complete_until`, which asks the stop only at the input
 the derivation leaves.
 A flat part whose places a constructor's items list is served by
-`placesFollowed_of_point`. Eight points are proved so, each from its
+`placesFollowed_of_point`, and a level around one, at `super`, by
+`placesFollowed_of_level_point`. The points are proved so, each from its
 constructors' premises: `compilationUnit_pointComplete`, its guard
 from the dialect the language id selects or, without one, from the
 first token of what follows (`unitGuard`), and its optional language
@@ -1503,7 +1505,12 @@ obligation the first token does not settle, the lazy slot against the
 method -- `lazy where {` throws where the method `lazy where { T ::
 receiverType } = ( ^1 )` derives -- stated at the place it stands
 (`instanceSideExclusion`) and settled by the lockstep clause
-(`instanceSideExclusion_holds`).
+(`instanceSideExclusion_holds`). And
+`primary_super_pointComplete` reads `super` and its type arguments
+inside the primary's level and the `&` where `beginsWithMessage` says
+a message's first tokens follow (`messageBegins_succeeds`), and its
+earlier alternatives, each a level, fail inside it, since `super`'s
+shape begins none of them.
 The class declaration's and the slot section's second alternatives
 are proved by one theorem, `secondAlternative_pointComplete`: the
 node's negative premise (`FirstAlternativeTooDeep`, below) says no
@@ -1517,9 +1524,9 @@ success would be such a reading is the PEG's soundness at its run, a
 premise here (`FirstAlternativesSound`): wherever the PEG's first
 alternative succeeds entered within the limit, its tree is a reading
 `validReadings` holds and nests within the limit.
-`parse_complete_of_super_send` states strong completeness under
-`FirstAlternativesSound` and completeness at the one point still
-open, `super`'s send.
+`parse_complete_of_first_alternatives_sound` states strong
+completeness under `FirstAlternativesSound` alone, every point
+proved.
 
 **The placement in completeness** (decision 39). `CallsComplete`
 asks of a derivation, beside the nesting bound, that it stand where it
@@ -1575,15 +1582,16 @@ leave a `Valid` tree the parse refuses.
 Not proved either: the soundness of refusals (`parse_refusal_sound`,
 decision 37), `valid_unique`, which follows from `parse_complete`, and
 `parseText_spec`, which composes `lex_sound` and `lex_complete` with
-`parse_sound` and `parse_complete`. Nor are the premises of
-`parse_complete_of_super_send`: `FirstAlternativesSound`, which the
-joint induction is to prove from soundness and completeness at lighter
-inputs, and completeness at `super`'s point. Nor is completeness over
-the follow `Follows.shallower` widens: a point's `PointComplete` and the
-joint induction must hold at every depth the follow reaches, and one
-case can make that false -- a labeled choice that catches the nesting
-throw, whose earlier alternative throws at `d + 1` but may succeed at
-a shallower depth `d` that only `Follows.shallower` reaches.
+`parse_sound` and `parse_complete`. Nor is the premise of
+`parse_complete_of_first_alternatives_sound`, `FirstAlternativesSound`,
+which the joint induction is to prove from soundness and completeness
+at lighter inputs. It carries the one case of the follow
+`Follows.shallower` widens that the points' proofs do not settle by
+themselves: a labeled choice that catches the nesting throw, whose
+first alternative throws at `d + 1` but may succeed at a shallower
+depth `d` that only `Follows.shallower` reaches -- the class
+declaration's and the slot section's, whose points take the first
+alternative's success from the premise.
 
 ## Trust
 
