@@ -3,9 +3,10 @@ import FormalModel.Grammar.FrameLoop
 /-!
 # What the PEG derives, the relation derives
 
-The reference parser's soundness, up to two premises: a success of the
-PEG's meaning (`Evaluates`, `Semantics.lean`) is a derivation of the
-declarative relation (`Derives`, `Derivation.lean`).
+The reference parser's soundness, up to one premise
+(`ReachedPremises`): a success of the PEG's meaning (`Evaluates`,
+`Semantics.lean`) is a derivation of the declarative relation
+(`Derives`, `Derivation.lean`).
 
 **Totality.** Under `Admits` every expression answers at every position
 and depth (`Evaluates.total`, `EvaluatesNode.total`): the interpreter
@@ -3651,7 +3652,7 @@ end Nodes
 
 /-! ### The outer send's levels -/
 
-section Shallow
+section Kept
 
 variable {tokens : Array GrammarToken} {dialect : Dialect} {size : Nat}
 
@@ -3915,7 +3916,8 @@ theorem calls_placed (dialect : Dialect) (tokens : Array GrammarToken) (readings
       exact asked _ _ _ .node premise (EvaluatesNode.secondTaken node),
       PlacedChildren.of_laid _ _ _ laid⟩
 
-end Shallow
+end Kept
+
 /-- What `parse` accepts nests no deeper than the limit
 (`r[syntax.nesting-limit]`, obligation (d)'s soundness half): its run
 enters no level past the limit, and its tree breaks no condition. -/
@@ -3946,7 +3948,6 @@ theorem parse_placed {dialect : Dialect} {start : Nonterminal} {tokens : List Gr
     (tree.walkWeight + 1)).node _ _ 0 tree _ (Nat.zero_le _) (Nat.lt_succ_self _)
     (firstCondition_none_unrefused noCondition) evaluated premises).1
   simpa [Position.input] using placed
-
 
 /-- What `parse` accepts is valid, wherever the first alternative is
 excluded within the limit at what its run reaches (`ReachedPremises`):
