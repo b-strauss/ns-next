@@ -1200,11 +1200,15 @@ one weight, on the tree's (`CallsComplete`): a nonterminal the relation
 derives, leaving an input its follow allows and nesting within the
 limit from the depth it is entered at, is read by the PEG with the same
 tree, leaving the same input. A node's children lie below its measure,
-and so does every derivation from an input after the node's start,
-what follows the node among them; each obligation below is asked under
-that hypothesis, so that it may read past a place by completeness --
-the whole type argument list a unary message reads before a generic
-keyword's colon stops it. At every
+and so does every derivation from a lighter input. Each obligation
+below is asked at every measure its place's input is no heavier than,
+so that what it may rely on is exactly this: for a stop, a `!` and an
+`&`, completeness from any input strictly lighter than the place's --
+what follows the place's first token, never what begins at the place
+itself; for an exclusion, also the chosen derivation's children at the
+place's input; for a point, also the node's children. That is enough
+for the whole type argument list a unary message reads after its name
+before a generic keyword's colon stops it. At every
 alternative that is no PEG point the depth needs no obligation: the
 shapes the kernel checked (`grammarTable_nestingShapes`) carry the
 bound into every part -- a flat alternative at the node's depth, a

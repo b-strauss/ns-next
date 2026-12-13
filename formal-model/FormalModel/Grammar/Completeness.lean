@@ -384,9 +384,12 @@ derives one from an input lighter than `weight`, or from one no heavier
 with a tree weighing less than `size`, the input it leaves allowed by its
 follow and the tree nesting within the limit from where it is entered,
 the PEG reads the same tree and leaves the same input. A node's children
-are below its own measure, and so is every derivation from an input after
-the node's start -- what follows it among them, which a choice point's
-obligation reads past the node's end. -/
+are below its own measure, and so is every derivation from an input
+lighter than the node's. An obligation is asked at every measure its
+place's input is no heavier than, so that all it may rely on is
+completeness from inputs strictly lighter than its place's -- what
+follows the place's first token, never what begins at the place
+itself -- and, for an exclusion, the chosen derivation's children. -/
 def CallsComplete (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
     (lower : Lower) (dialect : Dialect) (follow : Follow) (weight size : Nat) : Prop :=
   ∀ nonterminal input rest tree position depth,
@@ -415,9 +418,10 @@ def Continued (later : List Item) (middle : List GrammarToken) (ownerDepth : Nat
 /-- `expression`, placed by `placement`, fails where the rest of the
 alternative goes on: a repetition ends there, an optional part is left
 out, a `!` passes. Each obligation is asked under the induction's
-hypothesis at a measure its input is no heavier than (`CallsComplete`),
-so that it may read what follows by completeness below -- a whole type
-argument list a unary message reads before it fails. -/
+hypothesis at every measure its input is no heavier than
+(`CallsComplete`), so that it may rely on completeness from inputs
+strictly lighter than its place's -- a whole type argument list a
+unary message reads after its name before it fails. -/
 def FailsBefore (placement : Placement) (expression : PegExpression) (later : List Item) : Prop :=
   ∀ weight size, CallsComplete table tokens lower dialect follow weight size →
   ∀ middle position ownerDepth depth, inputWeight middle ≤ weight →
