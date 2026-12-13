@@ -53,6 +53,20 @@ theorem Derives.first_alternative_leaf_head {dialect : Dialect} {nonterminal : N
       cases items with
       | terminal _ _ => exact ⟨_, _, rfl⟩
 
+/-- What follows a leading leaf is strictly lighter than the input it
+was consumed from. -/
+theorem consumeAll_leaf_lighter {input rest : List GrammarToken} {token : GrammarToken}
+    (consumed : consumeAll input (DerivationTree.leaf token).frontier = some rest) :
+    inputWeight rest < inputWeight input := by
+  simp only [DerivationTree.frontier, consumeAll] at consumed
+  cases terminalConsumed : consumeTerminal input token with
+  | none => rw [terminalConsumed] at consumed; cases consumed
+  | some afterToken =>
+    rw [terminalConsumed] at consumed
+    simp only [Option.bind_some, Option.some.injEq] at consumed
+    subst consumed
+    exact consumeTerminal_lighter terminalConsumed
+
 /-- What agreeing levels give at an input no heavier than `bound`: the
 placement over one level of readings is the placement over another,
 for a tree and for a forest, wherever both levels lie above `bound`. -/
@@ -89,15 +103,7 @@ theorem firstAlternativeTooDeep_agree (lighter : ∀ smaller < bound, LevelsAgre
     cases nonterminal <;> simp [hasNegativePremise]), ?_⟩
   obtain ⟨token, tail, rfl⟩ := derived.first_alternative_leaf_head negative
   obtain ⟨-, rest, consumed, tailPlaced⟩ := placed.2
-  have restLighter : inputWeight rest < inputWeight input := by
-    simp only [DerivationTree.frontier, consumeAll] at consumed
-    cases terminalConsumed : consumeTerminal input token with
-    | none => rw [terminalConsumed] at consumed; cases consumed
-    | some afterToken =>
-      rw [terminalConsumed] at consumed
-      simp only [Option.bind_some, Option.some.injEq] at consumed
-      subst consumed
-      exact consumeTerminal_lighter terminalConsumed
+  have restLighter := consumeAll_leaf_lighter consumed
   exact ⟨trivial, rest, consumed,
     ((lighter (inputWeight rest) (by omega)) otherBelow below (by omega) (by omega)).2 _ _ _ _
       _ _ (Nat.le_refl _) tailPlaced⟩
@@ -167,15 +173,7 @@ theorem placed_levels_agree {dialect : Dialect} {nonterminal : Nonterminal}
   refine ⟨fun premise => absurd premise (by cases nonterminal <;> simp [hasNegativePremise]), ?_⟩
   obtain ⟨token, tail, rfl⟩ := derived.first_alternative_leaf_head negative
   obtain ⟨-, rest, consumed, tailPlaced⟩ := placed.2
-  have restLighter : inputWeight rest < inputWeight input := by
-    simp only [DerivationTree.frontier, consumeAll] at consumed
-    cases terminalConsumed : consumeTerminal input token with
-    | none => rw [terminalConsumed] at consumed; cases consumed
-    | some afterToken =>
-      rw [terminalConsumed] at consumed
-      simp only [Option.bind_some, Option.some.injEq] at consumed
-      subst consumed
-      exact consumeTerminal_lighter terminalConsumed
+  have restLighter := consumeAll_leaf_lighter consumed
   exact ⟨trivial, rest, consumed,
     (levelsAgree (inputWeight rest) level otherLevel (by omega) (by omega)).2 _ _ _ _ _ _
       (Nat.le_refl _) tailPlaced⟩
