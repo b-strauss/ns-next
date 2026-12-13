@@ -54,9 +54,10 @@ only restates a commitment -- an optional part's greedy one,
 `!accessModifier slotName` beside `accessModifier slotName^r`, or a
 nested class's, `!([accessModifier] "class" name)` before an instance
 side's other members ([`syntax.instance-side`](#r-syntax.instance-side))
--- keeps the labels from deciding what the commitment would. Every choice whose first alternative can throw a label while a
-later alternative can still derive is written as a labeled choice, `L`
-the labels that can be thrown beneath its first alternative; every other
+-- keeps the labels from deciding what the commitment would. Every
+choice whose first alternative can throw a label while a later
+alternative can still derive is written as a labeled choice, `L` the
+labels that can be thrown beneath its first alternative; every other
 throw stands only where no alternative, optional part or repetition
 around it could derive the input in its place. So the labels change no
 module's derivation, only the rule a refusal names. A module the grammar

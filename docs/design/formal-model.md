@@ -304,15 +304,17 @@ limit"). The premise depends on the depth the node stands at, which a
 derivation does not carry, so the relation leaves it out of `Derives`
 and `Valid` checks it on the derived tree, by a walk that places each
 node at its depth and its input (`Placed`, "The grammar as a
-declarative relation") -- the alternative, a depth threaded through
-every constructor of `Derives`, touches every user of the relation for
-a premise two constructors ask. Where every reading through the first
-alternative stays within the limit the two formulations agree, and an
-`#eval` search over about two million instances found none where they
-differ on a text believed valid; their equivalence is an optional
-theorem, no longer a prerequisite. It replaces the former half of the
-premise beyond the limit, which `parse_sound` would have had to prove
-for every accepted run.
+declarative relation"): `Derives` stays the book's productions alone,
+a plain inductive relation without depths, and the premise is stated
+where the book states the tree's conditions, beside `WellFormed`,
+relative to where the node stands in the tree -- as the nesting limit
+itself is a condition of the tree, not of a production. Where every
+reading through the first alternative stays within the limit the two
+formulations agree, and an `#eval` search over about two million
+instances found none where they differ on a text believed valid; their
+equivalence is an optional theorem, no longer a prerequisite. It
+replaces the former half of the premise beyond the limit, which
+`parse_sound` would have had to prove for every accepted run.
 
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
@@ -792,7 +794,14 @@ its tree read one after another (`Derives.consumes`), and no heavier a
 rest than its input (`Derives.lighter`). A tree whose nodes with the
 premise stand where no derivation through the first alternative begins
 at all is placed at every depth (`Placed.of_premiseSites`), by which the
-examples prove their placement.
+examples prove their placement. The refusing side is pinned too:
+`class Pair = other = Object new () ()` read without a factory and
+`|| a <A>||` read with a sequential section are not `Valid`, the
+reading through the first alternative a placed one; a nested class one
+level below the limit refuses its declaration's reading without a
+factory, the declaration standing inside the level at the limit, where
+the factory reading still fits; and one at the limit places it, every
+factory reading nesting beyond the limit from there.
 
 **Every PEG point stated declaratively** (decision 1). Ordered choice,
 predicates and greedy commitment change the language at these points,
@@ -1438,6 +1447,27 @@ alternative to the children it reads -- in a flat part at the node's
 depth on the input `consumeAll` leaves, in a wrapped one a level down
 -- and to the two points as the node's own premise, from which the
 PEG's first alternative fails there.
+
+**The lookahead's reading is not placed** (decision 39). `Placed`
+walks the derived tree's children only; the reading behind a lookahead
+`&x` is no child, so a negative premise inside it is not checked, and
+the relation's `&message` after `super` (`primarySuper`) admits a
+reading the PEG's `&message`, which runs with its ordered choices,
+would not take -- a message may hold a slot section, as in a block
+argument, `super foo: [ | | x | | ... ]`. This leaves `Valid` as it
+would be with a placed lookahead: `super`'s level ends before the
+`&message`, and whatever message it reads -- a unary message, a binary
+operator and its operand, a keyword message's parts, an enclosing
+keyword message's next part in `a foo: super bar: [...]` -- the derived
+tree reads too, by subtrees standing at the same depth, since
+`message`, `keywordMessage` and `binaryMessage` open no level, and on
+the same input. Those subtrees are placed wherever the tree is `Valid`,
+so a placed reading of the message stands there, and completeness at
+`super`'s point takes the PEG's `&message` from it. The argument holds
+because `message` is the only nonterminal behind a lookahead; a
+lookahead before a nonterminal the derived tree does not read again
+would need its reading placed, by a placement premise on the
+`followedBy` item.
 
 **The literal tables.** The kernel checks the four tables the analyses
 read -- `relationLookahead`, `relationFollow`, `grammarStarts` and

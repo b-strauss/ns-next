@@ -641,32 +641,36 @@ def blockDoubleBarTree : DerivationTree :=
                                 leaf ⟨.decimalNumber, "1", 13, 14, false⟩]]]]]]]]],
               leaf ⟨.rightBracket, "]", 14, 15, true⟩]]]]]]
 
+/-- The declaration of `class Pair = other = Object new () ()`, read with
+its factory. -/
+def classPairDeclaration : DerivationTree :=
+  node .classDeclaration 0 [
+    leaf ⟨.classWord, "class", 0, 5, false⟩,
+    leaf ⟨.identifier, "Pair", 6, 10, false⟩,
+    node .messagePattern 0 [
+      node .binaryPattern 0 [
+        node .binaryOperator 1 [
+          leaf ⟨.equals, "=", 11, 12, false⟩],
+        node .parameter 0 [
+          leaf ⟨.identifier, "other", 13, 18, false⟩]]],
+    leaf ⟨.equals, "=", 19, 20, false⟩,
+    node .inheritanceListAndOrBody 1 [
+      node .inheritanceClause 1 [
+        leaf ⟨.identifier, "Object", 21, 27, false⟩,
+        node .message 0 [
+          node .unaryMessage 0 [
+            leaf ⟨.identifier, "new", 28, 31, false⟩]]],
+      node .classBody 0 [
+        leaf ⟨.leftParenthesis, "(", 32, 33, false⟩,
+        node .classHeader 0 [],
+        leaf ⟨.rightParenthesis, ")", 33, 34, true⟩,
+        leaf ⟨.leftParenthesis, "(", 35, 36, false⟩,
+        node .instanceSide 0 [],
+        leaf ⟨.rightParenthesis, ")", 36, 37, true⟩]]]
+
 /-- The tree of `class Pair = other = Object new () ()`. -/
 def classPairTree : DerivationTree :=
-  node .compilationUnit 0 [
-    node .classDeclaration 0 [
-      leaf ⟨.classWord, "class", 0, 5, false⟩,
-      leaf ⟨.identifier, "Pair", 6, 10, false⟩,
-      node .messagePattern 0 [
-        node .binaryPattern 0 [
-          node .binaryOperator 1 [
-            leaf ⟨.equals, "=", 11, 12, false⟩],
-          node .parameter 0 [
-            leaf ⟨.identifier, "other", 13, 18, false⟩]]],
-      leaf ⟨.equals, "=", 19, 20, false⟩,
-      node .inheritanceListAndOrBody 1 [
-        node .inheritanceClause 1 [
-          leaf ⟨.identifier, "Object", 21, 27, false⟩,
-          node .message 0 [
-            node .unaryMessage 0 [
-              leaf ⟨.identifier, "new", 28, 31, false⟩]]],
-        node .classBody 0 [
-          leaf ⟨.leftParenthesis, "(", 32, 33, false⟩,
-          node .classHeader 0 [],
-          leaf ⟨.rightParenthesis, ")", 33, 34, true⟩,
-          leaf ⟨.leftParenthesis, "(", 35, 36, false⟩,
-          node .instanceSide 0 [],
-          leaf ⟨.rightParenthesis, ")", 36, 37, true⟩]]]]
+  node .compilationUnit 0 [classPairDeclaration]
 
 /-- The tree of `class A = p = S foo bar () ()`. -/
 def classSuperclassSendTree : DerivationTree :=
@@ -775,26 +779,28 @@ def temporaryTypedInitializedTree : DerivationTree :=
       leaf ⟨.bar, "|", 22, 23, false⟩],
     node .statements 2 []]
 
+/-- The simultaneous slot section of `|| a <A>||`. -/
+def simultaneousTypedSection : DerivationTree :=
+  node .slotSection 0 [
+    leaf ⟨.bar, "|", 0, 1, false⟩,
+    leaf ⟨.bar, "|", 1, 2, true⟩,
+    node .slotDefinition 0 [
+      node .slotName 0 [
+        leaf ⟨.identifier, "a", 3, 4, false⟩,
+        node .type 0 [
+          leaf ⟨.lessThan, "<", 5, 6, false⟩,
+          node .typeExpr 0 [
+            node .typeTerm 0 [
+              node .typeFactor 0 [
+                node .typePrimary 0 [
+                  leaf ⟨.identifier, "A", 6, 7, true⟩]]]],
+          leaf ⟨.greaterThan, ">", 7, 8, true⟩]]],
+    leaf ⟨.bar, "|", 8, 9, true⟩,
+    leaf ⟨.bar, "|", 9, 10, true⟩]
+
 /-- The tree of `|| a <A>||`. -/
 def simultaneousTypedTree : DerivationTree :=
-  node .codeBody 0 [
-    node .slotSection 0 [
-      leaf ⟨.bar, "|", 0, 1, false⟩,
-      leaf ⟨.bar, "|", 1, 2, true⟩,
-      node .slotDefinition 0 [
-        node .slotName 0 [
-          leaf ⟨.identifier, "a", 3, 4, false⟩,
-          node .type 0 [
-            leaf ⟨.lessThan, "<", 5, 6, false⟩,
-            node .typeExpr 0 [
-              node .typeTerm 0 [
-                node .typeFactor 0 [
-                  node .typePrimary 0 [
-                    leaf ⟨.identifier, "A", 6, 7, true⟩]]]],
-            leaf ⟨.greaterThan, ">", 7, 8, true⟩]]],
-      leaf ⟨.bar, "|", 8, 9, true⟩,
-      leaf ⟨.bar, "|", 9, 10, true⟩],
-    node .statements 2 []]
+  node .codeBody 0 [simultaneousTypedSection, node .statements 2 []]
 
 /-- The class side's tree of `class where { T :: receiverType } = ( ^1 )`:
 one method, its unary pattern `class` and a where clause. -/
@@ -1122,6 +1128,65 @@ theorem class_pair_has_binary_factory : Valid .newspeak3 .compilationUnit classP
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
+/-- The declaration of `class Pair = other = Object new () ()` read with
+its factory is a reading of every level but the bottom, at any depth: it
+derives, holds no negative premise, and nests no level deep. -/
+-- spec: syntax.class-declaration
+theorem class_pair_factory_reading (level depth : Nat) :
+    readingsBelow (level + 1) .newspeak3 .classDeclaration classPairTokens
+      [⟨.endOfInput, "", 37, 37, true⟩] classPairDeclaration depth := by
+  refine ⟨?_, placed_without_premises (by decide +kernel)⟩
+  unfold classPairTokens
+  use_splits
+  derive_tree
+
+/-- `class Pair = other = Object new () ()` read without a factory is not
+valid (`r[syntax.class-declaration]`): standing at depth 0, its
+declaration's premise meets the reading with the factory, which nests
+within the limit from there. -/
+-- spec: syntax.class-declaration
+-- spec: syntax.nesting-limit
+theorem class_pair_without_factory_refused (children : DerivationForest)
+    (later : List DerivationTree) :
+    ¬ Valid .newspeak3 .compilationUnit classPairTokens
+      (node .compilationUnit 0 (.node .classDeclaration 1 children :: later)) := by
+  rintro ⟨_, _, _, _, ⟨_, declarationPlaced, _⟩, _⟩
+  have tooDeep := declarationPlaced.1 rfl _ _ (class_pair_factory_reading _ _)
+  simp only [insideCount, nestingWeight, DerivationForest.ofList, DerivationForest.toList,
+    List.length_cons, Nat.add_one_ne_zero, ite_false] at tooDeep
+  exact absurd tooDeep (by decide)
+
+/-- A nested class one level below the limit: its declaration stands one
+level deeper, inside the nested class's level, at the limit itself,
+where the factory reading, nesting no level deep, still fits -- so the
+reading without a factory is refused there (`r[syntax.nesting-limit]`:
+a reading that ends at the limit is within it). -/
+-- spec: syntax.class-declaration
+-- spec: syntax.nesting-limit
+theorem nested_without_factory_refused_within_limit (level : Nat) (children : DerivationForest) :
+    ¬ Placed (readingsBelow (level + 1)) .newspeak3 (nestingLimit - 1) classPairTokens
+      (node .nestedClass 0 [.node .classDeclaration 1 children]) := by
+  rintro ⟨_, declarationPlaced, _⟩
+  have tooDeep := declarationPlaced.1 rfl _ _ (class_pair_factory_reading _ _)
+  simp only [insideCount, nestingWeight, DerivationForest.ofList, DerivationForest.toList,
+    List.length_cons, Nat.add_one_ne_zero, ite_false] at tooDeep
+  exact absurd tooDeep (by decide)
+
+/-- A nested class at the limit: its declaration stands one level past
+it, inside the nested class's level, where every reading with a factory
+nests beyond the limit, so none bars the reading without one
+(`r[syntax.class-declaration]`, decision 39). -/
+-- spec: syntax.class-declaration
+-- spec: syntax.nesting-limit
+theorem nested_without_factory_placed_beyond_limit (level : Nat) :
+    Placed (readingsBelow (level + 1)) .newspeak3 nestingLimit classPairTokens
+      (node .nestedClass 0 [node .classDeclaration 1 []]) :=
+  ⟨fun premise => absurd premise (by decide),
+    ⟨fun _ _ _ _ => by
+      simp only [insideCount, nestingWeight, node, DerivationForest.ofList,
+        DerivationForest.toList, List.length_cons, Nat.add_one_ne_zero, ite_false, nestingLimit]
+      omega, trivial⟩, _, rfl, trivial⟩
+
 /-- `class A = p = S foo bar () ()` has no reading with a message pattern
 (decision 25): with the factory `= p`, the superclass clause `S foo`
 leaves `bar` where the class body begins. -/
@@ -1248,6 +1313,33 @@ theorem simultaneous_section_closed_by_splits : Valid .newspeak3 .codeBody simul
   use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
+
+/-- The simultaneous slot section of `|| a <A>||` is a reading of every
+level but the bottom, at any depth: it derives, holds no negative
+premise, and nests no level deep. -/
+-- spec: syntax.slot-section
+theorem simultaneous_section_reading (level depth : Nat) :
+    readingsBelow (level + 1) .newspeak3 .slotSection simultaneousTypedTokens
+      [⟨.endOfInput, "", 10, 10, true⟩] simultaneousTypedSection depth := by
+  refine ⟨?_, placed_without_premises (by decide +kernel)⟩
+  unfold simultaneousTypedTokens
+  use_splits
+  derive_tree
+
+/-- `|| a <A>||` read with a sequential slot section is not valid
+(`r[syntax.slot-section]`): standing at depth 0, its premise meets the
+simultaneous section, which nests within the limit from there. -/
+-- spec: syntax.slot-section
+-- spec: syntax.nesting-limit
+theorem simultaneous_section_sequential_refused (children : DerivationForest)
+    (later : List DerivationTree) :
+    ¬ Valid .newspeak3 .codeBody simultaneousTypedTokens
+      (node .codeBody 0 (.node .slotSection 1 children :: later)) := by
+  rintro ⟨_, _, _, _, ⟨_, sectionPlaced, _⟩, _⟩
+  have tooDeep := sectionPlaced.1 rfl _ _ (simultaneous_section_reading _ _)
+  simp only [insideCount, nestingWeight, DerivationForest.ofList, DerivationForest.toList,
+    List.length_cons, Nat.add_one_ne_zero, ite_false] at tooDeep
+  exact absurd tooDeep (by decide)
 
 /-- `run ^<Integer>= ( ^1 )`: a method whose return type's closing `>` is
 the first character of `>=`, the `=` it leaves the method's
