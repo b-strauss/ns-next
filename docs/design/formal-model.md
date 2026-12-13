@@ -1312,14 +1312,25 @@ nonterminal stands in the alternative (`PlacesFollowed`), which
 `Follows.point`, through `pointItems`, at one. A repetition whose stop
 the constructor states is read through `EvaluatesStar.complete_until`,
 which asks the stop only at the input the derivation leaves.
-`doubleBarSelector_pointComplete` proves the `||` selector so, its stop
-from `beginsWithJoinedSpecialToken` (`joinedSpecialToken_fails`), and
-`languageId_word_pointComplete` and `languageId_name_pointComplete`
-the language id's two alternatives, the `&` from `languageIdFollows`
-(`languageIdFollows_succeeds`) and the `!` and the first alternative's
-failure from `beginsWithClassOrAccessModifier`
-(`classOrModifier_fails`). The other eight points, the residue's
-obligations and the reverse bridges remain open.
+A flat part whose places a constructor's items list is served by
+`placesFollowed_of_point`. Six points are proved so, each from its
+constructors' premises: `doubleBarSelector_pointComplete`, its stop
+from `beginsWithJoinedSpecialToken` (`joinedSpecialToken_fails`);
+`languageId_word_pointComplete` and `languageId_name_pointComplete`,
+the `&` from `languageIdFollows` (`languageIdFollows_succeeds`), the
+`!` and the first alternative's failure from
+`beginsWithClassOrAccessModifier` (`classOrModifier_fails`);
+`method_pointComplete`, `lazySlot_pointComplete` and
+`slotDefinition_pointComplete`, whose optional access modifier reads
+the one the constructor reads and fails where it says none stands
+(`accessModifier_fails`); and
+`inheritanceClause_plain_pointComplete`, whose `!` passes and whose
+first alternative fails where no prefix word begins the clause
+(`prefixWords_fail`, `inheritancePrefix_fails`).
+`parse_complete_of_open_points` states strong completeness under the
+residue's obligations and completeness at the four points still open:
+the compilation unit, the class declaration's and the slot section's
+second alternatives, and `super`'s send.
 
 **The literal tables.** The kernel checks the three tables the analyses
 read -- `relationLookahead`, `relationFollow` and `grammarStarts` --
