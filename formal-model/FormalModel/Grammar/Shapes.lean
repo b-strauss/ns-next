@@ -311,34 +311,6 @@ theorem nameShapes_has {shape : Nat} (member : nameShapes.has shape = true) :
     rw [zero] at member
     cases member
 
-/-- A token whose shape is a name's is a name. -/
-theorem isName_of_shape {token : GrammarToken} (member : nameShapes.has (shapeOf token) = true) :
-    TokenCondition.isName token = true := by
-  have kindIs := kindOfShape_shapeOf token
-  rcases nameShapes_has member with identifier | word
-  · have : token.kind = .identifier := by
-      rw [← kindIs]
-      simp [kindOfShape, identifier.2]
-    simp [TokenCondition.isName, this]
-  · have small : ¬ shapeOf token ≤ 16 := by omega
-    have notSelector : ¬ shapeOf token ≤ 23 := by omega
-    have cases : shapeOf token = 26 ∨ shapeOf token = 27 ∨ shapeOf token = 28 ∨
-        shapeOf token = 29 := by omega
-    rcases cases with same | same | same | same <;>
-      (rw [same] at kindIs
-       simp only [kindOfShape] at kindIs
-       simp [TokenCondition.isName, ← kindIs])
-
-/-- A reserved word has a shape of `reservedShapes`. -/
-theorem reservedShapes_of_reserved {token : GrammarToken}
-    (reserved : TokenCondition.isReservedWord token = true) :
-    reservedShapes.has (shapeOf token) = true := by
-  simp only [TokenCondition.isReservedWord, Bool.and_eq_true, beq_iff_eq, Lexical.isReservedWord,
-    reservedWords, List.contains_iff_mem, List.mem_cons, List.not_mem_nil, or_false] at reserved
-  obtain ⟨identifier, word⟩ := reserved
-  simp only [shapeOf, identifier]
-  rcases word with same | same | same | same | same | same <;> rw [same] <;> decide
-
 /-- An identifier whose shape is a reserved word's is that word. -/
 theorem reserved_of_reservedShapes {token : GrammarToken} (identifier : token.kind = .identifier)
     (member : reservedShapes.has (shapeOf token) = true) :

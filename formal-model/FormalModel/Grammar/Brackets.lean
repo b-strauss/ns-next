@@ -792,55 +792,6 @@ theorem DerivesItems.profile {pair : BracketPair} {dialect : Dialect} {items : L
 
 end
 
-/-- No list's lowest count is above its net count: the whole list is
-one of its prefixes. -/
-theorem tokensProfile_lowest_le_net (pair : BracketPair) :
-    (tokens : List GrammarToken) → (tokensProfile pair tokens).2 ≤ (tokensProfile pair tokens).1
-  | [] => by simp [tokensProfile]
-  | token :: later => by
-    have := tokensProfile_lowest_le_net pair later
-    simp only [tokensProfile, combineProfiles]
-    omega
-
-/-- Where the count never falls below where it ends, a closing bracket
-right after is the first the stretch does not match: two such stretches
-from the same start, ending at the same count, are one, and so are the
-brackets and what follows them. -/
-theorem first_unmatched_closing {pair : BracketPair} :
-    (first : List GrammarToken) → {second firstRest secondRest : List GrammarToken} →
-      {firstClosing secondClosing : GrammarToken} →
-      (tokensProfile pair first).1 = (tokensProfile pair second).1 →
-      (tokensProfile pair first).2 = (tokensProfile pair first).1 →
-      (tokensProfile pair second).2 = (tokensProfile pair second).1 →
-      pair.step firstClosing.kind = -1 → pair.step secondClosing.kind = -1 →
-      first ++ firstClosing :: firstRest = second ++ secondClosing :: secondRest →
-        first = second ∧ firstClosing = secondClosing ∧ firstRest = secondRest
-  | [], [], _, _, _, _, _, _, _, _, _, same => by
-    simp only [List.nil_append, List.cons.injEq] at same
-    exact ⟨rfl, same⟩
-  | [], token :: later, _, _, _, _, nets, _, secondLowest, firstCloses, _, same => by
-    simp only [List.nil_append, List.cons_append, List.cons.injEq] at same
-    obtain ⟨rfl, -⟩ := same
-    have := tokensProfile_lowest_le_net pair later
-    simp only [tokensProfile, combineProfiles, firstCloses] at nets secondLowest
-    omega
-  | token :: later, [], _, _, _, _, nets, firstLowest, _, _, secondCloses, same => by
-    simp only [List.nil_append, List.cons_append, List.cons.injEq] at same
-    obtain ⟨rfl, -⟩ := same
-    have := tokensProfile_lowest_le_net pair later
-    simp only [tokensProfile, combineProfiles, secondCloses] at nets firstLowest
-    omega
-  | token :: later, otherToken :: otherLater, _, _, _, _, nets, firstLowest, secondLowest,
-      firstCloses, secondCloses, same => by
-    simp only [List.cons_append, List.cons.injEq] at same
-    obtain ⟨rfl, same⟩ := same
-    have firstBound := tokensProfile_lowest_le_net pair later
-    have secondBound := tokensProfile_lowest_le_net pair otherLater
-    simp only [tokensProfile, combineProfiles] at nets firstLowest secondLowest
-    obtain ⟨rfl, closings, rests⟩ := first_unmatched_closing later (by omega) (by omega)
-      (by omega) firstCloses secondCloses same
-    exact ⟨rfl, closings, rests⟩
-
 /-! ## The profile carried over to the input
 
 A derivation reads its frontier from its input (`Derives.consumes`),
@@ -966,17 +917,6 @@ theorem consumeAll_carries :
           have laterProfile := profiles pair
           rw [tokensProfile_bracketFree readFree] at laterProfile
           simp only [tokensProfile, steps pair, ← laterProfile]
-
-/-- A derivation consumes a part of its input of its frontier's profile
-in every pair, and leaves the input after it with bracket-free pieces in
-front. -/
-theorem Derives.carries {dialect : Dialect} {nonterminal : Nonterminal}
-    {input rest : List GrammarToken} {tree : DerivationTree}
-    (derivation : Derives dialect nonterminal input rest tree) :
-    ∃ consumed suffix pieces, input = consumed ++ suffix ∧ rest = pieces ++ suffix ∧
-      BracketFree pieces ∧
-      ∀ pair : BracketPair, tokensProfile pair consumed = tokensProfile pair tree.frontier :=
-  consumeAll_carries _ derivation.consumes
 
 /-- What a frontier leaves where a closing bracket follows is the rest
 of the input after a part of the frontier's profile: no piece of a split

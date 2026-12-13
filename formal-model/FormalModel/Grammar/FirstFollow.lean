@@ -119,18 +119,6 @@ theorem Lookahead.andThen_later {head later : Lookahead} {input rest : List Gram
     simp [Lookahead.andThen, nullable, ShapeSet.has_or, first]
   · exact .inr ⟨by simp [Lookahead.andThen, nullable, laterNullable], same⟩
 
-theorem Lookahead.or_left {one other : Lookahead} {input rest : List GrammarToken}
-    (accounted : one.Accounts input rest) : (one.or other).Accounts input rest := by
-  rcases accounted with first | ⟨nullable, same⟩
-  · exact .inl (by simp [Lookahead.or, ShapeSet.has_or, first])
-  · exact .inr ⟨by simp [Lookahead.or, nullable], same⟩
-
-theorem Lookahead.or_right {one other : Lookahead} {input rest : List GrammarToken}
-    (accounted : other.Accounts input rest) : (one.or other).Accounts input rest := by
-  rcases accounted with first | ⟨nullable, same⟩
-  · exact .inl (by simp [Lookahead.or, ShapeSet.has_or, first])
-  · exact .inr ⟨by simp [Lookahead.or, nullable], same⟩
-
 /-- An item list's lookahead followed by another's is the two lists'
 one after the other. -/
 theorem itemsLookahead_append (nodes : Nonterminal → Lookahead) :

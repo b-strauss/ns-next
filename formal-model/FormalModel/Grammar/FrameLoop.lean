@@ -211,11 +211,6 @@ theorem resolveLayers_append :
     simp only [List.cons_append, resolveLayers]
     exact resolveLayers_append others outer _
 
-/-- A failure as a node's result says how it failed. -/
-theorem NodeResult.ofFailure_lift_failed {depth : Nat} (result : Option RefusalRule) :
-    ((NodeResult.ofFailure result).lift depth).failed = some result := by
-  cases result <;> rfl
-
 theorem NodeOutcome.lift_result {depth : Nat} (outcome : NodeOutcome) :
     (outcome.lift depth).result = outcome.result.lift depth := by
   cases outcome <;> rfl

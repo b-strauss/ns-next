@@ -299,11 +299,6 @@ theorem Evaluates.success_of_sure {expression : PegExpression} {input : Position
   | choice chosen => exact EvaluatesChoice.success_of_sure chosen sure
   | _ => simp [sureOf, ShapeSet.has_zero] at sure
 
-theorem afterFailure_clean {labeled isLast : Bool} :
-    (afterFailure labeled isLast none none = .levelFails none) ∨
-      (afterFailure labeled isLast none none = .nextAlternative none) := by
-  cases labeled <;> cases isLast <;> simp [afterFailure]
-
 theorem afterFailure_clean_next {labeled isLast : Bool} {held : Option RefusalRule}
     (decided : afterFailure labeled isLast none none = .nextAlternative held) : held = none := by
   cases labeled <;> cases isLast <;> simp_all [afterFailure]

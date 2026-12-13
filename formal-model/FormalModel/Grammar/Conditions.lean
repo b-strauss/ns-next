@@ -25,16 +25,6 @@ def DerivationTree.leafToken : DerivationTree → Option GrammarToken
   | .leaf token => some token
   | .node _ _ _ => none
 
-/-- The nonterminal and the alternative of a node, none for a leaf. -/
-def DerivationTree.nodeOf : DerivationTree → Option (Nonterminal × Nat)
-  | .leaf _ => none
-  | .node nonterminal alternative _ => some (nonterminal, alternative)
-
-/-- The children of a node, none for a leaf. -/
-def DerivationTree.childrenOf : DerivationTree → DerivationForest
-  | .leaf _ => .nil
-  | .node _ _ children => children
-
 /-- The leaves among a forest's trees, in order: the terminals a node
 read itself. -/
 def DerivationForest.leaves (children : DerivationForest) : List GrammarToken :=
