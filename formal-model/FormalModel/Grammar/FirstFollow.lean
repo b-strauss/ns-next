@@ -798,9 +798,9 @@ theorem Follows.shallower_of_le {dialect : Dialect} {start called : Nonterminal}
 
 /-- Both start symbols' follow holds the end of input. -/
 theorem relationFollow_start_ends {start : Nonterminal}
-    (isStart : start = .compilationUnit ∨ start = .codeBody) :
+    (startSymbol : isStartSymbol start = true) :
     (relationFollow start).has 53 = true := by
-  rcases isStart with rfl | rfl <;> decide
+  cases start <;> first | decide | simp [isStartSymbol] at startSymbol
 
 /-- Where what follows a place goes on, under `Follows`, its input
 begins with a shape of the place's lookahead set. -/

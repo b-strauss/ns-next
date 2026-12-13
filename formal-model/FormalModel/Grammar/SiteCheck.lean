@@ -838,20 +838,25 @@ theorem completenessObligations_of_points {dialect : Dialect} {tokens : Array Gr
     CompletenessObligations dialect tokens (Follows dialect start) :=
   ⟨nodeSites_of_start startEnds, points⟩
 
-/-- Strong completeness from a start symbol of the book's, given
-completeness at every PEG point: where the tokens have a `Valid` tree,
-`parse` accepts them with it. -/
+/-- Strong completeness of a start symbol's run, given completeness at
+every PEG point: where the start symbol derives the tokens up to their
+end-of-input token, as a tree that stands at depth 0 and nests within
+the limit, `parseNonterminal` reads them with it. -/
 -- spec: syntax.peg
-theorem parse_complete_of_points {dialect : Dialect} {start : Nonterminal}
-    {tokens : List GrammarToken} {tree : DerivationTree}
-    (isStart : start = .compilationUnit ∨ start = .codeBody)
+theorem parseNonterminal_complete_of_points {dialect : Dialect} {start : Nonterminal}
+    {tokens : List GrammarToken} {tree : DerivationTree} {last : GrammarToken}
+    (startSymbol : isStartSymbol start = true)
     (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
       PointComplete dialect tokens.toArray
         (Follows dialect start) nonterminal alternative)
-    (valid : Valid dialect start tokens tree) :
-    ∃ last, parse dialect start tokens = .success tree [last] :=
-  parse_complete_of
-    (completenessObligations_of_points (relationFollow_start_ends isStart) points)
-    (fun _ isEnd => .atEnd isEnd) valid
+    (isEnd : last.kind = .endOfInput)
+    (derived : Derives dialect start tokens [last] tree)
+    (placedTree : Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree)
+    (shallow : nestingDepth tree ≤ nestingLimit) :
+    parseNonterminal dialect start tokens = .success tree [last] :=
+  parseNonterminal_complete_of
+    (completenessObligations_of_points (relationFollow_start_ends startSymbol)
+      points)
+    (.atEnd isEnd) derived placedTree shallow
 
 end FormalModel.Grammar

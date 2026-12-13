@@ -405,6 +405,13 @@ def parse (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken)
   | .failure => .thrown (startRefusal start)
   | .thrown rule => .thrown rule
 
+/-- `result.Accepted tree`: the reference parser's answer accepts the
+tokens with `tree`: a success that left only the end-of-input token.
+`parse` answers no other success (`parse_success_accepted`). -/
+-- spec: syntax.peg
+def ParseResult.Accepted (result : ParseResult) (tree : DerivationTree) : Prop :=
+  ∃ last, last.kind = .endOfInput ∧ result = .success tree [last]
+
 /-- The dialect a module's tokens are derived in: the one its first
 token selects as its language id (`selectedDialect`), Newspeak3 for a
 module that begins otherwise (`r[syntax.dialect]`). -/
@@ -429,5 +436,26 @@ theorem parse_ne_failure (dialect : Dialect) (start : Nonterminal)
     · split <;> simp
     · simp
   all_goals simp
+
+/-- Every success the reference parser answers accepts: it left only
+the end-of-input token. -/
+-- spec: syntax.peg
+theorem parse_success_accepted {dialect : Dialect} {start : Nonterminal}
+    {tokens : List GrammarToken} {tree : DerivationTree} {rest : List GrammarToken}
+    (succeeded : parse dialect start tokens = .success tree rest) :
+    (parse dialect start tokens).Accepted tree := by
+  have shape : ∃ last, rest = [last] ∧ last.kind = .endOfInput := by
+    unfold parse at succeeded
+    split at succeeded
+    · split at succeeded
+      · split at succeeded
+        · cases succeeded
+        · cases succeeded
+          rename_i last isEnd _ _ _
+          exact ⟨last, rfl, by simpa using isEnd⟩
+      · cases succeeded
+    all_goals cases succeeded
+  obtain ⟨last, rfl, isEnd⟩ := shape
+  exact ⟨last, isEnd, succeeded⟩
 
 end FormalModel.Grammar

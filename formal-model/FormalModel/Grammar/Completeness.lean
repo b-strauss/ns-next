@@ -2060,34 +2060,33 @@ theorem WellFormed.firstCondition_none {tree : DerivationTree} (wellFormed : Wel
     simp only [DerivationForest.unrefusedNodes, Bool.and_true]
     exact DerivationTree.unrefusedNodes_of_unrefused tree unrefused
 
-/-- Strong completeness of the reference parser, from the obligations:
-where the tokens have a valid tree, `parse` accepts them with it. The
-obligations are asked of a follow that allows the end-of-input token
-after the start symbol. The tree stands at depth 0 on the tokens: the
-placement and the nodes' conditions `Valid` gives are handed to
-`CallsComplete`, so that `PointComplete` at the class declaration's and
-the slot section's second alternatives holds the node's negative
-premise (decision 39). -/
+/-- Strong completeness of the start symbol's run, from the
+obligations: where the start symbol derives the tokens up to their
+end-of-input token, as a tree that stands at depth 0 on the tokens and
+nests within the limit, `parseNonterminal` reads them with it, whatever
+condition the tree breaks. The obligations are asked of a follow that
+allows the end-of-input token after the start symbol. The placement is
+handed to `CallsComplete`, so that `PointComplete` at the class
+declaration's and the slot section's second alternatives holds the
+node's negative premise (decision 39). -/
 -- spec: syntax.peg
-theorem parse_complete_of {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
-    {tree : DerivationTree} {follow : Follow}
-    (obligations : CompletenessObligations dialect tokens.toArray
-      follow)
-    (ends : ∀ last : GrammarToken, last.kind = .endOfInput → follow start 0 [last])
-    (valid : Valid dialect start tokens tree) :
-    ∃ last, parse dialect start tokens = .success tree [last] := by
-  obtain ⟨_, last, isEnd, derived, placedTree, wellFormed⟩ := valid
-  obtain ⟨noCondition, shallow⟩ := wellFormed.firstCondition_none
+theorem parseNonterminal_complete_of {dialect : Dialect} {start : Nonterminal}
+    {tokens : List GrammarToken} {tree : DerivationTree} {last : GrammarToken} {follow : Follow}
+    (obligations : CompletenessObligations dialect tokens.toArray follow)
+    (ends : follow start 0 [last])
+    (derived : Derives dialect start tokens [last] tree)
+    (placedTree : Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree)
+    (shallow : nestingDepth tree ≤ nestingLimit) :
+    parseNonterminal dialect start tokens = .success tree [last] := by
   have standing : Placed (validReadings tokens.toArray) dialect 0 tokens tree := by
     simpa [validReadings] using placedTree
   obtain ⟨restPosition, node, restPlaced⟩ :=
     calls_complete obligations (inputWeight tokens) (by simp) (tree.walkWeight + 1) start tokens
       [last] tree
-      ⟨[], 0⟩ 0 (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived (ends last isEnd)
+      ⟨[], 0⟩ 0 (.inr ⟨Nat.le_refl _, Nat.lt_succ_self _⟩) derived ends
       (by omega) standing (by simp [Position.input])
   have stepped := evaluatesNode_eq_step node
-  refine ⟨last, ?_⟩
-  unfold parse parseNonterminal
+  unfold parseNonterminal
   dsimp only
   generalize step (grammarTable dialect) grammarRank grammarTop tokens.toArray start
       (grammarTable dialect start).alternativesOf.1 (grammarTable dialect start).alternativesOf.2
@@ -2096,7 +2095,7 @@ theorem parse_complete_of {dialect : Dialect} {start : Nonterminal} {tokens : Li
   | success parsedTree parsedRest remaining =>
     simp only [NodeOutcome.result, NodeResult.success.injEq] at stepped
     obtain ⟨rfl, rfl⟩ := stepped
-    simp [restPlaced, isEnd, noCondition]
+    simp [restPlaced]
   | failure => simp [NodeOutcome.result] at stepped
   | thrown rule => simp [NodeOutcome.result] at stepped
 

@@ -1,5 +1,5 @@
 import FormalModel.Lexical.LexerProofs
-import FormalModel.Grammar.FrameLoop
+import FormalModel.Grammar.Unambiguity
 
 /-!
 # A text read whole: the lexer, then the grammar
@@ -11,14 +11,13 @@ dialect the module's language id selects (`parseModule`);
 dialect of the frame it stands in. A text the lexer refuses is refused
 with the lexer's refusal, before the grammar reads anything.
 
-What a text's acceptance means is proved as far as the reference
-parser's theorems reach (`docs/design/formal-model.md`, "The reference
-parser"): the pieces are the text's one segmentation (`lex_sound`), and
-the start symbol succeeds in the PEG's big-step meaning, leaving only
-the end-of-input token, with a tree that breaks no condition
-(`parse_evaluates`). That the tree is a derivation of the declarative
-grammar (`parse_sound`) is not proved yet, so neither is
-`parseText_spec`.
+`parseText_spec` and `parseCodeBodyText_spec` compose the lexer's
+theorems (`lex_sound`, `lex_complete`) with the reference parser's
+(`parse_sound`, `parse_complete`, `parse_refusal_sound`): a text is
+accepted with a tree exactly where its one segmentation's terminals
+have that valid tree, refused by the lexer exactly where its
+segmentation is that refusal, and refused by the grammar only where
+its terminals have no valid tree.
 -/
 
 namespace FormalModel.Grammar
@@ -31,11 +30,13 @@ inductive TextResult where
   | lexRefused (refusal : Lexical.Refusal)
   | parsed (result : ParseResult)
 
-/-- A text read with `start` in `dialect`: lexed, its terminals parsed. -/
-def parseTextAs (dialect : Dialect) (start : Nonterminal) (text : String) : TextResult :=
+/-- A text read with `start`, its terminals lexed and parsed in the
+dialect `dialectOf` chooses for them. -/
+def parseTextWith (dialectOf : List GrammarToken → Dialect) (start : Nonterminal)
+    (text : String) : TextResult :=
   match lex text with
   | .error refusal => .lexRefused refusal
-  | .ok pieces => .parsed (parse dialect start (tokensOf text pieces))
+  | .ok pieces => .parsed (parse (dialectOf (tokensOf text pieces)) start (tokensOf text pieces))
 
 /-- A module's text, read in the dialect its language id selects. -/
 -- spec: syntax.compilation-unit
@@ -48,64 +49,89 @@ def parseText (text : String) : TextResult :=
 /-- A code body's text, read in the dialect of the frame it stands in. -/
 -- spec: syntax.dialect
 def parseCodeBodyText (dialect : Dialect) (text : String) : TextResult :=
-  parseTextAs dialect .codeBody text
+  parseTextWith (fun _ => dialect) .codeBody text
 
-/-- What a text read with a start symbol accepts: the lexer's pieces
-are the text's segmentation, and the start symbol succeeds over their
-terminals in the PEG's meaning, leaving only the end-of-input token,
-its tree breaking no condition. -/
-theorem parseTextAs_evaluates {dialect : Dialect} {start : Nonterminal} {text : String}
-    {tree : DerivationTree} {rest : List GrammarToken}
-    (accepted : parseTextAs dialect start text = .parsed (.success tree rest)) :
-    ∃ pieces, Segments text (.ok pieces) ∧
-      ∃ last restPosition, rest = [last] ∧ last.kind = .endOfInput ∧
-        restPosition.input (tokensOf text pieces).toArray = [last] ∧
-        firstCondition tree = none ∧
-        EvaluatesNode (grammarTable dialect) (tokensOf text pieces).toArray start ⟨[], 0⟩ 0
-          (.success tree restPosition) := by
-  unfold parseTextAs at accepted
-  cases lexed : lex text with
-  | error refusal =>
-    rw [lexed] at accepted
-    cases accepted
-  | ok pieces =>
-    rw [lexed] at accepted
-    simp only [TextResult.parsed.injEq] at accepted
-    exact ⟨pieces, lex_sound lexed, parse_evaluates accepted⟩
+/-- What a text read with a start symbol answers: it is accepted with
+a tree exactly where its segmentation's terminals have that valid tree,
+refused by the lexer exactly where its segmentation is that refusal,
+and refused by the grammar only where its segmentation's terminals
+have no valid tree. -/
+theorem parseTextWith_spec {dialectOf : List GrammarToken → Dialect} {start : Nonterminal}
+    {text : String} (startSymbol : isStartSymbol start = true) :
+    (∀ tree, (∃ result, parseTextWith dialectOf start text = .parsed result ∧
+        result.Accepted tree) ↔
+      ∃ pieces, Segments text (.ok pieces) ∧
+        Valid (dialectOf (tokensOf text pieces)) start (tokensOf text pieces) tree) ∧
+    (∀ refusal, parseTextWith dialectOf start text = .lexRefused refusal ↔
+      Segments text (.error refusal)) ∧
+    (∀ rule, parseTextWith dialectOf start text = .parsed (.thrown rule) →
+      ∃ pieces, Segments text (.ok pieces) ∧
+        ∀ tree, ¬ Valid (dialectOf (tokensOf text pieces)) start (tokensOf text pieces) tree) := by
+  refine ⟨fun tree => ⟨?_, ?_⟩, fun refusal => ⟨?_, ?_⟩, fun rule refused => ?_⟩
+  · rintro ⟨result, parsed, accepted⟩
+    unfold parseTextWith at parsed
+    cases lexed : lex text with
+    | error refusal => rw [lexed] at parsed; cases parsed
+    | ok pieces =>
+      rw [lexed] at parsed
+      cases parsed
+      exact ⟨pieces, lex_sound lexed, parse_sound startSymbol accepted⟩
+  · rintro ⟨pieces, segments, valid⟩
+    refine ⟨_, ?_, parse_complete valid⟩
+    unfold parseTextWith
+    rw [lex_complete segments]
+  · intro refused
+    unfold parseTextWith at refused
+    cases lexed : lex text with
+    | error lexRefusal =>
+      rw [lexed] at refused
+      cases refused
+      exact lex_sound lexed
+    | ok pieces => rw [lexed] at refused; cases refused
+  · intro segments
+    unfold parseTextWith
+    rw [lex_complete segments]
+  · unfold parseTextWith at refused
+    cases lexed : lex text with
+    | error refusal => rw [lexed] at refused; cases refused
+    | ok pieces =>
+      rw [lexed, TextResult.parsed.injEq] at refused
+      exact ⟨pieces, lex_sound lexed, (parse_refusal_sound startSymbol refused).1⟩
 
-/-- What a module's text accepts: as `parseTextAs_evaluates` says, in
-the dialect its terminals' language id selects. -/
-theorem parseText_evaluates {text : String} {tree : DerivationTree} {rest : List GrammarToken}
-    (accepted : parseText text = .parsed (.success tree rest)) :
-    ∃ pieces, Segments text (.ok pieces) ∧
-      ∃ last restPosition, rest = [last] ∧ last.kind = .endOfInput ∧
-        restPosition.input (tokensOf text pieces).toArray = [last] ∧
-        firstCondition tree = none ∧
-        EvaluatesNode (grammarTable (moduleDialect (tokensOf text pieces)))
-          (tokensOf text pieces).toArray .compilationUnit ⟨[], 0⟩ 0
-          (.success tree restPosition) := by
-  unfold parseText at accepted
-  cases lexed : lex text with
-  | error refusal =>
-    rw [lexed] at accepted
-    cases accepted
-  | ok pieces =>
-    rw [lexed] at accepted
-    simp only [TextResult.parsed.injEq] at accepted
-    exact ⟨pieces, lex_sound lexed, parse_evaluates accepted⟩
+/-- A module's text read whole (`r[syntax.peg]`): accepted with a tree
+exactly where its one segmentation's terminals have that valid tree in
+the dialect their language id selects, refused by the lexer exactly
+where its segmentation is that refusal, and refused by the grammar
+only where those terminals have no valid tree. -/
+-- spec: syntax.peg
+-- spec: syntax.compilation-unit
+-- spec: syntax.dialect
+theorem parseText_spec {text : String} :
+    (∀ tree, (∃ result, parseText text = .parsed result ∧ result.Accepted tree) ↔
+      ∃ pieces, Segments text (.ok pieces) ∧
+        Valid (moduleDialect (tokensOf text pieces)) .compilationUnit (tokensOf text pieces)
+          tree) ∧
+    (∀ refusal, parseText text = .lexRefused refusal ↔ Segments text (.error refusal)) ∧
+    (∀ rule, parseText text = .parsed (.thrown rule) →
+      ∃ pieces, Segments text (.ok pieces) ∧
+        ∀ tree, ¬ Valid (moduleDialect (tokensOf text pieces)) .compilationUnit
+          (tokensOf text pieces) tree) :=
+  parseTextWith_spec (dialectOf := moduleDialect) (start := .compilationUnit) rfl
 
-/-- A text the lexer refuses is refused with the lexer's refusal, which
-the text's segmentation names. -/
-theorem parseText_lexRefused {text : String} {refusal : Lexical.Refusal}
-    (refused : parseText text = .lexRefused refusal) : Segments text (.error refusal) := by
-  unfold parseText at refused
-  cases lexed : lex text with
-  | error lexRefusal =>
-    rw [lexed] at refused
-    cases refused
-    exact lex_sound lexed
-  | ok pieces =>
-    rw [lexed] at refused
-    cases refused
+/-- A code body's text read whole (`r[syntax.code-body]`): as
+`parseText_spec` says, in the dialect of the frame it stands in. -/
+-- spec: syntax.peg
+-- spec: syntax.code-body
+-- spec: syntax.dialect
+theorem parseCodeBodyText_spec {dialect : Dialect} {text : String} :
+    (∀ tree, (∃ result, parseCodeBodyText dialect text = .parsed result ∧
+        result.Accepted tree) ↔
+      ∃ pieces, Segments text (.ok pieces) ∧ Valid dialect .codeBody (tokensOf text pieces) tree) ∧
+    (∀ refusal, parseCodeBodyText dialect text = .lexRefused refusal ↔
+      Segments text (.error refusal)) ∧
+    (∀ rule, parseCodeBodyText dialect text = .parsed (.thrown rule) →
+      ∃ pieces, Segments text (.ok pieces) ∧
+        ∀ tree, ¬ Valid dialect .codeBody (tokensOf text pieces) tree) :=
+  parseTextWith_spec rfl
 
 end FormalModel.Grammar

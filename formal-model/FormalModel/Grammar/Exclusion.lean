@@ -193,7 +193,7 @@ theorem firstAlternativeExcluded_of {bound : Nat}
     have placed : Placed (validReadings tokens) dialect depth (position.input tokens)
         (.node nonterminal 0 children) :=
       placed_levels_agree negative derived (by omega) (by omega) placedBelow
-    have startEnds := relationFollow_start_ends (start := .compilationUnit) (.inl rfl)
+    have startEnds := relationFollow_start_ends (start := .compilationUnit) rfl
     obtain ⟨restPosition, node, _⟩ := calls_complete_upTo (nodeSites_of_start startEnds)
       (points_upTo startEnds sound bounded) (inputWeight (position.input tokens)) light
       (DerivationTree.walkWeight (.node nonterminal 0 children) + 1) nonterminal _ after _
@@ -255,31 +255,55 @@ at every evaluation the accepted run reaches
 -- spec: syntax.class-declaration
 -- spec: syntax.slot-section
 theorem parse_sound {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
-    {tree : DerivationTree} {rest : List GrammarToken}
-    (startSymbol : isStartSymbol start = true)
-    (accepted : parse dialect start tokens = .success tree rest) :
-    ∃ last, rest = [last] ∧ Valid dialect start tokens tree := by
-  refine parse_valid_of startSymbol (fun nonterminal position reached visits => ?_) accepted
-  have light := visits.position_le
-  have atStart : weightAt tokens.toArray ⟨[], 0⟩ = inputWeight tokens := by
-    simp [weightAt, Position.input]
-  rw [atStart] at light
-  exact firstAlternativeExcluded_of (firstAlternativesSound _ (Nat.le_refl _)) (Nat.le_refl _)
-    light
+    {tree : DerivationTree} (startSymbol : isStartSymbol start = true)
+    (accepted : (parse dialect start tokens).Accepted tree) :
+    Valid dialect start tokens tree := by
+  obtain ⟨_, _, isAccepted⟩ := accepted
+  obtain ⟨_, _, valid⟩ := parse_valid_of startSymbol
+    (fun nonterminal position reached visits => by
+      have light := visits.position_le
+      have atStart : weightAt tokens.toArray ⟨[], 0⟩ = inputWeight tokens := by
+        simp [weightAt, Position.input]
+      rw [atStart] at light
+      exact firstAlternativeExcluded_of (firstAlternativesSound _ (Nat.le_refl _))
+        (Nat.le_refl _) light)
+    isAccepted
+  exact valid
+
+/-- The start symbol's run reads every derivation of the tokens up to
+their end-of-input token that stands at depth 0 and nests within the
+limit, whatever condition its tree breaks: every PEG point is proved
+and the first alternatives are sound (`firstAlternativesSound`). -/
+-- spec: syntax.peg
+-- spec: syntax.class-declaration
+-- spec: syntax.slot-section
+theorem parseNonterminal_complete {dialect : Dialect} {start : Nonterminal}
+    {tokens : List GrammarToken} {tree : DerivationTree} {last : GrammarToken}
+    (startSymbol : isStartSymbol start = true) (isEnd : last.kind = .endOfInput)
+    (derived : Derives dialect start tokens [last] tree)
+    (placedTree : Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree)
+    (shallow : nestingDepth tree ≤ nestingLimit) :
+    parseNonterminal dialect start tokens = .success tree [last] :=
+  parseNonterminal_complete_of_points startSymbol
+    (points_upTo (relationFollow_start_ends startSymbol)
+      (firstAlternativesSound _ (Nat.le_refl _)) (Nat.le_refl _))
+    isEnd derived placedTree shallow
 
 /-- Strong completeness of the reference parser (`r[syntax.peg]`):
-where the tokens have a valid tree, `parse` accepts them with it, every
-PEG point proved and the first alternatives sound
-(`firstAlternativesSound`). -/
+where the tokens have a valid tree, `parse` accepts them with it. A
+valid tree is a start symbol's, so no hypothesis names the start
+symbol. -/
 -- spec: syntax.peg
 -- spec: syntax.class-declaration
 -- spec: syntax.slot-section
 theorem parse_complete {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
-    {tree : DerivationTree} (isStart : start = .compilationUnit ∨ start = .codeBody)
-    (valid : Valid dialect start tokens tree) :
-    ∃ last, parse dialect start tokens = .success tree [last] :=
-  parse_complete_of_points isStart
-    (points_upTo (relationFollow_start_ends isStart)
-      (firstAlternativesSound _ (Nat.le_refl _)) (Nat.le_refl _)) valid
+    {tree : DerivationTree} (valid : Valid dialect start tokens tree) :
+    (parse dialect start tokens).Accepted tree := by
+  obtain ⟨startSymbol, last, isEnd, derived, placedTree, wellFormed⟩ := valid
+  obtain ⟨noCondition, shallow⟩ := wellFormed.firstCondition_none
+  refine ⟨last, isEnd, ?_⟩
+  unfold parse
+  rw [parseNonterminal_complete startSymbol isEnd derived placedTree shallow]
+  simp [isEnd, noCondition]
 
 end FormalModel.Grammar

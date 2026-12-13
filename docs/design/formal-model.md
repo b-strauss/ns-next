@@ -33,13 +33,11 @@ alphabet and the abstract syntax ("The grammar's alphabet and the
 abstract syntax"), the grammar over tokens with its side conditions
 ("The grammar as a declarative relation"), and the book's PEG as data
 with its interpreter, the reference parser ("The reference parser").
-Built of the reference parser's theorem are the interpreter's weight
+The reference parser's theorems are built on the interpreter's weight
 invariant (`Weight.lean`), a derivation's reading of its frontier
 (`Levels.lean`), the PEG's big-step meaning, proved deterministic
 (`Semantics.lean`), the interpreter's frame loop proved to compute it
-(`FrameLoop.lean`), `parseText`, the lexer composed with the parser,
-proved to accept only a text whose start symbol succeeds in that meaning
-(`Composition.lean`), and the meaning's successes proved to derive, what
+(`FrameLoop.lean`), the meaning's successes proved to derive, what
 `parse` accepts placed where the question of the first alternative is
 answered at what its run reaches, and so `Valid` there
 (`Soundness.lean`), every derivation bracket-balanced (`Brackets.lean`),
@@ -51,14 +49,14 @@ by first shapes, those brackets and that deeper run (`ClassSide.lean`),
 the levels of readings agreeing on inputs no heavier than the tokens
 (`Stability.lean`), and the negative premises answered by one induction
 on the input's weight, which gives its soundness (`parse_sound`) and its
-strong completeness (`parse_complete`), each assuming only the
-acceptance or the valid tree and the start symbol (`Exclusion.lean`).
-Not built yet are the soundness of its refusals (`parse_refusal_sound`),
-the grammar's unambiguity (`valid_unique`), the obligation that every
-throw stands only where nothing around it derives, the obligation that
-the nesting limit's throw changes no derivation of a text within the
-limit, the theorem that composes the lexer with the grammar
-(`parseText_spec`), the two trees, `dump-syntax` and the grammar's
+strong completeness (`parse_complete`) (`Exclusion.lean`); from them
+the grammar's unambiguity (`valid_unique`), the labels' safety
+(`labels_change_no_derivation`), which is also why the nesting limit's
+throw changes no derivation of a text within the limit, and the
+soundness of its refusals (`parse_refusal_sound`) (`Unambiguity.lean`);
+and the lexer composed with the grammar (`parseText_spec`,
+`Composition.lean`) ("The reference parser's theorems"). Not built yet
+are the two trees, `dump-syntax` and the grammar's
 differential tests, the grammar's derivations carrying the dialect, the
 dumps and the differential tests (decision 33), and the book's grammar
 blocks generated from the model. NewspeakNext's own productions are a
@@ -412,9 +410,9 @@ ordinary mistakes. Three rules govern the labels:
   commitment refuses (`| public |`, `class A = self () ()`).
 
 The reference parser's PEG has the throw and the labeled choice beside
-its other operators, and the labels are to be proved safe -- the grammar
-with them derives exactly what it derives without them -- with the
-model's soundness and completeness.
+its other operators, and the labels are proved safe -- the grammar
+with them derives exactly what it derives without them
+(`labels_change_no_derivation`, "The reference parser's theorems").
 
 **A failure to derive comes before a condition** (decision 37, the
 user's decision of 2026-12-12). A side condition applies to a derived
@@ -452,9 +450,9 @@ keyword once read (the coordinator's ruling on the review of
 (`nestingDepth`, `Refuses.tooDeep`), as `ns-syntax`'s one counter
 measures it on what it derives; the parser realizes it as the throw;
 and the reference parser's theorem relates the two. That the throw
-changes no derivation of a text within the limit is an obligation of
-that theorem, and not proved yet; the placement on commitment is what
-makes it hold:
+changes no derivation of a text within the limit follows from
+`parse_complete`, which accepts every valid tree, and so every tree
+within the limit; the placement on commitment is what makes it hold:
 a level is entered only where every reading of the text from there
 enters it, so that a text within the limit never enters a 129th level
 on the way to a reading it then gives up, and one beyond it throws
@@ -933,7 +931,8 @@ pattern, `!setterKeyword` and `!"<-:"` after an expression, `!";"` after
 a send without a cascade and `!"."` where no statement stands only
 choose the label a refusal names: what they refuse, no derivation
 completes either. That the PEG's language is exactly the relation's
-well-formed trees is the reference parser's theorem, not built yet.
+valid trees is the reference parser's theorem (`parse_sound`,
+`parse_complete`, "The reference parser's theorems").
 
 `formal-model/FormalModel/Grammar/Conditions.lean` holds the side
 conditions on a derived tree (decision 4) and a valid text. A node's own
@@ -1164,11 +1163,9 @@ more than the interpreter does (`evaluatesNode_eq_step`).
 derives in the PEG's meaning from the beginning of the tokens, leaving
 only the end-of-input token, its tree breaking no condition.
 `Grammar/Composition.lean` defines `parseText` -- `lex`, `tokensOf`,
-`parseModule` -- and `parseCodeBodyText`, and proves of an accepted
-text that its pieces are its one segmentation (`lex_sound`) and
-`parse_evaluates` of its terminals (`parseText_evaluates`), and of a
-refused one that the lexer's refusal is the segmentation's
-(`parseText_lexRefused`).
+`parseModule` -- and `parseCodeBodyText`, and composes the lexer's
+theorems with the reference parser's (`parseText_spec`, "The reference
+parser's theorems").
 
 **A success derives** (`Grammar/Soundness.lean`). `PegExpression.items`
 erases an expression to the relation's items -- a predicate to nothing,
@@ -1353,7 +1350,7 @@ on:
   through `DerivesItems` (`DerivesItems.profile`), a terminal class
   other than a kind never reading a bracket (`Matches.bracketStep`). The
   frontier's profile carries over to the input a derivation consumes
-  (`consumeAll_carries`, `Derives.carries`): a split's pieces are a `>`
+  (`consumeAll_carries`): a split's pieces are a `>`
   or a `|` and a rest of the kinds `continuesSelector` allows (decision
   28), so what a derivation leaves is the rest of its input with
   bracket-free pieces in front. So two balanced frontiers read from one
@@ -1418,13 +1415,14 @@ the same rule. This is the book's grammar as written -- the throw is
 caught as every label beneath a labeled choice's first alternative is
 -- and the refusal stays a refusal; but a refusal under a rule other
 than a condition's then means that no reading within the limit
-derives, not that none derives, and `parse_refusal_sound` is to be
-stated so.
+derives, not that none derives, and `parse_refusal_sound` is stated
+so.
 
-**Label safety needs what follows.** Obligation (c) is the book's
-"so the labels change no module's derivation": what the grammar
-accepts, and its tree, are the same with every throw `x^r` read as `x`.
-No check confined to a choice decides it. In a method's body,
+**Label safety needs what follows.** The book's "so the labels change
+no module's derivation" says that what the grammar accepts, and its
+tree, are the same with every throw `x^r` read as `x`
+(`labels_change_no_derivation`). No check confined to a choice decides
+it. In a method's body,
 `foo[T]: 3; x` is refused under `syntax.implicit-keyword-send`, thrown
 after the implicit receiver's keyword message where `;` follows it,
 while the expression's other alternative, the primary `foo[T]`, would
@@ -1437,8 +1435,10 @@ production that part is called from, the follow reasoning
 
 **Completeness reduced to its obligations.** `Grammar/Completeness.lean`
 reduces strong completeness to obligations at the PEG's choice points
-and proves the rest. `parse_complete_of`: where the tokens have a
-`Valid` tree, `parse` accepts them with it, given
+and proves the rest. `parseNonterminal_complete_of`: where the start
+symbol derives the tokens up to their end-of-input token, as a tree
+placed at depth 0 that nests within the limit, whatever condition it
+breaks, the start symbol's run reads them with it, given
 `CompletenessObligations` of a follow (`Follow`, the inputs each
 nonterminal may leave, by the depth it is entered at) that allows the
 end-of-input token after the start symbol entered at depth 0.
@@ -1614,8 +1614,8 @@ clause unfolds both until they read alike; and `binaryMessage`'s stop of
 its unary messages, where what follows the stop is `binaryMessage`'s own
 follow, which the clause reads through `binaryMessage`'s call sites.
 
-`parse_complete_of_points` states strong completeness from a start
-symbol of the book's under `PointComplete` at every PEG point.
+`parseNonterminal_complete_of_points` states it from a start symbol of
+the book's under `PointComplete` at every PEG point.
 
 **The points.** At a PEG point the relation states the PEG's decision
 as a premise of the constructor, which holds of the derivation at hand
@@ -1705,9 +1705,9 @@ a derivation, beside the nesting bound, that it stand where it is
 entered as a valid tree's subtree does: `Placed` there, its premises
 consulting the readings `Valid` gives (`validReadings`), and nothing of
 the tree's conditions, so that it holds of a refused reading too.
-`parse_complete_of` takes it from `Valid`, and the induction hands it to
-the children as `calls_kept` lays a run's children (`ChildrenLaid`,
-`Placed.children`): in a flat part at the node's depth, in a wrapped one
+`parseNonterminal_complete_of` takes it as given, and the induction
+hands it to the children as `calls_kept` lays a run's children
+(`ChildrenLaid`, `Placed.children`): in a flat part at the node's depth, in a wrapped one
 a level down, an expression's send below its setter keywords, an outer
 send's level a level down and its class name and type arguments beside
 it -- each on the input `consumeAll` leaves after its earlier siblings
@@ -1743,14 +1743,86 @@ no longer the least fails the build, naming the table; its last check
 then fails with the computed tables as the Lean source of the literals,
 which replaces them. No proof depends on the iterations.
 `FirstAlternativeExcluded` is answered at every evaluation ("The
-negative premises answered", "The class-side lemma"), and obligation (c)
-follows from `parse_complete` with the PEG's determinism: a throw that
-took a module's derivation would leave a `Valid` tree the parse refuses.
+negative premises answered", "The class-side lemma").
 
-Not proved either: the soundness of refusals (`parse_refusal_sound`,
-decision 37), `valid_unique`, which follows from `parse_complete`, and
-`parseText_spec`, which composes `lex_sound` and `lex_complete` with
-`parse_sound` and `parse_complete`.
+### The reference parser's theorems
+
+`parse` answers a success only with the end-of-input token left
+(`parse_success_accepted`), and `result.Accepted tree` names such a
+success: `∃ last, last.kind = .endOfInput ∧ result = .success tree
+[last]`. Every theorem holds in both dialects and from both start
+symbols (`isStartSymbol`: `compilationUnit`, `codeBody`):
+
+```lean
+theorem parse_sound (startSymbol : isStartSymbol start = true)
+    (accepted : (parse dialect start tokens).Accepted tree) :
+    Valid dialect start tokens tree
+theorem parse_complete (valid : Valid dialect start tokens tree) :
+    (parse dialect start tokens).Accepted tree
+theorem valid_unique (firstValid : Valid dialect start tokens first)
+    (secondValid : Valid dialect start tokens second) :
+    first = second
+theorem labels_change_no_derivation
+    (startSymbol : isStartSymbol start = true) :
+    (parse dialect start tokens).Accepted tree ↔
+      Valid dialect start tokens tree
+theorem parse_refusal_sound (startSymbol : isStartSymbol start = true)
+    (refused : parse dialect start tokens = .thrown rule) :
+    (∀ tree, ¬ Valid dialect start tokens tree) ∧
+      ∀ tree last, last.kind = .endOfInput →
+        Derives dialect start tokens [last] tree →
+        Placed (readingsBelow (inputWeight tokens + 1)) dialect 0
+          tokens tree →
+        nestingDepth tree ≤ nestingLimit →
+        firstCondition tree = some rule ∧ Refuses tree ⟨rule⟩
+```
+
+`parse_sound` names the start symbol, since `parse` runs any
+nonterminal; `parse_complete` does not, since a valid tree is a start
+symbol's (`Valid`'s first conjunct). Both are in
+`Grammar/Exclusion.lean`, and `parse_complete` rests on
+`parseNonterminal_complete`: the start symbol's run reads every
+derivation of the tokens placed at depth 0 that nests within the
+limit, whatever condition its tree breaks. The rest are in
+`Grammar/Unambiguity.lean`. `valid_unique` follows from completeness,
+since `parse` answers one result. `labels_change_no_derivation` is the
+book's label safety: the relation knows no labels -- every throw `x^r`
+read as `x`, every labeled choice as a choice -- and `parse`, with its
+labels, accepts exactly its valid trees; since the nesting limit's
+throw is one of the labels, it changes no derivation of a text within
+the limit either. `parse_refusal_sound` is decision 37's order: where
+`parse` refuses, no valid tree exists -- no derivation within the
+limit, as "A module that derives only beyond the limit" says -- and
+where the tokens derive within the limit, the refusal's rule is the
+condition their tree breaks first in the text (`firstCondition`,
+`firstCondition_refuses`); so a refusal's rule is a condition the
+tokens break, or no derivation within the limit exists.
+
+`Grammar/Composition.lean` composes the lexer's theorems (`lex_sound`,
+`lex_complete`) with these:
+
+```lean
+theorem parseText_spec :
+    (∀ tree, (∃ result, parseText text = .parsed result ∧
+        result.Accepted tree) ↔
+      ∃ pieces, Segments text (.ok pieces) ∧
+        Valid (moduleDialect (tokensOf text pieces)) .compilationUnit
+          (tokensOf text pieces) tree) ∧
+    (∀ refusal, parseText text = .lexRefused refusal ↔
+      Segments text (.error refusal)) ∧
+    (∀ rule, parseText text = .parsed (.thrown rule) →
+      ∃ pieces, Segments text (.ok pieces) ∧
+        ∀ tree, ¬ Valid (moduleDialect (tokensOf text pieces))
+          .compilationUnit (tokensOf text pieces) tree)
+```
+
+A module's text is accepted with a tree exactly where its one
+segmentation's terminals have that valid tree in the dialect their
+language id selects, refused by the lexer exactly where its
+segmentation is that refusal, and refused by the grammar only where
+those terminals have no valid tree. `parseCodeBodyText_spec` says the
+same of a code body in the dialect of its frame; both are instances of
+`parseTextWith_spec`.
 
 ## Trust
 

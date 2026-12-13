@@ -30,7 +30,12 @@ checked against it first, and structured pattern literals, in the model
 and in `ns-syntax`; `ns-syntax`'s parser diagnostics naming their
 rules; `ns-next-analyzer dump-syntax` and the grammar's differential
 tests over the sources and generated programs; and the book's grammar
-blocks generated from the model.
+blocks generated from the model. Built so far: the grammar as a
+declarative relation with its side conditions, the PEG as data, and
+the reference parser proved sound and strongly complete for it, the
+grammar unambiguous, its labels safe, its refusals sound, and the
+theorem composing it with the lexer (`formal-model.md`, "The reference
+parser's theorems").
 The questions known before it began -- a class header's two readings
 and the type annotations against the canonical type grammar -- were
 decided with the user on 2026-12-11 (`formal-model.md`, decisions 25 to
