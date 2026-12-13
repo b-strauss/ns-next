@@ -1792,8 +1792,8 @@ book's label safety: the relation knows no labels -- every throw `x^r`
 read as `x`, every labeled choice as a choice -- and `parse`, with its
 labels, accepts exactly its valid trees. The nesting limit is no
 label: `Valid` states it itself, as its depth condition and in decision
-39's placement, so that the theorem says the limit's throw refuses
-exactly the texts no valid tree reads. `parse_refusal_sound` is
+39's placement, so that the theorem says the limit's throw refuses no
+text a valid tree reads. `parse_refusal_sound` is
 decision 37's order: where `parse` refuses, no valid tree exists --
 no derivation within the limit, as "A module that derives only beyond
 the limit" says -- and where the tokens derive within the limit, the
@@ -2141,8 +2141,8 @@ about two minutes, its longest modules the lexical model's
 generated-text steps (`GenerateSteps.lean`) and the grammar's examples
 rather than its largest proofs; a change to one proof module rebuilds
 it and what imports it in seconds, and `check-axioms` takes about
-three and a half minutes. A proof over every alternative of the
-relation is one induction over its mutual recursor
+three and a half minutes. A proof by induction over every
+alternative of the relation is one induction over its mutual recursor
 (`Derives.consumes`, `DerivesItems.profile`), and the arms of a case
 analysis that end alike share one body.
 
