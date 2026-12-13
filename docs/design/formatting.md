@@ -362,6 +362,9 @@ asks for nothing to be decided (a long line left long).
 25. **Spacing between tokens.** One space around a binary operator, one
     after a keyword, none before `.` or `;`, `receiver <-: message`.
 
+Open: [issue 422](../issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md),
+some tokens of a type or a `where` clause are spaced against rule 20.
+
 ## How the printer works
 
 `print_module` lowers the module to a *document*, then lays the document
