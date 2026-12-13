@@ -59,9 +59,12 @@ syntax of a derivation tree, `abstractOf`, layout changing nothing it
 says (`abstractOf_layout_free`, `Abstract.lean`) and every valid tree
 having one (`abstractOf_of_valid`, `AbstractTotal.lean`), and
 `dump-syntax`, whose JSON the model reads back byte for byte ("The
-abstract syntax of a derivation tree"). Not built yet are the
-grammar's differential tests (decision 33) and the book's grammar
-blocks generated from the model. NewspeakNext's own productions are a
+abstract syntax of a derivation tree"); and the grammar's differential
+run, `ns-syntax`'s parser and its editor's recovery held to the
+reference parser over every source and over fixtures of every refusal
+("The differential run"). Not built yet are the generated programs the
+grammar is compared over and the book's grammar blocks generated from
+the model. NewspeakNext's own productions are a
 later batch's (decision 33).
 
 ## Why
@@ -1071,7 +1074,14 @@ meaning.
 [--code-body <dialect>] <files>` prints one line a file:
 `{"dialect", "file", "syntax"}` for an accepted text, or `{"file",
 "refusal": {"rule"}}` with the rule of the first refusal, the lexer's
-where it refuses the text, positions not compared (decision 7). Its
+where it refuses the text, positions not compared (decision 7). A
+code body's line names its dialect whether it is accepted or refused;
+a module's line carries `"editor"`, what `parse_for_editor` answered
+for the same text: `"errors"` where it reports an error, `"same"`
+where it reports none and answers exactly `parse`'s module, compared
+whole, spans and comments included, and `"neither"` otherwise, so that
+the differential run holds the recovery to decision 16. A line is a
+module's exactly where it carries `"editor"`. Its
 projection of the AST (`crates/ns-analyzer/src/syntax_dump.rs`) walks
 every chain with `Send::receiver_chain`, never recursing along a
 receiver, and writes the JSON as `Json.compress` does -- keys in
@@ -1993,8 +2003,8 @@ and tests are never mixed (decision 19).
 
 What they compare: on acceptance the abstract tree; on refusal the
 reason -- no derivation, or which side condition, by its book rule.
-`ns-syntax`'s errors name the rule that refuses -- its lexer's do, its
-parser's are the second batch's. The grammar's error
+`ns-syntax`'s errors name the rule that refuses, its lexer's and its
+parser's. The grammar's error
 positions are not compared (decision 7): a PEG and a recovering parser
 may report one error at different tokens, both right. The lexer's
 comparison, below, compares the first refusal's byte as well, since the
@@ -2123,18 +2133,80 @@ The generated texts took about two minutes on the development machine:
 their writing 64 seconds, the model's comparison 35 and the plugin's
 about 20, of which the test itself took 11.
 
-The grammar's differential tests are the second batch's, not built
-yet. How they run: `ns-next-analyzer dump-syntax <files>`, beside
-`dump-tokens`, writes for each file the projection of the AST onto the
-abstract syntax as JSON ("The abstract syntax of a derivation tree"),
-or the refusal with its rule; a Lean program built by `lake` parses the
-same files, reads the dump through `Lean.Data.Json` and compares
-(decision 20).
+The grammar's comparison is built over the sources and fixtures of its
+own (decision 20). `cargo xtask gates lean` runs `ns-next-analyzer
+dump-syntax` over every `.ns` under `corpus`, `goldens`,
+`crates/ns-runtime/core-library`, `benchmarks` and
+`formal-model/fixtures/syntax/modules`, each read as a module, and
+with `--code-body <dialect>` over each directory of
+`formal-model/fixtures/syntax/code-bodies/`, named by its dialect,
+into `target/formal-model/dump-syntax.jsonl` ("The abstract syntax of
+a derivation tree"), and then the compiled `syntax-differential` over
+it (`formal-model/Differential/Syntax.lean`,
+`xtask/src/syntax_differential.rs`). The runner reads each named file
+itself and parses it with `parseText`, or a code body with
+`parseCodeBodyText` in the line's dialect -- the lexer and the
+reference parser composed, proved to accept exactly the valid trees of
+the text's one segmentation and to refuse under the rule of the
+condition a derivation breaks first (`parseText_spec`) -- and compares:
+where the model accepts the text, that `ns-syntax` accepts it with the
+same abstract syntax, the model's `abstractOf` of its tree written by
+`ToJson` and compared with the dump's, byte for byte, the dialect
+among it; where the model refuses it, by the lexer or by the grammar,
+that `ns-syntax` refuses it under the same rule; and for a module,
+decision 16's two properties of `parse_for_editor`, the dump's
+`"editor"` `"same"` for an accepted text and `"errors"` for a refused
+one. Every disagreement is printed with the file and both sides -- for
+two abstract syntaxes, the stretch of their JSON around the first
+character that differs -- and any fails the gate; the last line counts
+the files, the accepted and the refused. Then `syntax-round-trip` reads
+every line of the same dump, and the analyzer's recorded line of
+`every_node_kind.ns`, back through the model's `FromJson` and `ToJson`.
+
+No module of the repository is refused, so
+`formal-model/fixtures/syntax` holds short texts, one line each,
+written by hand: a refusal under every rule of the book's grammar a
+text can break -- the three gaps are refused where nothing derives
+their text, under the rule of the place the derivation fails -- the
+three kinds of header, none, `Newspeak3` and `NewspeakNext`, with and
+without a category, and ids no dialect has; the ordered choices
+`lazy public = 1.`, `| public |`, `public = ( ^1 )`, `[:x | || x +
+1]`, decision 25's class declarations and a superclass clause of one
+message and of two; the closing `>` split from a `|`, `=`, `||` and
+`>` it touches, while `>|` and `>=` stay one selector elsewhere; a
+`-` beside a number in every position, `#(-1)`, and radix numbers out
+of range or with a digit beyond their radix; and code bodies in both
+dialects. Their index, `formal-model/fixtures/syntax/README.md`, says
+what each pins and under which rule, and an xtask test holds it to the
+files. They are test inputs: neither the formatter nor a formatting
+test reads them.
+
+The long inputs (`xtask/src/long_inputs.rs`) hold the grammar too: a
+chain of 100,000 messages, 50,000 unary and 50,000 binary, and each
+kind `r[syntax.nesting-limit]` counts -- nested classes, parentheses,
+setter keywords, patterns, the four type factors and inference
+expressions -- at the deepest nesting the limit allows and a level
+deeper. `dump-syntax` must accept the first of each pair and refuse the
+second naming `syntax.nesting-limit`, and the grammar's differential
+run over them, refused after 60 seconds, must find the same verdicts
+and abstract syntax: the compiled reference parser runs its frames in
+one loop, and `abstractOf` reads a chain's messages as siblings
+("The abstract syntax of a derivation tree"), so neither recurses
+along a chain, and `ns-syntax` compares an editor's module with
+`parse`'s link by link as it drops a chain.
+
+The last run, on 2026-12-14: the sources and the fixtures, 1,062
+files, 1,010 accepted and 52 refused, the round trip over the same
+1,062 lines; the long inputs, 19 files, 10 accepted and 9 refused, in
+about two seconds; no disagreement. The run over the sources and the
+fixtures took about ten seconds on the development machine, most of it
+the dumps.
 
 On which programs: the corpus, the goldens, the core library and the
-benchmarks; random derivations of the declarative grammar printed as
-programs, with near-miss mutations -- a token deleted or swapped, a
-reserved word as a name -- built on Plausible; and every short token
+benchmarks, built; and, not built yet, random derivations of the
+declarative grammar printed as programs, with near-miss mutations -- a
+token deleted or swapped, a reserved word as a name -- built on
+Plausible; and every short token
 sequence over a reduced alphabet, enumerated exhaustively, since the
 cases a PEG decides silently are short (the small-scope hypothesis;
 SmallCheck) (decision 8). Chains as long as
@@ -2219,9 +2291,10 @@ v4.36.0, its dependencies by `lake-manifest.json`, Batteries and
 Plausible at the tags made for it, an upgrade a commit of its own. It
 uses Lean's core, Batteries and Plausible; Mathlib is not used now, and a
 later layer that needs it decides that then (decisions 10 and 11). Its
-library `FormalModel` holds the model, and five executables run it:
-`check-axioms`, `lex-file`, `lexer-differential`, `generate-lexical`
-and `syntax-round-trip` (`formal-model/README.md`, "The layout").
+library `FormalModel` holds the model, and six executables run it:
+`check-axioms`, `lex-file`, `lexer-differential`, `generate-lexical`,
+`syntax-round-trip` and `syntax-differential` (`formal-model/README.md`,
+"The layout").
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`;
 `lake exe check-axioms` ("Trust"); the compiled lexer, `lake exe
@@ -2231,15 +2304,20 @@ pieces checked, and the differential run over the three, every run
 refused after 60 seconds -- the proofs say nothing of the stack or of
 time, and a lexer that recursed as deep as its input would overflow the
 stack on one of them, a lexer or a projection quadratic in its input
-take hours on one (`xtask/src/long_inputs.rs`); the lexer's differential run over
-the sources and the fixtures; and the generated texts, compared with
-the model and then by the plugin's `lexerComparisonTest`, which needs a
-JDK ("The differential run").
+take hours on one -- then a chain of 100,000 messages and every kind
+the nesting limit counts at 128 and 129 levels deep, through
+`dump-syntax` and the grammar's differential run, refused after 60
+seconds too (`xtask/src/long_inputs.rs`); the lexer's differential
+run over the sources and the fixtures; the grammar's, over the sources
+and its fixtures, then the round trip of every line of its dump and of
+the analyzer's recorded line through the model's JSON; and the
+generated texts, compared with the model and then by the plugin's
+`lexerComparisonTest`, which needs a JDK ("The differential run").
 Locally it is required for a commit touching the model or what it is
-held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, a source
-the differential run compares, the plugin's lexer, its comparison test
-or its Gradle build, or the code
-in `xtask/` that defines the group -- as `analyzer` and `memory` are;
+held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
+syntax dump, a source the differential runs compare, the plugin's
+lexer, its comparison test or its Gradle build, or the code in
+`xtask/` that defines the group -- as `analyzer` and `memory` are;
 the `commit` group needs no Lean (decision 10). A CI job,
 `.github/workflows/lean.yml`, runs it on Linux at every pull request
 touching those paths, any file under `xtask/` or the workflow, and at

@@ -6,7 +6,7 @@ mod common;
 
 use common::ScratchDirectory;
 use indoc::indoc;
-use ns_analyzer::syntax_dump::{Reading, dump};
+use ns_analyzer::syntax_dump::{Reading, dump, editor_verdict};
 use ns_syntax::ast::Dialect;
 
 /// A module with a node of every kind the abstract syntax has dumps as the
@@ -60,7 +60,7 @@ fn a_refused_module_dumps_its_rule() {
     "};
     assert_eq!(
         dump(source, "Refused.ns", Reading::Module),
-        r#"{"file":"Refused.ns","refusal":{"rule":"syntax.slot-definition"}}"#
+        r#"{"editor":"errors","file":"Refused.ns","refusal":{"rule":"syntax.slot-definition"}}"#
     );
 }
 
@@ -73,7 +73,7 @@ fn a_text_the_lexer_refuses_dumps_the_lexers_rule() {
     "};
     assert_eq!(
         dump(source, "Open.ns", Reading::Module),
-        r#"{"file":"Open.ns","refusal":{"rule":"lex.string.single-quoted"}}"#
+        r#"{"editor":"errors","file":"Open.ns","refusal":{"rule":"lex.string.single-quoted"}}"#
     );
 }
 
@@ -100,6 +100,41 @@ fn a_code_body_dumps_its_dialect_and_body() {
             r#""kind":"Return"}],"temporaries":[]}}"#
         )
     );
+}
+
+/// A refused code body names its dialect beside its rule, so that the
+/// differential run reads it in the dialect it was refused in, and
+/// carries no `editor`, which only a module's line has.
+// spec: syntax.code-body
+// spec: syntax.dialect
+#[test]
+fn a_refused_code_body_dumps_its_dialect_and_rule() {
+    assert_eq!(
+        dump("1 +", "Body.ns", Reading::CodeBody(Dialect::Newspeak3)),
+        r#"{"dialect":"Newspeak3","file":"Body.ns","refusal":{"rule":"syntax.code-body"}}"#
+    );
+}
+
+/// The editor's verdict holds `parse_for_editor` to decision 16 of
+/// `docs/design/formal-model.md`: an accepted module gets `parse`'s module
+/// and no error, `"same"`; a refused one at least one error, `"errors"`;
+/// a recovered module without an error that is not `parse`'s is
+/// `"neither"`, which the differential run refuses for every text.
+// spec: syntax.peg
+#[test]
+fn the_editor_verdict_says_whether_the_recovery_kept_its_two_properties() {
+    let accepted = indoc! {"
+        class C = () ( m = ( ^1 ) )
+    "};
+    let other = indoc! {"
+        class D = () ()
+    "};
+    let module = ns_syntax::parse(accepted).unwrap_or_else(|_| panic!("accepted"));
+    let different = ns_syntax::parse(other).unwrap_or_else(|_| panic!("accepted"));
+    assert_eq!(editor_verdict(accepted, Some(&module)), "same");
+    assert_eq!(editor_verdict(accepted, Some(&different)), "neither");
+    assert_eq!(editor_verdict(accepted, None), "neither");
+    assert_eq!(editor_verdict("class C = (", None), "errors");
 }
 
 /// A chain of 100,000 sends dumps as one send with 100,000 messages on a
@@ -145,7 +180,7 @@ fn the_command_prints_a_line_a_file_and_refuses_an_unknown_dialect() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout.lines().count(), 1);
-    assert!(stdout.starts_with(r#"{"dialect":"Newspeak3","file":""#));
+    assert!(stdout.starts_with(r#"{"dialect":"Newspeak3","editor":"same","file":""#));
 
     let refused = common::target_command(env!("CARGO_BIN_EXE_ns-next-analyzer"))
         .args(["dump-syntax", "--code-body", "Newspeak4"])

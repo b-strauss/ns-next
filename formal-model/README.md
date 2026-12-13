@@ -24,10 +24,18 @@ directory:
   but the `ctorIdx` Lean generates for an inductive type, and every file
   under `FormalModel/` that `FormalModel.lean` does not import;
 - `lex-file` over three long texts, then the differential run over
-  them, each run refused after 60 seconds (`xtask/src/long_inputs.rs`);
+  them, then a chain of 100,000 messages and every kind the nesting
+  limit counts at 128 and 129 levels deep through the grammar's
+  differential run, each run refused after 60 seconds
+  (`xtask/src/long_inputs.rs`);
 - the differential run, `ns-next-analyzer dump-tokens` over every source
   compared by `lexer-differential`, from the repository's root
   (`xtask/src/lexer_differential.rs`);
+- the grammar's differential run, `ns-next-analyzer dump-syntax` over
+  every source and the syntax fixtures compared by
+  `syntax-differential`, then every line of that dump and the
+  analyzer's recorded line of a module with every node kind read back
+  by `syntax-round-trip` (`xtask/src/syntax_differential.rs`);
 - the generated texts, written by `generate-lexical` -- random ones from
   a seed fresh at every run, which the log prints and the variable
   `NS_NEXT_LEXICAL_SEED` repeats, and every text of up to four
@@ -77,6 +85,17 @@ directory:
   file of its exact bytes. The `lean` gate writes them into
   `target/formal-model/generated/` at every run and compares them with
   `ns-syntax` and with the plugin's lexer; none is committed.
+- `Differential/Syntax.lean`, `lake exe syntax-differential
+  <dump.jsonl>`: the grammar's differential run, which parses each file
+  the dump names with `parseText`, or a code body with
+  `parseCodeBodyText`, compares its abstract syntax or its refusal's
+  rule with `ns-syntax`'s and the editor's recovery with decision 16,
+  and fails on any disagreement.
+- `fixtures/syntax/`, texts the grammar's differential run compares
+  beside the repository's modules: a refusal under every rule a text
+  can break, the headers and their dialects, the ordered choices, the
+  split `>`, the `-` beside a number, and code bodies under
+  `code-bodies/<dialect>/`; its `README.md` says what each pins.
 - `fixtures/lexical/`, texts the differential run compares beside the
   repository's modules: the near ties the book decides, every lexical
   refusal and characters no module holds, byte for byte

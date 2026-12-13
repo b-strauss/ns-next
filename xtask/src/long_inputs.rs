@@ -16,12 +16,25 @@
 //! the proofs, which say nothing of the stack or of time, are not the
 //! only thing that holds the property. The pieces stay out of the gate's
 //! log; only a line a text is printed.
+//!
+//! The grammar's long inputs follow (`grammar_inputs`): a chain of
+//! 100,000 messages, which `ns-syntax` walks link by link and the model's
+//! compiled parser and `abstractOf` must read without recursing along it,
+//! and each kind `r[syntax.nesting-limit]` counts -- nested classes,
+//! parentheses, setter keywords, patterns, the four type factors and
+//! inference expressions -- once at the deepest nesting the limit allows
+//! and once a level deeper, each pair written into
+//! `target/formal-model/syntax/`. `ns-syntax`, through `dump-syntax`, must
+//! accept the first of each pair and refuse the second naming
+//! `syntax.nesting-limit`, and the grammar's differential run, refused
+//! after `TIME_LIMIT`, must find the model's verdicts and abstract syntax
+//! identical.
 
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::lexer_differential;
+use crate::{lexer_differential, syntax_differential};
 
 /// Where the texts are written, relative to the repository's root.
 pub const DIRECTORY: &str = "target/formal-model";
@@ -46,6 +59,118 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 /// The dump of the long inputs' differential run, relative to the
 /// repository's root.
 const DUMP: &str = "target/formal-model/long-inputs-dump.jsonl";
+
+/// Where the grammar's long inputs are written, relative to the
+/// repository's root.
+const GRAMMAR_DIRECTORY: &str = "target/formal-model/syntax";
+
+/// The dump of the grammar's long inputs, relative to the repository's
+/// root.
+const GRAMMAR_DUMP: &str = "target/formal-model/long-inputs-syntax.jsonl";
+
+/// How many messages the long chain sends: Review Focus 1's figure, the
+/// length of the chain `ns-syntax`'s own tests read on a small stack.
+const CHAIN_SENDS: usize = 100_000;
+
+/// The deepest nesting `r[syntax.nesting-limit]` allows.
+const NESTING_LIMIT: usize = 128;
+
+/// A kind the nesting limit counts: its name, how many of its levels the
+/// module around it adds, and its text nested a number of times.
+type NestingKind<'a> = (&'a str, usize, &'a dyn Fn(usize) -> String);
+
+/// One text of the grammar's and whether `ns-syntax` and the model must
+/// accept it or refuse it naming `syntax.nesting-limit`.
+pub struct GrammarInput {
+    pub name: String,
+    pub text: String,
+    pub accepted: bool,
+}
+
+/// `body` as the body of a method of a module's class.
+fn in_method(body: &str) -> String {
+    format!("class A = () ( m = ( {body} ) )\n")
+}
+
+/// The grammar's long inputs: the chain, then for each kind the limit
+/// counts the text nesting it `NESTING_LIMIT` levels deep, accepted, and
+/// the one nesting it a level deeper, refused. Each kind's text is
+/// written with a number of repetitions of its level, which the module
+/// around it may add to: a statement's expression opens a primary's
+/// level and the setter keyword before the inference expressions one of
+/// its own, so that parentheses, setter keywords and patterns, nested in
+/// a statement, and the inference expressions repeat once fewer than
+/// their levels; the module's own class opens
+/// none, since a class declaration's level is entered only at a nested
+/// one, and the type a parameter's `<…>` holds none either.
+pub fn grammar_inputs() -> Vec<GrammarInput> {
+    let half = CHAIN_SENDS / 2;
+    let mut inputs = vec![GrammarInput {
+        name: "chain.ns".to_string(),
+        // Unary messages, then binary ones: one chain of 100,000 links.
+        text: in_method(&format!(
+            "^self{}{}",
+            " foo".repeat(half),
+            " + 1".repeat(CHAIN_SENDS - half)
+        )),
+        accepted: true,
+    }];
+    let kinds: [NestingKind; 9] = [
+        ("classes", 0, &|count| {
+            let opens: String = (1..=count)
+                .map(|index| format!(" class C{index} = () ("))
+                .collect();
+            format!("class C0 = () ({opens} m = ( ){} )\n", " )".repeat(count))
+        }),
+        ("parentheses", 1, &|count| {
+            in_method(&format!("^{}1{}", "(".repeat(count), ")".repeat(count)))
+        }),
+        ("setter-keywords", 1, &|count| {
+            in_method(&format!("{}1", "x:: ".repeat(count)))
+        }),
+        ("patterns", 1, &|count| {
+            in_method(&format!("^{}1{}", "<x: ".repeat(count), ">".repeat(count)))
+        }),
+        ("parenthesized-types", 0, &|count| {
+            typed_parameter(&format!("{}A{}", "(".repeat(count), ")".repeat(count)))
+        }),
+        ("type-arguments", 0, &|count| {
+            typed_parameter(&format!("{}A{}", "A[".repeat(count), "]".repeat(count)))
+        }),
+        ("tuple-types", 0, &|count| {
+            typed_parameter(&format!("{}A{}", "{".repeat(count), "}".repeat(count)))
+        }),
+        ("block-types", 0, &|count| {
+            typed_parameter(&format!("{}A{}", "[: ".repeat(count), "]".repeat(count)))
+        }),
+        ("inference-expressions", 1, &|count| {
+            format!(
+                "class A = () ( m: p <A> ^<A> where {{ X <: x:: {}receiverType{} }} = ( ^p ) )\n",
+                "returnType of ( ".repeat(count),
+                " )".repeat(count)
+            )
+        }),
+    ];
+    for (kind, outside, text) in kinds {
+        let deepest = NESTING_LIMIT - outside;
+        inputs.push(GrammarInput {
+            name: format!("{kind}-{NESTING_LIMIT}.ns"),
+            text: text(deepest),
+            accepted: true,
+        });
+        inputs.push(GrammarInput {
+            name: format!("{kind}-{}.ns", NESTING_LIMIT + 1),
+            text: text(deepest + 1),
+            accepted: false,
+        });
+    }
+    inputs
+}
+
+/// A method whose parameter's type is `type_text`.
+fn typed_parameter(type_text: &str) -> String {
+    format!("class A = () ( m: p <{type_text}> = ( ^p ) )\n")
+}
 
 /// One text and the pieces `lex-file` must print for it.
 pub struct LongInput {
@@ -178,12 +303,93 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
         "the long inputs compared with ns-syntax's in {:.2} s",
         started.elapsed().as_secs_f64()
     );
+    check_grammar(root, formal_model)
+}
+
+/// The grammar's long inputs written, dumped by `dump-syntax`, each line
+/// held to the verdict its text must have, and compared with the model's
+/// by the grammar's differential run, refused after `TIME_LIMIT`.
+fn check_grammar(root: &Path, formal_model: &Path) -> Result<(), String> {
+    let directory = root.join(GRAMMAR_DIRECTORY);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("create {}: {error}", directory.display()))?;
+    let inputs = grammar_inputs();
+    let mut names = Vec::new();
+    for input in &inputs {
+        let path = directory.join(&input.name);
+        std::fs::write(&path, &input.text)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+        names.push(format!("{GRAMMAR_DIRECTORY}/{}", input.name));
+    }
+    let sources = syntax_differential::Sources {
+        modules: names.clone(),
+        code_bodies: Vec::new(),
+    };
+    let started = std::time::Instant::now();
+    syntax_differential::compare(root, formal_model, &sources, GRAMMAR_DUMP, Some(TIME_LIMIT))?;
+    let elapsed = started.elapsed();
+    let dump = std::fs::read_to_string(root.join(GRAMMAR_DUMP))
+        .map_err(|error| format!("read {GRAMMAR_DUMP}: {error}"))?;
+    let lines: Vec<&str> = dump.lines().collect();
+    if lines.len() != inputs.len() {
+        return Err(format!(
+            "dump-syntax wrote {} lines for {} long inputs",
+            lines.len(),
+            inputs.len()
+        ));
+    }
+    for ((input, name), line) in inputs.iter().zip(&names).zip(&lines) {
+        let file = format!(r#""file":"{name}""#);
+        let verdict = if input.accepted {
+            r#""editor":"same""#
+        } else {
+            r#""refusal":{"rule":"syntax.nesting-limit"}"#
+        };
+        if !line.contains(&file) || !line.contains(verdict) {
+            let shown: String = line.chars().take(300).collect();
+            return Err(format!(
+                "{name}: ns-syntax must {}, and dumped {shown}",
+                if input.accepted {
+                    "accept it"
+                } else {
+                    "refuse it under syntax.nesting-limit"
+                }
+            ));
+        }
+    }
+    println!(
+        "the grammar's {} long inputs, a chain of {CHAIN_SENDS} sends and every nesting at \
+         {NESTING_LIMIT} and {} deep, compared with ns-syntax's in {:.2} s",
+        inputs.len(),
+        NESTING_LIMIT + 1,
+        elapsed.as_secs_f64()
+    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chain sends as many messages as the gate means it to, and each
+    /// kind the limit counts has its pair, the first accepted and the
+    /// second a level deeper and refused, so that a pair lost or a depth
+    /// mistyped cannot pass unseen.
+    #[test]
+    fn the_grammar_s_inputs_are_a_long_chain_and_a_pair_a_kind() {
+        let inputs = grammar_inputs();
+        let chain = &inputs[0].text;
+        assert_eq!(
+            chain.matches(" foo").count() + chain.matches(" + 1").count(),
+            CHAIN_SENDS
+        );
+        assert_eq!(inputs.len(), 1 + 2 * 9);
+        for pair in inputs[1..].chunks(2) {
+            assert!(pair[0].accepted && !pair[1].accepted);
+            assert!(pair[0].name.ends_with("-128.ns") && pair[1].name.ends_with("-129.ns"));
+            assert!(pair[1].text.len() > pair[0].text.len());
+        }
+    }
 
     /// The texts are as long as the gate means them to be, and each
     /// expected output ends with the end of input at the text's end, so

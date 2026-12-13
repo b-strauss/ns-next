@@ -226,8 +226,14 @@ Modules:
   `Send::receiver_chain`, written as the model's `Json.compress` writes
   it, so that the model reads it back byte for byte
   ([formal-model.md](formal-model.md), "The abstract syntax of a
-  derivation tree"). A file too long for a span is a refusal of its
-  own, `lex.source`; an unreadable one fails the command.
+  derivation tree"). A module's line carries `editor`, what
+  `parse_for_editor` answers for the same text beside `parse`'s
+  verdict -- `errors`, `same` where it reports no error and answers
+  `parse`'s module exactly, `neither` otherwise -- by which the
+  differential run holds the recovery to its two properties; a code
+  body's names its dialect, accepted or refused. A file too long for a
+  span is a refusal of its own, `lex.source`; an unreadable one fails
+  the command.
 - `server.rs` — the message loop over `lsp-server`, synchronous on one thread.
   Lexing, parsing and resolving one file takes milliseconds, so neither a
   debounce nor a worker pool buys anything. Open documents are keyed by the

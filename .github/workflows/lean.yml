@@ -1,12 +1,14 @@
 # Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
 # gates") on Linux: the proofs built and every constant of the model held
 # to Lean's standard axioms (`docs/design/formal-model.md`, "The project
-# and its gate", "Trust"), the compiled lexer over long inputs, and the
-# lexer's differential run over every source and over generated texts
-# ("The differential run"), over which the plugin's lexer is compared
-# with `ns-syntax`'s too. A pull request runs it when it changes the
+# and its gate", "Trust"), the compiled lexer and parser over long
+# inputs, the lexer's differential run over every source and over
+# generated texts ("The differential run"), over which the plugin's
+# lexer is compared with `ns-syntax`'s too, and the grammar's over every
+# source and its fixtures. A pull request runs it when it changes the
 # model, what the model is held to -- the book, the parser, the token
-# dump the differential run reads and the sources it compares -- the
+# and syntax dumps the differential runs read and the sources they
+# compare -- the
 # plugin's lexer and its comparison, or the tasks that run the
 # gate and read the model's references to the book (xtask/); every push
 # to master runs it, so that a change that reached master another way is
@@ -26,6 +28,8 @@ on:
       - "crates/ns-syntax/**"
       - "crates/ns-analyzer/src/token_dump.rs"
       - "crates/ns-analyzer/src/commands/dump_tokens.rs"
+      - "crates/ns-analyzer/src/syntax_dump.rs"
+      - "crates/ns-analyzer/src/commands/dump_syntax.rs"
       - "crates/ns-runtime/core-library/**"
       - "corpus/**"
       - "goldens/**"

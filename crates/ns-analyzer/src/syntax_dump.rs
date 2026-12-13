@@ -50,25 +50,76 @@ pub fn dialect_named(name: &str) -> Option<Dialect> {
 /// the rule the first diagnostic names -- the lexer's first where it
 /// refuses the text, the parser's first in the reference parser's order
 /// otherwise (`ns_syntax::parse`). Positions are not compared, so none
-/// is written.
+/// is written. A code body's line names its dialect whether it is
+/// accepted or refused; a module's line carries `editor`, what
+/// `ns_syntax::parse_for_editor` answered for the same text
+/// (`editor_verdict`), so that a line is a module's exactly where it has
+/// one.
 pub fn dump(text: &str, file: &str, reading: Reading) -> String {
-    let parsed = match reading {
-        Reading::Module => ns_syntax::parse(text)
-            .map(|module| (dialect_json(module.dialect), module_json(&module))),
-        Reading::CodeBody(dialect) => ns_syntax::parse_code_body(text, dialect)
-            .map(|body| (dialect_json(dialect), code_body_json(&body))),
-    };
-    let line = match parsed {
-        Ok((dialect, syntax)) => json!({"dialect": dialect, "file": file, "syntax": syntax}),
-        Err(diagnostics) => {
-            let rule = diagnostics
-                .iter()
-                .find_map(|diagnostic| diagnostic.rule)
-                .unwrap_or("unnamed");
-            json!({"file": file, "refusal": {"rule": rule}})
+    let line = match reading {
+        Reading::Module => {
+            let parsed = ns_syntax::parse(text);
+            let editor = editor_verdict(text, parsed.as_ref().ok());
+            match parsed {
+                Ok(module) => json!({
+                    "dialect": dialect_json(module.dialect),
+                    "editor": editor,
+                    "file": file,
+                    "syntax": module_json(&module),
+                }),
+                Err(diagnostics) => json!({
+                    "editor": editor,
+                    "file": file,
+                    "refusal": refusal_json(&diagnostics),
+                }),
+            }
         }
+        Reading::CodeBody(dialect) => match ns_syntax::parse_code_body(text, dialect) {
+            Ok(body) => json!({
+                "dialect": dialect_json(dialect),
+                "file": file,
+                "syntax": code_body_json(&body),
+            }),
+            Err(diagnostics) => json!({
+                "dialect": dialect_json(dialect),
+                "file": file,
+                "refusal": refusal_json(&diagnostics),
+            }),
+        },
     };
     compress(&line)
+}
+
+/// A refusal: the rule the first diagnostic that names one names.
+fn refusal_json(diagnostics: &[ns_syntax::Diagnostic]) -> Value {
+    let rule = diagnostics
+        .iter()
+        .find_map(|diagnostic| diagnostic.rule)
+        .unwrap_or("unnamed");
+    json!({ "rule": rule })
+}
+
+/// What `ns_syntax::parse_for_editor` answers for `text`, beside what
+/// `ns_syntax::parse` answered, `parsed`, the module where it accepted
+/// the text -- the two properties the formal model holds the editor's
+/// recovery to (`docs/design/formal-model.md`, decision 16): `"errors"`
+/// where it reports at least one error, which a refused text must get;
+/// `"same"` where it reports none and answers exactly `parse`'s module,
+/// which an accepted text must get; `"neither"` otherwise, which no text
+/// may get.
+pub fn editor_verdict(text: &str, parsed: Option<&Module>) -> &'static str {
+    let editor = ns_syntax::parse_for_editor(text);
+    if editor
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == ns_syntax::Severity::Error)
+    {
+        "errors"
+    } else if parsed == Some(&editor.module) {
+        "same"
+    } else {
+        "neither"
+    }
 }
 
 /// `value` written as the model's `Json.compress` writes it.

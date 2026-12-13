@@ -161,6 +161,15 @@ pub fn compare(
     dump: &str,
     limit: Option<Duration>,
 ) -> Result<(), String> {
+    let analyzer = build_analyzer(root)?;
+    let mut buffered = create_dump(root, dump)?;
+    dump_in_parallel(&analyzer, root, &["dump-tokens"], names, &mut buffered)?;
+    finish_dump(root, dump, buffered)?;
+    run_model(root, formal_model, "lexer-differential", dump, limit)
+}
+
+/// `ns-next-analyzer` built, and its path.
+pub fn build_analyzer(root: &Path) -> Result<PathBuf, String> {
     let built = Command::new("cargo")
         .args([
             "build",
@@ -176,68 +185,105 @@ pub fn compare(
     if !built.status.success() {
         return Err(failure("cargo build -p ns-analyzer", &built));
     }
-    let analyzer = root
+    Ok(root
         .join("target")
         .join("debug")
-        .join(format!("ns-next-analyzer{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("ns-next-analyzer{}", std::env::consts::EXE_SUFFIX)))
+}
+
+/// The dump `dump`, relative to `root`, created afresh with its
+/// directory, buffered.
+pub fn create_dump(root: &Path, dump: &str) -> Result<std::io::BufWriter<std::fs::File>, String> {
     let path = root.join(dump);
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory)
             .map_err(|error| format!("create {}: {error}", directory.display()))?;
     }
-    let chunks = chunks_by_length(names, NAME_CHARACTERS_PER_DUMP);
     let file = std::fs::File::create(&path)
         .map_err(|error| format!("create {}: {error}", path.display()))?;
-    let mut buffered = std::io::BufWriter::new(file);
-    dump_in_parallel(&analyzer, root, &chunks, &mut buffered)?;
+    Ok(std::io::BufWriter::new(file))
+}
+
+/// The dump `dump` written out.
+pub fn finish_dump(
+    root: &Path,
+    dump: &str,
+    mut buffered: std::io::BufWriter<std::fs::File>,
+) -> Result<(), String> {
     std::io::Write::flush(&mut buffered)
-        .map_err(|error| format!("write {}: {error}", path.display()))?;
+        .map_err(|error| format!("write {}: {error}", root.join(dump).display()))
+}
+
+/// The formal model's executable `runner` built and run over `dump` in
+/// the repository's root, so that the dump's relative names resolve,
+/// refused once it has run for `limit` where one is given; its lines are
+/// printed.
+pub fn run_model(
+    root: &Path,
+    formal_model: &Path,
+    runner: &str,
+    dump: &str,
+    limit: Option<Duration>,
+) -> Result<(), String> {
     let lake = Command::new("lake")
-        .args(["build", "lexer-differential"])
+        .args(["build", runner])
         .current_dir(formal_model)
         .output()
         .map_err(|error| format!("start lake build: {error}"))?;
     if !lake.status.success() {
-        return Err(failure("lake build lexer-differential", &lake));
+        return Err(failure(&format!("lake build {runner}"), &lake));
     }
     // Run directly rather than through `lake exe`, which needs the formal
     // model's directory for its toolchain, so that the dump's names
     // resolve against the root.
-    let runner = formal_model
+    let executable = formal_model
         .join(".lake")
         .join("build")
         .join("bin")
-        .join(format!(
-            "lexer-differential{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-    let mut command = Command::new(&runner);
+        .join(format!("{runner}{}", std::env::consts::EXE_SUFFIX));
+    let mut command = Command::new(&executable);
     command.arg(dump).current_dir(root);
     let output = match limit {
-        Some(limit) => output_within(&mut command, limit, "lexer-differential")?,
+        Some(limit) => output_within(&mut command, limit, runner)?,
         None => command
             .output()
-            .map_err(|error| format!("start {}: {error}", runner.display()))?,
+            .map_err(|error| format!("start {}: {error}", executable.display()))?,
     };
     let printed = String::from_utf8_lossy(&output.stdout);
     print!("{printed}");
     if !output.status.success() {
-        return Err(failure("lexer-differential", &output));
+        return Err(failure(runner, &output));
     }
     Ok(())
 }
 
-/// Every chunk's `dump-tokens` output written into `file` in the chunks'
-/// order, the chunks shared among as many processes at a time as the
-/// machine has threads: the generated texts run to more than a thousand
-/// chunks. A chunk is written as soon as every chunk before it is, and a
-/// thread starts no chunk further than `DUMP_WINDOW` chunks per thread
-/// ahead of the writing, so that what waits in memory stays a few chunks'
-/// output rather than the whole dump. The first failure is answered, and
-/// no chunk is started after it.
-fn dump_in_parallel(
+/// `names` dumped by `ns-next-analyzer` with `arguments` before them
+/// into `file`, in their order, cut into chunks short enough for a
+/// command line and shared among processes (`dump_chunks_in_parallel`).
+pub fn dump_in_parallel(
     analyzer: &Path,
     root: &Path,
+    arguments: &[&str],
+    names: &[String],
+    file: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let chunks = chunks_by_length(names, NAME_CHARACTERS_PER_DUMP);
+    dump_chunks_in_parallel(analyzer, root, arguments, &chunks, file)
+}
+
+/// Every chunk's output of `ns-next-analyzer` with `arguments` before
+/// its names -- `dump-tokens`, or `dump-syntax` and its options --
+/// written into `file` in the chunks' order, the chunks shared among as
+/// many processes at a time as the machine has threads: the generated
+/// texts run to more than a thousand chunks. A chunk is written as soon
+/// as every chunk before it is, and a thread starts no chunk further than
+/// `DUMP_WINDOW` chunks per thread ahead of the writing, so that what
+/// waits in memory stays a few chunks' output rather than the whole dump.
+/// The first failure is answered, and no chunk is started after it.
+fn dump_chunks_in_parallel(
+    analyzer: &Path,
+    root: &Path,
+    arguments: &[&str],
     chunks: &[&[String]],
     file: &mut impl std::io::Write,
 ) -> Result<(), String> {
@@ -270,7 +316,7 @@ fn dump_in_parallel(
                         break;
                     }
                     let outcome = Command::new(analyzer)
-                        .arg("dump-tokens")
+                        .args(arguments)
                         .args(*chunk)
                         .current_dir(root)
                         .output()
@@ -279,7 +325,10 @@ fn dump_in_parallel(
                             if output.status.success() {
                                 Ok(output.stdout)
                             } else {
-                                Err(failure("ns-next-analyzer dump-tokens", &output))
+                                Err(failure(
+                                    &format!("ns-next-analyzer {}", arguments.join(" ")),
+                                    &output,
+                                ))
                             }
                         });
                     if sender.send((index, outcome)).is_err() {

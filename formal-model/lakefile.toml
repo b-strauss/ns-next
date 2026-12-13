@@ -5,7 +5,7 @@
 name = "formal-model"
 defaultTargets = [
   "FormalModel", "check-axioms", "lex-file", "lexer-differential", "generate-lexical",
-  "syntax-round-trip",
+  "syntax-round-trip", "syntax-differential",
 ]
 
 [[require]]
@@ -77,4 +77,15 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "syntax-round-trip"
 root = "Differential.SyntaxRoundTrip"
+leanOptions = { warningAsError = true }
+
+# The grammar's differential run (`docs/design/formal-model.md`, "The
+# differential run"): `lake exe syntax-differential <dump.jsonl>` holds
+# `ns-syntax`'s parser, through the lines `ns-next-analyzer dump-syntax`
+# prints, to the compiled reference parser and `abstractOf`, and the
+# editor's recovery to its two properties. A default target, so that the
+# gate's `lake build` compiles it.
+[[lean_exe]]
+name = "syntax-differential"
+root = "Differential.Syntax"
 leanOptions = { warningAsError = true }
