@@ -1330,7 +1330,7 @@ what each may leave, both computed once and checked closed by the kernel
 an identifier or a binary selector the grammar names by its text counted
 apart (`Grammar/Shapes.lean`), and a name that is not reserved has no
 reserved word's shape (`terminalStarts`), so that the first token
-tells it from `self`, `outer` and the literal words.
+tells it from `self`, `super`, `outer` and the literal words.
 `Grammar/Starts.lean` bounds the PEG the same way: by the first token,
 where an expression fails, reads nothing or throws (`Evaluates.obeys`),
 over a table of each nonterminal's, `grammarStarts`, checked closed

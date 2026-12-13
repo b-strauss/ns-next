@@ -363,7 +363,7 @@ theorem reserved_of_reservedShapes {token : GrammarToken} (identifier : token.ki
 /-- The shapes a terminal class may read: a whole token's, or the token
 a split takes its first character from. A name that is not reserved
 has no reserved word's shape, so that the first token tells it from
-`self`, `outer` and the literal words. -/
+`self`, `super`, `outer` and the literal words. -/
 def terminalStarts : Terminal → ShapeSet
   | .kind kind => kindShapes kind
   | .name => nameShapes
