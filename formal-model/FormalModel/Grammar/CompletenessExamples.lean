@@ -6,9 +6,10 @@ import FormalModel.Grammar.Examples
 
 The texts of `Examples.lean` at which completeness over every
 derivation failed at the class declaration's and the slot section's
-second alternatives, pinned outside the hypotheses
-`parse_complete_of_open_points` asks there: at those tokens the node
-does not stand (`Stands`), so that `PointComplete` asks nothing of it.
+second alternatives, pinned outside what `PointComplete` asks there
+(`classDeclaration_second_pointComplete`,
+`slotSection_second_pointComplete`): at those tokens the node does not
+stand (`Stands`), so that `PointComplete` asks nothing of it.
 No proof uses these theorems, and no module imports this one, so that
 the proofs do not depend on the examples
 (`docs/design/formal-model.md`, "The placement in completeness").

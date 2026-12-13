@@ -1480,9 +1480,23 @@ method -- `lazy where {` throws where the method `lazy where { T ::
 receiverType } = ( ^1 )` derives -- stated at the place it stands
 (`instanceSideExclusion`) and settled by the lockstep clause
 (`instanceSideExclusion_holds`).
-`parse_complete_of_open_points` states strong completeness under
-completeness at the three points still open: the class declaration's
-and the slot section's second alternatives, and `super`'s send.
+The class declaration's and the slot section's second alternatives
+are proved by one theorem, `secondAlternative_pointComplete`: the
+node's negative premise (`FirstAlternativeTooDeep`, below) says no
+reading through the first alternative nests within the limit from
+where the node stands, so the first alternative, whose success would
+be one, fails or throws a label the labeled choice catches, and the
+second reads what the relation derives
+(`classDeclaration_second_pointComplete`,
+`slotSection_second_pointComplete`). That the first alternative's
+success would be such a reading is the PEG's soundness at its run, a
+premise here (`FirstAlternativesSound`): wherever the PEG's first
+alternative succeeds entered within the limit, its tree is a reading
+`validReadings` holds and nests within the limit.
+`parse_complete_of_super_send` states strong completeness under
+`FirstAlternativesSound` and completeness at the one point still
+open, `super`'s send (below, "The lookahead's reading is not
+placed").
 
 **The placement in completeness** (decision 39). `CallsComplete`
 asks of a derivation, beside the nesting bound, that it stand where it
@@ -1504,7 +1518,7 @@ every reading through the first alternative nests beyond the limit
 from where the node stands, which is where the PEG's first
 alternative fails or throws a label the choice catches. The tokens at
 which completeness over every derivation failed lie outside the two
-points' hypotheses (`Grammar/CompletenessExamples.lean`'s
+points' questions (`Grammar/CompletenessExamples.lean`'s
 `class_pair_second_alternative_does_not_stand` and
 `simultaneous_section_sequential_does_not_stand`). Every obligation
 is asked as stated wherever the tokens are valid, since
@@ -1533,12 +1547,16 @@ keyword message's next part in `a foo: super bar: [...]` -- the derived
 tree reads too, by subtrees standing at the same depth, since
 `message`, `keywordMessage` and `binaryMessage` open no level, and on
 the same input. Those subtrees are placed wherever the tree is `Valid`,
-so a placed reading of the message stands there, and completeness at
-`super`'s point takes the PEG's `&message` from it. The argument holds
+so a placed reading of the message stands there. The argument holds
 because `message` is the only nonterminal behind a lookahead; a
 lookahead before a nonterminal the derived tree does not read again
 would need its reading placed, by a placement premise on the
-`followedBy` item.
+`followedBy` item. Completeness at `super`'s point cannot take the
+PEG's `&message` from it as the point is stated: `PointComplete` is
+handed the node and its follow, and `Follows` derives what follows
+the node without placing it, so no standing reading of the message
+reaches the point, and the induction's hypothesis asks one. The point
+is open.
 
 **The literal tables.** The kernel checks the three tables the analyses
 read -- `relationLookahead`, `relationFollow` and `grammarStarts` -- as
@@ -1559,8 +1577,11 @@ leave a `Valid` tree the parse refuses.
 Not proved either: the soundness of refusals (`parse_refusal_sound`,
 decision 37), `valid_unique`, which follows from `parse_complete`, and
 `parseText_spec`, which composes `lex_sound` and `lex_complete` with
-`parse_sound` and `parse_complete`. Nor is completeness over the
-follow `Follows.shallower` widens: a point's `PointComplete` and the
+`parse_sound` and `parse_complete`. Nor are the premises of
+`parse_complete_of_super_send`: `FirstAlternativesSound`, which the
+joint induction is to prove from soundness and completeness at lighter
+inputs, and completeness at `super`'s point. Nor is completeness over
+the follow `Follows.shallower` widens: a point's `PointComplete` and the
 joint induction must hold at every depth the follow reaches, and one
 case can make that false -- a labeled choice that catches the nesting
 throw, whose earlier alternative throws at `d + 1` but may succeed at
