@@ -123,13 +123,13 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 /// `ns-syntax`'s tests hold to the code: a region moved under another
 /// rule, a production written by hand in a block, or a table's block in
 /// the grammar chapter or a second one of a name, which `lexical_table`
-/// never reads, would be a block the gate holds to nothing. The code blocks are those mdBook
-/// 0.5.4 reads, its parser at its version with its options
-/// (`mdbook_options`) -- fenced blocks of every fence, indentation and
-/// info string, indented code blocks, and blocks inside a list item, a
-/// block quote, a definition list's definition or a footnote -- so that
-/// what the book renders as a block is what the check finds. The
-/// problems are named, each with its line.
+/// never reads, would be a block the gate holds to nothing. The code
+/// blocks are those mdBook 0.5.4 reads, its parser at its version with
+/// its options (`mdbook_options`) -- fenced blocks of every fence,
+/// indentation and info string, indented code blocks, and blocks inside
+/// a list item, a block quote, a definition list's definition or a
+/// footnote -- so that what the book renders as a block is what the
+/// check finds. The problems are named, each with its line.
 fn placement(text: &str, chapter: &str) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut tables_seen: Vec<&str> = Vec::new();
