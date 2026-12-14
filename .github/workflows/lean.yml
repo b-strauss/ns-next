@@ -9,7 +9,9 @@
 # texts and programs the plugin's lexer is compared with `ns-syntax`'s
 # too. A pull request runs it when it changes the
 # model, what the model is held to -- the book, the parser, the token
-# and syntax dumps the differential runs read, the sources they compare
+# and syntax dumps the differential runs read, the runtime's reader of
+# number literals and its arithmetic, whose values the syntax dump
+# writes, the sources they compare
 # and the analyzer's recorded syntax fixtures `syntax-round-trip` reads
 # -- the
 # plugin's lexer and its comparison, or the tasks that run the
@@ -33,6 +35,8 @@ on:
       - "crates/ns-analyzer/src/commands/dump_tokens.rs"
       - "crates/ns-analyzer/src/syntax_dump.rs"
       - "crates/ns-analyzer/src/commands/dump_syntax.rs"
+      - "crates/ns-runtime/src/number_literal.rs"
+      - "crates/ns-runtime/src/arbitrary_integer/**"
       - "crates/ns-analyzer/tests/fixtures/syntax/**"
       - "crates/ns-runtime/core-library/**"
       - "corpus/**"

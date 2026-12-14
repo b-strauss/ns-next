@@ -2687,7 +2687,10 @@ inputs, and about two minutes more where `lake build` builds it from a
 clean library.
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
-syntax dump, a source the differential runs compare, the plugin's
+syntax dump, the runtime's reader of number literals and the
+arithmetic it reads with (`crates/ns-runtime/src/number_literal.rs`,
+`crates/ns-runtime/src/arbitrary_integer/`), whose values the syntax
+dump writes, a source the differential runs compare, the plugin's
 lexer, its comparison test or its Gradle build, or the code in
 `xtask/` that defines the group -- as `analyzer` and `memory` are;
 the `commit` group needs no Lean (decision 10). A CI job,
