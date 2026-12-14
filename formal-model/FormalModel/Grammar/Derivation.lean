@@ -773,21 +773,34 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.word "super"] input rest children) :
       Derives dialect .inheritancePrefix input rest (.node .inheritancePrefix 2 children)
-  /-- `message → unaryMessage`. -/
+  /-- `message → unarySelector [typeArguments] !":"`, a superclass
+  clause's unary message, which no `<-:` begins
+  (`r[syntax.inheritance-clause]`). -/
   | messageUnary {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect [.rule .unaryMessage] input rest children) :
+      (items : DerivesItems dialect [.terminal .name, .optional [.rule .typeArguments]]
+        input rest children) :
       Derives dialect .message input rest (.node .message 0 children)
-  /-- `message → binaryMessage`. -/
+  /-- `message → binaryOperator primary unaryMessage*`. -/
   | messageBinary {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect [.rule .binaryMessage] input rest children) :
+      (items : DerivesItems dialect
+        [.rule .binaryOperator, .rule .primary, .many [.rule .unaryMessage]] input rest children) :
       Derives dialect .message input rest (.node .message 1 children)
-  /-- `message → keywordMessage`. -/
+  /-- `message → genericKeyword keywordArgument (keyword
+  keywordArgument)*`. -/
+  | messageGeneric {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect
+        [.rule .genericKeyword, .rule .keywordArgument,
+          .many [.token .keyword, .rule .keywordArgument]] input rest children) :
+      Derives dialect .message input rest (.node .message 2 children)
+  /-- `message → (keyword primary unaryMessage* binaryMessage*)+`. -/
   | messageKeyword {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect [.rule .keywordMessage] input rest children) :
-      Derives dialect .message input rest (.node .message 2 children)
+      (items : DerivesItems dialect (Item.keywordPart ++ [.many Item.keywordPart])
+        input rest children) :
+      Derives dialect .message input rest (.node .message 3 children)
   /-- `mixinApplications → ("<:" inheritanceClause)+ ("." | classBody)`. -/
   | mixinApplications {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}

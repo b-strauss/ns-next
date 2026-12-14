@@ -657,8 +657,7 @@ def classPairDeclaration : DerivationTree :=
       node .inheritanceClause 1 [
         leaf ⟨.identifier, "Object", 21, 27, false⟩,
         node .message 0 [
-          node .unaryMessage 0 [
-            leaf ⟨.identifier, "new", 28, 31, false⟩]]],
+          leaf ⟨.identifier, "new", 28, 31, false⟩]],
       node .classBody 0 [
         leaf ⟨.leftParenthesis, "(", 32, 33, false⟩,
         node .classHeader 0 [],
@@ -682,15 +681,14 @@ def classSuperclassSendTree : DerivationTree :=
         node .inheritanceClause 1 [
           leaf ⟨.identifier, "p", 10, 11, false⟩,
           node .message 1 [
-            node .binaryMessage 0 [
-              node .binaryOperator 1 [
-                leaf ⟨.equals, "=", 12, 13, false⟩],
-              node .primary 0 [
-                leaf ⟨.identifier, "S", 14, 15, false⟩],
-              node .unaryMessage 0 [
-                leaf ⟨.identifier, "foo", 16, 19, false⟩],
-              node .unaryMessage 0 [
-                leaf ⟨.identifier, "bar", 20, 23, false⟩]]]],
+            node .binaryOperator 1 [
+              leaf ⟨.equals, "=", 12, 13, false⟩],
+            node .primary 0 [
+              leaf ⟨.identifier, "S", 14, 15, false⟩],
+            node .unaryMessage 0 [
+              leaf ⟨.identifier, "foo", 16, 19, false⟩],
+            node .unaryMessage 0 [
+              leaf ⟨.identifier, "bar", 20, 23, false⟩]]],
         node .classBody 0 [
           leaf ⟨.leftParenthesis, "(", 24, 25, false⟩,
           node .classHeader 0 [],
@@ -952,21 +950,20 @@ def outerTypedSuperclassTree : DerivationTree :=
         node .inheritanceClause 1 [
           leaf ⟨.identifier, "p", 10, 11, false⟩,
           node .message 1 [
-            node .binaryMessage 0 [
-              node .binaryOperator 1 [
-                leaf ⟨.equals, "=", 12, 13, false⟩],
-              node .primary 6 [
-                node .outerSend 0 [
-                  leaf ⟨.identifier, "outer", 14, 19, false⟩,
-                  node .typeArguments 0 [
-                    leaf ⟨.leftBracket, "[", 19, 20, true⟩,
-                    node .typeExpr 0 [
-                      node .typeTerm 0 [
-                        node .typeFactor 0 [
-                          node .typePrimary 0 [
-                            leaf ⟨.identifier, "T", 20, 21, true⟩]]]],
-                    leaf ⟨.rightBracket, "]", 21, 22, true⟩],
-                  leaf ⟨.identifier, "B", 23, 24, false⟩]]]]],
+            node .binaryOperator 1 [
+              leaf ⟨.equals, "=", 12, 13, false⟩],
+            node .primary 6 [
+              node .outerSend 0 [
+                leaf ⟨.identifier, "outer", 14, 19, false⟩,
+                node .typeArguments 0 [
+                  leaf ⟨.leftBracket, "[", 19, 20, true⟩,
+                  node .typeExpr 0 [
+                    node .typeTerm 0 [
+                      node .typeFactor 0 [
+                        node .typePrimary 0 [
+                          leaf ⟨.identifier, "T", 20, 21, true⟩]]]],
+                  leaf ⟨.rightBracket, "]", 21, 22, true⟩],
+                leaf ⟨.identifier, "B", 23, 24, false⟩]]]],
         node .classBody 0 [
           leaf ⟨.leftParenthesis, "(", 25, 26, false⟩,
           node .classHeader 0 [],

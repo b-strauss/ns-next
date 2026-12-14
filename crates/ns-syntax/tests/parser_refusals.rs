@@ -1040,6 +1040,36 @@ fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
     );
 }
 
+/// A superclass clause's message is a message clause, which no `<-:`
+/// begins (§5.4.2, §6.1): the clause ends before the `<-:`, and what must
+/// follow it refuses it, under the clause's label or the mixin
+/// application's. An argument in parentheses may still send
+/// asynchronously.
+// spec: syntax.inheritance-clause
+// spec: syntax.mixin-application
+// spec: syntax.eventual-send
+#[test]
+fn a_superclass_clause_s_message_is_never_asynchronous() {
+    for clause in [
+        "S <-: new",
+        "S <-: + 1",
+        "S <-: at: 1",
+        "S <-: at[Object]: 1",
+    ] {
+        assert_refused(
+            &format!("class A = {clause} ( ) ( )"),
+            "expected LeftParenthesis, found EventualSendOperator",
+            "syntax.inheritance-clause",
+        );
+    }
+    assert_refused(
+        "class A = S <: M <-: new.",
+        "expected LeftParenthesis, found EventualSendOperator",
+        "syntax.mixin-application",
+    );
+    assert!(ns_syntax::parse("class A = S new: (x <-: value) ( ) ( )").is_ok());
+}
+
 /// A module of most of the grammar's productions, every prefix and every
 /// text with one token left out of which is refused or accepted with every
 /// diagnostic naming a rule of the book -- `parse`'s and `parse_for_editor`'s,

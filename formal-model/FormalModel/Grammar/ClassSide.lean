@@ -766,30 +766,12 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
     | symbol messageDerivation messageEnd =>
     cases messageEnd
     cases messageDerivation with
-    | messageUnary unaryItems =>
-      cases unaryItems with
-      | symbol unary unaryDone =>
-      cases unaryDone
-      cases unary with
-      | unaryMessage items =>
-      cases items with
-      | optionalPresent eventual _ =>
-        exact (eventual.clash first (by decide) (by decide) (by decide)).elim
-      | optionalAbsent nameItems =>
+    | messageUnary nameItems =>
         obtain ⟨_, _, _, rfl, wordNamed, tail⟩ := nameItems.after_whole rfl
         obtain ⟨-, brace⟩ := factoryTail_after_name wordNamed first
         exact (heads_disjoint ((tail.append later).head_has (by decide))
           (show (2 ^ 34 : ShapeSet).has _ = true by rw [brace]; decide) (by decide)).elim
-    | messageBinary binaryItems =>
-      cases binaryItems with
-      | symbol binary binaryDone =>
-      cases binaryDone
-      cases binary with
-      | binaryMessage items =>
-      cases items with
-      | optionalPresent eventual _ =>
-        exact (eventual.clash first (by decide) (by decide) (by decide)).elim
-      | optionalAbsent operatorItems =>
+    | messageBinary operatorItems =>
       cases operatorItems with
       | symbol operator operatorLater =>
       have afterOperator := operatorLater.append later
@@ -817,19 +799,7 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
       | binaryOperatorSelector items | binaryOperatorGreaterThan items | binaryOperatorBar items
       | binaryOperatorDoubleBar items =>
         exact (items.clash first (by decide) (by decide) (by decide)).elim
-    | messageKeyword keywordItems =>
-      cases keywordItems with
-      | symbol keyword _ =>
-      cases keyword with
-      | keywordMessageGeneric genericItems =>
-        cases genericItems with
-        | symbol generic _ =>
-        cases generic with
-        | genericKeywordMessage items =>
-        cases items with
-        | optionalPresent eventual _ =>
-          exact (eventual.clash first (by decide) (by decide) (by decide)).elim
-        | optionalAbsent keywordRest =>
+    | messageGeneric keywordRest =>
         cases keywordRest with
         | symbol genericKeyword _ =>
         cases genericKeyword with
@@ -838,7 +808,7 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
         obtain ⟨-, brace⟩ := factoryTail_after_name wordNamed first
         exact (heads_disjoint (tail.head_has (by decide))
           (show (2 ^ 34 : ShapeSet).has _ = true by rw [brace]; decide) (by decide)).elim
-      | keywordMessagePlain items =>
+    | messageKeyword items =>
         exact (items.clash first (by decide) (by decide) (by decide)).elim
 
 end Readings
@@ -1255,42 +1225,25 @@ theorem unaries_against_message {input firstRest secondRest : List GrammarToken}
   | unaryMessage firstItems =>
   have firstWhole := firstItems.append firstLater
   cases message with
-  | messageUnary unaryItems =>
-    cases unaryItems with
-    | symbol unary unaryDone =>
-    cases unaryDone
-    cases unary with
-    | unaryMessage secondItems =>
+  | messageUnary secondItems =>
     obtain ⟨_, _, _, firstAfter, secondAfter⟩ := eventual_agree firstWhole
-      (secondItems.append body) (by decide) (by decide) (by decide) (by decide)
+      (.optionalAbsent (secondItems.append body)) (by decide) (by decide) (by decide)
+      (by decide)
     obtain ⟨_, _, _, rfl, _, firstAfter⟩ := firstAfter.after_whole rfl
     obtain ⟨_, _, _, same, _, secondAfter⟩ := secondAfter.after_whole rfl
     cases same
     obtain ⟨_, _, _, _, firstAfter, secondAfter⟩ := optionalTypeArguments_agree firstAfter
       secondAfter (by decide) (by decide) (by decide) (by decide)
     exact firstAfter.clash secondAfter (by decide) (by decide) (by decide)
-  | messageBinary binaryItems =>
-    cases binaryItems with
-    | symbol binary binaryDone =>
-    cases binaryDone
-    cases binary with
-    | binaryMessage secondItems =>
+  | messageBinary secondItems =>
     obtain ⟨_, _, _, firstAfter, secondAfter⟩ := eventual_agree firstWhole
-      (secondItems.append body) (by decide) (by decide) (by decide) (by decide)
+      (.optionalAbsent (secondItems.append body)) (by decide) (by decide) (by decide)
+      (by decide)
     exact firstAfter.clash secondAfter (by decide) (by decide) (by decide)
-  | messageKeyword keywordItems =>
-    cases keywordItems with
-    | symbol keyword keywordDone =>
-    cases keywordDone
-    cases keyword with
-    | keywordMessageGeneric genericItems =>
-      cases genericItems with
-      | symbol generic genericDone =>
-      cases genericDone
-      cases generic with
-      | genericKeywordMessage secondItems =>
+  | messageGeneric secondItems =>
       obtain ⟨_, _, _, firstAfter, secondAfter⟩ := eventual_agree firstWhole
-        (secondItems.append body) (by decide) (by decide) (by decide) (by decide)
+        (.optionalAbsent (secondItems.append body)) (by decide) (by decide) (by decide)
+        (by decide)
       cases secondAfter with
       | symbol keywordDerivation keywordLater =>
       cases keywordDerivation with
@@ -1311,45 +1264,11 @@ theorem unaries_against_message {input firstRest secondRest : List GrammarToken}
         cases firstDerivation.typeArguments_rest secondArguments
         exact firstLater.clash (secondLater.append keywordLater) (by decide) (by decide)
           (by decide)
-    | keywordMessagePlain secondItems =>
+  | messageKeyword secondItems =>
       obtain ⟨_, _, _, firstAfter, secondAfter⟩ := eventual_agree firstWhole
-        (secondItems.append body) (by decide) (by decide) (by decide) (by decide)
+        (.optionalAbsent (secondItems.append body)) (by decide) (by decide) (by decide)
+        (by decide)
       exact firstAfter.clash secondAfter (by decide) (by decide) (by decide)
-
-/-- The class body or mixin applications' first shapes, as the PEG's
-choice between them. -/
-@[reducible] def bodyOrMixinsExpression : PegExpression :=
-  .choice [.nonterminal .classBody, .nonterminal .mixinApplications]
-
-/-- Where the second alternative's unary messages end before a class
-body or mixin applications, an inheritance clause's optional message
-ends: none of them, or exactly one (`unaries_against_message`). -/
-theorem message_tail {start final : Position} {depth finalDepth : Nat}
-    {accumulated starChildren : List DerivationTree} {after : List GrammarToken}
-    {readingChildren : DerivationForest}
-    (star : EvaluatesStar (grammarTable dialect) tokens (.nonterminal .unaryMessage) start depth
-      accumulated (.success starChildren final finalDepth))
-    (bodyHas : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
-      bodyOrMixinsExpression).mayNotFail.has (headShape (final.input tokens)) = true)
-    (reading : DerivesItems dialect [.optional [.rule .message], .bodyOrMixins]
-      (start.input tokens) after readingChildren) :
-    ∃ children messageDepth, Evaluates (grammarTable dialect) tokens
-      (.optional (.nonterminal .message)) start depth (.success children final messageDepth) := by
-  cases star with
-  | fails _ =>
-    exact ⟨_, _, .optional (Evaluates.fails_at_head dialect _ _ _
-      (has_false_of_apart bodyHas (by cases dialect <;> decide)))⟩
-  | unconsumed first _ =>
-    exact (heads_disjoint first.success_has bodyHas (by cases dialect <;> decide)).elim
-  | more first _ again =>
-    cases again with
-    | fails _ =>
-      exact ⟨_, _, .optional (.nonterminal (.succeeded (expression := .nonterminal .unaryMessage)
-        (alternative := 0) rfl first))⟩
-    | unconsumed second _ =>
-      exact (heads_disjoint second.success_has bodyHas (by cases dialect <;> decide)).elim
-    | more second _ _ =>
-      exact (unaries_against_message (first.derives (second.derives .done)) reading).elim
 
 section Inversions
 
@@ -1393,6 +1312,57 @@ theorem Evaluates.terminal_read {terminal : Terminal} {input rest : Position}
   | terminal read => exact ⟨_, read, rfl, rfl⟩
 
 end Inversions
+
+/-- The class body or mixin applications' first shapes, as the PEG's
+choice between them. -/
+@[reducible] def bodyOrMixinsExpression : PegExpression :=
+  .choice [.nonterminal .classBody, .nonterminal .mixinApplications]
+
+/-- Where the second alternative's unary messages end before a class
+body or mixin applications, an inheritance clause's optional message
+ends: none of them, or exactly one (`unaries_against_message`). -/
+theorem message_tail {start final : Position} {depth finalDepth : Nat}
+    {accumulated starChildren : List DerivationTree} {after : List GrammarToken}
+    {readingChildren : DerivationForest}
+    (star : EvaluatesStar (grammarTable dialect) tokens (.nonterminal .unaryMessage) start depth
+      accumulated (.success starChildren final finalDepth))
+    (bodyHas : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+      bodyOrMixinsExpression).mayNotFail.has (headShape (final.input tokens)) = true)
+    (reading : DerivesItems dialect [.optional [.rule .message], .bodyOrMixins]
+      (start.input tokens) after readingChildren) :
+    ∃ children messageDepth, Evaluates (grammarTable dialect) tokens
+      (.optional (.nonterminal .message)) start depth (.success children final messageDepth) := by
+  cases star with
+  | fails _ =>
+    exact ⟨_, _, .optional (Evaluates.fails_at_head dialect _ _ _
+      (has_false_of_apart bodyHas (by cases dialect <;> decide)))⟩
+  | unconsumed first _ =>
+    exact (heads_disjoint first.success_has bodyHas (by cases dialect <;> decide)).elim
+  | more first _ again =>
+    cases again with
+    | fails _ =>
+      -- The one unary message is the clause's, which no `<-:` begins: a
+      -- `<-:` begins neither the clause's message nor what follows it.
+      obtain ⟨_, unaryNode, rfl, rfl⟩ := first.node_success
+      obtain ⟨unaryAlternative, _, _, _, _, unaryFound, unaryEvaluated, rfl, _⟩ :=
+        EvaluatesAlternatives.success_alternative unaryNode rfl
+      rcases unaryAlternative with _ | unaryAlternative
+      case succ => simp [grammarTable, PegExpression.alternativesOf] at unaryFound
+      simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+        Option.some.injEq] at unaryFound
+      subst unaryFound
+      obtain ⟨_, _, _, eventualEvaluated, afterEventual⟩ :=
+        EvaluatesSequence.cons_success (Evaluates.sequence_success unaryEvaluated) rfl
+      rcases eventualEvaluated.optional_success rfl with present | ⟨_, rfl, rfl, rfl⟩
+      · exact (heads_disjoint present.success_has (reading.head_has (by decide))
+          (by cases dialect <;> decide)).elim
+      exact ⟨_, _, .optional (.nonterminal (.succeeded (alternative := 0)
+        (by cases dialect <;> rfl) (Evaluates.sequence afterEventual)))⟩
+    | unconsumed second _ =>
+      exact (heads_disjoint second.success_has bodyHas (by cases dialect <;> decide)).elim
+    | more second _ _ =>
+      exact (unaries_against_message (first.derives (second.derives .done)) reading).elim
+
 
 /-- A terminal that never splits reads the first token and leaves the
 input after it. -/
@@ -1966,30 +1936,17 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
     EvaluatesAlternatives.success_alternative messageNode rfl
   have messageHas := messageAlternativeEvaluated.success_has
   rw [placedMessage] at messageHas
-  rcases messageAlternative with _ | _ | _ | messageAlternative <;>
+  rcases messageAlternative with _ | _ | _ | _ | messageAlternative <;>
     simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_succ,
       List.getElem?_cons_zero, Option.some.injEq, List.getElem?_nil, reduceCtorEq]
       at messageFound <;>
     subst messageFound
   · exact heads_disjoint secondEqualsHas messageHas (by cases dialect <;> decide)
   rotate_left
-  · exact heads_disjoint secondEqualsHas messageHas (by cases dialect <;> decide)
-  obtain ⟨_, binaryNode, _, rfl⟩ := messageAlternativeEvaluated.node_success
-  obtain ⟨binaryAlternative, _, _, _, _, binaryFound, binaryEvaluated, _, _⟩ :=
-    EvaluatesAlternatives.success_alternative binaryNode rfl
-  rcases binaryAlternative with _ | binaryAlternative
-  case succ => simp [grammarTable, PegExpression.alternativesOf] at binaryFound
-  simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-    Option.some.injEq] at binaryFound
-  subst binaryFound
-  obtain ⟨_, _, _, eventualEvaluated, afterEventual⟩ :=
-    EvaluatesSequence.cons_success (Evaluates.sequence_success binaryEvaluated) rfl
-  rcases eventualEvaluated.optional_success rfl with present | ⟨_, rfl, rfl, rfl⟩
-  · have presentHas := present.success_has
-    rw [placedMessage] at presentHas
-    exact heads_disjoint secondEqualsHas presentHas (by cases dialect <;> decide)
+  iterate 2
+    · exact heads_disjoint secondEqualsHas messageHas (by cases dialect <;> decide)
   obtain ⟨_, primaryStart, _, operatorEvaluated, afterOperator⟩ :=
-    EvaluatesSequence.cons_success afterEventual rfl
+    EvaluatesSequence.cons_success (Evaluates.sequence_success messageAlternativeEvaluated) rfl
   obtain ⟨_, _, _, primaryEvaluated, afterPrimary⟩ :=
     EvaluatesSequence.cons_success afterOperator rfl
   obtain ⟨_, _, _, starEvaluated, afterStar⟩ := EvaluatesSequence.cons_success afterPrimary rfl

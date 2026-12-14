@@ -32,7 +32,7 @@ def grammarStarts : Nonterminal → Starts
   | .inheritanceListAndOrBody => ⟨2080505854, 2080505854, 2080505854, true⟩
   | .inheritanceClause => ⟨1006764030, 1006764030, 1006764030, true⟩
   | .inheritancePrefix => ⟨28, 28, 4, true⟩
-  | .message => ⟨174823389003774, 174823389003774, 174823389003774, true⟩
+  | .message => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
   | .mixinApplications => ⟨70368744177664, 70368744177664, 70368744177664, true⟩
   | .classBody => ⟨1073741824, 1073741824, 1073741824, true⟩
   | .classHeader => ⟨18014398509481983, 8878580000096254, 9007059668303871, true⟩

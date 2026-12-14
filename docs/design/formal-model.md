@@ -370,6 +370,26 @@ in the two labeled choices refuses texts the specification accepts,
 `[:x | || x + 1]` among them. What a route would cost to build decided
 nothing.
 
+**A superclass clause's message carries no `<-:`** (decision 42, the
+user's decision of 2026-12-14, `r[syntax.inheritance-clause]`,
+`r[syntax.mixin-application]`, `r[syntax.eventual-send]`). The message
+a superclass clause or a mixin application sends is a message clause,
+§5.4.2's `messageClause`, which has no `<-:`; §5.6 writes the
+asynchronous send as an expression's, and §6.1 and §6.3 make the
+clause's message select the superclass's factory, whose initializer
+runs on the new object at once, which an eventual send, answering a
+promise, cannot do. So the book's `message` writes the four forms
+without the leading `["<-:"]`, the table's `.message` and the
+relation's four `message*` constructors with it, and
+`class A = S <-: new ( ) ( )` and `class A = S <: M <-: new.` are
+refused, as `ns-syntax` already refused them, which
+`crates/ns-syntax/tests/parser_refusals.rs` pins; the clause message's
+arguments stay ordinary expressions and may send asynchronously.
+Bracha's canonical grammar accepts the token there and his compilers
+drop it, which turns a text into a different program than it reads as;
+following the specification keeps one reading. The generated programs
+found the difference: the model accepted what `ns-syntax` refused.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in

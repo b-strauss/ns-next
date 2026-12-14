@@ -237,7 +237,7 @@ def relationLookahead : Nonterminal → Lookahead
   | .inheritanceListAndOrBody => ⟨2080505854, false⟩
   | .inheritanceClause => ⟨1006764030, false⟩
   | .inheritancePrefix => ⟨28, false⟩
-  | .message => ⟨174823389003774, false⟩
+  | .message => ⟨34085900648446, false⟩
   | .mixinApplications => ⟨70368744177664, false⟩
   | .classBody => ⟨1073741824, false⟩
   | .classHeader => ⟨8878580000096254, true⟩
@@ -659,7 +659,7 @@ def relationFollow : Nonterminal → ShapeSet
   | .messageInferenceExpr => 36507746304
   | .messageSelector => 2048
   | .genericKeyword => 8734543926525950
-  | .genericKeywordMessage => 9078026486677504
+  | .genericKeywordMessage => 9007657742499840
   | .genericKeywordPattern => 4466765987904
   | .keywordArgument => 9078026503454720
   | .codeBody => 9007209992159232
@@ -669,7 +669,7 @@ def relationFollow : Nonterminal → ShapeSet
   | .messages => 9007381790851072
   | .unaryMessage => 9252849875681278
   | .binaryMessage => 9252849875681278
-  | .keywordMessage => 9078026486677504
+  | .keywordMessage => 9007657742499840
   | .binaryOperator => 8734543926525950
   | .doubleBarSelector => 8734543926525950
   | .specialToken => 8759832710479870

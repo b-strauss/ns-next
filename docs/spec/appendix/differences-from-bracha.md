@@ -121,6 +121,23 @@ own that answers `self`. Decided with the user on 2026-09-27 and adopted
 on 2026-11-23 (`docs/design/dispatch.md`, "Shapes the resolver must
 recognize").
 
+## A superclass clause's message is never asynchronous
+
+**Bracha §5.4.2, §5.6, §6.1, §6.3:** a superclass clause sends the
+superclass a message clause, which has no `<-:`; Bracha's canonical
+grammar accepts a `<-:` before it (`NewspeakGrammar.ns`), and his
+compilers drop the token.
+**This book:** as the specification writes it: no `<-:` begins a
+superclass clause's or a mixin application's message, and
+`class A = S <-: new ( ) ( )` is refused
+([`syntax.inheritance-clause`](../language/grammar.md#r-syntax.inheritance-clause),
+[`syntax.eventual-send`](../language/grammar.md#r-syntax.eventual-send)).
+**Why:** the clause's message selects the superclass's factory, whose
+initializer runs on the new object at once, which an eventual send
+cannot do, and a token the compiler drops makes the text read as a
+program it is not. Decided with the user on 2026-12-14
+(`docs/design/formal-model.md`, decision 42).
+
 ## A class declaration's second reading is a condition
 
 **Bracha §6:** `classDeclaration` is two alternatives, one with the

@@ -162,7 +162,14 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .sequence [.word "outer", .throwing (.terminal .name) .inheritanceClause],
       .word "self",
       .word "super"]
-  | .message => .choice [.rule .unaryMessage, .rule .binaryMessage, .rule .keywordMessage]
+  | .message =>
+    .choice [
+      .sequence [.terminal .name, .optional (.rule .typeArguments), .notFollowedBy (.token .colon)],
+      .sequence [.rule .binaryOperator, .rule .primary, .star (.rule .unaryMessage)],
+      .sequence [.rule .genericKeyword, .rule .keywordArgument,
+        .star (.sequence [.token .keyword, .rule .keywordArgument])],
+      .sequence [.plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
+        .star (.rule .unaryMessage), .star (.rule .binaryMessage)])]]
   | .mixinApplications =>
     .sequence [
       .plus (.sequence [.token .mixinOperator,

@@ -447,6 +447,42 @@ def keywordParts (keywords : List String) (parameters : List Parameter) :
 def patternKeywords (groups : List (String × List Fragment)) : List PatternKeyword :=
   groups.map fun (keyword, values) => ⟨keyword, values.findSome? Fragment.patternValue?⟩
 
+/-- A unary message's meaning: its selector, whether `<-:` begins it,
+and its type arguments. -/
+def readUnaryMessage (children : List Fragment) : Option Fragment := do
+  let name ← (← (afterEventual children).head?).name?
+  return .message ⟨.unary name, [], beginsEventual children,
+    children.findSome? Fragment.types?⟩
+
+/-- A binary message's meaning: its operator and its argument, the
+primary with the unary messages sent to it. -/
+def readBinaryMessage (children : List Fragment) : Option Fragment :=
+  match afterEventual children with
+  | operator :: primary :: unaries => do
+    return .message ⟨.binary (← operator.text?),
+      [sendChain (← primary.expression?) (unaries.filterMap Fragment.message?)],
+      beginsEventual children, none⟩
+  | _ => none
+
+/-- A generic keyword message's meaning: its keywords, its arguments and
+the generic keyword's type arguments. -/
+def readGenericKeywordMessage (children : List Fragment) : Option Fragment :=
+  let eventual := beginsEventual children
+  match afterEventual children with
+  | .genericKeyword name typeArguments :: rest => do
+    let (first, groups) := keywordGroups rest
+    let arguments ← (first :: groups.map (·.2)).mapM keywordArgument
+    return .message ⟨.keyword (String.join ((name ++ ":") :: groups.map (·.1))), arguments,
+      eventual, some typeArguments⟩
+  | _ => none
+
+/-- A keyword message's meaning: its keywords and their arguments. -/
+def readKeywordMessage (children : List Fragment) : Option Fragment := do
+  let (_, groups) := keywordGroups children
+  let arguments ← groups.mapM (keywordArgument ·.2)
+  return .message ⟨.keyword (String.join (groups.map (·.1))), arguments,
+    beginsEventual children, none⟩
+
 /-- What a node of `nonterminal`'s alternative `alternative` means,
 from what its children mean: none where no derivation of the alternative
 has such children. -/
@@ -480,7 +516,10 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
     | _ => none
   | .inheritancePrefix, 1 => some (.inheritancePrefix .selfPrefix)
   | .inheritancePrefix, _ => some (.inheritancePrefix .superPrefix)
-  | .message, _ => do return .message (← (← children.head?).message?)
+  | .message, 0 => readUnaryMessage children
+  | .message, 1 => readBinaryMessage children
+  | .message, 2 => readGenericKeywordMessage children
+  | .message, _ => readKeywordMessage children
   | .mixinApplications, _ => do
     let (instanceSide, classSide) ← (← children.getLast?).sides?
     return .classParts none (children.filterMap Fragment.inheritanceClause?) instanceSide
@@ -630,15 +669,7 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
     match children with
     | name :: arguments :: _ => do return .genericKeyword (← name.name?) (← arguments.types?)
     | _ => none
-  | .genericKeywordMessage, _ => do
-    let eventual := beginsEventual children
-    match afterEventual children with
-    | .genericKeyword name typeArguments :: rest =>
-      let (first, groups) := keywordGroups rest
-      let arguments ← (first :: groups.map (·.2)).mapM keywordArgument
-      return .message ⟨.keyword (String.join ((name ++ ":") :: groups.map (·.1))), arguments,
-        eventual, some typeArguments⟩
-    | _ => none
+  | .genericKeywordMessage, _ => readGenericKeywordMessage children
   | .genericKeywordPattern, _ =>
     match children with
     | .genericKeyword name typeArguments :: rest => do
@@ -671,23 +702,10 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
     | _ => none
   | .messages, _ =>
     some (.messages (children.filterMap Fragment.message?) (children.findSome? Fragment.cascade?))
-  | .unaryMessage, _ => do
-    let name ← (← (afterEventual children).head?).name?
-    return .message ⟨.unary name, [], beginsEventual children,
-      children.findSome? Fragment.types?⟩
-  | .binaryMessage, _ =>
-    match afterEventual children with
-    | operator :: primary :: unaries => do
-      return .message ⟨.binary (← operator.text?),
-        [sendChain (← primary.expression?) (unaries.filterMap Fragment.message?)],
-        beginsEventual children, none⟩
-    | _ => none
+  | .unaryMessage, _ => readUnaryMessage children
+  | .binaryMessage, _ => readBinaryMessage children
   | .keywordMessage, 0 => do return .message (← (← children.head?).message?)
-  | .keywordMessage, _ => do
-    let (_, groups) := keywordGroups children
-    let arguments ← groups.mapM (keywordArgument ·.2)
-    return .message ⟨.keyword (String.join (groups.map (·.1))), arguments,
-      beginsEventual children, none⟩
+  | .keywordMessage, _ => readKeywordMessage children
   | .binaryOperator, 5 => do return .text (← (← children.head?).text?)
   | .binaryOperator, _ => do return .text (← (← children.head?).anyText?)
   | .doubleBarSelector, _ =>

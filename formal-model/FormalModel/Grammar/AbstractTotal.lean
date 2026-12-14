@@ -724,7 +724,7 @@ theorem fits_keywordMessage {fragments : List Fragment}
     obtain ⟨before, groups⟩ := pair
     simp only at groupsEqual
     subst groupsEqual
-    simp only [buildNode, readNode, pairEqual, equal]
+    simp only [buildNode, readNode, readKeywordMessage, pairEqual, equal]
     constructor
 
 /-- The groups of a generic keyword message's later parts, its first
@@ -752,15 +752,42 @@ theorem fits_genericKeywordMessage {fragments : List Fragment}
       exact ⟨_, _, [], rfl, by simp⟩
     obtain ⟨empty, -⟩ := keywordGroups_runs runs
     obtain ⟨arguments, equal⟩ := keywordArguments_some runs
-    simp only [buildNode, readNode, afterEventual, beginsEventual, Fragment.isToken,
-      Fragment.tokenText?, List.append_nil, List.cons_append, List.nil_append]
+    simp only [buildNode, readNode, readGenericKeywordMessage, afterEventual, beginsEventual,
+      Fragment.isToken, Fragment.tokenText?, List.append_nil, List.cons_append, List.nil_append]
     simp [keywordGroups_expression, empty, keywordArgument_expression, Function.comp_def, equal]
     constructor
+
+/-- A superclass clause's keyword message reads as a keyword message
+does, with no `<-:` before it. -/
+theorem fits_messageKeyword {fragments : List Fragment}
+    (matched : FragmentsMatch (Item.keywordPart ++ [.many Item.keywordPart]) fragments) :
+    Fits .message (buildNode .message 3 fragments) := by
+  have fits := fits_keywordMessage (fragments := fragments) (.optionalAbsent matched)
+  have same : buildNode .message 3 fragments = buildNode .keywordMessage 1 fragments := rfl
+  rw [same]
+  generalize buildNode .keywordMessage 1 fragments = fragment at fits ⊢
+  cases fits
+  constructor
+
+/-- A superclass clause's generic keyword message reads as a generic
+keyword message does, with no `<-:` before it. -/
+theorem fits_messageGeneric {fragments : List Fragment}
+    (matched : FragmentsMatch [.rule .genericKeyword, .rule .keywordArgument,
+      .many [.token .keyword, .rule .keywordArgument]] fragments) :
+    Fits .message (buildNode .message 2 fragments) := by
+  have fits := fits_genericKeywordMessage (fragments := fragments) (.optionalAbsent matched)
+  have same : buildNode .message 2 fragments = buildNode .genericKeywordMessage 0 fragments :=
+    rfl
+  rw [same]
+  generalize buildNode .genericKeywordMessage 0 fragments = fragment at fits ⊢
+  cases fits
+  constructor
 
 /-- Closes an alternative whose `readNode` reads no repetition: inverts
 the match and evaluates the node. -/
 macro "close_node" : tactic => `(tactic| (invert_fragments
   <;> simp [buildNode, readNode, readModule, readClassDeclaration, readClassBody, readSlot,
+         readUnaryMessage, readBinaryMessage,
          Fragment.sides?, afterEventual, beginsEventual, Fragment.isToken, keywordArgument,
          Fragment.combined?, combineTypes, readAll, Fragment.anyText?, List.findSome?_cons]
   <;> first
@@ -824,6 +851,10 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     exact fits_of_build (fun _ matched => fits_keywordMessage matched) ‹_›
   case genericKeywordMessage =>
     exact fits_of_build (fun _ matched => fits_genericKeywordMessage matched) ‹_›
+  case messageKeyword =>
+    exact fits_of_build (fun _ matched => fits_messageKeyword matched) ‹_›
+  case messageGeneric =>
+    exact fits_of_build (fun _ matched => fits_messageGeneric matched) ‹_›
   case statementsNone => exact .statements []
   all_goals
     refine fits_of_build ?_ (by assumption)

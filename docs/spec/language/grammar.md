@@ -279,13 +279,21 @@ A superclass clause, Bracha's inheritance clause, is an optional prefix --
 superclass, and at most one message to it: a unary selector, a binary
 message or a keyword message, whose arguments are binary or unary
 expressions. A second message is refused, `a superclass clause sends at
-most one message to the class it names (§6.1)`: `Object new foo`.
+most one message to the class it names (§6.1)`: `Object new foo`. The
+message is a message clause (Bracha §5.4.2), which no `<-:` begins: the
+clause's message selects the superclass's factory, whose initializer
+runs at once on the new object (§6.3), so `class A = S <-: new ( ) ( )`
+is refused, here and after a `<:`. An argument in parentheses may still
+send asynchronously: `class A = S new: (x <-: value) ( ) ( )`.
 
 ```text
 inheritanceClause → inheritancePrefix name^syntax.inheritance-clause [typeArguments] [message]
                   | !("outer" | "self" | "super") name [typeArguments] [message]
 inheritancePrefix → "outer" name^syntax.inheritance-clause | "self" | "super"
-message → unaryMessage | binaryMessage | keywordMessage
+message → unarySelector [typeArguments] !":"
+        | binaryOperator primary unaryMessage*
+        | genericKeyword keywordArgument (keyword keywordArgument)*
+        | (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
 ```
 
 r[syntax.mixin-application]
@@ -842,7 +850,9 @@ cascade → (";" (keywordMessage | binaryMessage | unaryMessage)^syntax.cascade)
 
 r[syntax.eventual-send]
 An asynchronous send writes `<-:` before its message, wherever a unary,
-binary or keyword message or a cascade's message stands: `self <-: foo`,
+binary or keyword message of an expression or a cascade's message
+stands -- never before a superclass clause's message
+([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)): `self <-: foo`,
 `self <-: + 1`, `self <-: at: 1`, `self foo; <-: bar`: the optional `<-:` of the
 productions of [`syntax.precedence`](#r-syntax.precedence). A `<-:` with
 no message after it begins no message, and is refused under the rule of
