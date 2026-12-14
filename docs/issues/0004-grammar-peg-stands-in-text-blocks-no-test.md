@@ -6,7 +6,7 @@ priority: P3
 status: closed
 opened: 2026-11-23
 closed: 2026-12-14
-resolution: "Closed by the branch feature/lean-grammar: every grammar block of the book is printed from the formal model -- the grammar from the constructors of `Derives`, the PEG from `grammarTable` -- by `lake exe generate-grammar`, and the `lean` gate fails naming each region that differs (formal-model.md, \"The book\")"
+resolution: "Closed by the branch feature/lean-grammar: every grammar block of the book is printed from the formal model -- the grammar from the constructors of `Derives`, the PEG from `grammarTable` -- and every lexical block from the model's productions, each proved equal to the segmentation's relation for its rule, by `lake exe generate-grammar`, and the `lean` gate fails naming each region that differs (formal-model.md, \"The book\")"
 origin: "Noted 2026-11-23, with the specification's book; decision 5 of `docs/design/specification.md`."
 related: [417]
 ---
@@ -72,8 +72,20 @@ two forms, `→` throughout the book a production read declaratively and
 the appendix of differences records the declarative grammar as a
 departure from Bracha's PEG. The generated blocks name every
 nonterminal, the number's and the object literal's among them, which no
-block showed before. Built on the branch feature/lean-grammar, batch 2
-of [issue
+block showed before. The lexical chapter's blocks are generated too
+(decision 45): its productions are values of a type of the chapter's
+notation, `CharacterExpression` in
+`formal-model/FormalModel/Lexical/Productions.lean`, read as a PEG over
+characters, each proved equal to the segmentation's relation for its
+rule, which the lexer is proved against
+(`ProductionsEquivalence.lean`), and `generate-grammar` prints one
+region for each lexical rule with productions, which the same step
+checks, the chapter's table of special characters, a `spec-table`
+block `ns-syntax`'s tests hold to the lexer, the one block outside a
+region.
+The metadata comment's production was restated over the comment's
+text, `metadataText`, so that it says what the model decides. Built
+on the branch feature/lean-grammar, batch 2 of [issue
 417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
 [formal-model.md](../design/formal-model.md), "The book", describes the
 mechanism.

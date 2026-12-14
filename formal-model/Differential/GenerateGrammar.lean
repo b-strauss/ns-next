@@ -1,12 +1,19 @@
 import Lean
 import FormalModel.Grammar.Lookaheads
+import FormalModel.Lexical.ProductionsEquivalence
 
 /-!
 # `generate-grammar`
 
 `lake exe generate-grammar` prints the book's grammar blocks
-(`docs/spec/language/grammar.md`) from the model, which is the grammar's
-one source (`docs/design/formal-model.md`, "The book", decision 9). For
+(`docs/spec/language/grammar.md`) and its lexical blocks
+(`docs/spec/language/lexical-structure.md`) from the model, which is
+both chapters' one source (`docs/design/formal-model.md`, "The book",
+decisions 9 and 45). Each lexical rule with productions holds one
+region of one `text` block, its productions printed from
+`Lexical/Productions.lean`'s `production`, each proved equal to the
+relation of the segmentation it states (`ProductionsEquivalence.lean`).
+For
 each rule of the book that has productions it prints one region, between
 `<!-- generated: <rule> -->` and `<!-- end generated -->`, of two `text`
 blocks:
@@ -691,6 +698,98 @@ def regions : Except String String := do
   let printed ← bookBlocks.mapM fun (rule, nonterminals, named) => region rule nonterminals named
   return "\n".intercalate printed
 
+/-! ## The lexical chapter -/
+
+/-- How tightly a lexical expression binds: a range between a sequence
+and a predicate, so that it stands bare as an alternative and in
+parentheses as a sequence's item. -/
+inductive LexicalBinding where
+  | choice
+  | sequence
+  | range
+  | prefix
+  | postfix
+  | atom
+  deriving Inhabited
+
+/-- How tightly `binding` binds, as a number. -/
+def LexicalBinding.strength : LexicalBinding → Nat
+  | .choice => 0
+  | .sequence => 1
+  | .range => 2
+  | .prefix => 3
+  | .postfix => 4
+  | .atom => 5
+
+/-- A character as the book writes it inside a quoted spelling. -/
+def escaped (character : Char) : String :=
+  match character with
+  | '\n' => "\\n"
+  | '\r' => "\\r"
+  | '"' => "\\\""
+  | '\\' => "\\\\"
+  | other => other.toString
+
+/-- A spelling as the book quotes it. -/
+def quotedSpelling (spelling : List Char) : String :=
+  "\"" ++ String.join (spelling.map escaped) ++ "\""
+
+mutual
+
+/-- A lexical expression printed, with how tightly it binds. -/
+partial def printLexical : CharacterExpression → String × LexicalBinding
+  | .literal spelling => (quotedSpelling spelling, .atom)
+  | .range low high => (quotedSpelling [low] ++ " - " ++ quotedSpelling [high], .range)
+  | .any => ("any", .atom)
+  | .characterClass name _ => (name, .atom)
+  | .rule name => (name.spelling, .atom)
+  | .sequence [single] => printLexical single
+  | .sequence items => (" ".intercalate (items.map (printLexicalAs .prefix)), .sequence)
+  | .choice alternatives =>
+    (" | ".intercalate (alternatives.map (printLexicalAs .sequence)), .choice)
+  | .star inner => (printLexicalAs .atom inner ++ "*", .postfix)
+  | .plus inner => (printLexicalAs .atom inner ++ "+", .postfix)
+  | .optional inner => (printLexicalAs .atom inner ++ "?", .postfix)
+  | .notFollowedBy inner => ("!" ++ printLexicalAs .atom inner, .prefix)
+  | .followedBy inner => ("&" ++ printLexicalAs .atom inner, .prefix)
+
+/-- A lexical expression printed where `required` binds. -/
+partial def printLexicalAs (required : LexicalBinding) (expression : CharacterExpression) :
+    String :=
+  let (text, binding) := printLexical expression
+  if binding.strength < required.strength then "(" ++ text ++ ")" else text
+
+end
+
+/-- The rules of the lexical chapter with productions, in the book's
+order, each with its productions' names in theirs. -/
+def lexicalBlocks : List (String × List LexicalName) :=
+  LexicalName.all.foldl (fun blocks name =>
+    match blocks.getLast? with
+    | some (rule, names) =>
+      if rule == name.bookRule then blocks.dropLast ++ [(rule, names ++ [name])]
+      else blocks ++ [(name.bookRule, [name])]
+    | none => [(name.bookRule, [name])]) []
+
+/- Every production is printed once: the names the blocks print are
+every name, each once. -/
+#guard (lexicalBlocks.flatMap (·.2)).length == LexicalName.all.length
+
+/- No rule's productions are split across two blocks. -/
+#guard (lexicalBlocks.map (·.1)).eraseDups.length == lexicalBlocks.length
+
+/-- One lexical rule's region: its marker, one `text` block of its
+productions and the end marker. -/
+def lexicalRegion (rule : String) (names : List LexicalName) : String :=
+  let lines := names.map fun name =>
+    name.spelling ++ " ← " ++ (printLexical (production name)).1
+  s!"<!-- generated: {rule} -->\n" ++ textBlock lines ++ "<!-- end generated -->\n"
+
+/-- Every lexical region, in the book's order, a blank line between
+two. -/
+def lexicalRegions : String :=
+  "\n".intercalate (lexicalBlocks.map fun (rule, names) => lexicalRegion rule names)
+
 end GenerateGrammar
 
 open GenerateGrammar in
@@ -700,7 +799,7 @@ def main (arguments : List String) : IO UInt32 := do
     return 2
   match regions with
   | .ok text =>
-    IO.print text
+    IO.print (text ++ "\n" ++ lexicalRegions)
     return 0
   | .error failure =>
     IO.eprintln s!"generate-grammar: {failure}"

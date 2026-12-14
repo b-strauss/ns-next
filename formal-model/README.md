@@ -23,11 +23,13 @@ directory:
   one whose compiled code an `implemented_by` or an `extern` replaces,
   but the `ctorIdx` Lean generates for an inductive type, and every file
   under `FormalModel/` that `FormalModel.lean` does not import;
-- the book's grammar blocks, every region of
-  `docs/spec/language/grammar.md` between `<!-- generated: <rule> -->`
-  and `<!-- end generated -->` compared with what `lake exe
-  generate-grammar` prints, each that differs named; `cargo xtask
-  grammar-blocks` writes them (`xtask/src/grammar_blocks.rs`);
+- the book's grammar and lexical blocks, every region of
+  `docs/spec/language/grammar.md` and of
+  `docs/spec/language/lexical-structure.md` between
+  `<!-- generated: <rule> -->` and `<!-- end generated -->` compared
+  with what `lake exe generate-grammar` prints, each that differs
+  named; `cargo xtask grammar-blocks` writes them
+  (`xtask/src/grammar_blocks.rs`);
 - `lex-file` over three long texts, then the differential run over
   them, then a chain of 100,000 messages and every kind the nesting
   limit counts at 128 and 129 levels deep through the grammar's
@@ -75,8 +77,12 @@ the model is built, three and a half of them the generated inputs, and
   `lex` (`Lexer.lean`), proved to compute the one segmentation
   (`LexerProofs.lean`); the projection of the model's pieces onto
   `ns-syntax`'s tokens, proved to hide no token, and `lexReading`, `lex`
-  with the pieces before a refusal kept (`Projection.lean`); and the
-  generated texts: a catalogue of atoms -- a token, whitespace or a
+  with the pieces before a refusal kept (`Projection.lean`); the
+  lexical chapter's productions as data, `production`, with their
+  meaning, `Matches` (`Productions.lean`), the facts about reading them
+  (`ProductionsProofs.lean`), and each proved equal to the
+  segmentation's relation for its rule (`ProductionsEquivalence.lean`);
+  and the generated texts: a catalogue of atoms -- a token, whitespace or a
   comment, each spelled -- and what may follow each, `arrange`, which
   separates atoms that may not touch, the random sequences drawn with
   Plausible, their near misses, and the reduced alphabet the exhaustive
@@ -173,7 +179,9 @@ the model is built, three and a half of them the generated inputs, and
   `target/formal-model/generated-programs/` at every run and compares
   them with `ns-syntax` and with the plugin's lexer; none is committed.
 - `Differential/GenerateGrammar.lean`, `lake exe generate-grammar`: the
-  book's grammar blocks, for each rule of the grammar chapter with
+  book's grammar and lexical blocks -- for each rule of the lexical
+  chapter with productions, its productions as `production` states
+  them --, and for each rule of the grammar chapter with
   productions the grammar as the constructors of `Derives` state it --
   read off the relation by an elaborator when the module is built, each
   premise printed as its predicate of `Lookaheads.lean` -- and

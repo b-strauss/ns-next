@@ -65,7 +65,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
-  lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the book's grammar blocks held to the model's, then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
+  lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the book's grammar and lexical blocks held to the model's, then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
@@ -597,9 +597,9 @@ enum Part {
     /// The issue files under `docs/issues/`, every link to them and
     /// their index checked (`issues.rs`), in this process as the book is.
     Issues,
-    /// The book's grammar blocks held to the formal model's
+    /// The book's grammar and lexical blocks held to the formal model's
     /// (`grammar_blocks.rs`): every region `lake exe generate-grammar`
-    /// prints compared with the book's, each that differs named.
+    /// prints compared with its chapter's, each that differs named.
     GrammarBlocks,
     /// The formal model's compiled lexer, `lake exe lex-file`, run over
     /// the long texts `long_inputs.rs` writes and its pieces checked, so
@@ -782,7 +782,7 @@ fn group(name: &str) -> Option<Vec<Part>> {
         ]),
         "codegen" => vec![Part::Codegen],
         // The proofs first, then the trust check over what they built,
-        // then the book's grammar blocks against the model's, then the
+        // then the book's grammar and lexical blocks against the model's, then the
         // compiled lexer and parser over the long inputs and against
         // `ns-syntax`'s over every source.
         "lean" => vec![
@@ -1544,7 +1544,7 @@ fn run_long_inputs(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(
     outcome
 }
 
-/// The book's grammar blocks held to the formal model's
+/// The book's grammar and lexical blocks held to the formal model's
 /// (`grammar_blocks.rs`), timed as a step is.
 fn run_grammar_blocks(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
     println!("\n==> grammar blocks");
@@ -1895,7 +1895,7 @@ mod tests {
 
     /// The formal model's group builds the proofs, then checks their
     /// axioms, both in the model's directory, then holds the book's
-    /// grammar blocks to the model's, then runs the compiled lexer
+    /// grammar and lexical blocks to the model's, then runs the compiled lexer
     /// and parser over the long inputs and against `ns-syntax`'s over
     /// every source, and is no part of a batch's end: a commit touching the model runs
     /// it, as `analyzer` and `memory`.

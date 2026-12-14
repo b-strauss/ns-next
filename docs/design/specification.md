@@ -102,7 +102,10 @@ Each decided with the user on 2026-11-23.
    tokens with the PEG that reads it beside it, both printed from the
    formal model into each rule's generated region of the grammar chapter
    ([formal-model.md](formal-model.md), "The book"), with a lexical
-   grammar beneath them, `→` throughout the book a production read
+   grammar beneath them, a PEG over characters printed from the formal
+   model's data into each lexical rule's generated region, each
+   production proved equal to the relation the model's lexer is proved
+   against (formal-model.md, decision 45), `→` throughout the book a production read
    declaratively and `←` one read as a PEG (formal-model.md, decision
    43); the semantics are named abstract
    operations in numbered steps, as ECMA-262 writes them; each instruction
@@ -498,7 +501,7 @@ there are no actors: an asynchronous send signals the gap.
   structure and the grammar modelled, a lexer and a reference parser
   proved to compute exactly them, `ns-syntax`'s lexer and parser held
   to them by the differential runs of its gate, `cargo xtask gates
-  lean`, and the book's grammar blocks printed from it, which the gate
+  lean`, and the book's grammar and lexical blocks printed from it, which the gate
   checks current. The first layer still leaves open the proof that
   every production is reachable and productive and the printer's round
   trip, issues 423 and 424; the semantics are the later layers, issues

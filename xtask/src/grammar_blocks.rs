@@ -1,24 +1,49 @@
-//! The book's grammar blocks, generated from the formal model
-//! (`docs/design/formal-model.md`, "The book"): the formal model's
-//! `generate-grammar` prints, for every rule of the grammar chapter with
-//! productions, a region between `<!-- generated: <rule> -->` and
-//! `<!-- end generated -->` -- the grammar as the relation's constructors
-//! state it and the PEG as the table states it -- and the book holds the
-//! same regions, committed, so that `cargo xtask spec` and mdBook build
-//! the book without Lean. The `lean` group checks that every region of
-//! the book is the model's, failing naming each that differs, each the
-//! book has that the model does not and each the model prints that the
-//! book lacks, and that the book holds no grammar block nothing checks:
-//! each region stands under its own rule's `r[<rule>]` line, and no code
-//! block stands outside a region, the blocks read by `pulldown-cmark` as
-//! mdBook reads the book; `cargo xtask grammar-blocks` writes them.
+//! The book's grammar and lexical blocks, generated from the formal
+//! model (`docs/design/formal-model.md`, "The book"): the formal model's
+//! `generate-grammar` prints, for every rule of the grammar chapter and
+//! of the lexical chapter with productions, a region between
+//! `<!-- generated: <rule> -->` and `<!-- end generated -->` -- for the
+//! grammar the relation's constructors and the PEG as the table states
+//! it, for the lexical structure the productions as the model's data
+//! states them -- and the chapters hold the same regions, committed, so
+//! that `cargo xtask spec` and mdBook build the book without Lean. A
+//! `lex.` rule's region belongs to the lexical chapter, every other to
+//! the grammar chapter. The `lean` group checks that every region of
+//! each chapter is the model's, failing naming each that differs, each
+//! the chapter has that the model does not and each the model prints
+//! that the chapter lacks, and that neither chapter holds a block of
+//! productions nothing checks: each region stands under its own rule's
+//! `r[<rule>]` line, and no code block stands outside a region but a
+//! `spec-table` block, which the tests that read it hold to the code,
+//! the blocks read by `pulldown-cmark` as mdBook reads the book;
+//! `cargo xtask grammar-blocks` writes them.
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use std::path::Path;
 use std::process::Command;
 
 /// The grammar chapter, relative to the repository's root.
-pub const BOOK: &str = "docs/spec/language/grammar.md";
+pub const GRAMMAR_CHAPTER: &str = "docs/spec/language/grammar.md";
+
+/// The lexical chapter, relative to the repository's root.
+pub const LEXICAL_CHAPTER: &str = "docs/spec/language/lexical-structure.md";
+
+/// The chapters whose regions the model prints.
+const CHAPTERS: [&str; 2] = [GRAMMAR_CHAPTER, LEXICAL_CHAPTER];
+
+/// The chapter a rule's region belongs to: a lexical rule's the lexical
+/// chapter, every other the grammar chapter.
+fn chapter_of(rule: &str) -> &'static str {
+    if rule.starts_with("lex.") {
+        LEXICAL_CHAPTER
+    } else {
+        GRAMMAR_CHAPTER
+    }
+}
+
+/// The info string of a block the check leaves to the tests that read
+/// it: a table of the book's, held to the code by them.
+const TABLE_INFO: &str = "spec-table ";
 
 /// A region's first line is this, the rule's identifier and `CLOSE`.
 const OPEN: &str = "<!-- generated: ";
@@ -84,12 +109,13 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
     }
 }
 
-/// Whether every region of the book, whose line ends are line feeds,
+/// Whether every region of a chapter, whose line ends are line feeds,
 /// stands under its own rule -- the last `r[...]` line before it names
-/// the region's rule -- and no code block stands outside a region: the
-/// grammar chapter holds no other block, so a region moved under another
-/// rule, or a production written by hand in a block, would be a grammar
-/// block the gate holds to nothing. The code blocks are those mdBook
+/// the region's rule -- and no code block stands outside a region but a
+/// `spec-table` block, which the tests that read it hold to the code:
+/// a region moved under another rule, or a production written by hand
+/// in a block, would be a block of productions the gate holds to
+/// nothing. The code blocks are those mdBook
 /// 0.5.4 reads, its parser at its version with its options
 /// (`mdbook_options`) -- fenced blocks of every fence, indentation and
 /// info string, indented code blocks, and blocks inside a list item, a
@@ -130,7 +156,8 @@ fn placement(text: &str) -> Result<(), String> {
         offset += line.len();
     }
     for (event, range) in Parser::new_ext(text, mdbook_options()).into_offset_iter() {
-        if let Event::Start(Tag::CodeBlock(_)) = event
+        if let Event::Start(Tag::CodeBlock(kind)) = event
+            && !is_table(&kind)
             && !regions.iter().any(|region| region.contains(&range.start))
         {
             let number = text[..range.start].matches('\n').count() + 1;
@@ -144,6 +171,12 @@ fn placement(text: &str) -> Result<(), String> {
     } else {
         Err(problems.join("; "))
     }
+}
+
+/// Whether a code block is one of the book's tables, a fenced block
+/// whose info string names one.
+fn is_table(kind: &CodeBlockKind) -> bool {
+    matches!(kind, CodeBlockKind::Fenced(info) if info.starts_with(TABLE_INFO))
 }
 
 /// The options mdBook 0.5.4 parses the book with: those
@@ -252,53 +285,73 @@ fn generated(formal_model: &Path) -> Result<Vec<Region>, String> {
     Ok(printed)
 }
 
-/// The book's text as it stands and with its line ends as line feeds,
+/// A chapter's text as it stands and with its line ends as line feeds,
 /// and whether they were carriage returns and line feeds, which a
-/// written book keeps.
-fn read_book(root: &Path) -> Result<(String, bool), String> {
-    let path = root.join(BOOK);
+/// written chapter keeps.
+fn read_chapter(root: &Path, chapter: &str) -> Result<(String, bool), String> {
+    let path = root.join(chapter);
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("read {}: {error}", path.display()))?;
     let carriage_returns = text.contains("\r\n");
     Ok((with_line_feeds(&text), carriage_returns))
 }
 
-/// Every region of the book held to the model's, failing naming each
-/// that differs.
+/// The regions the model prints for `chapter`.
+fn printed_for(printed: &[Region], chapter: &str) -> Vec<Region> {
+    printed
+        .iter()
+        .filter(|region| chapter_of(&region.rule) == chapter)
+        .cloned()
+        .collect()
+}
+
+/// Every region of both chapters held to the model's, failing naming
+/// each that differs.
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     let printed = generated(formal_model)?;
-    let (book, _) = read_book(root)?;
-    placement(&book)?;
-    let (_, stale) = spliced(&book, &printed)?;
+    let mut stale = Vec::new();
+    for chapter in CHAPTERS {
+        let (book, _) = read_chapter(root, chapter)?;
+        placement(&book).map_err(|problems| format!("{chapter}: {problems}"))?;
+        let (_, differing) = spliced(&book, &printed_for(&printed, chapter))
+            .map_err(|problems| format!("{chapter}: {problems}"))?;
+        stale.extend(differing);
+    }
     if stale.is_empty() {
-        println!("{} grammar regions current", printed.len());
+        println!("{} grammar and lexical regions current", printed.len());
         Ok(())
     } else {
         Err(format!(
-            "the book's grammar regions differ from the formal model's under {} -- \
+            "the book's regions differ from the formal model's under {} -- \
              `cargo xtask grammar-blocks` writes them",
             stale.join(", ")
         ))
     }
 }
 
-/// Every region of the book written as the model prints it.
+/// Every region of both chapters written as the model prints it.
 pub fn write(root: &Path, formal_model: &Path) -> Result<(), String> {
     let printed = generated(formal_model)?;
-    let (book, carriage_returns) = read_book(root)?;
-    placement(&book)?;
-    let (text, stale) = spliced(&book, &printed)?;
-    let text = if carriage_returns {
-        text.replace('\n', "\r\n")
+    let mut written = Vec::new();
+    for chapter in CHAPTERS {
+        let (book, carriage_returns) = read_chapter(root, chapter)?;
+        placement(&book).map_err(|problems| format!("{chapter}: {problems}"))?;
+        let (text, stale) = spliced(&book, &printed_for(&printed, chapter))
+            .map_err(|problems| format!("{chapter}: {problems}"))?;
+        let text = if carriage_returns {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        };
+        let path = root.join(chapter);
+        std::fs::write(&path, text)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+        written.extend(stale);
+    }
+    if written.is_empty() {
+        println!("{} grammar and lexical regions current", printed.len());
     } else {
-        text
-    };
-    let path = root.join(BOOK);
-    std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))?;
-    if stale.is_empty() {
-        println!("{} grammar regions current", printed.len());
-    } else {
-        println!("wrote the grammar regions under {}", stale.join(", "));
+        println!("wrote the regions under {}", written.join(", "));
     }
     Ok(())
 }
@@ -324,27 +377,41 @@ mod tests {
         <!-- end generated -->\n\
         outro\n";
 
-    /// The book's committed regions are well formed, so that
-    /// `cargo xtask spec` builds what the `lean` gate compares.
+    /// Both chapters' committed regions are well formed and each in its
+    /// own chapter, so that `cargo xtask spec` builds what the `lean`
+    /// gate compares.
     #[test]
-    fn the_book_has_well_formed_regions() {
+    fn the_chapters_have_well_formed_regions() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the repository's root");
-        let (book, _) = read_book(root).expect("the book");
-        let found = regions(&book).expect("well-formed regions");
-        placement(&book).expect("every region under its own rule, no block outside one");
-        assert!(
-            found
-                .iter()
-                .any(|region| region.rule == "syntax.compilation-unit")
-        );
-        assert!(
-            found
-                .iter()
-                .all(|region| region.content.starts_with("```text\n")
-                    && region.content.ends_with("```\n"))
-        );
+        for (chapter, first) in [
+            (GRAMMAR_CHAPTER, "syntax.compilation-unit"),
+            (LEXICAL_CHAPTER, "lex.comment.block"),
+        ] {
+            let (book, _) = read_chapter(root, chapter).expect("the chapter");
+            let found = regions(&book).expect("well-formed regions");
+            placement(&book).expect("every region under its own rule, no block outside one");
+            assert!(found.iter().any(|region| region.rule == first), "{chapter}");
+            assert!(
+                found
+                    .iter()
+                    .all(|region| chapter_of(&region.rule) == chapter
+                        && region.content.starts_with("```text\n")
+                        && region.content.ends_with("```\n")),
+                "{chapter}"
+            );
+        }
+    }
+
+    /// A table's block, which its own tests hold to the code, may stand
+    /// outside every region; no other block may.
+    #[test]
+    fn a_table_block_stands_outside_the_regions() {
+        let table = "r[lex.a]\n```spec-table special-characters\n+ *\n```\n";
+        assert!(placement(table).is_ok());
+        let other = table.replace("spec-table special-characters", "spec-tables");
+        assert!(placement(&other).is_err());
     }
 
     #[test]

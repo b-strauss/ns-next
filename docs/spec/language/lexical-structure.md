@@ -54,9 +54,11 @@ the outer one does. Inside a block comment no other token is recognized,
 `///` and quotes included. A block comment that reaches the end of the
 source unclosed is refused, `unterminated comment`.
 
+<!-- generated: lex.comment.block -->
 ```text
 blockComment ← "(*" (blockComment | !("*)" | "(*") any)* "*)"
 ```
+<!-- end generated -->
 
 r[lex.comment.line]
 A line comment begins with `///` wherever it stands outside a string
@@ -66,26 +68,34 @@ nothing. Since a line comment begins wherever `///` stands, no binary
 selector contains `///` ([`lex.binary-selector`](#r-lex.binary-selector)).
 Bracha's Newspeak has no line comment; see the appendix.
 
+<!-- generated: lex.comment.line -->
 ```text
 lineComment ← "///" (!lineBreak any)*
 lineBreak ← "\n" | "\r"
 ```
+<!-- end generated -->
 
 r[lex.comment.metadata]
 A block comment is a *metadata comment* when its text after `(*`, past any
 whitespace, begins with `:`, a *tag* and a second `:`. The tag is one or
 more characters, none of them whitespace or `:`; the *payload* is the
 rest of the comment's text before `*)`, without the whitespace at either
-end. Lexically a metadata comment is a comment like any other. Where it
+end. The productions below read the comment's text between `(*` and the
+`*)` that closes it, the comment's extent being `blockComment`'s: a
+block comment is a metadata comment exactly where `metadataText` reads
+that text. Lexically a metadata comment is a comment like any other. Where it
 stands decides what it belongs to
 ([`syntax.metadata`](grammar.md#r-syntax.metadata)). Bracha §4.3 calls the
 tag an identifier, yet writes tags such as `baz-metadata` in its own
 examples; this book takes the examples.
 
+<!-- generated: lex.comment.metadata -->
 ```text
-metadataComment ← "(*" whitespace* ":" tag ":" payload "*)"
+metadataText ← whitespace* ":" tag ":" payload
 tag ← (!(whitespace | ":") any)+
+payload ← any*
 ```
+<!-- end generated -->
 
 ## Names
 
@@ -93,11 +103,13 @@ r[lex.identifier]
 An identifier is a letter or an underscore followed by letters, digits
 and underscores, where a letter is one of `a` to `z` and `A` to `Z`.
 
+<!-- generated: lex.identifier -->
 ```text
 identifier ← (letter | "_") (letter | digit | "_")*
 letter ← "a" - "z" | "A" - "Z"
 digit ← "0" - "9"
 ```
+<!-- end generated -->
 
 r[lex.keyword]
 A keyword is an identifier followed directly by one `:` that no second
@@ -110,10 +122,12 @@ follows: `count::` in `count:: count + 1`. An identifier followed by `::=`
 is that identifier and the token `::=`
 ([`lex.punctuation`](#r-lex.punctuation)).
 
+<!-- generated: lex.setter-keyword -->
 ```text
 keyword ← identifier ":" !(":" | "=")
 setterKeyword ← identifier "::" !"="
 ```
+<!-- end generated -->
 
 r[lex.reserved-words]
 Six words are reserved: `self`, `super`, `outer`, `true`, `false` and
@@ -173,10 +187,12 @@ may be a lone `=`, `<`, `>` or `|`, so `#=` and `#|` are symbols, and
 may begin with `||`, so `#||`, `#|||` and `#||>` are symbols
 ([`lex.symbol`](#r-lex.symbol)).
 
+<!-- generated: lex.binary-selector -->
 ```text
 binarySelector ← !"||" symbolSelector
 symbolSelector ← !"///" ("-" | specialCharacter) (!"///" specialCharacter)*
 ```
+<!-- end generated -->
 
 r[lex.punctuation]
 The punctuation tokens are `(`, `)`, `[`, `]`, `{`, `}`, `^`, `.`, `;`,
@@ -200,10 +216,12 @@ digits. Each optional part is taken only when it is complete: `1.foo` is
 the number `1` followed by `.` and `foo`, and `2e` is `2` followed by the
 identifier `e`.
 
+<!-- generated: lex.number -->
 ```text
 decimalNumber ← "-"? digit+ ("." digit+)? exponent?
 exponent ← "e" "-"? digit+
 ```
+<!-- end generated -->
 
 r[lex.number.radix]
 A radix number is digits, `r`, an optional `-`, extended digits -- digits
@@ -213,10 +231,12 @@ only when an extended digit follows the `r` or its `-`: `16r` is `16`
 followed by the identifier `r`. A radix number has no leading `-`:
 `-16rFF` is the number `-16` followed by the identifier `rFF`.
 
+<!-- generated: lex.number.radix -->
 ```text
 radixNumber ← digit+ "r" "-"? extendedDigit+ ("." extendedDigit+)? exponent?
 extendedDigit ← digit | "A" - "Z"
 ```
+<!-- end generated -->
 
 r[lex.number.sign]
 A `-` directly followed by a digit is read as the sign of a number. Where
@@ -230,9 +250,11 @@ A single-quoted string literal is `'`, any characters, and `'`, a `'`
 inside it written twice: `'it''s'`. It may span lines. One that reaches
 the end of the source unclosed is refused, `unterminated string literal`.
 
+<!-- generated: lex.string.single-quoted -->
 ```text
 singleQuotedString ← "'" ("''" | !"'" any)* "'"
 ```
+<!-- end generated -->
 
 r[lex.string.double-quoted]
 A double-quoted string literal is `"`, any characters but `"`, and `"`:
@@ -249,9 +271,11 @@ another. There are no character literals: `"a"` is a string of one
 character (Bracha §5.1.4 announces that it does away with them; see the
 appendix).
 
+<!-- generated: lex.string.one-character -->
 ```text
 doubleQuotedString ← "\"" any "\"" | "\"" (!"\"" any)* "\""
 ```
+<!-- end generated -->
 
 r[lex.symbol]
 A symbol literal is `#` followed directly by one of: a single-quoted
@@ -273,9 +297,11 @@ is, `unterminated string literal`, under
 refused under [`lex.literal-array-refused`](#r-lex.literal-array-refused),
 not as a `#` that no symbol follows.
 
+<!-- generated: lex.symbol -->
 ```text
 symbol ← "#" (singleQuotedString | keyword+ | identifier | symbolSelector)
 ```
+<!-- end generated -->
 
 r[lex.literal-array-refused]
 `#(` is refused where it stands, `` `#( ... )` is not Newspeak syntax; a

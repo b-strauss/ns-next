@@ -5,6 +5,9 @@ import FormalModel.Lexical.Determinism
 import FormalModel.Lexical.Examples
 import FormalModel.Lexical.Lexer
 import FormalModel.Lexical.LexerProofs
+import FormalModel.Lexical.Productions
+import FormalModel.Lexical.ProductionsProofs
+import FormalModel.Lexical.ProductionsEquivalence
 import FormalModel.Lexical.Projection
 import FormalModel.Lexical.Generate
 import FormalModel.Lexical.GenerateSteps

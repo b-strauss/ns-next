@@ -5,13 +5,11 @@ structure and the grammar of the specification book as a declarative
 grammar, a parser of the book's PEG proved to accept exactly what that
 grammar derives, with exactly the tree it derives, and differential tests
 that hold `ns-syntax` to the model on every program the repository has
-and on programs the model generates. The model is the grammar
-chapter's one source: the book's grammar blocks are generated from it.
-The lexical chapter's eleven productions are not: they are written by
-hand, and nothing compares them with the model's lexical rules; what
-holds the model to the lexical chapter is the `-- spec:` lines naming
-its rules and the lexer's differential run, which compares the lexers,
-not the productions the chapter prints ("The book"). It is the first
+and on programs the model generates. The model is the one source of
+the grammar chapter's productions and of the lexical chapter's: the
+book's grammar and lexical blocks are generated from it, the lexical
+productions from data each production of which is proved equal to the
+relation the lexer is proved against ("The book"). It is the first
 layer of the formal model
 ([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
 closed with it); the static and the dynamic semantics, algorithms of the
@@ -81,7 +79,10 @@ and over generated programs proved to read back as themselves
 differential run"); and the book's grammar blocks, printed from the
 relation's constructors and the PEG's table by `generate-grammar`, each
 premise as a predicate proved to read the same declaratively and as
-the PEG (`Lookaheads.lean`), and checked current by the gate ("The
+the PEG (`Lookaheads.lean`), and the lexical chapter's productions,
+printed from the model's data and each proved equal to the relation of
+the segmentation it states (decision 45), both checked current by the
+gate ("The
 book"). `formal-model/README.md`, "The layout", says what each module
 holds. Not built: the proof that every production is reachable and
 productive ([issue
@@ -461,6 +462,34 @@ itself reading `: ()` as absent, which would leave a comment inside it
 without an anchor; and the formatter keeping `: ()`, which would make
 the one part rule 8 drops for saying nothing the one it keeps.
 
+**The lexical productions are data, proved equal to the segmentation**
+(decision 45, the user's decision of 2026-12-14). A production of the
+lexical chapter that nothing compares with the relations the lexer is
+proved against can drift from them unnoticed, as a grammar block could
+before decision 43 printed them from the model. So the chapter's
+notation is a type, `CharacterExpression`, with the meaning a parsing
+expression grammar over characters has (`Matches`), each production a
+value of it (`production`), and a theorem for each states that the
+production, so read, is the relation of `Segmentation.lean` that
+states its rule ("The lexical model"); `generate-grammar` prints the
+chapter's regions from these values, and the gate checks them as it
+checks the grammar chapter's ("The book"). The relations stay the
+proofs' own: `lex_sound`, `lex_complete`,
+`segmentation_exists_unique` and `Segments.unique` keep their
+statements, and the equivalences tie the printed text to them. The
+metadata comment's production was restated to say what the model
+decides: `metadataComment ← "(*" whitespace* ":" tag ":" payload "*)"`
+read the text past the comment's closing `*)`, where a tag holding
+`*)` ends the comment first (`(* :a*) :`), so the chapter now prints
+`metadataText ← whitespace* ":" tag ":" payload`, read against the
+comment's text between `(*` and the `*)` that closes it, the comment's
+extent being `blockComment`'s, and `r[lex.comment.metadata]` says so;
+the language is unchanged. Options weighed: the relations derived from
+the data, which would restate the lexer's proofs over the data's
+meaning for no gain the equivalences do not give; and the productions
+kept by hand with a test comparing their text, which would compare
+spellings and prove nothing about what they mean.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
@@ -602,7 +631,7 @@ error, an input it refuses at least one error (decision 16).
 The book's lexical structure, `docs/spec/language/lexical-structure.md`,
 is modelled in `formal-model/FormalModel/Lexical/`, every rule of it
 named by the declarations that state it in a `-- spec:` line, about
-7,500 lines of Lean.
+9,900 lines of Lean.
 
 - **Characters and tokens** (`Characters.lean`, `Token.lean`): the
   character classes by code point, the book's tables row by row as
@@ -655,6 +684,30 @@ named by the declarations that state it in a `-- spec:` line, about
   lexemes from its start, each after the one before it, up to the byte
   where the refusal holds, the chain and the refusal its segmentation
   (`lexReading_refused`, `LexemeChain`, `LexicalRefusal.position_eq`).
+- **The productions as data** (`Productions.lean`,
+  `ProductionsProofs.lean`, `ProductionsEquivalence.lean`; decision
+  45): `CharacterExpression`, the lexical chapter's notation -- a
+  spelling, a range, any character, a class the prose defines, a
+  production by its name, a sequence, an ordered choice, `*`, `+`, `?`,
+  `!` and `&` --, `production`, each of the chapter's productions as a
+  value of it, by `LexicalName`, and `Matches`, its meaning, the
+  parsing expression grammar's over a text's characters, proved to have
+  one outcome at a position (`Matches.deterministic`); each production
+  read by it is proved equal to the relation of `Segmentation.lean`
+  that states its rule -- `identifier_matches`, `keyword_matches`,
+  `setterKeyword_matches`, `lineComment_matches`,
+  `blockComment_matches`, `metadataComment_matches`,
+  `symbolSelector_matches`, `binarySelector_matches`,
+  `decimalNumber_matches`, `radixNumber_matches`,
+  `singleQuotedString_matches`, `doubleQuotedString_matches`,
+  `symbol_matches`, and the one-character productions through
+  `CharacterLike`, whose repetitions are the relations' greedy runs.
+  Two say how the segmentation reads its production otherwise: a
+  decimal number's `-` is a piece of its own joined to it
+  (`r[lex.number.sign]`), and a symbol's ordered choice takes the
+  longest body the segmentation's relation allows, as its longest
+  candidate does. `lex_sound`, `lex_complete`,
+  `segmentation_exists_unique` and `Segments.unique` are unchanged.
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
   `GenerateProofs.lean`): "The differential run", below.
 
@@ -2336,9 +2389,9 @@ module with `parse`'s link by link as it drops a chain, and a parser
 whose every split shifted the tokens after it, quadratic in the
 splits, fails the limit.
 
-The last run, on 2026-12-14: the sources and the fixtures, 1,070
-files, 1,018 accepted and 52 refused, the round trip over the same
-1,070 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
+The last run, on 2026-12-14: the sources and the fixtures, 1,075
+files, 1,023 accepted and 52 refused, the round trip over the same
+1,075 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
 about 16 seconds, most of it the debug build's dumps of the four
 mebibytes of splits; no disagreement. The run over the sources and the
 fixtures took about seven seconds on the development machine, most of
@@ -2472,14 +2525,15 @@ both ways again at every level ([frontend.md](frontend.md), "Grammar").
 
 ## The book
 
-Lean is the grammar chapter's one source. The lexical chapter's eleven
-`text` blocks of productions (`docs/spec/language/lexical-structure.md`)
-are written by hand, outside any generated region, and no gate compares
-them with the model: `grammar_blocks.rs` reads the grammar chapter
-alone, and the lexical model is held to the lexical chapter's rules by
-the `-- spec:` lines naming them and by the lexer's differential run,
-which compares `ns-syntax`'s lexer with the proved one and not the
-productions the chapter prints. The grammar chapter shows both forms,
+Lean is the one source of the grammar chapter's productions and of the
+lexical chapter's. Each rule of the lexical chapter with productions
+(`docs/spec/language/lexical-structure.md`) holds one region, between
+the same markers under its identifier line, of one `text` block, each
+production written `nonterminal ← …`, printed from `production`'s
+values, each proved equal to the segmentation's relation for its rule
+(decision 45; "The lexical model"); a `lex.` rule's region belongs to
+the lexical chapter, every other to the grammar chapter. The grammar
+chapter shows both forms,
 generated from the model: the declarative grammar with its side
 conditions as the normative text and the PEG beside it as the procedure
 proved to recognize the same. Each rule of the grammar chapter with
@@ -2559,14 +2613,16 @@ are no constructor's premises, and the book's prose states them under
 their rules. The generated blocks are checked in and the `lean` gate
 checks them current, failing naming each region that differs, so that
 `cargo xtask spec` and mdBook build the book without Lean; `cargo xtask
-grammar-blocks` writes them (`xtask/src/grammar_blocks.rs`). Both refuse
-a region that stands under another rule's identifier line and a code
-block outside every region -- every block mdBook reads, fenced, indented
-or inside a list item, a block quote, a definition or a footnote, read
-by `pulldown-cmark` at exactly the version and with the options mdBook
-0.5.4 renders the book with, a dependency of xtask alone (decided with
-the user on 2026-12-14) -- so that no grammar block of the chapter goes
-unchecked. This closed issue 4. Each lexical rule lists the model's
+grammar-blocks` writes them, in both chapters (`xtask/src/grammar_blocks.rs`). Both refuse,
+in either chapter, a region that stands under another rule's
+identifier line and a code block outside every region -- every block
+mdBook reads, fenced, indented or inside a list item, a block quote, a
+definition or a footnote, read by `pulldown-cmark` at exactly the
+version and with the options mdBook 0.5.4 renders the book with, a
+dependency of xtask alone (decided with the user on 2026-12-14) --
+but a `spec-table` block, the lexical chapter's table of special
+characters, which `ns-syntax`'s tests hold to the lexer, so that no
+block of productions goes unchecked. This closed issue 4. Each lexical rule lists the model's
 declarations that state it, by their `-- spec:` lines, beside its tests.
 The normative form departs from Bracha's, whose grammar is a PEG, and
 the content does not, which the proof secures; that is an entry in the
@@ -2590,7 +2646,7 @@ library `FormalModel` holds the model, and eight executables run it:
 `generate-grammar` (`formal-model/README.md`, "The layout").
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`;
-`lake exe check-axioms` ("Trust"); the book's grammar blocks held to
+`lake exe check-axioms` ("Trust"); the book's grammar and lexical blocks held to
 what `lake exe generate-grammar` prints ("The book"); the compiled
 lexer, `lake exe
 lex-file`, over a comment nested 10,000 deep, an identifier of one
@@ -2624,13 +2680,13 @@ touching those paths, any file under `xtask/` or the workflow, and at
 every push to `master`; its timeout of 42 minutes is about three times
 the 14 minutes its first run took.
 
-The model is about 42,400 lines of Lean: 7,670 in the lexical
-model's 11 modules, 32,900 in the grammar's 36 -- a fifth of them
+The model is about 44,700 lines of Lean: 9,940 in the lexical
+model's 14 modules, 32,900 in the grammar's 36 -- a fifth of them
 the alphabet, the abstract syntax, the relation, its conditions, the
 PEG table and the examples, the rest the interpreter, the reference
 parser's proofs, the abstract syntax and its totality, the premises'
-predicates and the generated programs -- and 1,830 in the root and the
-executables. It declares 13,044 constants, 6,489 of them theorems, the
+predicates and the generated programs -- and 1,940 in the root and the
+executables. It declares 13,507 constants, 6,690 of them theorems, the
 equation lemmas and induction principles Lean derives among them. On
 the development machine `lake build` from a clean library takes two to
 two and a half minutes, 134 seconds on 2026-12-14,
