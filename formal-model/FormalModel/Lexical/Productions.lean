@@ -10,7 +10,7 @@ characters of a text, as Ford reads one -- an ordered choice, a greedy
 repetition, an optional part taken whenever it matches and the
 predicates `!x` and `&x`. The chapter prints them from here
 (`Differential/GenerateGrammar.lean`; `docs/design/formal-model.md`,
-"The book", decision 45), and `Productions/Equivalence.lean` proves each
+"The book", decision 45), and `ProductionsEquivalence.lean` proves each
 equal to the relation of `Segmentation.lean` that the lexer is proved
 against, so that what the book prints is what the proofs are about.
 -/
@@ -34,7 +34,6 @@ class of characters the chapter's prose defines, printed by its name,
 `whitespace`; a production, by its name; a sequence; an ordered choice;
 the repetitions `x*` and `x+`; an optional part `x?`; and the predicates
 `!x` and `&x`. -/
--- spec: lex.longest-token
 inductive CharacterExpression where
   | literal (spelling : List Char)
   | range (low high : Char)
@@ -202,7 +201,6 @@ answers its first alternative that succeeds, a repetition reads its
 inner expression for as long as it succeeds, an optional part is taken
 whenever it succeeds, and `!x` and `&x` read nothing, succeeding where
 `x` fails and where it succeeds. -/
--- spec: lex.longest-token
 inductive Matches (text : String) : Nat → CharacterExpression → Option Nat → Prop
   | literalStands (stands : standsAt text position spelling = true) :
       Matches text position (.literal spelling) (some (position + byteLength spelling))
