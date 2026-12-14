@@ -61,7 +61,8 @@ def setterTarget (token : GrammarToken) : String :=
 parameter, a slot or a temporary (`slotName`), a class, a superclass, an
 enclosing class after `outer` in a superclass clause or an outer send, a
 type parameter or a method (a unary message pattern's selector),
-assigned by a setter keyword, or standing as a unary message's selector.
+assigned by a setter keyword, or standing as a unary message's selector,
+a superclass clause's among them.
 The places of a type -- a type primary's name, a where clause entry's
 name and its message form's unary selector -- and a generic keyword's
 name take one, and `primary`'s name never derives one. -/
@@ -84,6 +85,7 @@ def reservedWordRefused : Nonterminal → Nat → DerivationForest → Bool
   | .unaryMessage, _, children =>
     children.leaves.any fun token =>
       token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
+  | .message, 0, children => children.leaves.any TokenCondition.isReservedWord
   | _, _, _ => false
 
 /-- Whether the language id of a compilation unit names no dialect

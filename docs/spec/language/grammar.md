@@ -93,7 +93,8 @@ may not name a parameter, a block parameter, a slot or a temporary, a
 class, a superclass, an enclosing class after `outer` -- in a superclass
 clause and in an outer send, `outer nil bar` --, a type parameter or a
 method, may not be the target of a setter send (`nil:: 3`), and may not
-stand as a unary message's selector (`3 nil`, `3 printString; self`).
+stand as a unary message's selector (`3 nil`, `3 printString; self`),
+a superclass clause's among them (`class A = Object self ( ) ( )`).
 The places of a type take one as Bracha's canonical grammar does, as any
 identifier: a type primary's name, `<Integer | nil>`
 ([`syntax.type`](#r-syntax.type)), a where clause entry's name,

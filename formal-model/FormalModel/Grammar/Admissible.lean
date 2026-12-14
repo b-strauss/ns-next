@@ -282,6 +282,7 @@ def conditionToken (nonterminal : Nonterminal) (alternative : Nat)
     | .unaryMessage, _ =>
       children.leaves.find? fun token =>
         token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
+    | .message, 0 => children.leaves.find? TokenCondition.isReservedWord
     | _, _ => children.firstLeaf
   | .languageIdUnknown =>
     match children.childAt 0 with

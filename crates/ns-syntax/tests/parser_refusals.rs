@@ -1070,6 +1070,24 @@ fn a_superclass_clause_s_message_is_never_asynchronous() {
     assert!(ns_syntax::parse("class A = S new: (x <-: value) ( ) ( )").is_ok());
 }
 
+/// A superclass clause's unary message is a unary message, whose
+/// selector no reserved word is.
+// spec: syntax.reserved-word
+#[test]
+fn a_superclass_clause_s_unary_selector_is_no_reserved_word() {
+    for (source, word) in [
+        ("class A = S self ( ) ( )", "self"),
+        ("class A = S [ X ] nil ( ) ( )", "nil"),
+        ("class A = S <: M true .", "true"),
+    ] {
+        assert_refused(
+            source,
+            &format!("`{word}` is a reserved word and cannot be a message selector (§4.1)"),
+            "syntax.reserved-word",
+        );
+    }
+}
+
 /// A module of most of the grammar's productions, every prefix and every
 /// text with one token left out of which is refused or accepted with every
 /// diagnostic naming a rule of the book -- `parse`'s and `parse_for_editor`'s,
