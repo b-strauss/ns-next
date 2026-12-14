@@ -346,11 +346,15 @@ A superclass clause, Bracha's inheritance clause, is an optional prefix --
 superclass, and at most one message to it: a unary selector, a binary
 message or a keyword message, whose arguments are binary or unary
 expressions. A second message is refused, `a superclass clause sends at
-most one message to the class it names (§6.1)`: `Object new foo`. The
+most one message to the class it names (§6.1)`: `Object new foo` under
+this rule after a class's `=`, and under
+[`syntax.mixin-application`](#r-syntax.mixin-application) after a
+`<:`, `class A = Object <: B foo bar ()`. The
 message is a message clause (Bracha §5.4.2), which no `<-:` begins: the
 clause's message selects the superclass's factory, whose initializer
 runs at once on the new object (§6.3), so `class A = S <-: new ( ) ( )`
-is refused, here and after a `<:`. An argument in parentheses may still
+is refused under this rule, and `class A = S <: M <-: new.` under
+[`syntax.mixin-application`](#r-syntax.mixin-application). An argument in parentheses may still
 send asynchronously: `class A = S new: (x <-: value) ( ) ( )`.
 
 <!-- generated: syntax.inheritance-clause -->
@@ -655,8 +659,11 @@ and in no other:
 
 Type arguments after any other primary -- a number, a string, a
 symbol, a tuple, a pattern, a block, a parenthesized expression,
-`(Box)[Integer]`, `3[E]` -- and a type after
-a unary pattern's selector, `run <Integer> = ( ^1 )`, are refused.
+`(Box)[Integer]`, `3[E]` -- are refused under the rule of what
+encloses the expression, since no production lets a `[` follow it:
+[`syntax.method`](#r-syntax.method) in a method's body. A type after a
+unary pattern's selector, `run <Integer> = ( ^1 )`, is refused under
+[`syntax.message-pattern`](#r-syntax.message-pattern).
 
 <!-- generated: syntax.type-annotation -->
 ```text
@@ -749,7 +756,9 @@ parameters separated by `,`, and `]`, each a name optionally followed by
 `<:` -- the mixin operator's token
 ([`lex.punctuation`](lexical-structure.md#r-lex.punctuation)) -- and a
 bound: `class List[E]`, `class Sorted[E <: Comparable] = ( ) ( )`. A
-class takes one form at most: `class M <[K]>[E] = ( ) ( )` is refused.
+class takes one form at most: `class M <[K]>[E] = ( ) ( )` is refused
+under [`syntax.class-declaration`](#r-syntax.class-declaration), whose
+`=` cannot follow the first form's list.
 A unary message pattern's selector may be followed by type parameters,
 `[`, names separated by `,`, and `]`, which take no bound:
 `echo[R] ^<R> = ( ^self )`, while `echo[R <: Object] = ( ^self )` is
@@ -1188,7 +1197,9 @@ words included: a name, `Box[Integer] new`, `self[T]`, `true[T]`,
 `outer` before the class an outer send names, `outer[T] Bank balance`;
 that class takes them as a unary message's selector does,
 `outer Bank[T] balance` ([`syntax.outer.send`](#r-syntax.outer.send)).
-No other primary takes them: `(Box)[Integer]` and `3[E]` are refused.
+No other primary takes them: `(Box)[Integer]` and `3[E]` are refused
+under the rule of what encloses the expression,
+[`syntax.method`](#r-syntax.method) in a method's body.
 The `name` of `primary` is a name but not a reserved word
 ([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words)):
 `self`, `super`, `outer`, `true`, `false` and `nil` are read only by the
