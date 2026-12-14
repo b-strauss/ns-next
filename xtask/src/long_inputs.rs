@@ -34,7 +34,13 @@
 //! `syntax.nesting-limit`, and the grammar's differential run must find
 //! the model's verdicts and abstract syntax identical, the dump and the
 //! run each refused after `TIME_LIMIT`, so that a parser whose split
-//! shifts every token after it, quadratic in the splits, fails.
+//! shifts every token after it, quadratic in the splits, fails. Last
+//! come four number literals of a mebibyte each (`number_inputs`): a
+//! decimal integer, a decimal float, a radix integer and a radix float,
+//! each read by the runtime's reader into the dump and by the model, so
+//! that a reading quadratic in a literal's digits -- a fold that
+//! multiplies the whole value at each digit, a decimal conversion by
+//! repeated division -- fails.
 
 use std::path::Path;
 use std::process::Command;
@@ -177,7 +183,62 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
         });
     }
     inputs.extend(split_inputs());
+    inputs.extend(number_inputs());
     inputs
+}
+
+/// How long each number literal of `number_inputs` is: a mebibyte, the
+/// long source of the lexer's inputs. The runtime's reader took 9.6 s
+/// over a decimal integer this long and 23 s over a radix-36 one,
+/// writing the dump's decimal by repeated division, a release build.
+const NUMBER_DIGITS: usize = 1 << 20;
+
+/// Four literals of `NUMBER_DIGITS` digits each, accepted, as a method's
+/// answer: a decimal integer, a decimal float with every digit but the
+/// first in its fraction, a radix-36 integer and a radix-7 float with
+/// an exponent, their digits drawn by a fixed generator so that no
+/// reading takes a shortcut a repeated digit would allow.
+pub fn number_inputs() -> Vec<GrammarInput> {
+    let digits = |radix: u64, seed: u64| -> String {
+        let mut state = seed;
+        (0..NUMBER_DIGITS)
+            .map(|index| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                // The first digit is never zero, so that every digit
+                // counts in the value.
+                let value = if index == 0 {
+                    1 + state % (radix - 1)
+                } else {
+                    state % radix
+                };
+                char::from_digit(u32::try_from(value).unwrap_or(0), 36)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase()
+            })
+            .collect()
+    };
+    let decimal = digits(10, 0x9E37_79B9_7F4A_7C15);
+    let fraction = format!("{}.{}", &decimal[..1], &decimal[1..]);
+    let radix_digits = digits(36, 0x2545_F491_4F6C_DD1D);
+    let septenary = digits(7, 0xD1B5_4A32_D192_ED03);
+    [
+        ("number-decimal-integer.ns", decimal.clone()),
+        ("number-decimal-float.ns", fraction),
+        ("number-radix-integer.ns", format!("36r{radix_digits}")),
+        (
+            "number-radix-float.ns",
+            format!("7r{}.{}e-5", &septenary[..1], &septenary[1..]),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, literal)| GrammarInput {
+        name: name.to_string(),
+        text: in_method(&format!("^{literal}")),
+        accepted: true,
+    })
+    .collect()
 }
 
 /// The texts of splits, each about `SPLIT_BYTES` long and accepted: a
@@ -399,8 +460,8 @@ fn check_grammar(root: &Path, formal_model: &Path) -> Result<(), String> {
     }
     println!(
         "the grammar's {} long inputs, a chain of {CHAIN_SENDS} sends, every nesting at \
-         {NESTING_LIMIT} and {} deep and four mebibytes of splits, compared with \
-         ns-syntax's in {:.2} s",
+         {NESTING_LIMIT} and {} deep, four mebibytes of splits and four number literals of a \
+         mebibyte, compared with ns-syntax's in {:.2} s",
         inputs.len(),
         NESTING_LIMIT + 1,
         elapsed.as_secs_f64()
@@ -414,9 +475,10 @@ mod tests {
 
     /// The chain sends as many messages as the gate means it to, each
     /// kind the limit counts has its pair, the first accepted and the
-    /// second a level deeper and refused, and each text of splits is
-    /// accepted and a mebibyte long, so that a pair lost, a depth mistyped
-    /// or a text of splits too short to time cannot pass unseen.
+    /// second a level deeper and refused, and each text of splits and
+    /// each number literal is accepted and a mebibyte long, so that a pair
+    /// lost, a depth mistyped or a text too short to time cannot pass
+    /// unseen.
     #[test]
     fn the_grammar_s_inputs_are_a_long_chain_a_pair_a_kind_and_the_splits() {
         let inputs = grammar_inputs();
@@ -425,7 +487,7 @@ mod tests {
             chain.matches(" foo").count() + chain.matches(" + 1").count(),
             CHAIN_SENDS
         );
-        assert_eq!(inputs.len(), 1 + 2 * 9 + 4);
+        assert_eq!(inputs.len(), 1 + 2 * 9 + 4 + 4);
         for pair in inputs[1..19].chunks(2) {
             assert!(pair[0].accepted && !pair[1].accepted);
             assert!(pair[0].name.ends_with("-128.ns") && pair[1].name.ends_with("-129.ns"));

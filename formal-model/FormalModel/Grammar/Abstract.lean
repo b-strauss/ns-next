@@ -281,6 +281,69 @@ def digitValue (character : Char) : Nat :=
 def digitsValue (radix : Nat) (digits : List Char) : Nat :=
   digits.foldl (fun value digit => value * radix + digitValue digit) 0
 
+/-- `digitsValue` itself, a constant of its own, so that the compiled
+`digitsValueByHalves` that replaces `digitsValue` reads a short text
+with it rather than with itself. -/
+def digitsValueFold (radix : Nat) (digits : List Char) : Nat :=
+  digits.foldl (fun value digit => value * radix + digitValue digit) 0
+
+/-- `digits` read in `radix` by halves, the high half's value times the
+radix to the low half's length plus the low half's, a short text by the
+fold: the fold multiplies the whole value at every digit, a time
+quadratic in a literal's length, and a mebibyte of digits is a valid
+literal the differential run reads. -/
+def digitsValueByHalves (radix : Nat) (digits : List Char) : Nat :=
+  if digits.length ≤ 64 then digitsValueFold radix digits
+  else
+    digitsValueByHalves radix (digits.take (digits.length / 2)) *
+        radix ^ (digits.length - digits.length / 2) +
+      digitsValueByHalves radix (digits.drop (digits.length / 2))
+termination_by digits.length
+decreasing_by
+  all_goals simp only [List.length_take, List.length_drop]
+  all_goals omega
+
+/-- The fold started at `start` is `start` shifted past every digit plus
+the fold started at zero. -/
+theorem foldl_digits (radix : Nat) (digits : List Char) (start : Nat) :
+    digits.foldl (fun value digit => value * radix + digitValue digit) start =
+      start * radix ^ digits.length +
+        digits.foldl (fun value digit => value * radix + digitValue digit) 0 := by
+  induction digits generalizing start with
+  | nil => simp
+  | cons digit rest hypothesis =>
+    simp only [List.foldl_cons, List.length_cons]
+    rw [hypothesis, hypothesis (0 * radix + digitValue digit), Nat.zero_mul, Nat.zero_add,
+      Nat.add_mul, Nat.pow_succ, Nat.mul_assoc start radix, Nat.mul_comm radix (radix ^ _),
+      Nat.add_assoc]
+
+/-- A text's value is its front's shifted past its back plus its
+back's. -/
+theorem digitsValue_append (radix : Nat) (front back : List Char) :
+    digitsValue radix (front ++ back) =
+      digitsValue radix front * radix ^ back.length + digitsValue radix back := by
+  unfold digitsValue
+  rw [List.foldl_append, foldl_digits]
+
+/-- Reading by halves is reading: the compiled code reads every digit
+text by halves. -/
+@[csimp] theorem digitsValue_eq_digitsValueByHalves :
+    @digitsValue = @digitsValueByHalves := by
+  funext radix digits
+  induction digits using (measure List.length).wf.induction with
+  | h digits hypothesis =>
+    unfold digitsValueByHalves
+    split
+    · rfl
+    · rename_i long
+      have takeShorter : (digits.take (digits.length / 2)).length < digits.length := by
+        simp only [List.length_take]; omega
+      have dropShorter : (digits.drop (digits.length / 2)).length < digits.length := by
+        simp only [List.length_drop]; omega
+      rw [← hypothesis _ takeShorter, ← hypothesis _ dropShorter]
+      conv => lhs; rw [← List.take_append_drop (digits.length / 2) digits]
+      rw [digitsValue_append, List.length_drop]
+
 /-- A number's spelling taken apart: its sign, its radix, 10 where it
 names none, the digits before and after its point and its exponent. -/
 structure NumberParts where

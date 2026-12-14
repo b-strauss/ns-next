@@ -755,13 +755,33 @@ def MessagePattern.toJson : MessagePattern → Json
     variantOf "Keyword" [("parts", listJson KeywordPart.toJson parts),
       ("type_arguments", typeArgumentsJson typeArguments)]
 
+/-- `value`'s `count` lowest hexadecimal digits, lowercase, the most
+significant first, its zeros included, written by halves: a digit
+taken by shifting the whole value takes time quadratic in a literal's
+length, and a mebibyte of digits is a valid literal. -/
+def hexadecimalDigits (value count : Nat) : List Char :=
+  if count ≤ 16 then
+    (List.range count).reverse.map fun index => Nat.digitChar (value / 16 ^ index % 16)
+  else
+    hexadecimalDigits (value / 16 ^ (count / 2)) (count - count / 2) ++
+      hexadecimalDigits (value % 16 ^ (count / 2)) (count / 2)
+termination_by count
+
+/-- An integer as `dump-syntax` writes it: lowercase hexadecimal digits
+without a leading zero, `0` for zero, after a `-` where it is
+negative. -/
+def integerJson (value : Int) : Json :=
+  let magnitude := value.natAbs
+  let digits := if magnitude = 0 then ['0'] else hexadecimalDigits magnitude (magnitude.log2 / 4 + 1)
+  String.ofList (if value < 0 then '-' :: digits else digits)
+
 /-- A binary64 number's bits as sixteen lowercase hexadecimal digits. -/
 def binary64Json (bits : Nat) : Json :=
   let digits := Nat.toDigits 16 bits
   String.ofList (List.replicate (16 - digits.length) '0' ++ digits)
 
 def Literal.toJson : Literal → Json
-  | .integer text value => variantOf "Integer" [("text", text), ("value", toString value)]
+  | .integer text value => variantOf "Integer" [("text", text), ("value", integerJson value)]
   | .float text bits => variantOf "Float" [("text", text), ("value", binary64Json bits)]
   | .string text value => variantOf "String" [("text", text), ("value", value)]
   | .symbol text value => variantOf "Symbol" [("text", text), ("value", value)]
@@ -825,7 +845,7 @@ def PatternValue.toJson : PatternValue → Json
   | .nested content => variantOf "Nested" [("pattern", content.toJson)]
 
 def PatternLiteral.toJson : PatternLiteral → Json
-  | .integer text value => variantOf "Integer" [("text", text), ("value", toString value)]
+  | .integer text value => variantOf "Integer" [("text", text), ("value", integerJson value)]
   | .float text bits => variantOf "Float" [("text", text), ("value", binary64Json bits)]
   | .string text value => variantOf "String" [("text", text), ("value", value)]
   | .symbol text value => variantOf "Symbol" [("text", text), ("value", value)]
@@ -1089,11 +1109,36 @@ def MessagePattern.fromJson (depth : Nat) (json : Json) : Except String MessageP
       (← typeArgumentsField depth json "type_arguments")
   | other => unknownKind "message pattern" other
 
-/-- A field holding an integer as a decimal string. -/
+/-- The value of a lowercase hexadecimal digit. -/
+def hexadecimalDigit? (character : Char) : Option Nat :=
+  if character.isDigit then some (character.toNat - '0'.toNat)
+  else if 'a' ≤ character ∧ character ≤ 'f' then some (character.toNat - 'a'.toNat + 10)
+  else none
+
+/-- The hexadecimal digits from `start` to `stop` read as one number, by
+halves, as `hexadecimalDigits` writes them. -/
+def hexadecimalValue (digits : Array Nat) (start stop : Nat) : Nat :=
+  if stop ≤ start + 16 then
+    (List.range' start (stop - start)).foldl (fun value index => value * 16 + digits[index]!) 0
+  else
+    hexadecimalValue digits start ((start + stop) / 2) * 16 ^ (stop - (start + stop) / 2) +
+      hexadecimalValue digits ((start + stop) / 2) stop
+termination_by stop - start
+
+/-- A field holding an integer as `integerJson` writes it, and nothing
+else: a leading zero, `-0` and an uppercase digit are refused. -/
 def integerField (json : Json) (name : String) : Except String Int := do
   let text ← stringField json name
-  match text.toInt? with
-  | some value => return value
+  let (negative, characters) := match text.toList with
+    | '-' :: rest => (true, rest)
+    | characters => (false, characters)
+  match characters.mapM hexadecimalDigit? with
+  | some digits =>
+    if digits.isEmpty || (digits.head? == some 0 && (digits.length > 1 || negative)) then
+      throw s!"{name} is no integer: {text}"
+    else
+      let magnitude := hexadecimalValue digits.toArray 0 digits.length
+      return if negative then -(magnitude : Int) else magnitude
   | none => throw s!"{name} is no integer: {text}"
 
 /-- A field holding a binary64 number's bits as sixteen lowercase

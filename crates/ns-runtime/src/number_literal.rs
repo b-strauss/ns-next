@@ -342,7 +342,10 @@ fn bits_as_i64(value: &ArbitraryInteger) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
+
     use super::{NumberLiteral, read_number_literal};
+    use crate::ArbitraryInteger;
 
     fn float(text: &str) -> f64 {
         match read_number_literal(text) {
@@ -421,8 +424,13 @@ mod tests {
             state ^= state << 17;
             state
         };
-        for _ in 0..20_000 {
-            let digits = 1 + next() % 25;
+        for index in 0..20_000 {
+            // Every hundredth text is long enough to be read by halves.
+            let digits = if index % 100 == 0 {
+                1500 + next() % 1500
+            } else {
+                1 + next() % 25
+            };
             let mut text: String = (0..digits)
                 .map(|_| char::from(b'0' + (next() % 10) as u8))
                 .collect();
@@ -437,6 +445,201 @@ mod tests {
         for text in texts {
             let expected: f64 = text.parse().expect("a Rust float");
             assert_eq!(float(&text).to_bits(), expected.to_bits(), "{text}");
+        }
+    }
+
+    /// A binary64 number's bits as `significand × 2^exponent`, exactly.
+    fn exact(bits: u64) -> (ArbitraryInteger, i64) {
+        let field = i64::try_from(bits >> 52).expect("an eleven-bit field");
+        let fraction = bits & ((1 << 52) - 1);
+        if field == 0 {
+            (ArbitraryInteger::from_u64(fraction), -1074)
+        } else {
+            (
+                ArbitraryInteger::from_u64(fraction | (1 << 52)),
+                field - 1075,
+            )
+        }
+    }
+
+    /// `base` to the `exponent`, one multiplication a step, apart from
+    /// the reader's squaring.
+    fn power_by_multiplication(base: u64, exponent: u64) -> ArbitraryInteger {
+        let base = ArbitraryInteger::from_u64(base);
+        (0..exponent).fold(ArbitraryInteger::one(), |product, _| {
+            product.multiply(&base)
+        })
+    }
+
+    /// `numerator / denominator` against `significand × 2^exponent`.
+    fn compare(
+        numerator: &ArbitraryInteger,
+        denominator: &ArbitraryInteger,
+        significand: &ArbitraryInteger,
+        exponent: i64,
+    ) -> Ordering {
+        let shift = exponent.unsigned_abs();
+        if exponent >= 0 {
+            numerator.cmp(
+                &denominator
+                    .multiply(significand)
+                    .shift_left(shift)
+                    .expect("a small shift"),
+            )
+        } else {
+            numerator
+                .shift_left(shift)
+                .expect("a small shift")
+                .cmp(&denominator.multiply(significand))
+        }
+    }
+
+    /// The midpoint between two binary64 numbers given exactly, exactly.
+    fn midpoint(
+        low: (ArbitraryInteger, i64),
+        high: (ArbitraryInteger, i64),
+    ) -> (ArbitraryInteger, i64) {
+        let least = low.1.min(high.1);
+        let widen = |(significand, exponent): (ArbitraryInteger, i64)| {
+            significand
+                .shift_left((exponent - least).unsigned_abs())
+                .expect("a small shift")
+        };
+        (widen(low).add(&widen(high)), least - 1)
+    }
+
+    /// Whether `value` is the binary64 number nearest the positive
+    /// `numerator / denominator` as the rules decide it, checked against
+    /// its neighbours by exact comparison alone: at or between the
+    /// midpoints to its neighbours, at one only where its significand is
+    /// even, the neighbour past the largest finite number being 2^1024,
+    /// as IEEE 754's rounding to an infinity has it.
+    fn is_nearest(
+        numerator: &ArbitraryInteger,
+        denominator: &ArbitraryInteger,
+        value: f64,
+    ) -> bool {
+        let bits = value.to_bits();
+        let even = bits.is_multiple_of(2);
+        let largest = f64::MAX.to_bits();
+        let beyond_largest = (ArbitraryInteger::one(), 1024);
+        let below = if value.is_infinite() {
+            Some(midpoint(exact(largest), beyond_largest.clone()))
+        } else if bits == 0 {
+            None
+        } else {
+            Some(midpoint(exact(bits - 1), exact(bits)))
+        };
+        let above = if value.is_infinite() {
+            None
+        } else if bits == largest {
+            Some(midpoint(exact(bits), beyond_largest))
+        } else {
+            Some(midpoint(exact(bits), exact(bits + 1)))
+        };
+        let above_below = below.is_none_or(|(significand, exponent)| {
+            match compare(numerator, denominator, &significand, exponent) {
+                Ordering::Greater => true,
+                Ordering::Equal => even || value.is_infinite(),
+                Ordering::Less => false,
+            }
+        });
+        let below_above = above.is_none_or(|(significand, exponent)| {
+            match compare(numerator, denominator, &significand, exponent) {
+                Ordering::Less => true,
+                Ordering::Equal => even,
+                Ordering::Greater => false,
+            }
+        });
+        above_below && below_above
+    }
+
+    /// Every float of every radix, short and long enough to be read by
+    /// halves, reads as the binary64 number its exact value is nearest,
+    /// a tie to the even one, beyond the range an infinity and below it a
+    /// zero: an oracle of exact comparisons with the neighbours, which
+    /// shares nothing with the reader's rounding.
+    // spec: semantics.literal.radix
+    // spec: semantics.literal.float
+    // spec: semantics.literal.float.tie
+    // spec: semantics.literal.float.range
+    #[test]
+    fn every_float_reads_as_the_nearest_binary64_of_its_exact_value() {
+        // The oracle refuses a neighbour of the nearest number: a tenth's
+        // neighbours, and the largest finite number for 2^1024.
+        let one = ArbitraryInteger::one();
+        let ten = ArbitraryInteger::from_u64(10);
+        assert!(is_nearest(&one, &ten, 0.1));
+        assert!(!is_nearest(
+            &one,
+            &ten,
+            f64::from_bits(0.1_f64.to_bits() + 1)
+        ));
+        assert!(!is_nearest(
+            &one,
+            &ten,
+            f64::from_bits(0.1_f64.to_bits() - 1)
+        ));
+        let beyond = one.shift_left(1024).expect("a small shift");
+        assert!(is_nearest(&beyond, &one, f64::INFINITY));
+        assert!(!is_nearest(&beyond, &one, f64::MAX));
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for index in 0..4_000 {
+            let radix: u32 = [2, 3, 5, 7, 10, 12, 16, 36][usize::try_from(next() % 8).unwrap_or(0)];
+            let length = if index % 200 == 0 {
+                1100 + next() % 900
+            } else {
+                1 + next() % 30
+            };
+            let digits: String = (0..length)
+                .map(|_| {
+                    char::from_digit(u32::try_from(next() % u64::from(radix)).unwrap_or(0), radix)
+                        .expect("a digit of the radix")
+                        .to_ascii_uppercase()
+                })
+                .collect();
+            let fraction_length = next() % (length + 1);
+            let split = usize::try_from(length - fraction_length).expect("a small length");
+            let (integer_digits, fraction_digits) = digits.split_at(split);
+            let integer_digits = if integer_digits.is_empty() {
+                "0"
+            } else {
+                integer_digits
+            };
+            let exponent = i64::try_from(next() % 800).unwrap_or(0) - 400;
+            let mantissa = if fraction_digits.is_empty() {
+                integer_digits.to_string()
+            } else {
+                format!("{integer_digits}.{fraction_digits}")
+            };
+            let text = if radix == 10 {
+                format!("{mantissa}e{exponent}")
+            } else {
+                format!("{radix}r{mantissa}e{exponent}")
+            };
+            let significand = ArbitraryInteger::parse(&digits, radix).expect("digits of the radix");
+            let value = float(&text);
+            if significand.is_zero() {
+                assert_eq!(value.to_bits(), 0, "{text}");
+                continue;
+            }
+            let scale = power_by_multiplication(u64::from(radix), fraction_length);
+            let ten_power = power_by_multiplication(10, exponent.unsigned_abs());
+            let (numerator, denominator) = if exponent >= 0 {
+                (significand.multiply(&ten_power), scale)
+            } else {
+                (significand, scale.multiply(&ten_power))
+            };
+            assert!(
+                is_nearest(&numerator, &denominator, value),
+                "{text} read as {value:e}"
+            );
         }
     }
 

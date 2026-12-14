@@ -871,10 +871,16 @@ the parts' bit counts before ten is raised to its exponent, so that
 single-quoted one's doubled quote read as one
 (`r[semantics.literal.string]`); a symbol's is its text, a quoted
 one's read as a string's (`r[semantics.literal.symbol]`). Each integer
-is written in JSON as a decimal string, which no reader rounds, and a
-float's bits as sixteen hexadecimal digits. The model computes the
-values from the text (`Abstract.lean`'s `numberParts`, `integerValue`,
-`floatValue`, `stringValue`, `symbolValue`); the dump takes a string's
+is written in JSON as a string of lowercase hexadecimal digits without
+a leading zero after a `-` where it is negative, which no reader rounds
+and which both sides write and read from the bits, in time linear in
+its length where decimal takes time quadratic in it, and a float's
+bits as sixteen hexadecimal digits. The model computes the values from
+the text (`Abstract.lean`'s `numberParts`, `integerValue`,
+`floatValue`, `stringValue`, `symbolValue`), its compiled code reading
+a literal's digits by halves (`digitsValueByHalves`, the `@[csimp]`
+theorem `digitsValue_eq_digitsValueByHalves`), so that a literal of a
+mebibyte of digits is read in time near a multiplication's; the dump takes a string's
 and a symbol's from `ns-syntax`'s `Literal::String` and
 `Literal::Symbol` `value`, which the runtime compiles from, and a
 number's from the runtime's own reader,
@@ -953,7 +959,7 @@ of an object's keys never counts.
 | `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value` |
 | `MessageSend` | `selector`, `arguments`, `eventual`, `type_arguments` |
 | `Selector` | `Unary`, `Binary` or `Keyword`, each `name`, a keyword selector with every colon |
-| `Literal` | `Integer` `text`, `value` (a decimal string); `Float` `text`, `value` (the binary64 bits, sixteen lowercase hexadecimal digits); `String` `text`, `value`; `Symbol` `text`, `value`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
+| `Literal` | `Integer` `text`, `value` (lowercase hexadecimal, `-` before a negative one); `Float` `text`, `value` (the binary64 bits, sixteen lowercase hexadecimal digits); `String` `text`, `value`; `Symbol` `text`, `value`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
 | `Pattern` | `Wildcard`; `Literal` `literal`; `Keywords` `keywords` |
 | `PatternKeyword` | `keyword` (with its colon), `value` |
 | `PatternValue` | `Wildcard`; `Literal` `literal`; `Binding` `name`; `Nested` `pattern` |
@@ -2377,9 +2383,12 @@ deeper, and a mebibyte each of four texts that split a token again and
 again: statements closing two patterns with one `>>`, methods whose
 annotation's `>` touches their `=`, blocks whose `||` ends their
 parameters and opens their temporaries, and subtractions of a negative
-number ([frontend.md](frontend.md), "Splitting a token").
-`dump-syntax` must accept the first of each pair and the texts of
-splits and refuse the second of each pair naming
+number ([frontend.md](frontend.md), "Splitting a token"), and four
+number literals of a mebibyte of digits each, a decimal integer, a
+decimal float, a radix-36 integer and a radix-7 float, which the
+runtime's reader reads into the dump and the model reads from the
+text. `dump-syntax` must accept the first of each pair, the texts of
+splits and the literals and refuse the second of each pair naming
 `syntax.nesting-limit`, and the grammar's differential run over them
 must find the same verdicts and abstract syntax, each `dump-syntax`
 process and the run refused after 60 seconds: the compiled reference
@@ -2388,7 +2397,9 @@ messages as siblings ("The abstract syntax of a derivation tree"), so
 neither recurses along a chain, `ns-syntax` compares an editor's
 module with `parse`'s link by link as it drops a chain, and a parser
 whose every split shifted the tokens after it, quadratic in the
-splits, fails the limit.
+splits, or a reader of digits quadratic in a literal's length -- the
+runtime's took 23 s on the radix-36 literal in a release build when
+the dump wrote it in decimal -- fails the limit.
 
 The last run, on 2026-12-14: the sources and the fixtures, 1,075
 files, 1,023 accepted and 52 refused, the round trip over the same
@@ -2660,8 +2671,9 @@ the stack or of time, and a lexer that recursed as deep as its input
 would overflow the stack on one of them, a lexer or a projection
 quadratic in its input take hours on one -- then a chain of 100,000
 messages, every kind
-the nesting limit counts at 128 and 129 levels deep and a mebibyte
-each of four texts of splits, through `dump-syntax` and the grammar's
+the nesting limit counts at 128 and 129 levels deep, a mebibyte
+each of four texts of splits and four number literals of a mebibyte of
+digits, through `dump-syntax` and the grammar's
 differential run, refused after 60 seconds too
 (`xtask/src/long_inputs.rs`); the lexer's differential
 run over the sources and the fixtures; the grammar's, over the sources

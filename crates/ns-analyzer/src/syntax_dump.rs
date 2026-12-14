@@ -513,7 +513,10 @@ fn text_json(kind: &str, text: &str, value: &str) -> Value {
 /// A number literal: its text and the value the runtime compiles it to,
 /// read by the runtime's own reader (`ns_runtime::number_literal`), so
 /// that the differential run compares the value a program runs with: an
-/// integer in decimal (`r[semantics.literal.integer]`), a float as its
+/// integer in lowercase hexadecimal after a `-` where it is negative
+/// (`r[semantics.literal.integer]`), which is written from its bits in
+/// time linear in its length where decimal would take time quadratic in
+/// it -- a mebibyte of digits is a valid literal --, a float as its
 /// binary64 bits in sixteen hexadecimal digits
 /// (`r[semantics.literal.float]`, `r[semantics.literal.radix]`).
 fn number_json(text: &str) -> Value {
@@ -522,7 +525,10 @@ fn number_json(text: &str) -> Value {
             "Integer",
             vec![
                 ("text", json!(text)),
-                ("value", json!(value.to_decimal_string())),
+                (
+                    "value",
+                    json!(value.to_radix_string(16).to_ascii_lowercase()),
+                ),
             ],
         ),
         Ok(NumberLiteral::Float(value)) => variant(

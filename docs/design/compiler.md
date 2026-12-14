@@ -1367,9 +1367,17 @@ rounded more than once, `16r3e-1` coming out `0.30000000000000004`; a decimal
 float's value is the one Rust's correctly rounded parse answers, which a test
 holds it to. It lives in `ns-runtime`, beside the `ArbitraryInteger` it divides
 with, which `ns-analyzer` already depends on; `ns-syntax`, below both, has no
-arbitrary-precision arithmetic and keeps a number's text. Its refusing a
-literal the parser accepted is a compiler invariant, and `lower_literal` panics
-on it.
+arbitrary-precision arithmetic and keeps a number's text. A literal's digits
+are read by halves, the high half's value multiplied by the radix to the low
+half's length (`arbitrary_integer/conversion.rs`'s `from_radix_digits`), so
+that a literal of a mebibyte of digits, valid Newspeak, is read in time near a
+multiplication's -- a fold multiplying the whole value at every digit took
+0.63 s on one and 1.5 s on one of radix 36, a release build, against 0.05 s
+now -- and the dump writes an integer in hexadecimal, from its bits, where
+decimal by repeated division took 9.6 s; `xtask`'s long inputs time four such
+literals ([formal-model.md](formal-model.md), "The project and its gate"). Its
+refusing a literal the parser accepted is a compiler invariant, and
+`lower_literal` panics on it.
 
 ## Limits
 

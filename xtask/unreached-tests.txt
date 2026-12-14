@@ -1057,6 +1057,8 @@ ns-cli::run_goldens the_golden_walk_finds_what_a_status_call_per_entry_finds
 ns-cli::run_goldens the_guards_on_skipped_refuse_what_they_promise_to
 ns-cli::source_formatting newspeak_sources_outside_the_corpus_comment_with_line_comments
 ns-cli::target_runner the_runner_variable_is_spelled_as_cargo_spells_it
+ns-runtime arbitrary_integer::conversion::tests::a_long_text_read_by_halves_is_the_text_read_by_chunks
+ns-runtime arbitrary_integer::conversion::tests::a_power_of_two_radix_written_from_the_bits_is_the_divided_text
 ns-runtime arbitrary_integer::division::tests::a_guess_one_too_large_is_corrected
 ns-runtime arbitrary_integer::division::tests::burnikel_ziegler_agrees_with_algorithm_d
 ns-runtime arbitrary_integer::division::tests::burnikel_ziegler_rare_steps_hold_the_identity
@@ -1403,6 +1405,7 @@ ns-runtime number_literal::tests::a_decimal_float_reads_as_the_correctly_rounded
 ns-runtime number_literal::tests::a_radix_float_is_rounded_once_from_its_exact_value
 ns-runtime number_literal::tests::a_text_no_parser_admits_is_refused_with_a_message
 ns-runtime number_literal::tests::an_integer_is_its_digits_in_its_radix
+ns-runtime number_literal::tests::every_float_reads_as_the_nearest_binary64_of_its_exact_value
 ns-runtime numeric::float_text::tests::every_finite_shortest_text_parses_back_to_its_value
 ns-runtime numeric::float_text::tests::exponential_and_precision_round_half_up
 ns-runtime numeric::float_text::tests::fixed_rounds_a_tie_up_on_the_exact_binary_value
