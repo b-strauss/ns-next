@@ -5,9 +5,14 @@ structure and the grammar of the specification book as a declarative
 grammar, a parser of the book's PEG proved to accept exactly what that
 grammar derives, with exactly the tree it derives, and differential tests
 that hold `ns-syntax` to the model on every program the repository has
-and on programs the model generates. The model is the grammar's one
-source: the book's grammar blocks are generated from it. It is the
-first layer of the formal model
+and on programs the model generates. The model is the grammar
+chapter's one source: the book's grammar blocks are generated from it.
+The lexical chapter's eleven productions are not: they are written by
+hand, and nothing compares them with the model's lexical rules; what
+holds the model to the lexical chapter is the `-- spec:` lines naming
+its rules and the lexer's differential run, which compares the lexers,
+not the productions the chapter prints ("The book"). It is the first
+layer of the formal model
 ([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
 closed with it); the static and the dynamic semantics, algorithms of the
 runtime and a type checker are its later layers, each an issue of its
@@ -2417,11 +2422,18 @@ again at every level ([frontend.md](frontend.md), "Grammar").
 
 ## The book
 
-Lean is the grammar's one source. The book shows both forms, generated
-from it: the declarative grammar with its side conditions as the
-normative text and the PEG beside it as the procedure proved to
-recognize the same. Each rule of the grammar chapter with productions
-holds one region, between `<!-- generated: <rule> -->` and
+Lean is the grammar chapter's one source. The lexical chapter's eleven
+`text` blocks of productions (`docs/spec/language/lexical-structure.md`)
+are written by hand, outside any generated region, and no gate compares
+them with the model: `grammar_blocks.rs` reads the grammar chapter
+alone, and the lexical model is held to the lexical chapter's rules by
+the `-- spec:` lines naming them and by the lexer's differential run,
+which compares `ns-syntax`'s lexer with the proved one and not the
+productions the chapter prints. The grammar chapter shows both forms,
+generated from the model: the declarative grammar with its side
+conditions as the normative text and the PEG beside it as the procedure
+proved to recognize the same. Each rule of the grammar chapter with
+productions holds one region, between `<!-- generated: <rule> -->` and
 `<!-- end generated -->`, under the rule's identifier line, the two
 carrying the rule's identifier, of two `text` blocks: the grammar, each
 production written `nonterminal → …`, and the PEG, each written
