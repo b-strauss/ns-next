@@ -8,7 +8,10 @@
 //! the book without Lean. The `lean` group checks that every region of
 //! the book is the model's, failing naming each that differs, each the
 //! book has that the model does not and each the model prints that the
-//! book lacks; `cargo xtask grammar-blocks` writes them.
+//! book lacks, and that the book holds no grammar block nothing checks:
+//! each region stands under its own rule's `r[<rule>]` line, and no
+//! `text` block stands outside a region; `cargo xtask grammar-blocks`
+//! writes them.
 
 use std::path::Path;
 use std::process::Command;
@@ -24,6 +27,9 @@ const CLOSE: &str = " -->";
 
 /// A region's last line.
 const END: &str = "<!-- end generated -->";
+
+/// What begins a grammar block's first line.
+const TEXT_BLOCK: &str = "```text";
 
 /// One region: the rule it stands under and its lines between the two
 /// markers, each ended by a line feed.
@@ -77,6 +83,49 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
     match open {
         Some((rule, _)) => Err(format!("the region of {rule} never ends")),
         None => Ok(found),
+    }
+}
+
+/// Whether every region of the book, whose line ends are line feeds,
+/// stands under its own rule -- the last `r[...]` line before it names
+/// the region's rule -- and no `text` block stands outside a region:
+/// otherwise a region moved under another rule, or a production written
+/// by hand, would be a grammar block the gate holds to nothing. The
+/// problems are named, each with its line.
+fn placement(text: &str) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let mut rule: Option<&str> = None;
+    let mut inside = false;
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        if let Some(named) = line
+            .strip_prefix("r[")
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            rule = Some(named);
+        } else if let Some(region) = line
+            .strip_prefix(OPEN)
+            .and_then(|rest| rest.strip_suffix(CLOSE))
+        {
+            inside = true;
+            if rule != Some(region) {
+                problems.push(format!(
+                    "the region of {region} on line {number} stands under {}",
+                    rule.map_or("no rule".to_string(), |named| format!("r[{named}]"))
+                ));
+            }
+        } else if line == END {
+            inside = false;
+        } else if !inside && line.starts_with(TEXT_BLOCK) {
+            problems.push(format!(
+                "a `text` block on line {number} stands outside every region"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
     }
 }
 
@@ -184,6 +233,7 @@ fn read_book(root: &Path) -> Result<(String, bool), String> {
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     let printed = generated(formal_model)?;
     let (book, _) = read_book(root)?;
+    placement(&book)?;
     let (_, stale) = spliced(&book, &printed)?;
     if stale.is_empty() {
         println!("{} grammar regions current", printed.len());
@@ -201,6 +251,7 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
 pub fn write(root: &Path, formal_model: &Path) -> Result<(), String> {
     let printed = generated(formal_model)?;
     let (book, carriage_returns) = read_book(root)?;
+    placement(&book)?;
     let (text, stale) = spliced(&book, &printed)?;
     let text = if carriage_returns {
         text.replace('\n', "\r\n")
@@ -247,6 +298,7 @@ mod tests {
             .expect("the repository's root");
         let (book, _) = read_book(root).expect("the book");
         let found = regions(&book).expect("well-formed regions");
+        placement(&book).expect("every region under its own rule, no block outside one");
         assert!(
             found
                 .iter()
@@ -297,6 +349,32 @@ mod tests {
         )
         .expect_err("refused");
         assert!(missing.contains("syntax.c"), "{missing}");
+    }
+
+    #[test]
+    fn a_region_stands_under_its_own_rule() {
+        let placed = "r[syntax.a]\nprose\n<!-- generated: syntax.a -->\n```text\na\n```\n\
+            <!-- end generated -->\n";
+        assert!(placement(placed).is_ok());
+        let moved = placed.replace("r[syntax.a]", "r[syntax.b]");
+        let refused = placement(&moved).expect_err("refused");
+        assert!(
+            refused.contains("syntax.a") && refused.contains("r[syntax.b]"),
+            "{refused}"
+        );
+        let unruled = placed.replace("r[syntax.a]\n", "");
+        let refused = placement(&unruled).expect_err("refused");
+        assert!(refused.contains("no rule"), "{refused}");
+    }
+
+    #[test]
+    fn a_text_block_outside_a_region_is_refused() {
+        let written = "r[syntax.a]\n<!-- generated: syntax.a -->\n```text\na\n```\n\
+            <!-- end generated -->\n\nr[syntax.b]\n```text\nb → c\n```\n";
+        let refused = placement(written).expect_err("refused");
+        assert!(refused.contains("line 9"), "{refused}");
+        let other = written.replace("```text\nb → c", "```rust\nb → c");
+        assert!(placement(&other).is_ok());
     }
 
     #[test]
