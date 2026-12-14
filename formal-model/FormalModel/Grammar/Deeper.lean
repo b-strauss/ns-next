@@ -157,7 +157,6 @@ section Deeper
 variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
   {allowed : Nonterminal → Bool}
 
-set_option maxHeartbeats 1000000 in
 mutual
 
 /-- One level deeper, an expression without a labeled choice answers

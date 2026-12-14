@@ -210,7 +210,6 @@ end Reading
 
 /-! ## A derivation through an alternative is one of its erased items -/
 
-set_option maxHeartbeats 4000000 in
 /-- The converse of `derives_of_items`: a derivation through an
 alternative that is no PEG point derives that alternative's erased
 items, with the node's children. -/

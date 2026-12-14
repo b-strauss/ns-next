@@ -2529,7 +2529,6 @@ def pegPoint : Nonterminal → Nat → Bool
   | .doubleBarSelector, _ => true
   | _, _ => false
 
-set_option maxHeartbeats 4000000 in
 /-- Every other alternative's erased items are its constructor's: a
 derivation of them is a derivation of the nonterminal. -/
 theorem derives_of_items {dialect : Dialect} {nonterminal : Nonterminal}
@@ -2572,7 +2571,6 @@ variable {tokens : Array GrammarToken} {dialect : Dialect} {size : Nat}
   {input rest : Position} {depth newDepth : Nat} {children : List DerivationTree}
   {expression : PegExpression}
 
-set_option maxHeartbeats 4000000 in
 /-- The alternative a nonterminal took derives the nonterminal: through
 its erased items, or through the bridge at its PEG point. -/
 theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}

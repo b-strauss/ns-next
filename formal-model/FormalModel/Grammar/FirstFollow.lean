@@ -321,7 +321,6 @@ theorem node_accounted {nodes : Nonterminal → Lookahead} {dialect : Dialect}
   Lookahead.accounts_of_within within (DerivesItems.accounted accountedNodes derived
     (small_of_node light))
 
-set_option maxHeartbeats 4000000 in
 /-- Every derivation of a nonterminal begins as `relationLookahead`
 says: the kernel checks the table closed under each constructor. -/
 theorem derives_accounted (dialect : Dialect) :
