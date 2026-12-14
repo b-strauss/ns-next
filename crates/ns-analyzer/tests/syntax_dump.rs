@@ -137,10 +137,10 @@ fn a_code_body_dumps_its_dialect_and_body() {
         concat!(
             r#"{"dialect":"NewspeakNext","file":"Body.ns","syntax":{"statements":["#,
             r#"{"expression":{"kind":"Send","messages":[{"arguments":[{"kind":"Literal","#,
-            r#""literal":{"kind":"Integer","text":"1"}}],"eventual":false,"#,
+            r#""literal":{"kind":"Integer","text":"1","value":"1"}}],"eventual":false,"#,
             r#""selector":{"kind":"Keyword","name":"at:"},"type_arguments":null}],"#,
             r#""receiver":null},"kind":"Expression"},"#,
-            r#"{"expression":{"kind":"Literal","literal":{"kind":"Integer","text":"2"}},"#,
+            r#"{"expression":{"kind":"Literal","literal":{"kind":"Integer","text":"2","value":"2"}},"#,
             r#""kind":"Return"}],"temporaries":[]}}"#
         )
     );

@@ -223,6 +223,21 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   `syntax.literal.number`).
 - `modules/text-079.ns`, `class A = () ( m = ( ^-2r101 ) )`: `-2r101`:
   the number `-2` sent `r101` (`lex.number.radix`).
+- `modules/text-080.ns`, `class A = () ( m = ( ^{16r-1.8e-2. 36rZ.Z.
+  2r0.01. 1.50e-3. 007.0. 123456789012345678901234567890} ) )`: the
+  exact values of numbers, a radix one's sign, fraction and exponent, a
+  trailing and a leading zero, an integer beyond 64 bits
+  (`semantics.literal.integer`, `semantics.literal.radix`).
+- `modules/text-081.ns`, `class A = () ( m = ( ^{'it''s'. ''''.
+  """. "it''s". ""} ) )`: the texts strings hold, a doubled quote
+  read as one only in a single-quoted string, the one-character string
+  `"""` and the empty one (`semantics.literal.string`).
+- `modules/text-082.ns`, `class A = () ( m = ( ^{#'it''s'. #''''.
+  #at:put:. #+. #||} ) )`: the texts symbols denote, a quoted one's
+  doubled quote read as one (`semantics.literal.symbol`).
+- `modules/text-083.ns`, `class A = () ( m = ( ^<x: 16r1.8 y: #'a''b'
+  z: 'c''d'> ) )`: a pattern's literals with their values
+  (`syntax.pattern`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):

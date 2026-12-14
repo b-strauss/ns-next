@@ -11,7 +11,9 @@
 //! and every length is valid Newspeak -- and the implicit receiver is
 //! `null`. `outer`, which the AST sends its class's name as a unary
 //! message, is an expression of its own with the name, as the book's
-//! `outerSend` derives it.
+//! `outerSend` derives it. Every literal holds its value beside its text,
+//! a number's read here from its text, since the AST keeps a number's
+//! text alone.
 //!
 //! The JSON is written as the model's `Json.compress` writes it, so that
 //! the model's `FromJson` and `ToJson` reproduce a line byte for byte: an
@@ -20,6 +22,7 @@
 //! `\r`, every other character below U+0020 as `\u00xx` in lowercase
 //! hexadecimal, every other character as it is.
 
+use ns_runtime::ArbitraryInteger;
 use ns_syntax::ast::{
     AccessModifier, ClassBody, ClassDeclaration, CodeBody, Dialect, Expression, ExpressionKind,
     InferenceExpression, Literal, Member, MessagePattern, MessageSend, MethodDeclaration, Module,
@@ -431,18 +434,10 @@ fn expression_json(expression: &Expression) -> Value {
             Literal::Pattern(pattern) => {
                 variant("Pattern", vec![("pattern", pattern_json(pattern))])
             }
-            Literal::Integer { text, .. } => {
-                literal_json(variant("Integer", vec![("text", json!(text))]))
-            }
-            Literal::Float { text, .. } => {
-                literal_json(variant("Float", vec![("text", json!(text))]))
-            }
-            Literal::String { text, .. } => {
-                literal_json(variant("String", vec![("text", json!(text))]))
-            }
-            Literal::Symbol { text, .. } => {
-                literal_json(variant("Symbol", vec![("text", json!(text))]))
-            }
+            Literal::Integer { text, .. } => literal_json(integer_json(text)),
+            Literal::Float { text, .. } => literal_json(float_json(text)),
+            Literal::String { value, text, .. } => literal_json(text_json("String", text, value)),
+            Literal::Symbol { value, text, .. } => literal_json(text_json("Symbol", text, value)),
             Literal::Boolean { value, .. } => literal_json(variant(
                 "Boolean",
                 vec![
@@ -495,6 +490,118 @@ fn expression_json(expression: &Expression) -> Value {
 
 fn literal_json(literal: Value) -> Value {
     variant("Literal", vec![("literal", literal)])
+}
+
+/// A string or a symbol literal: its text as written and the text it
+/// denotes, which the parser read (`r[semantics.literal.string]`,
+/// `r[semantics.literal.symbol]`).
+fn text_json(kind: &str, text: &str, value: &str) -> Value {
+    variant(kind, vec![("text", json!(text)), ("value", json!(value))])
+}
+
+/// A number without a fraction or an exponent: its text and the integer
+/// it denotes, in decimal (`r[semantics.literal.integer]`).
+fn integer_json(text: &str) -> Value {
+    let parts = NumberParts::read_from(text);
+    let value = parts.read(parts.integer_digits);
+    variant(
+        "Integer",
+        vec![("text", json!(text)), ("value", json!(value))],
+    )
+}
+
+/// A number with a fraction or an exponent: its text and its exact value,
+/// `significand × radix ^ (-scale) × 10 ^ exponent`
+/// (`r[semantics.literal.radix]`), as the model writes it: unreduced, so
+/// that the work is linear in the text, where reducing `1e99999999` would
+/// write a hundred million digits.
+fn float_json(text: &str) -> Value {
+    let parts = NumberParts::read_from(text);
+    let digits = format!("{}{}", parts.integer_digits, parts.fraction_digits);
+    let exponent = match parts.exponent.strip_prefix('-') {
+        Some(magnitude) => signed_decimal(true, magnitude, 10),
+        None => signed_decimal(false, parts.exponent, 10),
+    };
+    variant(
+        "Float",
+        vec![
+            ("text", json!(text)),
+            (
+                "value",
+                json!({
+                    "significand": parts.read(&digits),
+                    "radix": parts.radix,
+                    "scale": parts.fraction_digits.chars().count(),
+                    "exponent": exponent,
+                }),
+            ),
+        ],
+    )
+}
+
+/// A number token's text taken apart (`r[lex.number]`,
+/// `r[lex.number.radix]`): a decimal number's sign comes before its
+/// digits, a radix number's after its `r`, and the radix is read in base
+/// 10 (Bracha §5.1.1). Only an uppercase letter is an extended digit, so
+/// the first `r` ends the radix and the first `e` begins the exponent.
+struct NumberParts<'text> {
+    negative: bool,
+    radix: u32,
+    integer_digits: &'text str,
+    fraction_digits: &'text str,
+    /// The exponent's digits after its optional `-`, empty without one.
+    exponent: &'text str,
+}
+
+impl<'text> NumberParts<'text> {
+    fn read_from(text: &'text str) -> NumberParts<'text> {
+        let (leading_minus, unsigned) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (radix, after_radix) = match unsigned.split_once('r') {
+            Some((radix, rest)) => (
+                radix
+                    .parse()
+                    .expect("ns-syntax refuses a radix outside 2 to 36"),
+                rest,
+            ),
+            None => (10, unsigned),
+        };
+        let (negative, mantissa) = match after_radix.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (leading_minus, after_radix),
+        };
+        let (mantissa, exponent) = mantissa.split_once('e').unwrap_or((mantissa, ""));
+        let (integer_digits, fraction_digits) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        NumberParts {
+            negative,
+            radix,
+            integer_digits,
+            fraction_digits,
+            exponent,
+        }
+    }
+
+    /// `digits` read in the number's radix and signed, in decimal.
+    fn read(&self, digits: &str) -> String {
+        signed_decimal(self.negative, digits, self.radix)
+    }
+}
+
+/// `digits` read in `radix`, negated where `negative` says so, written in
+/// decimal; `0` for no digits and never `-0`.
+fn signed_decimal(negative: bool, digits: &str, radix: u32) -> String {
+    if digits.is_empty() {
+        return "0".to_string();
+    }
+    let magnitude = ArbitraryInteger::parse(digits, radix)
+        .expect("ns-syntax refuses a digit that is not one of its radix");
+    if negative && !magnitude.is_zero() {
+        magnitude.negated().to_radix_string(10)
+    } else {
+        magnitude.to_radix_string(10)
+    }
 }
 
 fn tuple_json(elements: &[Expression]) -> Value {
@@ -609,10 +716,10 @@ fn pattern_value_json(value: &PatternValue) -> Value {
 
 fn pattern_literal_json(literal: &PatternLiteral) -> Value {
     match literal {
-        PatternLiteral::Integer { text, .. } => variant("Integer", vec![("text", json!(text))]),
-        PatternLiteral::Float { text, .. } => variant("Float", vec![("text", json!(text))]),
-        PatternLiteral::String { text, .. } => variant("String", vec![("text", json!(text))]),
-        PatternLiteral::Symbol { text, .. } => variant("Symbol", vec![("text", json!(text))]),
+        PatternLiteral::Integer { text, .. } => integer_json(text),
+        PatternLiteral::Float { text, .. } => float_json(text),
+        PatternLiteral::String { value, text, .. } => text_json("String", text, value),
+        PatternLiteral::Symbol { value, text, .. } => text_json("Symbol", text, value),
         PatternLiteral::Tuple(tuple) => match &tuple.kind {
             ExpressionKind::DynamicArray { elements, .. } => variant(
                 "Tuple",

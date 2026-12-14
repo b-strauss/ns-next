@@ -778,16 +778,33 @@ parentheses, `synthesized`, `selector_spans`, a lazy slot's
 `access_before_lazy`, a where entry's `setter_keyword` and a block
 type's `colons_in_keywords` are left out, since each says only how the
 source was written; spellings stay (decision 21), each literal its text
-as written. A string's and a symbol's `value` -- `Literal::String`'s
-and `Literal::Symbol`'s, a pattern literal's too -- are left out as
-well: each is read from the text kept beside it, the string unescaped,
-`''` read as one `'`, and the symbol without its `#` and its quotes,
-and the runtime compiles from it. No differential run compares them --
-the lexical run compares a token's kind and bytes, the grammar's run
-the abstract syntax, which holds the text alone -- so the book's
-reading of a string's doubled quote and of a quoted symbol is held to
-`ns-syntax` by `ns-syntax`'s own tests only. Four places take another
-shape than the AST's, each the book's:
+as written and its value beside it, as the book's semantics define it.
+An integer's value is its digits read in its radix and signed
+(`r[semantics.literal.integer]`); a float's is exact, unreduced, as
+four parts -- its significand, its digits and its fraction's read in its
+radix and signed, its radix, its scale, the number of its fraction's
+digits, and its exponent, the value being `significand × radix ^
+(-scale) × 10 ^ exponent` (`r[semantics.literal.radix]`) -- so that
+computing it takes time linear in the text, where `1e99999999` reduced
+is a number of a hundred million digits, and the binary64 number the
+runtime rounds it to is not the abstract syntax's
+(`r[semantics.literal.float]`); a string's is the text it holds, a
+single-quoted one's doubled quote read as one
+(`r[semantics.literal.string]`); a symbol's is its text, a quoted
+one's read as a string's (`r[semantics.literal.symbol]`). Each integer
+is written in JSON as a decimal string, which no reader rounds. The
+model computes them from the text (`Abstract.lean`'s `numberParts`,
+`integerValue`, `floatValue`, `stringValue`, `symbolValue`); the dump
+takes a string's and a symbol's from `ns-syntax`'s
+`Literal::String` and `Literal::Symbol` `value`, which the runtime
+compiles from, and a number's from the dump's own reading of its text
+(`syntax_dump.rs`'s `NumberParts`), since `ns-syntax` keeps a number's
+text alone and the runtime reads it into a binary64 or an integer as it
+compiles. So the grammar's differential run holds every literal's value
+to the model's, and the syntax fixtures `text-080` to `text-083` pin
+the numbers, strings, symbols and pattern literals whose reading has a
+case of its own. Four places take another shape than the AST's, each
+the book's:
 
 - **A chain of messages is one `send`** with its messages in a list,
   `send (receiver) (messages)`, the receiver no send, where the AST
@@ -849,11 +866,11 @@ of an object's keys never counts.
 | `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value` |
 | `MessageSend` | `selector`, `arguments`, `eventual`, `type_arguments` |
 | `Selector` | `Unary`, `Binary` or `Keyword`, each `name`, a keyword selector with every colon |
-| `Literal` | `Integer` `text`; `Float` `text`; `String` `text`; `Symbol` `text`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
+| `Literal` | `Integer` `text`, `value` (a decimal string); `Float` `text`, `value` (`significand` and `exponent` decimal strings, `radix`, `scale`); `String` `text`, `value`; `Symbol` `text`, `value`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
 | `Pattern` | `Wildcard`; `Literal` `literal`; `Keywords` `keywords` |
 | `PatternKeyword` | `keyword` (with its colon), `value` |
 | `PatternValue` | `Wildcard`; `Literal` `literal`; `Binding` `name`; `Nested` `pattern` |
-| `PatternLiteral` | `Integer` `text`; `Float` `text`; `String` `text`; `Symbol` `text`; `Tuple` `elements` |
+| `PatternLiteral` | `Integer`, `Float`, `String` and `Symbol` as `Literal`'s; `Tuple` `elements` |
 | `TypeExpression` | `Primary` `primary`; `Term` `factor`, `operators` (type primaries); `Combined` `operands`, `operators`; `Block` `parameters`, `result`; `Tuple` `elements`; `Parenthesized` `expression` |
 | `TypeOperator` | `"Bar"`, `"Semicolon"`, `"Slash"` |
 | `TypePrimary` | `name`, `arguments` (type expressions or `null`) |
@@ -2208,8 +2225,8 @@ lexer meets every text and every program the model met. The texts are written at
 every run and never committed; without the variable, as in the commit
 gate, the test compares the sources and the fixtures alone.
 
-The last run, on 2026-12-14: the sources and the fixtures, 1,135 files,
-848,115 tokens, 24,168 comments and 38 refusals; the generated texts,
+The last run, on 2026-12-14: the sources and the fixtures, 1,137 files,
+848,227 tokens, 24,175 comments and 38 refusals; the generated texts,
 621,881 files, 2,133,977 tokens, 151,894 comments and 255,980 refusals,
 the counts of the random ones varying with the seed; no disagreement.
 The generated texts took 100 seconds on the development machine, their
@@ -2286,9 +2303,9 @@ module with `parse`'s link by link as it drops a chain, and a parser
 whose every split shifted the tokens after it, quadratic in the
 splits, fails the limit.
 
-The last run, on 2026-12-14: the sources and the fixtures, 1,062
-files, 1,010 accepted and 52 refused, the round trip over the same
-1,062 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
+The last run, on 2026-12-14: the sources and the fixtures, 1,068
+files, 1,016 accepted and 52 refused, the round trip over the same
+1,068 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
 about 16 seconds, most of it the debug build's dumps of the four
 mebibytes of splits; no disagreement. The run over the sources and the
 fixtures took about seven seconds on the development machine, most of

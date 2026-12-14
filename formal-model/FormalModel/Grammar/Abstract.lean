@@ -267,18 +267,128 @@ def typeTerm (factor : TypeExpression) : List TypePrimary → TypeExpression
   | [] => factor
   | primaries => .term factor primaries
 
+/-! ## A literal's value -/
+
+/-- The value of a digit or an extended digit, `A` to `Z` being 10 to
+35 (`r[lex.number.radix]`). -/
+-- spec: lex.number.radix
+def digitValue (character : Char) : Nat :=
+  if character.isDigit then character.toNat - '0'.toNat
+  else character.toNat - 'A'.toNat + 10
+
+/-- `digits` read in `radix`, the most significant first. -/
+-- spec: semantics.literal.integer
+def digitsValue (radix : Nat) (digits : List Char) : Nat :=
+  digits.foldl (fun value digit => value * radix + digitValue digit) 0
+
+/-- A number's spelling taken apart: its sign, its radix, 10 where it
+names none, the digits before and after its point and its exponent. -/
+structure NumberParts where
+  negative : Bool
+  radix : Nat
+  integerDigits : List Char
+  fractionDigits : List Char
+  exponent : Int
+
+/-- `magnitude`, negated where `negative` says so. -/
+def signed (negative : Bool) (magnitude : Nat) : Int :=
+  if negative then -(magnitude : Int) else magnitude
+
+/-- The parts of a number token's spelling (`r[lex.number]`,
+`r[lex.number.radix]`): a decimal number's sign comes before its
+digits, a radix number's after its `r`, and a radix is read in base 10
+(Bracha §5.1.1). Only an uppercase letter is an extended digit, so the
+first `r` ends the radix and the first `e` begins the exponent. -/
+-- spec: lex.number
+-- spec: lex.number.radix
+def numberParts (text : String) : NumberParts :=
+  let (leadingMinus, unsigned) : Bool × List Char :=
+    match text.toList with
+    | '-' :: rest => (true, rest)
+    | characters => (false, characters)
+  let (radix, afterRadix) : Nat × List Char :=
+    match unsigned.span (· != 'r') with
+    | (radixDigits, 'r' :: rest) => (digitsValue 10 radixDigits, rest)
+    | _ => (10, unsigned)
+  let (negative, mantissa) : Bool × List Char :=
+    match afterRadix with
+    | '-' :: rest => (true, rest)
+    | characters => (leadingMinus, characters)
+  let (integerDigits, afterInteger) :=
+    mantissa.span (fun character => character != '.' && character != 'e')
+  let (fractionDigits, afterFraction) : List Char × List Char :=
+    match afterInteger with
+    | '.' :: rest => rest.span (· != 'e')
+    | other => ([], other)
+  let exponent : Int :=
+    match afterFraction with
+    | 'e' :: '-' :: digits => -(digitsValue 10 digits : Int)
+    | 'e' :: digits => digitsValue 10 digits
+    | _ => 0
+  ⟨negative, radix, integerDigits, fractionDigits, exponent⟩
+
+/-- The integer a number without a fraction or an exponent denotes: its
+digits read in its radix, signed (`r[semantics.literal.integer]`). -/
+-- spec: semantics.literal.integer
+def integerValue (text : String) : Int :=
+  let parts := numberParts text
+  signed parts.negative (digitsValue parts.radix parts.integerDigits)
+
+/-- The exact value of a number with a fraction or an exponent: its
+digits and its fraction's read in its radix, signed, over the radix to
+the number of the fraction's digits, times ten to its exponent
+(`r[semantics.literal.radix]`). -/
+-- spec: semantics.literal.float
+-- spec: semantics.literal.radix
+def floatValue (text : String) : ExactNumber :=
+  let parts := numberParts text
+  ⟨signed parts.negative (digitsValue parts.radix (parts.integerDigits ++ parts.fractionDigits)),
+    parts.radix, parts.fractionDigits.length, parts.exponent⟩
+
+/-- A single-quoted string's characters with each doubled quote read as
+one (`r[lex.string.single-quoted]`). -/
+-- spec: lex.string.single-quoted
+def undoubled : List Char → List Char
+  | '\'' :: '\'' :: rest => '\'' :: undoubled rest
+  | character :: rest => character :: undoubled rest
+  | [] => []
+
+/-- The text a string literal holds: what stands between its quotes, a
+single-quoted one's doubled quote standing for one, a double-quoted one
+without any escape (`r[semantics.literal.string]`). -/
+-- spec: semantics.literal.string
+-- spec: lex.string.double-quoted
+def stringValue (text : String) : String :=
+  match text.toList with
+  | '"' :: rest => String.ofList rest.dropLast
+  | _ :: rest => String.ofList (undoubled rest.dropLast)
+  | [] => ""
+
+/-- The text of the symbol a symbol literal denotes: what follows its
+`#`, a quoted one's text read as a string literal's
+(`r[semantics.literal.symbol]`). -/
+-- spec: semantics.literal.symbol
+def symbolValue (text : String) : String :=
+  match text.toList with
+  | '#' :: '\'' :: rest => String.ofList (undoubled rest.dropLast)
+  | '#' :: rest => String.ofList rest
+  | other => String.ofList other
+
 /-- A number literal by its spelling: a float where it holds a fraction
-or an exponent, as `ns-syntax` tells them apart (`r[syntax.literal]`). -/
+or an exponent, as `ns-syntax` tells them apart (`r[syntax.literal]`),
+with its value. -/
 -- spec: syntax.literal
 def numberLiteral (text : String) : Literal :=
-  if text.toList.any (fun character => character == '.' || character == 'e') then .float text
-  else .integer text
+  if text.toList.any (fun character => character == '.' || character == 'e') then
+    .float text (floatValue text)
+  else .integer text (integerValue text)
 
 /-- A pattern's number literal by its spelling, as `numberLiteral`. -/
 -- spec: syntax.pattern
 def numberPatternLiteral (text : String) : PatternLiteral :=
-  if text.toList.any (fun character => character == '.' || character == 'e') then .float text
-  else .integer text
+  if text.toList.any (fun character => character == '.' || character == 'e') then
+    .float text (floatValue text)
+  else .integer text (integerValue text)
 
 /-- `messages` sent to `receiver`, one after another: a send to a send
 continues its chain, so that a chain is one send with its messages in a
@@ -722,8 +832,12 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
   | .primary, 5 => some (.expression (.super (children.findSome? Fragment.types?)))
   | .primary, _ => do return .expression (← (← children.head?).expression?)
   | .literal, 0 => do return .expression (.literal (numberLiteral (← (← children.head?).text?)))
-  | .literal, 1 => do return .expression (.literal (.string (← (← children.head?).anyText?)))
-  | .literal, 2 => do return .expression (.literal (.symbol (← (← children.head?).anyText?)))
+  | .literal, 1 => do
+    let text ← (← children.head?).anyText?
+    return .expression (.literal (.string text (stringValue text)))
+  | .literal, 2 => do
+    let text ← (← children.head?).anyText?
+    return .expression (.literal (.symbol text (symbolValue text)))
   | .literal, 3 => do return .expression (← (← children.head?).expression?)
   | .literal, 4 =>
     match children with
@@ -761,8 +875,12 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
     else some (.literalPattern (.keywords (patternKeywords groups)))
   | .patternLiteral, 0 => do
     return .patternLiteral (numberPatternLiteral (← (← children.head?).text?))
-  | .patternLiteral, 1 => do return .patternLiteral (.symbol (← (← children.head?).anyText?))
-  | .patternLiteral, 2 => do return .patternLiteral (.string (← (← children.head?).anyText?))
+  | .patternLiteral, 1 => do
+    let text ← (← children.head?).anyText?
+    return .patternLiteral (.symbol text (symbolValue text))
+  | .patternLiteral, 2 => do
+    let text ← (← children.head?).anyText?
+    return .patternLiteral (.string text (stringValue text))
   | .patternLiteral, _ => do
     match ← (← children.head?).expression? with
     | .tuple elements => return .patternLiteral (.tuple elements)

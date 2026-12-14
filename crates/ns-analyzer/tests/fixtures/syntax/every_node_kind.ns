@@ -79,10 +79,12 @@ class EveryNodeKind <[K, V]>
     16rFF.
     1.5e3.
     2e10.
+    16r-1.8e-2.
     'it''s'.
     "double".
     #at:put:.
     #'a b'.
+    #'it''s'.
     true[T].
     false.
     nil[T].
