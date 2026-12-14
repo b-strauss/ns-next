@@ -255,7 +255,8 @@ syntax ([issue
 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)) and before
 hot swap's batch B ([issue
 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)) and the
-formal model's later layers (issues 423 to 428). Open after it, in the
+formal model's open work: the grammar's remaining proofs (issues 423
+and 424) and the later layers (issues 425 to 428). Open after it, in the
 stages' order: the fourth, inlined frame objects and the non-local return
 into an inlined home ([issue
 3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)); the

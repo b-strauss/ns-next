@@ -89,10 +89,11 @@ numbered sessions served at once, and read a traced session's trace file through
 four tools of its own (2026-11-22; "The MCP server", decisions 18 and 19). It
 needs its questions decided and a plan of its own.
 
-**The formal model's later layers** (decided with the user on
-2026-12-08; [formal-model.md](design/formal-model.md)). The first layer,
-the grammar, is built in Lean 4 in two batches (2026-12-10 and
-2026-12-14; [issue
+**The formal model's open work: the grammar's remaining proofs (issues
+423 and 424) and the later layers (issues 425 to 428)** (decided with
+the user on 2026-12-08; [formal-model.md](design/formal-model.md)). The
+first layer, the grammar, is built in Lean 4 in two batches (2026-12-10
+and 2026-12-14; [issue
 417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
 closed): the book's lexical structure and grammar, a lexer and a
 reference parser of the book's PEG proved to compute exactly them, the

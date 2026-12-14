@@ -10045,7 +10045,8 @@ which closed with it ([formal-model.md](design/formal-model.md)).
   ([issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
   then hot swap's batch B
   ([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)),
-  then the formal model's later layers, issues 423 to 428 below. Of the
+  then the formal model's open work: the grammar's remaining proofs,
+  issues 423 and 424, and the later layers, issues 425 to 428, below. Of the
   grammar layer, the proof that every production is reachable and
   productive
   ([issue 423](issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md))
