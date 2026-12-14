@@ -681,9 +681,10 @@ where the node stands is checked by `Valid` (`Placed`, decision 39).
 -- spec: syntax.gap.object-literal
 inductive Derives :
     Dialect → Nonterminal → List GrammarToken → List GrammarToken → DerivationTree → Prop where
-  /-- `compilationUnit → [languageId] [classCategory] classDeclaration`,
-  with a language id, whose text selects the dialect the module's class
-  is derived in. -/
+  /-- `compilationUnit → &"NewspeakNext" languageId [classCategory]
+  classDeclaration` in NewspeakNext and `!"NewspeakNext" languageId
+  [classCategory] classDeclaration` in Newspeak3: with a language id,
+  whose text selects the dialect the module's class is derived in. -/
   | compilationUnitWithLanguageId {dialect : Dialect} {identifier : GrammarToken}
       {after rest : List GrammarToken} {children : DerivationForest}
       (items : DerivesItems dialect
@@ -841,7 +842,7 @@ inductive Derives :
             .optional [.token .dot]]] input rest children) :
       Derives dialect .classHeader input rest (.node .classHeader 0 children)
   /-- `instanceSide → (nestedClass | !([accessModifier] "class" name)
-  (lazySlot /{L} method))*`: a member that begins `[accessModifier]
+  (lazySlot | method))*`: a member that begins `[accessModifier]
   "class" name` is a nested class, the predicate a premise over the
   terminals each other member read (`membersCommitted`). -/
   | instanceSide {dialect : Dialect} {input rest : List GrammarToken}
@@ -851,8 +852,8 @@ inductive Derives :
         input rest children)
       (committed : membersCommitted children = true) :
       Derives dialect .instanceSide input rest (.node .instanceSide 0 children)
-  /-- `nestedClass → &([accessModifier] "class" name) classDeclaration`,
-  the lookahead implied by the class declaration's own first tokens. -/
+  /-- `nestedClass → classDeclaration`, which begins
+  `[accessModifier] "class" name` by its own first tokens. -/
   | nestedClass {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect [.rule .classDeclaration] input rest children) :
@@ -862,15 +863,17 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.many [.rule .method]] input rest children) :
       Derives dialect .classSide input rest (.node .classSide 0 children)
-  /-- `slotSection → "|" "|" slotDefinition* "|" "|"`, the simultaneous
-  form, each `|` possibly half of a `||`. -/
+  /-- `slotSection → expectedBar expectedBar slotDefinition* expectedBar
+  expectedBar`, the simultaneous form, each `expectedBar` a `|` or half
+  of a `||`. -/
   | slotSectionSimultaneous {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect
         [.terminal .expectedBar, .terminal .expectedBar, .many [.rule .slotDefinition],
           .terminal .expectedBar, .terminal .expectedBar] input rest children) :
       Derives dialect .slotSection input rest (.node .slotSection 0 children)
-  /-- `slotSection → "|" slotDefinition* "|"`, the sequential form;
+  /-- `slotSection → expectedBar slotDefinition* expectedBar`, the
+  sequential form;
   that no simultaneous section nests within the limit from where it
   stands is `Valid`'s (`Placed`, decision 39). -/
   | slotSectionSequential {dialect : Dialect} {input rest : List GrammarToken}
@@ -900,7 +903,8 @@ inductive Derives :
       (items : DerivesItems dialect [.terminal .name, .optional [.rule .type]]
         input rest children) :
       Derives dialect .slotName input rest (.node .slotName 0 children)
-  /-- `lazySlot → "lazy" slotName ("=" | "::=") expression "."`, where
+  /-- `lazySlot → "lazy" !accessModifier slotName ("=" | "::=")
+  expression "."`, where
   `"lazy" [accessModifier]` takes an access modifier after `lazy`
   whenever one stands there. -/
   | lazySlotAlone {dialect : Dialect} {lazyToken : GrammarToken}
@@ -936,7 +940,8 @@ inductive Derives :
           .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis]
         input rest children) :
       Derives dialect .method input rest (.node .method 0 children)
-  /-- `method → messagePattern "=" "(" codeBody ")"`, where
+  /-- `method → !accessModifier messagePattern "=" "(" codeBody ")"`,
+  where
   `[accessModifier]` takes an access modifier whenever one stands
   first. -/
   | methodWithoutModifier {dialect : Dialect} {input rest : List GrammarToken}
@@ -989,8 +994,8 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.token .caret, .rule .type] input rest children) :
       Derives dialect .returnType input rest (.node .returnType 0 children)
-  /-- `type → "<" typeExpr ">"`, the `>` possibly the first character of
-  a binary selector (`r[syntax.closing-angle]`). -/
+  /-- `type → "<" typeExpr closingAngle`, a `>` or the first character
+  of a binary selector that begins with one (`r[syntax.closing-angle]`). -/
   | type {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect
@@ -1094,8 +1099,8 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.rule .typeExpr] input rest children) :
       Derives dialect .blockReturnType input rest (.node .blockReturnType 0 children)
-  /-- `classTypeParameters → "<" "[" name ("," name)* "]" ">"`, Bracha
-  §6's form. -/
+  /-- `classTypeParameters → "<" "[" name ("," name)* "]" closingAngle`,
+  Bracha §6's form. -/
   | classTypeParametersAngled {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect
@@ -1410,7 +1415,7 @@ inductive Derives :
         [.token .doubleBar, .many [.touching [.rule .specialToken]]] input rest children)
       (ends : beginsWithJoinedSpecialToken rest = false) :
       Derives dialect .doubleBarSelector input rest (.node .doubleBarSelector 0 children)
-  /-- `specialToken → binarySelector but not minusSelector`. -/
+  /-- `specialToken → (binarySelector but not minusSelector)`. -/
   | specialTokenSelector {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect [.terminal .selectorButNotMinus] input rest children) :
@@ -1556,8 +1561,8 @@ inductive Derives :
           .optional [.rule .expression, .many [.token .dot, .rule .expression],
             .optional [.token .dot]], .token .rightBrace] input rest children) :
       Derives dialect .tuple input rest (.node .tuple 0 children)
-  /-- `block → "[" [(":" parameter)+ "|"] codeBody "]"`, the `|` possibly
-  half of a `||` (`r[syntax.vertical-bar]`). -/
+  /-- `block → "[" [(":" parameter)+ expectedBar] codeBody "]"`, the
+  `expectedBar` a `|` or half of a `||` (`r[syntax.vertical-bar]`). -/
   | block {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect
@@ -1566,7 +1571,8 @@ inductive Derives :
             .terminal .expectedBar], .rule .codeBody, .token .rightBracket] input rest children) :
       Derives dialect .block input rest (.node .block 0 children)
   /-- `pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+)
-  ">"`, the `>` possibly the first character of a binary selector. -/
+  closingAngle`, a `>` or the first character of a binary selector that
+  begins with one. -/
   | pattern {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect

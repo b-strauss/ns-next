@@ -906,8 +906,8 @@ impl<'a> Parser<'a> {
             return true;
         }
         if self.at_kind(TokenKind::EventualSendOperator) {
-            // `keywordMessage → genericKeywordMessage | …`, whose
-            // `genericKeyword → name typeArguments ":"` commits at the `[`:
+            // `keywordMessage ← genericKeywordMessage | …`, whose
+            // `genericKeyword ← name typeArguments ":"` commits at the `[`:
             // type arguments that do not derive throw their label
             // (`r[syntax.type]`), so that `<-: a [` is refused there, as `a
             // [` is, rather than read as no message at all.
@@ -993,7 +993,7 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// `expression ← setterKeyword* sendExpression
+    /// `expression ← opensLevel(setterKeyword)* sendExpression
     /// !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send`: a
     /// setter keyword after a whole expression -- a cascade's too, `x foo;
     /// bar y:: 1` -- is no message of it, and a `<-:` left there began

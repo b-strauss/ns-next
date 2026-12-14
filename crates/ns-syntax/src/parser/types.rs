@@ -16,7 +16,7 @@ const WHERE_CLAUSE: &str = "syntax.where-clause";
 pub(super) const NESTING_LIMIT: &str = "syntax.nesting-limit";
 
 impl<'a> Parser<'a> {
-    /// `type → "<" typeExpr ">"` when the cursor is at a `<`, else `None`
+    /// `type → "<" typeExpr closingAngle` when the cursor is at a `<`, else `None`
     /// and nothing consumed. A type that is not one is refused, and the
     /// rest of it skipped up to its `>`.
     pub(super) fn take_type(&mut self) -> Option<TypeAnnotation> {
@@ -640,8 +640,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `whereClauseEntry → name ["<:" typeExpr] ":" ~ ":" inferenceExpr |
-    /// setterKeyword inferenceExpr | name "<:" setterBound inferenceExpr`.
+    /// `whereClauseEntry → name "<:" setterBound inferenceExpr | name
+    /// ["<:" typeExpr] ":" ~ ":" inferenceExpr | setterKeyword
+    /// inferenceExpr`, which the parsing expression grammar tries in that
+    /// order (`r[syntax.where-clause]`).
     fn parse_where_entry(&mut self) -> Option<WhereEntry> {
         let start = self.current().span;
         let (name, bound, setter_keyword) = if self.at_kind(TokenKind::SetterKeyword) {
