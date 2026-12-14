@@ -773,8 +773,16 @@ parentheses, `synthesized`, `selector_spans`, a lazy slot's
 `access_before_lazy`, a where entry's `setter_keyword` and a block
 type's `colons_in_keywords` are left out, since each says only how the
 source was written; spellings stay (decision 21), each literal its text
-as written. Four places take another shape than the AST's, each the
-book's:
+as written. A string's and a symbol's `value` -- `Literal::String`'s
+and `Literal::Symbol`'s, a pattern literal's too -- are left out as
+well: each is read from the text kept beside it, the string unescaped,
+`''` read as one `'`, and the symbol without its `#` and its quotes,
+and the runtime compiles from it. No differential run compares them --
+the lexical run compares a token's kind and bytes, the grammar's run
+the abstract syntax, which holds the text alone -- so the book's
+reading of a string's doubled quote and of a quoted symbol is held to
+`ns-syntax` by `ns-syntax`'s own tests only. Four places take another
+shape than the AST's, each the book's:
 
 - **A chain of messages is one `send`** with its messages in a list,
   `send (receiver) (messages)`, the receiver no send, where the AST
