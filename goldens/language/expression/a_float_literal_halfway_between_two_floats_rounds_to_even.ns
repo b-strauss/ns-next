@@ -1,0 +1,19 @@
+/// A float literal whose value lies halfway between two binary64 numbers
+/// denotes the one whose last significand bit is zero: 2^53 + 1 rounds down
+/// to 2^53 and 2^53 + 3 up to 2^53 + 4.
+class TiesToEven = () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: 9007199254740993.0 printString;
+        newLine.
+    transcript
+        show: 9007199254740995.0 printString;
+        newLine.
+    transcript
+        show: (9007199254740993.0 = 9007199254740992.0) printString;
+        newLine.
+  )
+)

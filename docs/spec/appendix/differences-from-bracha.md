@@ -227,6 +227,10 @@ type grammar", decision 32).
 protocol of class `FixedPointNumber`", an exact decimal.
 **This book:** `2.5` and `1e3` denote the binary64 `Float` nearest their
 value ([`semantics.literal.float`](../language/semantics.md#r-semantics.literal.float)),
+rounded as IEEE 754 rounds to nearest, a tie to even, a value beyond the
+finite range to an infinity and one below the subnormal range to a zero
+([`semantics.literal.float.tie`](../language/semantics.md#r-semantics.literal.float.tie),
+[`semantics.literal.float.range`](../language/semantics.md#r-semantics.literal.float.range)),
 so `(0.1 + 0.2) = 0.3` answers `false`; an exact decimal is a class of
 its own, `Decimal`, with a literal of its own, `2.50s`, which is a gap
 ([`semantics.gap.decimal`](../language/semantics.md#r-semantics.gap.decimal)).

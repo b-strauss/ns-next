@@ -1,0 +1,7 @@
+rules = ["semantics.literal.float.range", "semantics.literal.float"]
+stdout = '''
+5e-324
+5e-324
+true
+2.225073858507201e-308
+'''
