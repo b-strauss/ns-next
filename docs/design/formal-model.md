@@ -2228,7 +2228,10 @@ in three families, as the texts are. Random derivations of the
 grammar: a walk over the PEG's table in Plausible's `Gen`, bounded in
 its depth, its types' depth and its tokens -- past a bound each
 nonterminal takes its least costly alternative -- headed by
-`Newspeak3`, `NewspeakNext` or no language id, its tokens spelled by
+`Newspeak3`, `NewspeakNext` or no language id, each a third of the
+time, and walked over the table of the dialect its header selects, so
+that a production one dialect has of its own is drawn in its programs
+and in no other's, its tokens spelled by
 the lexical catalogue's atoms and separated by spaces, line breaks, a
 tab and comments, `arrange` putting a space where two would touch; the
 first two programs hold a unary and a binary chain of 20,000 messages,
@@ -2242,35 +2245,47 @@ walk built (`parseText_print`, `GenerateProofs.lean`, and with it a
 `Valid` tree in the dialect its id selects), so a failed comparison is
 never the generator's fault; about three drafts in ten fail the check,
 most of them at a `super` or a label the walk does not look ahead for.
-Beside each program stand three near misses, about which nothing is
+Beside each program stand four near misses, about which nothing is
 claimed: a token deleted, two neighbouring tokens swapped, a name made a
-reserved word. And every sequence of up to three tokens over a reduced
-alphabet of 38, one for each class the grammar tells apart, each
-justified in its comment (`tokenAlphabet`) -- a name, the
-pseudo-variables, `lazy`, `class` and an access word, a keyword and a
-setter keyword, the literals, the binary selectors and the
-punctuation that is one (`-` for the sign, `<`, `>`, `|` and `||` for
-the two splits), the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` --
-each in three frames, a code body, a class header and an instance
-side, since the cases a PEG decides silently are short (the
-small-scope hypothesis; SmallCheck); four tokens would write 38 times
-as many files. The gate draws 10,000 programs from a seed fresh at
-every run, which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and
-writes them with the near misses and the 169,065 framed sequences into
-`target/formal-model/generated-programs/`, 209,065 files, never
-committed; `generate-syntax` exits with status 1 and the gate fails
+reserved word, and a header no dialect has -- `class`, an access
+modifier or another name as the language id, in place of the program's
+own or before its first token. No program the walk draws is so headed:
+such an id selects no dialect, and the text is refused
+(`r[syntax.language-id.unknown]`), so the headers stand among the near
+misses, beside the fixtures that pin each. And every sequence of up to
+three tokens over a reduced alphabet of 39, each token justified in
+its comment (`tokenAlphabet`) -- a name, the pseudo-variables, `lazy`,
+`_`, `where`, `class` and an access word, a keyword and a setter
+keyword, the literals, the binary selectors and the punctuation that
+is one (`-` for the sign, `<`, `>`, `|` and `||` for the two splits),
+the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` -- one for each class
+of tokens the grammar tells apart within three tokens of a frame: the
+words read only inside a where clause, `arg`, `of`, `message`,
+`receiverType` and `returnType`, stand after its `{`, four tokens and
+more into a sequence, and the language ids only before a module's
+class, where no frame puts a sequence, so that each reads as any name
+where a sequence stands. Each sequence stands in three frames, a code
+body, read in both dialects, a class header and an instance side,
+since the cases a PEG decides silently are short (the small-scope
+hypothesis; SmallCheck); four tokens would write 39 times as many
+files. The gate draws 10,000 programs from a seed fresh at every run,
+which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
+with the near misses and the 182,640 framed sequences into
+`target/formal-model/generated-programs/`, 232,640 files, never
+committed, and compares 293,520, the code bodies once in each dialect; `generate-syntax` exits with status 1 and the gate fails
 where fewer were written than asked, as for the texts. They are
 compared as the sources are, by `dump-syntax` and
 `syntax-differential`, and then by the plugin's `lexerComparisonTest`,
 to which `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-14: 10,000 programs from 14,176 drafts and
-30,000 near misses, the 169,065 sequences, 209,065 files, 27,249
-accepted and 181,816 refused, the counts varying with the seed; no
-disagreement. The programs took about a minute and a half on the
-development machine: their writing 32 seconds, the model's comparison
-29 and the plugin's 33. The runs before it found the defects of
+The last run, on 2026-12-14: 10,000 programs from 14,082 drafts, 3,271
+headed by `Newspeak3`, 3,368 by `NewspeakNext` and 3,361 by none, and
+40,000 near misses, the 182,640 sequences, 293,520 compared, 31,718
+accepted and 261,802 refused, the counts varying with the seed; no
+disagreement. The programs took about two minutes on the development
+machine: their writing 33 seconds, the model's comparison 36 and the
+plugin's 49. The runs before it found the defects of
 `ns-syntax` the book's grammar named -- a refusal under another rule
 than the one its PEG meets first, a text accepted the grammar derives
 nothing from -- and one language question, decision 42.

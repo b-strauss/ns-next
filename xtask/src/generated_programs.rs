@@ -1,7 +1,8 @@
 //! The `lean` group's generated programs (`docs/design/formal-model.md`,
 //! "The differential run"), the grammar's counterpart of the generated
 //! texts: the formal model's `generate-syntax` writes random derivations
-//! of the grammar in both dialects, each proved to read back as exactly
+//! of the grammar, each walked over the table of the dialect its header
+//! selects and proved to read back as exactly
 //! the tree it was derived as (`parseText_print`), with their near
 //! misses, drawn from a seed fresh at every run and printed in the log,
 //! and every sequence of up to three tokens over its reduced token
@@ -9,7 +10,7 @@
 //! the grammar's differential run (`syntax_differential.rs`) compares
 //! `ns-syntax`'s parser with the reference parser over them, every random
 //! program, near miss and framed sequence as a module, the sequences of
-//! the code-body frame as code bodies in Newspeak3. The plugin's lexer
+//! the code-body frame as code bodies in each dialect. The plugin's lexer
 //! comparison reads the same directory (`generated_texts.rs`). The
 //! programs are written at every run and never committed.
 
@@ -40,11 +41,11 @@ pub const PLUGIN_PROGRAMS_VARIABLE: &str = "NS_NEXT_GENERATED_SYNTAX_PROGRAMS";
 
 /// How many near misses the generator writes beside each random program:
 /// `nearMissesPerProgram` in `Grammar/Generate.lean`.
-const NEAR_MISSES_PER_PROGRAM: u64 = 3;
+const NEAR_MISSES_PER_PROGRAM: u64 = 4;
 
 /// How many tokens the reduced token alphabet holds: `tokenAlphabet` in
 /// `Grammar/Generate.lean`, whose length a theorem there pins.
-const TOKEN_ALPHABET: u64 = 38;
+const TOKEN_ALPHABET: u64 = 39;
 
 /// The frames the exhaustive sequences stand in, each the name of its
 /// directory: `ExhaustiveFrame.all` in `Grammar/Generate.lean`.
@@ -54,8 +55,10 @@ const FRAMES: [&str; 3] = ["code-body", "class-header", "instance-side"];
 /// modules.
 const CODE_BODY_FRAME: &str = "code-body";
 
-/// The dialect the code-body frame's sequences are read in.
-const CODE_BODY_DIALECT: &str = "Newspeak3";
+/// The dialects the code-body frame's sequences are read in, each
+/// sequence once in each, so that a production one dialect has of its
+/// own meets them.
+const CODE_BODY_DIALECTS: [&str; 2] = syntax_differential::DIALECTS;
 
 /// The variable that names the seed of the random programs, so that a
 /// run's failure is repeated by setting it to the seed its log printed.
@@ -75,8 +78,8 @@ fn expected_files(random: u64, length: u64) -> u64 {
 }
 
 /// What the grammar's comparison reads of the generated programs: every
-/// file a module but the code-body frame's, which are code bodies in
-/// Newspeak3.
+/// file a module but the code-body frame's, which are code bodies read in
+/// each dialect.
 fn sources(root: &Path) -> Result<syntax_differential::Sources, String> {
     let module_directories: Vec<String> = std::iter::once(format!("{GENERATED}/random"))
         .chain(
@@ -92,7 +95,10 @@ fn sources(root: &Path) -> Result<syntax_differential::Sources, String> {
     let code_bodies = lexer_differential::names_under(root, &[code_body_directory.as_str()])?;
     Ok(syntax_differential::Sources {
         modules,
-        code_bodies: vec![(CODE_BODY_DIALECT, code_bodies)],
+        code_bodies: CODE_BODY_DIALECTS
+            .iter()
+            .map(|dialect| (*dialect, code_bodies.clone()))
+            .collect(),
     })
 }
 
@@ -127,15 +133,22 @@ mod tests {
     use super::*;
 
     /// The count the gate holds `generate-syntax` to: every program with
-    /// its three near misses, and the sequences of lengths 0 to 3 over 38
+    /// its four near misses, and the sequences of lengths 0 to 3 over 39
     /// tokens in each of three frames.
     #[test]
     fn the_expected_files_count_programs_near_misses_and_framed_sequences() {
         assert_eq!(expected_files(0, 0), 3);
-        assert_eq!(expected_files(10, 1), 40 + 3 * 39);
+        assert_eq!(expected_files(10, 1), 50 + 3 * 40);
         assert_eq!(
             expected_files(10_000, 3),
-            40_000 + 3 * (1 + 38 + 38 * 38 + 38 * 38 * 38)
+            50_000 + 3 * (1 + 39 + 39 * 39 + 39 * 39 * 39)
         );
+    }
+
+    /// The code-body frame's sequences are read in every dialect a code
+    /// body has.
+    #[test]
+    fn the_code_bodies_are_read_in_each_dialect() {
+        assert_eq!(CODE_BODY_DIALECTS, ["Newspeak3", "NewspeakNext"]);
     }
 }

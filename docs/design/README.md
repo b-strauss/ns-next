@@ -512,8 +512,10 @@ ones from a seed fresh at every run, which the log prints and
 characters, written at every run and never committed, compared the
 same way and then by the plugin's `lexerComparisonTest` over the same
 directory, and the generated programs, random derivations of the
-grammar from a seed `NS_NEXT_SYNTAX_SEED` repeats, their near misses
-and every sequence of up to three tokens over a reduced alphabet, each
+grammar from a seed `NS_NEXT_SYNTAX_SEED` repeats, each over the table
+of its header's dialect, their near misses and every sequence of up to
+three tokens over a reduced alphabet, the code bodies read in both
+dialects, each
 read back as its tree where the model claims it, written at every run
 and never committed, compared as the sources are and then by the same
 test, the generated inputs about three minutes of the gate's four ([formal-model.md](formal-model.md), "The differential run";

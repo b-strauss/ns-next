@@ -12,11 +12,12 @@ differential run"), each a `.ns` file of its exact bytes:
   `seed` and printed, each of which the reference parser reads back as
   exactly the tree it was derived as (`parseText_print`), the first two
   holding a chain of 20,000 messages, and beside each its near misses,
-  `random/<n>-deleted.ns`, `-swapped` and `-reserved`, read as modules;
+  `random/<n>-deleted.ns`, `-swapped`, `-reserved` and `-header`, read
+  as modules;
 - `exhaustive/<frame>/<length>/<n>.ns`, every sequence of each length
   from 0 to `length` over the reduced token alphabet in each frame,
   numbered in the alphabet's order: `code-body`, read as a code body in
-  Newspeak3, and `class-header` and `instance-side`, read as modules.
+  each dialect, and `class-header` and `instance-side`, read as modules.
 
 A number is written with as many digits as the largest of its kind, so
 that the files sort in their order. The same arguments write the same

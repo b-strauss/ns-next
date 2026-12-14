@@ -16,9 +16,12 @@ in three families:
 - random derivations of the book's grammar, drawn with Plausible's
   `Gen` by walking the PEG table (`grammarTable`) as a grammar --
   every alternative, optional part and repetition chosen at random,
-  depth-bounded, the predicates left to the check below -- in both
-  dialects, headed by `Newspeak3`, by `NewspeakNext` or by no language
-  id, two of every run's programs holding a chain of messages as long
+  depth-bounded, the predicates left to the check below -- each
+  program headed by `Newspeak3`, by `NewspeakNext` or by no language
+  id and walked over the table of the dialect its header selects
+  (`Header`), so that a production one dialect has of its own is
+  drawn in that dialect's programs, two of every run's programs
+  holding a chain of messages as long
   as [issue 277](../../../docs/issues/0277-valid-method-whose-body-is-one-long-chain.md)'s;
   each derivation is printed as the lexical catalogue's atoms with
   whitespace or a comment between two tokens, and kept only where the
@@ -26,12 +29,18 @@ in three families:
   the walk derived (`claimCheck`), so that every program written is
   one `parseText_print` speaks of (`GenerateProofs.lean`);
 - near misses of each program: a token deleted, two neighbouring
-  tokens swapped, and a reserved word where a name stands, about which
-  nothing is claimed;
+  tokens swapped, a reserved word where a name stands, and a header no
+  dialect has -- `class`, an access modifier or another name as the
+  language id -- about which nothing is claimed; no program the walk
+  draws is so headed, since such a language id selects no dialect and
+  the text is refused (`r[syntax.language-id.unknown]`), so these
+  headers stand among the near misses, beside the fixtures that pin
+  each (`formal-model/fixtures/syntax/README.md`, "The headers");
 - every sequence of tokens up to a length over a reduced token
   alphabet, one token for each class the grammar tells apart
   (`tokenAlphabet`), printed with the separators `arrange` puts, in
-  three frames: a code body, a class header and an instance side.
+  three frames: a code body, which the run reads in both dialects, a
+  class header and an instance side.
 
 Every function the run applies to a whole program's atoms or children
 is a loop, so that a chain of any length is never recursed along: the
@@ -258,12 +267,29 @@ structure ChainRequest where
   length : Nat
   binary : Bool
 
+/-- How a random program is headed: by the language id of a dialect, or
+by none, which selects Newspeak3 (`r[syntax.dialect]`). -/
+inductive Header where
+  | newspeak3
+  | newspeakNext
+  | none
+  deriving DecidableEq, Repr
+
+/-- The dialect a header selects, whose table the walk reads. -/
+def Header.dialect : Header → Dialect
+  | .newspeakNext => .newspeakNext
+  | _ => .newspeak3
+
+/-- The headers a program is drawn with, each as often. -/
+def Header.all : List Header :=
+  [.newspeak3, .newspeakNext, .none]
+
 /-- What the walk has printed: the atoms, last first, the bytes they
 take, whether the last one is a token, how many tokens there are,
 whether the next token touches the one before, the chain still to
-place, whether the walk ran out of fuel, and whether the module's
+place, whether the walk ran out of fuel, whether the module's
 class has not begun, whose access modifier is refused
-(`r[syntax.module-class-access]`). -/
+(`r[syntax.module-class-access]`), and the program's header. -/
 structure Emission where
   reversedAtoms : List Atom := []
   position : Nat := 0
@@ -273,6 +299,7 @@ structure Emission where
   chain : Option ChainRequest := none
   failed : Bool := false
   beforeModuleClass : Bool := true
+  header : Header := .none
 
 /-- The emission with `atom` printed after it. -/
 def Emission.emit (emission : Emission) (atom : Atom) : Emission :=
@@ -368,15 +395,27 @@ where
     | [] => unreachableCost
     | alternative :: rest => min (expressionCost costs alternative) (choiceCost costs rest)
 
-/-- Every nonterminal's fewest tokens, its least fixed point. -/
-def nonterminalCosts : Array Nat :=
+/-- Every nonterminal's fewest tokens in a dialect, its least fixed
+point. -/
+def costsOf (dialect : Dialect) : Array Nat :=
   iterateTable (fun costs => tabulate fun nonterminal =>
-      expressionCost costs (grammarTable .newspeak3 nonterminal))
+      expressionCost costs (grammarTable dialect nonterminal))
     tableRounds (tabulate fun _ => unreachableCost)
 
+/-- Newspeak3's costs, computed once. -/
+def newspeak3Costs : Array Nat := costsOf .newspeak3
+
+/-- NewspeakNext's costs, computed once. -/
+def newspeakNextCosts : Array Nat := costsOf .newspeakNext
+
+/-- Every nonterminal's fewest tokens in the dialect the walk reads. -/
+def nonterminalCosts : Dialect → Array Nat
+  | .newspeak3 => newspeak3Costs
+  | .newspeakNext => newspeakNextCosts
+
 /-- The index of the first alternative of least cost. -/
-def leastAlternative (alternatives : List PegExpression) : Nat :=
-  let costs := alternatives.map (expressionCost nonterminalCosts)
+def leastAlternative (dialect : Dialect) (alternatives : List PegExpression) : Nat :=
+  let costs := alternatives.map (expressionCost (nonterminalCosts dialect))
   let least := costs.foldl min unreachableCost
   costs.findIdx (· == least)
 
@@ -429,9 +468,11 @@ def leastFrom (bounds : Bounds) (place : Place) : Draw Bool := do
 least one. -/
 def drawAlternative (bounds : Bounds) (place : Place) (alternatives : List PegExpression) :
     Draw Nat := do
-  if ← leastFrom bounds place then return leastAlternative alternatives
+  let dialect := (← get).header.dialect
+  if ← leastFrom bounds place then return leastAlternative dialect alternatives
   let reachable := (List.range alternatives.length).filter fun index =>
-    expressionCost nonterminalCosts (alternatives.getD index (.sequence [])) < unreachableCost
+    expressionCost (nonterminalCosts dialect) (alternatives.getD index (.sequence [])) <
+      unreachableCost
   return (← (drawElement reachable : Gen _)).getD 0
 
 /-- How often a repetition repeats: none or once for the least
@@ -441,10 +482,13 @@ def drawRepetitions (bounds : Bounds) (place : Place) (atLeast : Nat) : Draw Nat
   let more ← (Gen.chooseNatLt 0 3 (by decide) : Gen _)
   return atLeast + more.val
 
-/-- A language id, printed: `Newspeak3` or `NewspeakNext`, each the
-dialect it selects (`r[syntax.dialect]`). -/
+/-- The program's language id, printed: `Newspeak3` or `NewspeakNext`,
+the dialect its header selects (`r[syntax.dialect]`). -/
 def drawLanguageId : Draw (List DerivationTree) := do
-  let atom ← (drawElement (identifierAtom "Newspeak3" ++ identifierAtom "NewspeakNext") : Gen _)
+  let atom := match (← get).header with
+    | .newspeak3 => (identifierAtom "Newspeak3").head?
+    | .newspeakNext => (identifierAtom "NewspeakNext").head?
+    | .none => none
   match atom with
   | some atom =>
     let token ← drawToken atom
@@ -537,7 +581,7 @@ def walk (bounds : Bounds) (fuel : Nat) (place : Place) (expression : PegExpress
       | .messages, some request => drawChain request
       | .languageId, _ => drawLanguageId
       | _, _ =>
-        let alternatives := (grammarTable .newspeak3 nonterminal).alternativesOf.1
+        let alternatives := (grammarTable emission.header.dialect nonterminal).alternativesOf.1
         let index ← drawAlternative bounds place alternatives
         let children ← walk bounds remaining (place.enter nonterminal) (alternatives.getD index (.sequence []))
         return [.node nonterminal index (.ofReversed children.reverse .nil)]
@@ -555,6 +599,10 @@ def walk (bounds : Bounds) (fuel : Nat) (place : Place) (expression : PegExpress
     let count ← drawRepetitions bounds place 1
     walkRepeated bounds fuel place count inner
   | .optional inner => do
+    -- The language id stands where the header asks for one, and only
+    -- there.
+    if inner matches .nonterminal .languageId then
+      if (← get).header == .none then return [] else return ← walk bounds fuel place inner
     if ← leastFrom bounds place then return []
     if inner matches .terminal .accessModifier then
       if (← get).beforeModuleClass then return []
@@ -613,8 +661,9 @@ end
 emission, holding `chain` where one is asked. None where the walk ran out
 of fuel, or did not reach a chain's place. -/
 def draftProgram (bounds : Bounds) (chain : Option ChainRequest) : Gen (Option GeneratedProgram) := do
+  let header := (← drawElement Header.all).getD .none
   let (children, emission) ←
-    (walk bounds (walkFuel bounds) {} (.nonterminal .compilationUnit)).run { chain }
+    (walk bounds (walkFuel bounds) {} (.nonterminal .compilationUnit)).run { chain, header }
   match children, emission.failed, emission.chain with
   | [tree], false, none => return some ⟨emission.reversedAtoms.reverse, tree⟩
   | _, _, _ => return none
@@ -632,9 +681,22 @@ def tokenIndices (atoms : Array Atom) : Array Nat :=
 def spellingOfArray (atoms : Array Atom) : List Char :=
   atoms.foldr (fun atom rest => atom.spelling ++ rest) []
 
+/-- The language ids a program's header may print. -/
+def languageIdAtoms : List Atom :=
+  identifierAtom "Newspeak3" ++ identifierAtom "NewspeakNext"
+
+/-- The language ids no dialect has that a header near miss prints: the
+class word and the access modifiers, which a language id's first
+alternative reads before a category or a class (`r[syntax.language-id]`),
+and a name no dialect is called. -/
+def unknownHeaderAtoms : List Atom :=
+  atomsOfKind .classWord ++ atomsOfKind .publicWord ++ atomsOfKind .protectedWord ++
+    atomsOfKind .privateWord ++ identifierAtom "zA9_"
+
 /-- The near misses of a program, each drawn afresh: a token deleted, a
-token swapped with the next one, and a reserved word in place of a name;
-nothing is claimed about them. -/
+token swapped with the next one, a reserved word in place of a name, and
+a language id no dialect has in place of the program's own or before its
+first token where it has none; nothing is claimed about them. -/
 def nearMisses (atoms : List Atom) : Gen (List Mutation) := do
   let array := atoms.toArray
   let tokens := tokenIndices array
@@ -656,11 +718,17 @@ def nearMisses (atoms : List Atom) : Gen (List Mutation) := do
   let reserved := match namedAt, word with
     | some index, some word => array.set! index word
     | _, _ => array
+  let header ← drawElement unknownHeaderAtoms
+  let headed := match header, tokens[0]? with
+    | some header, some first =>
+      if array.getD first (whitespaceAtom " ") ∈ languageIdAtoms then array.set! first header
+      else (array.toList.take first ++ [header, whitespaceAtom " "] ++ array.toList.drop first).toArray
+    | _, _ => array
   return [⟨"deleted", spellingOfArray deleted⟩, ⟨"swapped", spellingOfArray swapped⟩,
-    ⟨"reserved", spellingOfArray reserved⟩]
+    ⟨"reserved", spellingOfArray reserved⟩, ⟨"header", spellingOfArray headed⟩]
 
 /-- How many near misses `nearMisses` makes of each program. -/
-def nearMissesPerProgram : Nat := 3
+def nearMissesPerProgram : Nat := 4
 
 /-! ## Random programs -/
 
@@ -732,8 +800,16 @@ def tokenAlphabet : List Atom :=
   tokenAtomOf .identifier "self" ++ tokenAtomOf .identifier "super" ++
   tokenAtomOf .identifier "outer" ++ tokenAtomOf .identifier "nil" ++
   -- The words the grammar reads by their text beside them: `lazy`, which
-  -- begins a lazy slot, and `_`, a pattern's wildcard.
+  -- begins a lazy slot, `_`, a pattern's wildcard, and `where`, which
+  -- begins a message pattern's where clause, `a where {` three tokens in
+  -- the instance side. The words read only inside a where clause --
+  -- `arg`, `of`, `message`, `receiverType` and `returnType` -- stand
+  -- after its `{`, four tokens and more into a sequence, which no frame
+  -- reaches within the gate's three; and the language ids `Newspeak3`
+  -- and `NewspeakNext` stand only before a module's class, where no
+  -- frame puts a sequence, so they read as any name there.
   tokenAtomOf .identifier "lazy" ++ tokenAtomOf .identifier "_" ++
+  tokenAtomOf .identifier "where" ++
   -- `class`, which begins a class declaration and may be a language id.
   tokenAtomOf .classWord "class" ++
   -- An access modifier, the three read alike.
@@ -766,11 +842,11 @@ def tokenAlphabet : List Atom :=
 /-- The alphabet's size, which `docs/design/formal-model.md` and
 `xtask/src/generated_programs.rs` state: a token added or removed fails
 this line, so that both are corrected with it. -/
-theorem tokenAlphabet_length : tokenAlphabet.length = 38 := by decide +kernel
+theorem tokenAlphabet_length : tokenAlphabet.length = 39 := by decide +kernel
 
-/-- Where an exhaustive sequence stands: a code body alone, read in
-Newspeak3, a class header's slots and expressions, or an instance side's
-members. -/
+/-- Where an exhaustive sequence stands: a code body alone, which the run
+reads in each dialect, a class header's slots and expressions, or an
+instance side's members. -/
 inductive ExhaustiveFrame where
   | codeBody
   | classHeader
