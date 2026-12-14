@@ -14,9 +14,10 @@
 //! that the chapter lacks, and that neither chapter holds a block of
 //! productions nothing checks: each region stands under its own rule's
 //! `r[<rule>]` line, and no code block stands outside a region but one
-//! of the lexical chapter's three tables (`TABLES`), which `ns-syntax`'s
-//! tests read and hold to the code, the blocks read by `pulldown-cmark` as mdBook reads the book;
-//! `cargo xtask grammar-blocks` writes them.
+//! of the lexical chapter's three tables (`TABLES`), each once, which
+//! `ns-syntax`'s tests read and hold to the code, the blocks read by
+//! `pulldown-cmark` as mdBook reads the book; `cargo xtask
+//! grammar-blocks` writes them.
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use std::path::Path;
@@ -117,19 +118,21 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 
 /// Whether every region of a chapter, whose line ends are line feeds,
 /// stands under its own rule -- the last `r[...]` line before it names
-/// the region's rule -- and no code block stands outside a region but a
-/// block of one of `TABLES`, which `ns-syntax`'s tests hold to the code:
-/// a region moved under another rule, or a production written by hand
-/// in a block, would be a block of productions the gate holds to
-/// nothing. The code blocks are those mdBook
+/// the region's rule -- and no code block stands outside a region but,
+/// in the lexical chapter, the one block of each of `TABLES`, which
+/// `ns-syntax`'s tests hold to the code: a region moved under another
+/// rule, a production written by hand in a block, or a table's block in
+/// the grammar chapter or a second one of a name, which `lexical_table`
+/// never reads, would be a block the gate holds to nothing. The code blocks are those mdBook
 /// 0.5.4 reads, its parser at its version with its options
 /// (`mdbook_options`) -- fenced blocks of every fence, indentation and
 /// info string, indented code blocks, and blocks inside a list item, a
 /// block quote, a definition list's definition or a footnote -- so that
 /// what the book renders as a block is what the check finds. The
 /// problems are named, each with its line.
-fn placement(text: &str) -> Result<(), String> {
+fn placement(text: &str, chapter: &str) -> Result<(), String> {
     let mut problems = Vec::new();
+    let mut tables_seen: Vec<&str> = Vec::new();
     let mut rule: Option<&str> = None;
     // The byte ranges between each region's markers.
     let mut regions: Vec<std::ops::Range<usize>> = Vec::new();
@@ -163,13 +166,20 @@ fn placement(text: &str) -> Result<(), String> {
     }
     for (event, range) in Parser::new_ext(text, mdbook_options()).into_offset_iter() {
         if let Event::Start(Tag::CodeBlock(kind)) = event
-            && !is_table(&kind)
             && !regions.iter().any(|region| region.contains(&range.start))
         {
             let number = text[..range.start].matches('\n').count() + 1;
-            problems.push(format!(
-                "a code block on line {number} stands outside every region"
-            ));
+            match table_name(&kind) {
+                Some(name) if chapter == LEXICAL_CHAPTER && !tables_seen.contains(&name) => {
+                    tables_seen.push(name);
+                }
+                Some(name) if chapter == LEXICAL_CHAPTER => problems.push(format!(
+                    "the table {name} on line {number} is the chapter's second"
+                )),
+                _ => problems.push(format!(
+                    "a code block on line {number} stands outside every region"
+                )),
+            }
         }
     }
     if problems.is_empty() {
@@ -179,11 +189,15 @@ fn placement(text: &str) -> Result<(), String> {
     }
 }
 
-/// Whether a code block is one of the book's tables, a fenced block
-/// whose info string names one.
-fn is_table(kind: &CodeBlockKind) -> bool {
-    matches!(kind, CodeBlockKind::Fenced(info)
-        if info.strip_prefix(TABLE_INFO).is_some_and(|name| TABLES.contains(&name.trim())))
+/// The name of the book's table a code block is, a fenced block whose
+/// info string names one of `TABLES`.
+fn table_name(kind: &CodeBlockKind) -> Option<&'static str> {
+    match kind {
+        CodeBlockKind::Fenced(info) => info
+            .strip_prefix(TABLE_INFO)
+            .and_then(|name| TABLES.iter().copied().find(|table| *table == name.trim())),
+        CodeBlockKind::Indented => None,
+    }
 }
 
 /// The options mdBook 0.5.4 parses the book with: those
@@ -319,7 +333,7 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     let mut stale = Vec::new();
     for chapter in CHAPTERS {
         let (book, _) = read_chapter(root, chapter)?;
-        placement(&book).map_err(|problems| format!("{chapter}: {problems}"))?;
+        placement(&book, chapter).map_err(|problems| format!("{chapter}: {problems}"))?;
         let (_, differing) = spliced(&book, &printed_for(&printed, chapter))
             .map_err(|problems| format!("{chapter}: {problems}"))?;
         stale.extend(differing);
@@ -342,7 +356,7 @@ pub fn write(root: &Path, formal_model: &Path) -> Result<(), String> {
     let mut written = Vec::new();
     for chapter in CHAPTERS {
         let (book, carriage_returns) = read_chapter(root, chapter)?;
-        placement(&book).map_err(|problems| format!("{chapter}: {problems}"))?;
+        placement(&book, chapter).map_err(|problems| format!("{chapter}: {problems}"))?;
         let (text, stale) = spliced(&book, &printed_for(&printed, chapter))
             .map_err(|problems| format!("{chapter}: {problems}"))?;
         let text = if carriage_returns {
@@ -398,7 +412,8 @@ mod tests {
         ] {
             let (book, _) = read_chapter(root, chapter).expect("the chapter");
             let found = regions(&book).expect("well-formed regions");
-            placement(&book).expect("every region under its own rule, no block outside one");
+            placement(&book, chapter)
+                .expect("every region under its own rule, no block outside one");
             assert!(found.iter().any(|region| region.rule == first), "{chapter}");
             assert!(
                 found
@@ -417,11 +432,27 @@ mod tests {
     #[test]
     fn a_table_block_stands_outside_the_regions() {
         let table = "r[lex.a]\n```spec-table special-characters\n+ *\n```\n";
-        assert!(placement(table).is_ok());
+        assert!(placement(table, LEXICAL_CHAPTER).is_ok());
         let other = table.replace("spec-table special-characters", "spec-tables");
-        assert!(placement(&other).is_err());
+        assert!(placement(&other, LEXICAL_CHAPTER).is_err());
         let unknown = table.replace("special-characters", "unread-characters");
-        assert!(placement(&unknown).is_err());
+        assert!(placement(&unknown, LEXICAL_CHAPTER).is_err());
+    }
+
+    /// A table's block is admitted only in the lexical chapter, whose
+    /// tables `ns-syntax`'s tests read, and only once there, since they
+    /// read a name's first block alone.
+    #[test]
+    fn a_table_block_is_admitted_once_and_only_in_the_lexical_chapter() {
+        let table = "r[lex.a]\n```spec-table reserved-words\nself\n```\n";
+        assert!(placement(table, LEXICAL_CHAPTER).is_ok());
+        let refused = placement(table, GRAMMAR_CHAPTER).expect_err("refused");
+        assert!(refused.contains("outside every region"), "{refused}");
+        let repeated = format!("{table}{table}");
+        let refused = placement(&repeated, LEXICAL_CHAPTER).expect_err("refused");
+        assert!(refused.contains("second"), "{refused}");
+        let both = format!("{table}r[lex.b]\n```spec-table words-with-tokens\nself\n```\n");
+        assert!(placement(&both, LEXICAL_CHAPTER).is_ok());
     }
 
     /// Every table the check admits is one `ns-syntax`'s tests read, so
@@ -492,15 +523,15 @@ mod tests {
     fn a_region_stands_under_its_own_rule() {
         let placed = "r[syntax.a]\nprose\n<!-- generated: syntax.a -->\n```text\na\n```\n\
             <!-- end generated -->\n";
-        assert!(placement(placed).is_ok());
+        assert!(placement(placed, LEXICAL_CHAPTER).is_ok());
         let moved = placed.replace("r[syntax.a]", "r[syntax.b]");
-        let refused = placement(&moved).expect_err("refused");
+        let refused = placement(&moved, LEXICAL_CHAPTER).expect_err("refused");
         assert!(
             refused.contains("syntax.a") && refused.contains("r[syntax.b]"),
             "{refused}"
         );
         let unruled = placed.replace("r[syntax.a]\n", "");
-        let refused = placement(&unruled).expect_err("refused");
+        let refused = placement(&unruled, LEXICAL_CHAPTER).expect_err("refused");
         assert!(refused.contains("no rule"), "{refused}");
     }
 
@@ -522,7 +553,7 @@ mod tests {
             let character = opening.trim_start().chars().next().expect("a fence");
             let closing: String = std::iter::repeat_n(character, 4).collect();
             let written = format!("r[syntax.b]\n{opening}\nb → c\n{closing}\nafter\n");
-            let refused = placement(&written).expect_err(opening);
+            let refused = placement(&written, LEXICAL_CHAPTER).expect_err(opening);
             assert!(refused.contains("line 2"), "{opening}: {refused}");
             assert!(!refused.contains(';'), "{opening}: one problem, {refused}");
         }
@@ -553,7 +584,7 @@ mod tests {
             ),
         ];
         for (shape, written) in containers {
-            let refused = placement(written).expect_err(shape);
+            let refused = placement(written, LEXICAL_CHAPTER).expect_err(shape);
             assert!(
                 refused.contains("outside every region"),
                 "{shape}: {refused}"
@@ -566,17 +597,17 @@ mod tests {
     #[test]
     fn an_inline_span_of_three_backticks_is_no_block() {
         let span = "r[syntax.b]\n``` `outer` is followed by a name ```. More.\n";
-        assert!(placement(span).is_ok());
+        assert!(placement(span, LEXICAL_CHAPTER).is_ok());
     }
 
     #[test]
     fn a_text_block_outside_a_region_is_refused() {
         let written = "r[syntax.a]\n<!-- generated: syntax.a -->\n```text\na\n```\n\
             <!-- end generated -->\n\nr[syntax.b]\n```text\nb → c\n```\n";
-        let refused = placement(written).expect_err("refused");
+        let refused = placement(written, LEXICAL_CHAPTER).expect_err("refused");
         assert!(refused.contains("line 9"), "{refused}");
         let other = written.replace("```text\nb → c", "```rust\nb → c");
-        let refused = placement(&other).expect_err("refused");
+        let refused = placement(&other, LEXICAL_CHAPTER).expect_err("refused");
         assert!(refused.contains("line 9"), "{refused}");
     }
 

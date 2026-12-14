@@ -2249,6 +2249,7 @@ xtask::bin/xtask grammar_blocks::tests::a_region_is_its_lines_between_the_marker
 xtask::bin/xtask grammar_blocks::tests::a_region_on_one_side_only_is_refused
 xtask::bin/xtask grammar_blocks::tests::a_region_stands_under_its_own_rule
 xtask::bin/xtask grammar_blocks::tests::a_stale_region_is_named_and_replaced_with_the_rest_kept
+xtask::bin/xtask grammar_blocks::tests::a_table_block_is_admitted_once_and_only_in_the_lexical_chapter
 xtask::bin/xtask grammar_blocks::tests::a_table_block_stands_outside_the_regions
 xtask::bin/xtask grammar_blocks::tests::a_text_block_outside_a_region_is_refused
 xtask::bin/xtask grammar_blocks::tests::an_inline_span_of_three_backticks_is_no_block
