@@ -28,8 +28,32 @@ const CLOSE: &str = " -->";
 /// A region's last line.
 const END: &str = "<!-- end generated -->";
 
-/// What begins a grammar block's first line.
-const TEXT_BLOCK: &str = "```text";
+/// The shortest run of backticks or tildes that opens a fenced block.
+const SHORTEST_FENCE: usize = 3;
+
+/// The fence `line` opens or closes, its character and its length, as
+/// CommonMark reads one: at any indentation, three or more backticks or
+/// tildes, a backtick fence's info string holding no backtick -- so that
+/// a line beginning with an inline span of three backticks is no fence.
+fn fence(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let character = trimmed
+        .chars()
+        .next()
+        .filter(|first| matches!(first, '`' | '~'))?;
+    let length = trimmed
+        .chars()
+        .take_while(|next| *next == character)
+        .count();
+    if length < SHORTEST_FENCE {
+        return None;
+    }
+    let info = &trimmed[length..];
+    if character == '`' && info.contains('`') {
+        return None;
+    }
+    Some((character, length))
+}
 
 /// One region: the rule it stands under and its lines between the two
 /// markers, each ended by a line feed.
@@ -88,16 +112,28 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 
 /// Whether every region of the book, whose line ends are line feeds,
 /// stands under its own rule -- the last `r[...]` line before it names
-/// the region's rule -- and no `text` block stands outside a region:
-/// otherwise a region moved under another rule, or a production written
-/// by hand, would be a grammar block the gate holds to nothing. The
-/// problems are named, each with its line.
+/// the region's rule -- and no fenced block, of any fence, indentation
+/// or info string, stands outside a region: the grammar chapter holds
+/// no other block, so a region moved under another rule, or a
+/// production written by hand, would be a grammar block the gate holds
+/// to nothing. The problems are named, each with its line.
 fn placement(text: &str) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut rule: Option<&str> = None;
     let mut inside = false;
+    // The fence a block outside every region was opened with, until the
+    // line that closes it.
+    let mut open_fence: Option<(char, usize)> = None;
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
+        if let Some((character, length)) = open_fence {
+            if fence(line).is_some_and(|(closing, closing_length)| {
+                closing == character && closing_length >= length
+            }) {
+                open_fence = None;
+            }
+            continue;
+        }
         if let Some(named) = line
             .strip_prefix("r[")
             .and_then(|rest| rest.strip_suffix(']'))
@@ -116,10 +152,11 @@ fn placement(text: &str) -> Result<(), String> {
             }
         } else if line == END {
             inside = false;
-        } else if !inside && line.starts_with(TEXT_BLOCK) {
+        } else if !inside && let Some(opened) = fence(line) {
             problems.push(format!(
-                "a `text` block on line {number} stands outside every region"
+                "a fenced block on line {number} stands outside every region"
             ));
+            open_fence = Some(opened);
         }
     }
     if problems.is_empty() {
@@ -367,6 +404,29 @@ mod tests {
         assert!(refused.contains("no rule"), "{refused}");
     }
 
+    /// Every shape of fence opens a block the check refuses outside a
+    /// region, and a line beginning with an inline span opens none.
+    #[test]
+    fn every_fenced_block_outside_a_region_is_refused() {
+        for opening in [
+            "```",
+            "  ```text",
+            "```rust",
+            "~~~",
+            "````text",
+            "   ~~~~ peg",
+        ] {
+            let character = opening.trim_start().chars().next().expect("a fence");
+            let closing: String = std::iter::repeat_n(character, 4).collect();
+            let written = format!("r[syntax.b]\n{opening}\nb → c\n{closing}\nafter\n");
+            let refused = placement(&written).expect_err(opening);
+            assert!(refused.contains("line 2"), "{opening}: {refused}");
+            assert!(!refused.contains(';'), "{opening}: one problem, {refused}");
+        }
+        let span = "r[syntax.b]\n``` `outer` is followed by a name ```. More.\n";
+        assert!(placement(span).is_ok());
+    }
+
     #[test]
     fn a_text_block_outside_a_region_is_refused() {
         let written = "r[syntax.a]\n<!-- generated: syntax.a -->\n```text\na\n```\n\
@@ -374,7 +434,8 @@ mod tests {
         let refused = placement(written).expect_err("refused");
         assert!(refused.contains("line 9"), "{refused}");
         let other = written.replace("```text\nb → c", "```rust\nb → c");
-        assert!(placement(&other).is_ok());
+        let refused = placement(&other).expect_err("refused");
+        assert!(refused.contains("line 9"), "{refused}");
     }
 
     #[test]
