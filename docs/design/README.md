@@ -654,7 +654,13 @@ once, and a broken build reached `master`.
   -- `formal-model/`, `docs/spec/`, `crates/ns-syntax/`,
   `crates/ns-analyzer/src/token_dump.rs`,
   `commands/dump_tokens.rs`, `crates/ns-analyzer/src/syntax_dump.rs`
-  and `commands/dump_syntax.rs`, the sources the differential runs
+  and `commands/dump_syntax.rs`, the runtime's reader of number
+  literals and the arithmetic it reads with
+  (`crates/ns-runtime/src/number_literal.rs`,
+  `crates/ns-runtime/src/arbitrary_integer/`), whose values the dump
+  writes, the analyzer's syntax fixtures
+  (`crates/ns-analyzer/tests/fixtures/syntax/`), which
+  `syntax-round-trip` reads, the sources the differential runs
   compare (`corpus/`, `goldens/`, `benchmarks/`, the core library),
   the plugin's lexer, `NewspeakDocComments.kt`, `LexerComparisonTest`
   and Gradle build, `xtask/` or the workflow itself -- **and
