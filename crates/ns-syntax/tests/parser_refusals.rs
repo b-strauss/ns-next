@@ -977,8 +977,35 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
 // spec: syntax.message-pattern
 // spec: syntax.mixin-application
 // spec: syntax.method
+// spec: syntax.eventual-send
+// spec: syntax.where-clause
 #[test]
 fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
+    // `!"<-:"^syntax.eventual-send` ends an expression: a `<-:` before a
+    // keyword no message of the expression takes is refused there.
+    assert_refused(
+        &in_method("x at: 1 <-: put: 2"),
+        "expected a message after `<-:` (§5.6)",
+        "syntax.eventual-send",
+    );
+    assert_refused(
+        &in_method("(at: 1 <-: put:)"),
+        "expected a message after `<-:` (§5.6)",
+        "syntax.eventual-send",
+    );
+    // `!setterKeyword^syntax.expression` ends a cascade too.
+    assert_refused(
+        &in_method("x foo; bar y:: 1"),
+        "a setter send `name:: value` stands only at the start of an expression (§5.4.3)",
+        "syntax.expression",
+    );
+    // A bound no type can begin derives no form of a where clause's
+    // entry, and none throws: the entry's label refuses it.
+    assert_refused(
+        "class A = () ( m ^<Object> where { E <: } = ( ^1 ) )",
+        "expected a bound after `<:` in a where clause's entry",
+        "syntax.where-clause",
+    );
     // `!setterKeyword^syntax.expression` follows an implicit receiver's
     // keyword message as it follows any other.
     assert_refused(

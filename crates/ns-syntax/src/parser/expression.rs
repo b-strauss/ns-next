@@ -511,7 +511,9 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        self.parse_send_expression()
+        let expression = self.parse_send_expression();
+        self.refuse_what_follows_an_expression();
+        expression
     }
 
     /// `sendExpression → implicitKeywordSend | cascadedMessageExpression`,
@@ -643,8 +645,7 @@ impl<'a> Parser<'a> {
     fn parse_unary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
             let before = self.checkpoint();
-            let eventual =
-                self.eat_eventual_send_operator("syntax.eventual-send", |parser| parser.at_name());
+            let eventual = self.eat_eventual_send_operator(None, |parser| parser.at_name());
             if !self.at_name() {
                 return receiver;
             }
@@ -697,9 +698,8 @@ impl<'a> Parser<'a> {
 
     fn parse_binary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
-            let eventual = self.eat_eventual_send_operator("syntax.eventual-send", |parser| {
-                parser.at_binary_operator()
-            });
+            let eventual =
+                self.eat_eventual_send_operator(None, |parser| parser.at_binary_operator());
             if !self.at_binary_operator() {
                 return receiver;
             }
@@ -734,7 +734,7 @@ impl<'a> Parser<'a> {
 
     /// `keywordMsg → (keyword binaryExpression)+` sent to `receiver`.
     fn parse_keyword_messages(&mut self, receiver: Expression) -> Expression {
-        let eventual = self.eat_eventual_send_operator("syntax.eventual-send", |parser| {
+        let eventual = self.eat_eventual_send_operator(None, |parser| {
             parser.at_kind(TokenKind::Keyword)
                 || parser.at_generic_keyword()
                 || parser.at_throwing_type_arguments()
@@ -827,7 +827,7 @@ impl<'a> Parser<'a> {
         // `cascade → (";" (keywordMessage | binaryMessage |
         // unaryMessage)^syntax.cascade)+`: a `<-:` no message follows is
         // the cascade message's failure (`r[syntax.cascade]`).
-        let eventual = self.eat_eventual_send_operator("syntax.cascade", |parser| {
+        let eventual = self.eat_eventual_send_operator(Some("syntax.cascade"), |parser| {
             parser.at_kind(TokenKind::Keyword) || parser.at_binary_operator() || parser.at_name()
         });
         if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
@@ -961,16 +961,19 @@ impl<'a> Parser<'a> {
     }
 
     /// §5.6's `<-:`, which stands before a message and nowhere else: consumed
-    /// when the message after it is one `message_follows` accepts, left for
-    /// the caller that parses its kind when it is another, and reported when
-    /// no message follows at all. The send is parsed as an ordinary one: there
-    /// are no actors to send it to (`docs/design/frontend.md`, "What is
-    /// kept but ignored, and what a reprint drops"). Answers whether the
-    /// operator was consumed for a message of this kind, which then records
-    /// `eventual`.
+    /// when the message after it is one `message_follows` accepts, left in
+    /// place otherwise. Where `rule` is given -- a cascade's message,
+    /// whose label throws there -- a `<-:` no message follows is refused
+    /// under it; an expression's messages leave it to the end of the
+    /// expression, `!"<-:"^syntax.eventual-send`, or to the construct
+    /// around them (`Parser::refuse_what_follows_an_expression`). The
+    /// send is parsed as an ordinary one: there are no actors to send it
+    /// to (`docs/design/frontend.md`, "What is kept but ignored, and what a
+    /// reprint drops"). Answers whether the operator was consumed for a
+    /// message of this kind, which then records `eventual`.
     fn eat_eventual_send_operator(
         &mut self,
-        rule: &'static str,
+        rule: Option<&'static str>,
         message_follows: impl Fn(&mut Self) -> bool,
     ) -> bool {
         if !self.at_kind(TokenKind::EventualSendOperator) {
@@ -980,12 +983,31 @@ impl<'a> Parser<'a> {
         if message_follows(self) {
             return true;
         }
-        if self.at_kind(TokenKind::Keyword) || self.at_binary_operator() || self.at_name() {
-            self.position -= 1;
+        let no_message =
+            !(self.at_kind(TokenKind::Keyword) || self.at_binary_operator() || self.at_name());
+        if let Some(rule) = rule.filter(|_| no_message) {
+            self.push_refusal(operator.span, "expected a message after `<-:` (§5.6)", rule);
             return false;
         }
-        self.push_refusal(operator.span, "expected a message after `<-:` (§5.6)", rule);
+        self.position -= 1;
         false
+    }
+
+    /// `expression → setterKeyword* sendExpression
+    /// !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send`: a
+    /// setter keyword after a whole expression -- a cascade's too, `x foo;
+    /// bar y:: 1` -- is no message of it, and a `<-:` left there began
+    /// none -- `self <-:`, `x at: 1 <-: put: 2`; each is refused there.
+    fn refuse_what_follows_an_expression(&mut self) {
+        self.refuse_setter_after_receiver();
+        if self.at_kind(TokenKind::EventualSendOperator) {
+            let operator = self.bump();
+            self.push_refusal(
+                operator.span,
+                "expected a message after `<-:` (§5.6)",
+                "syntax.eventual-send",
+            );
+        }
     }
 }
 

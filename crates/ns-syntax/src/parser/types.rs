@@ -435,13 +435,19 @@ impl<'a> Parser<'a> {
         };
         if self.at_kind(TokenKind::LeftBracket) {
             let start = self.current().span;
+            let skipped = self.checkpoint();
             let bracketed = self.parse_bracketed_type_parameters();
             if angled.is_some() {
+                // `classTypeParameters` is optional once: after `<[K]>` no
+                // message pattern begins at the `[` and the declaration's
+                // `"="^syntax.class-declaration` throws there, before
+                // anything in the second list is read.
+                self.drop_diagnostics_since(skipped);
                 self.push_refusal(
                     start.merge(self.previous_span()),
                     "a class takes its type parameters in one form, `<[K, V]>` or `[E <: Bound]`, \
                      not both",
-                    TYPE_PARAMETERS,
+                    "syntax.class-declaration",
                 );
             } else {
                 return Some(bracketed);
@@ -644,6 +650,29 @@ impl<'a> Parser<'a> {
         } else if self.at_name() {
             let name = self.identifier();
             if self.eat(TokenKind::MixinOperator) {
+                // A bound no type can begin derives none of the entry's
+                // forms, none throwing a label of its own: the refusal is
+                // the entry's (`r[syntax.where-clause]`), not the type's.
+                if !(self.at_name()
+                    || matches!(
+                        self.peek(),
+                        TokenKind::SetterKeyword
+                            | TokenKind::LeftBracket
+                            | TokenKind::LeftBrace
+                            | TokenKind::LeftParenthesis
+                    ))
+                {
+                    let token = self.current();
+                    self.push_refusal(
+                        token.span,
+                        &format!(
+                            "expected a bound after `<:` in a where clause's entry, found {}",
+                            self.found(token)
+                        ),
+                        WHERE_CLAUSE,
+                    );
+                    return None;
+                }
                 let (bound, setter) = self.parse_type_expression(true)?;
                 (name, Some(bound), setter)
             } else {

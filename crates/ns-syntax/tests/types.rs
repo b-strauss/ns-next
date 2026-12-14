@@ -225,9 +225,12 @@ fn a_class_takes_type_parameters_in_either_form() {
 }
 
 // spec: syntax.type-parameters
+// spec: syntax.class-declaration
 #[test]
 fn a_class_takes_one_form_of_type_parameters_at_most() {
-    refused_by("class M <[K]>[E] = () ()", "syntax.type-parameters");
+    // `classTypeParameters` is optional once: the declaration's `=`
+    // throws at the second list's `[`.
+    refused_by("class M <[K]>[E] = () ()", "syntax.class-declaration");
 }
 
 // spec: syntax.type-parameters
