@@ -439,6 +439,34 @@ def scaledDivision (numerator denominator : Nat) (shift : Int) : Nat × Nat × N
     else (numerator * 2 ^ (-shift).toNat, denominator)
   (dividend / divisor, dividend % divisor, divisor)
 
+/-- The first guess at the shift that scales `numerator / denominator` to
+a significand of 53 bits: the value lies in `(2^(n-d-1), 2^(n-d+1))`
+for operands of `n` and `d` bits, so scaled by `2^-first` its
+truncation has 53 or 54 bits. -/
+def firstShift (numerator denominator : Nat) : Int :=
+  bitLength numerator - bitLength denominator - 53
+
+/-- The shift at which the truncated quotient has exactly 53 bits: the
+first guess, or one more where that one left 54. -/
+def secondShift (numerator denominator : Nat) : Int :=
+  if (scaledDivision numerator denominator (firstShift numerator denominator)).1 ≥ 2 ^ 53 then
+    firstShift numerator denominator + 1
+  else firstShift numerator denominator
+
+/-- The shift `roundQuotient` rounds at: 53 bits of significand, but
+never past the subnormal range's last bit, 2^-1074. -/
+def roundingShift (numerator denominator : Nat) : Int :=
+  if secondShift numerator denominator < -1074 then -1074 else secondShift numerator denominator
+
+/-- The bits of `significand × 2^exponent`, a significand below 2^53:
+below 2^52 a subnormal, whose exponent is the subnormal range's; an
+exponent field of 2047 or more the infinity
+(`r[semantics.literal.float.range]`). -/
+def encodeBinary64 (significand : Nat) (exponent : Int) : Nat :=
+  if significand < 2 ^ 52 then significand
+  else if 2047 ≤ exponent + 1075 then infinityBits
+  else (exponent + 1075).toNat * 2 ^ 52 + (significand - 2 ^ 52)
+
 /-- The bits of the binary64 number nearest `numerator / denominator`,
 both positive (`r[semantics.literal.float]`): the quotient scaled to a
 significand of 53 bits, or to the subnormal range's last bit, 2^-1074,
@@ -446,51 +474,60 @@ below it, truncated, then rounded up where twice the remainder exceeds
 the divisor or equals it and the significand is odd, a tie to even
 (`r[semantics.literal.float.tie]`); a significand carried to 2^53
 renormalized, an exponent field of 2047 or more the infinity
-(`r[semantics.literal.float.range]`). -/
+(`r[semantics.literal.float.range]`). `NearestBinary64.lean` proves the
+answer nearest (`roundQuotient_isNearest`). -/
 -- spec: semantics.literal.float
 -- spec: semantics.literal.float.tie
 -- spec: semantics.literal.float.range
 def roundQuotient (numerator denominator : Nat) : Nat :=
-  -- numerator / denominator lies in (2^(n-d-1), 2^(n-d+1)), so scaled
-  -- by 2^-first its truncation has 53 or 54 bits.
-  let first := bitLength numerator - bitLength denominator - 53
-  let second := if (scaledDivision numerator denominator first).1 ≥ 2 ^ 53 then first + 1 else first
-  let shift := if second < -1074 then -1074 else second
-  let (quotient, remainder, divisor) := scaledDivision numerator denominator shift
+  let shift := roundingShift numerator denominator
+  let division := scaledDivision numerator denominator shift
   let rounded :=
-    if 2 * remainder > divisor || (2 * remainder == divisor && quotient % 2 == 1) then quotient + 1
-    else quotient
-  let (significand, exponent) :=
-    if rounded = 2 ^ 53 then (2 ^ 52, shift + 1) else (rounded, shift)
-  if significand < 2 ^ 52 then significand
-  else
-    let field := exponent + 1075
-    if 2047 ≤ field then infinityBits else field.toNat * 2 ^ 52 + (significand - 2 ^ 52)
+    if 2 * division.2.1 > division.2.2 ∨ (2 * division.2.1 = division.2.2 ∧ division.1 % 2 = 1) then
+      division.1 + 1
+    else division.1
+  if rounded = 2 ^ 53 then encodeBinary64 (2 ^ 52) (shift + 1) else encodeBinary64 rounded shift
 
-/-- The bits of the binary64 number nearest `value`, with its sign
+/-- The numerator of an exact number's magnitude over `denominator`:
+its significand, times ten to its exponent where that is not negative. -/
+def ExactNumber.numerator (value : ExactNumber) : Nat :=
+  if 0 ≤ value.exponent then value.significand * 10 ^ value.exponent.toNat
+  else value.significand
+
+/-- The denominator of an exact number's magnitude: its radix to its
+scale, times ten to its exponent's magnitude where that is negative. -/
+def ExactNumber.denominator (value : ExactNumber) : Nat :=
+  if 0 ≤ value.exponent then value.radix ^ value.scale
+  else value.radix ^ value.scale * 10 ^ (-value.exponent).toNat
+
+/-- The bits of the binary64 number nearest `value`'s magnitude
 (`r[semantics.literal.float]`, `r[semantics.literal.float.range]`). With
 `2^(b-1) ≤ significand < 2^b`, `2^(c-1) ≤ radix^scale < 2^c` and
 `10^e ≥ 2^(3e)`, the value is above `2^(b-1-c+3e)` and below
 `2^(b-c+1-3|e|)`, which tells a value at or past 2^1024, an infinity,
 and one below 2^-1075, half the smallest subnormal and so a zero,
-without raising ten to its exponent. -/
+without raising ten to its exponent. `NearestBinary64.lean` proves the
+answer nearest (`nearestMagnitude_isNearest`). -/
 -- spec: semantics.literal.float
 -- spec: semantics.literal.float.range
+def nearestMagnitude (value : ExactNumber) : Nat :=
+  if value.significand = 0 then 0
+  else
+    let radixPower := value.radix ^ value.scale
+    let significandBits := bitLength value.significand
+    let radixPowerBits := bitLength radixPower
+    if 0 ≤ value.exponent ∧ significandBits - 1 - radixPowerBits + 3 * value.exponent ≥ 1024 then
+      infinityBits
+    else if value.exponent < 0 ∧
+        significandBits - radixPowerBits + 1 + 3 * value.exponent ≤ -1075 then 0
+    else roundQuotient value.numerator value.denominator
+
+/-- The bits of the binary64 number nearest `value`, with its sign
+(`r[semantics.literal.float]`): the magnitude's, the sign bit set for a
+negative value, `-0.0` included. -/
+-- spec: semantics.literal.float
 def nearestBinary64 (value : ExactNumber) : Nat :=
-  let magnitude :=
-    if value.significand = 0 then 0
-    else
-      let radixPower := value.radix ^ value.scale
-      let significandBits := bitLength value.significand
-      let radixPowerBits := bitLength radixPower
-      if 0 ≤ value.exponent ∧ significandBits - 1 - radixPowerBits + 3 * value.exponent ≥ 1024 then
-        infinityBits
-      else if value.exponent < 0 ∧
-          significandBits - radixPowerBits + 1 + 3 * value.exponent ≤ -1075 then 0
-      else if 0 ≤ value.exponent then
-        roundQuotient (value.significand * 10 ^ value.exponent.toNat) radixPower
-      else roundQuotient value.significand (radixPower * 10 ^ (-value.exponent).toNat)
-  if value.negative then magnitude + signBit else magnitude
+  if value.negative then nearestMagnitude value + signBit else nearestMagnitude value
 
 /-- The bits of the binary64 number a number with a fraction or an
 exponent denotes: its exact value rounded once (`r[semantics.literal.float]`). -/

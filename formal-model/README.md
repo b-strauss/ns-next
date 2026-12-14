@@ -138,6 +138,9 @@ the model is built, three and a half of them the generated inputs, and
   - a derivation tree's abstract syntax, `abstractOf`, layout changing
     nothing it says (`Abstract.lean`), and every valid tree having one
     (`AbstractTotal.lean`);
+  - a float literal's bits the binary64 number nearest its exact value,
+    a tie to even and the range's ends as the book's rules say
+    (`nearestBinary64_isNearest`, `NearestBinary64.lean`);
   - the generated programs: a depth-bounded walk over the PEG's table of
     the dialect a program's header selects, drawn with Plausible, its
     tokens spelled by the lexical catalogue's atoms, the check a draft

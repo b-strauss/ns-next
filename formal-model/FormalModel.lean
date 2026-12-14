@@ -46,6 +46,7 @@ import FormalModel.Grammar.Unambiguity
 import FormalModel.Grammar.Composition
 import FormalModel.Grammar.Abstract
 import FormalModel.Grammar.AbstractTotal
+import FormalModel.Grammar.NearestBinary64
 import FormalModel.Grammar.Generate
 import FormalModel.Grammar.GenerateProofs
 

@@ -867,8 +867,14 @@ exponent` (`r[semantics.literal.radix]`), `ExactNumber` -- and rounds
 it once by dividing exact integers (`nearestBinary64`,
 `roundQuotient`), deciding a value beyond either end of the range from
 the parts' bit counts before ten is raised to its exponent, so that
-`1e99999999999999999999` costs nothing; a string's is the text it holds, a
-single-quoted one's doubled quote read as one
+`1e99999999999999999999` costs nothing, and the rounding is proved the
+book's (`NearestBinary64.lean`): `IsNearest` states the three rules --
+the infinity exactly at or past `2^1024 - 2^970`, otherwise a finite
+number no farther from the value than any other, and of two as near the
+even significand -- and `nearestBinary64_isNearest` proves the bits
+below the sign bit that number and the sign bit the literal's sign, for
+every exact number of a positive radix; a string's is the text it holds,
+a single-quoted one's doubled quote read as one
 (`r[semantics.literal.string]`); a symbol's is its text, a quoted
 one's read as a string's (`r[semantics.literal.symbol]`). Each integer
 is written in JSON as a string of lowercase hexadecimal digits without
@@ -2702,16 +2708,16 @@ been measured in the CI yet and its length is estimated at 21 to 27
 minutes with a cold Lake directory, and once one has, the timeout
 becomes three times its length.
 
-The model is about 44,700 lines of Lean: 9,940 in the lexical
-model's 14 modules, 32,900 in the grammar's 36 -- a fifth of them
-the alphabet, the abstract syntax, the relation, its conditions, the
-PEG table and the examples, the rest the interpreter, the reference
-parser's proofs, the abstract syntax and its totality, the premises'
-predicates and the generated programs -- and 1,940 in the root and the
-executables. It declares 13,507 constants, 6,690 of them theorems, the
-equation lemmas and induction principles Lean derives among them. On
-the development machine `lake build` from a clean library takes two to
-two and a half minutes, 134 seconds on 2026-12-14,
+The model is about 46,000 lines of Lean: 9,940 in the lexical model's 14
+modules, 34,100 in the grammar's 37 -- a fifth of them the alphabet, the
+abstract syntax, the relation, its conditions, the PEG table and the
+examples, the rest the interpreter, the reference parser's proofs, the
+abstract syntax and its totality, the nearest binary64 number, the
+premises' predicates and the generated programs -- and 1,940 in the root
+and the executables. It declares 13,669 constants, 6,824 of them
+theorems, the equation lemmas and induction principles Lean derives
+among them. On the development machine `lake build` from a clean library
+takes two to two and a half minutes, 134 seconds on 2026-12-14,
 the length of the chain of imports from `Characters.lean` through the
 lexical model's determinism and the reference parser's proofs to
 `Composition.lean`, each module of which waits for the one before; the

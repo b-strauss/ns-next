@@ -697,7 +697,9 @@ with the JSON `dump-syntax` writes and `FromJson` reads strictly
 (formal-model.md, "The abstract syntax as JSON"), and `abstractOf`, a
 derivation tree's abstract syntax, layout changing nothing it says
 (`abstractOf_layout_free`, `Abstract.lean`), every valid tree having
-one (`abstractOf_of_valid`, `AbstractTotal.lean`); the grammar as a
+one (`abstractOf_of_valid`, `AbstractTotal.lean`), and a float
+literal's value the nearest binary64 number, a tie to even
+(`nearestBinary64_isNearest`, `NearestBinary64.lean`); the grammar as a
 declarative relation, `Derives`, one constructor an alternative, each
 point where the PEG's order, a predicate or a greedy part decides a
 premise of its alternative (`Derivation.lean`), its side conditions on
