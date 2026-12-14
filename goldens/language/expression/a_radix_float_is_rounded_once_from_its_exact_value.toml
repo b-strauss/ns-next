@@ -1,0 +1,10 @@
+rules = ["semantics.literal.radix", "semantics.literal.float"]
+stdout = '''
+0.3
+true
+1.6666666666666667
+true
+0.14285714285714285
+0.7
+0.15
+'''

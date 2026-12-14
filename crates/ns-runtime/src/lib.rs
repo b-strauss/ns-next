@@ -33,6 +33,7 @@ pub mod interpreter;
 mod jit;
 pub mod mixin;
 pub mod modules;
+pub mod number_literal;
 pub(crate) mod numeric;
 pub mod platform;
 pub mod resolver;

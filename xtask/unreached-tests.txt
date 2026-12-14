@@ -697,6 +697,7 @@ ns-analyzer::syntax_dump a_refused_module_dumps_its_rule
 ns-analyzer::syntax_dump a_return_among_a_header_s_initializer_expressions_is_refused
 ns-analyzer::syntax_dump a_return_among_a_header_s_initializer_expressions_stops_the_dump
 ns-analyzer::syntax_dump a_text_the_lexer_refuses_dumps_the_lexers_rule
+ns-analyzer::syntax_dump formatting_away_an_empty_class_side_leaves_the_abstract_syntax_unchanged
 ns-analyzer::syntax_dump the_editor_verdict_says_whether_the_recovery_kept_its_two_properties
 ns-assembler::aarch64_encodings a_branch_past_a_mebibyte_is_out_of_reach_only_when_conditional
 ns-assembler::aarch64_encodings a_call_into_a_body_saves_the_return_address_itself
@@ -1306,13 +1307,7 @@ ns-runtime interpreter::kernel::tests::a_mirror_send_whose_only_literal_block_is
 ns-runtime interpreter::kernel::tests::a_mirror_send_with_a_literal_block_before_its_failure_block_is_refused
 ns-runtime interpreter::kernel::tests::every_send_to_vm_mirror_in_the_kernel_is_marked
 ns-runtime interpreter::kernel::tests::only_a_send_to_the_root_classs_vm_mirror_is_marked
-ns-runtime interpreter::literals::tests::a_decimal_literal_beyond_i64_is_large
-ns-runtime interpreter::literals::tests::a_digit_outside_the_radix_is_rejected
 ns-runtime interpreter::literals::tests::a_literal_at_a_small_integer_edge_is_small_and_one_past_it_is_large
-ns-runtime interpreter::literals::tests::a_radix_float_is_its_digits_in_its_radix_times_ten_to_its_exponent
-ns-runtime interpreter::literals::tests::an_out_of_range_radix_is_rejected_honestly
-ns-runtime interpreter::literals::tests::plain_decimal_literals_still_parse
-ns-runtime interpreter::literals::tests::radix_literals_parse_in_every_accepted_shape
 ns-runtime interpreter::mirror::tests::every_mirror_selector_is_unique_ends_in_if_fail_and_takes_two_more_arguments
 ns-runtime interpreter::safepoint::tests::a_deep_stack_spaces_the_stops_out
 ns-runtime interpreter::safepoint::tests::a_heap_past_the_floor_moves_once_per_its_size_over_the_budget
@@ -1404,6 +1399,10 @@ ns-runtime modules::tests::the_reserved_namespace
 ns-runtime modules::tests::two_module_metadata_are_refused
 ns-runtime modules::tests::two_modules_no_request_could_pick_between_are_refused
 ns-runtime modules::tests::versions_parse_and_order_by_semver
+ns-runtime number_literal::tests::a_decimal_float_reads_as_the_correctly_rounded_parse
+ns-runtime number_literal::tests::a_radix_float_is_rounded_once_from_its_exact_value
+ns-runtime number_literal::tests::a_text_no_parser_admits_is_refused_with_a_message
+ns-runtime number_literal::tests::an_integer_is_its_digits_in_its_radix
 ns-runtime numeric::float_text::tests::every_finite_shortest_text_parses_back_to_its_value
 ns-runtime numeric::float_text::tests::exponential_and_precision_round_half_up
 ns-runtime numeric::float_text::tests::fixed_rounds_a_tie_up_on_the_exact_binary_value

@@ -386,7 +386,9 @@ nearest the value of its digits read in its radix -- those after its
 point the radix's negative powers, `16r1.8` being one and eight
 sixteenths -- signed by its `-` and times ten to its exponent, which is
 a power of ten whatever the radix, as the radix itself is always
-written in base ten: `16r1.8` is `1.5`, `2r1e3` is `1000.0`. Bracha
+written in base ten: `16r1.8` is `1.5`, `2r1e3` is `1000.0`, and
+`16r3e-1`, three tenths, is `0.3`, rounded once from that value and
+never digit by digit. Bracha
 §5.1.1 states an integer's value alone; this is the reading of his
 parser, which computes the fraction's digits in the radix and scales by
 `10 ** exponent`.

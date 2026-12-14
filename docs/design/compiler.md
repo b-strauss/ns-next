@@ -1355,7 +1355,19 @@ literal's row of the literal table, and a float literal outside the
 `SmallFloat64` range its boxed `Float` through `Mutator::new_float`
 likewise ([memory.md](memory.md), "The literal table"). A radix
 or digit that denotes nothing is a parse error, and a fraction or exponent makes
-a float, so `parse_integer_literal` (`interpreter/literals.rs`) refusing a
+a float. Every number literal is read by one function,
+`number_literal::read_number_literal`, which `ns-next-analyzer dump-syntax`
+calls too, so that the formal model's differential run compares the value a
+program runs with: an integer is its digits in its radix, and a float is rounded
+once from its exact value to the nearest binary64 number, a tie to even, by
+arbitrary-precision division (`r[semantics.literal.float]`,
+`r[semantics.literal.float.tie]`, `r[semantics.literal.float.range]`,
+`r[semantics.literal.radix]`). Reading a radix float digit by digit in `f64`
+rounded more than once, `16r3e-1` coming out `0.30000000000000004`; a decimal
+float's value is the one Rust's correctly rounded parse answers, which a test
+holds it to. It lives in `ns-runtime`, beside the `ArbitraryInteger` it divides
+with, which `ns-analyzer` already depends on; `ns-syntax`, below both, has no
+arbitrary-precision arithmetic and keeps a number's text. Its refusing a
 literal the parser accepted is a compiler invariant, and `lower_literal` panics
 on it.
 

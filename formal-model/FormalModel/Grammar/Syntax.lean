@@ -404,23 +404,6 @@ inductive MessagePattern where
 
 /-! ## Expressions and code bodies -/
 
-/-- The exact value of a number with a fraction or an exponent,
-`significand × radix ^ (-scale) × 10 ^ exponent`: its digits, those of
-its fraction included, read in its radix and signed, the number of its
-fraction's digits and its exponent (`r[semantics.literal.radix]`). The
-`Float` it denotes is the binary64 number nearest this value
-(`r[semantics.literal.float]`); the value is kept as these four parts,
-not reduced, so that computing it takes time linear in the spelling,
-where `1e99999999` reduced is a number of a hundred million digits. -/
--- spec: semantics.literal.float
--- spec: semantics.literal.radix
-structure ExactNumber where
-  significand : Int
-  radix : Nat
-  scale : Nat
-  exponent : Int
-  deriving DecidableEq, Repr
-
 /-- A literal other than a tuple and a pattern, each spelled as written
 (`r[syntax.literal]`) and with its value
 (`r[semantics.literal.integer]`, `r[semantics.literal.float]`,
@@ -429,14 +412,16 @@ structure ExactNumber where
 -- spec: syntax.literal.number
 -- spec: syntax.self
 -- spec: semantics.literal.integer
+-- spec: semantics.literal.float
 -- spec: semantics.literal.string
 -- spec: semantics.literal.symbol
 inductive Literal where
   /-- A number with neither a fraction nor an exponent, its sign
   included, `-4`, and the integer it denotes. -/
   | integer (text : String) (value : Int)
-  /-- A number with a fraction or an exponent, and its exact value. -/
-  | float (text : String) (value : ExactNumber)
+  /-- A number with a fraction or an exponent, and the bits of the
+  binary64 number it denotes (`Abstract.lean`'s `nearestBinary64`). -/
+  | float (text : String) (bits : Nat)
   /-- A string, its quotes included, `'it''s'`, and the text it holds,
   `it's`. -/
   | string (text : String) (value : String)
@@ -530,7 +515,7 @@ written and with its value, as `Literal`'s, or a tuple. -/
 -- spec: syntax.pattern
 inductive PatternLiteral where
   | integer (text : String) (value : Int)
-  | float (text : String) (value : ExactNumber)
+  | float (text : String) (bits : Nat)
   | string (text : String) (value : String)
   | symbol (text : String) (value : String)
   | tuple (elements : List Expression)
@@ -770,16 +755,14 @@ def MessagePattern.toJson : MessagePattern → Json
     variantOf "Keyword" [("parts", listJson KeywordPart.toJson parts),
       ("type_arguments", typeArgumentsJson typeArguments)]
 
-/-- An exact number, its integers as decimal strings, which no JSON
-reader rounds. -/
-def ExactNumber.toJson : ExactNumber → Json
-  | ⟨significand, radix, scale, exponent⟩ =>
-    objectOf [("significand", toString significand), ("radix", Lean.toJson radix),
-      ("scale", Lean.toJson scale), ("exponent", toString exponent)]
+/-- A binary64 number's bits as sixteen lowercase hexadecimal digits. -/
+def binary64Json (bits : Nat) : Json :=
+  let digits := Nat.toDigits 16 bits
+  String.ofList (List.replicate (16 - digits.length) '0' ++ digits)
 
 def Literal.toJson : Literal → Json
   | .integer text value => variantOf "Integer" [("text", text), ("value", toString value)]
-  | .float text value => variantOf "Float" [("text", text), ("value", value.toJson)]
+  | .float text bits => variantOf "Float" [("text", text), ("value", binary64Json bits)]
   | .string text value => variantOf "String" [("text", text), ("value", value)]
   | .symbol text value => variantOf "Symbol" [("text", text), ("value", value)]
   | .boolean value typeArguments =>
@@ -843,7 +826,7 @@ def PatternValue.toJson : PatternValue → Json
 
 def PatternLiteral.toJson : PatternLiteral → Json
   | .integer text value => variantOf "Integer" [("text", text), ("value", toString value)]
-  | .float text value => variantOf "Float" [("text", text), ("value", value.toJson)]
+  | .float text bits => variantOf "Float" [("text", text), ("value", binary64Json bits)]
   | .string text value => variantOf "String" [("text", text), ("value", value)]
   | .symbol text value => variantOf "Symbol" [("text", text), ("value", value)]
   | .tuple elements =>
@@ -1113,19 +1096,25 @@ def integerField (json : Json) (name : String) : Except String Int := do
   | some value => return value
   | none => throw s!"{name} is no integer: {text}"
 
-/-- A field holding a natural number. -/
-def naturalField (json : Json) (name : String) : Except String Nat := do
-  (← fieldOf json name).getNat?
-
-def ExactNumber.fromJson (json : Json) : Except String ExactNumber := do
-  return ⟨← integerField json "significand", ← naturalField json "radix",
-    ← naturalField json "scale", ← integerField json "exponent"⟩
+/-- A field holding a binary64 number's bits as sixteen lowercase
+hexadecimal digits. -/
+def binary64Field (json : Json) (name : String) : Except String Nat := do
+  let text ← stringField json name
+  let digitOf : Char → Option Nat := fun character =>
+    if character.isDigit then some (character.toNat - '0'.toNat)
+    else if 'a' ≤ character ∧ character ≤ 'f' then some (character.toNat - 'a'.toNat + 10)
+    else none
+  match text.toList.mapM digitOf with
+  | some digits =>
+    if digits.length == 16 then return digits.foldl (fun bits digit => bits * 16 + digit) 0
+    else throw s!"{name} is no binary64 number: {text}"
+  | none => throw s!"{name} is no binary64 number: {text}"
 
 def Literal.fromJson (depth : Nat) (json : Json) : Except String Literal := do
   match ← kindOf json with
   | "Integer" => return .integer (← stringField json "text") (← integerField json "value")
   | "Float" =>
-    return .float (← stringField json "text") (← ExactNumber.fromJson (← fieldOf json "value"))
+    return .float (← stringField json "text") (← binary64Field json "value")
   | "String" => return .string (← stringField json "text") (← stringField json "value")
   | "Symbol" => return .symbol (← stringField json "text") (← stringField json "value")
   | "Boolean" =>
@@ -1204,7 +1193,7 @@ def PatternLiteral.fromJson : Nat → Json → Except String PatternLiteral
     match ← kindOf json with
     | "Integer" => return .integer (← stringField json "text") (← integerField json "value")
     | "Float" =>
-      return .float (← stringField json "text") (← ExactNumber.fromJson (← fieldOf json "value"))
+      return .float (← stringField json "text") (← binary64Field json "value")
     | "String" => return .string (← stringField json "text") (← stringField json "value")
     | "Symbol" => return .symbol (← stringField json "text") (← stringField json "value")
     | "Tuple" => return .tuple (← listField (Expression.fromJson depth) json "elements")

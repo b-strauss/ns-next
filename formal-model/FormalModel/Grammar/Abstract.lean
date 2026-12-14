@@ -296,8 +296,9 @@ def signed (negative : Bool) (magnitude : Nat) : Int :=
 
 /-- The parts of a number token's spelling (`r[lex.number]`,
 `r[lex.number.radix]`): a decimal number's sign comes before its
-digits, a radix number's after its `r`, and a radix is read in base 10
-(Bracha §5.1.1). Only an uppercase letter is an extended digit, so the
+digits, a radix number's after its `r`, a `-` in both places negating
+twice, though the lexer writes no such number, and a radix is read in
+base 10 (Bracha §5.1.1). Only an uppercase letter is an extended digit, so the
 first `r` ends the radix and the first `e` begins the exponent. -/
 -- spec: lex.number
 -- spec: lex.number.radix
@@ -312,7 +313,7 @@ def numberParts (text : String) : NumberParts :=
     | _ => (10, unsigned)
   let (negative, mantissa) : Bool × List Char :=
     match afterRadix with
-    | '-' :: rest => (true, rest)
+    | '-' :: rest => (!leadingMinus, rest)
     | characters => (leadingMinus, characters)
   let (integerDigits, afterInteger) :=
     mantissa.span (fun character => character != '.' && character != 'e')
@@ -334,16 +335,106 @@ def integerValue (text : String) : Int :=
   let parts := numberParts text
   signed parts.negative (digitsValue parts.radix parts.integerDigits)
 
-/-- The exact value of a number with a fraction or an exponent: its
-digits and its fraction's read in its radix, signed, over the radix to
-the number of the fraction's digits, times ten to its exponent
+/-- The exact value of a number with a fraction or an exponent, its sign
+and `significand × radix ^ (-scale) × 10 ^ exponent`: its digits, those
+of its fraction included, read in its radix, the number of its
+fraction's digits and its exponent (`r[semantics.literal.radix]`). It is
+kept as these parts, not reduced, so that a value beyond the binary64
+range is told without raising ten to its exponent; the sign stands
+apart so that `-0.0` keeps it. -/
+-- spec: semantics.literal.radix
+structure ExactNumber where
+  negative : Bool
+  significand : Nat
+  radix : Nat
+  scale : Nat
+  exponent : Int
+
+/-- The exact value of a number with a fraction or an exponent
 (`r[semantics.literal.radix]`). -/
+-- spec: semantics.literal.radix
+def exactValue (text : String) : ExactNumber :=
+  let parts := numberParts text
+  ⟨parts.negative, digitsValue parts.radix (parts.integerDigits ++ parts.fractionDigits),
+    parts.radix, parts.fractionDigits.length, parts.exponent⟩
+
+/-- A positive number's bit count: `n` for `2^(n-1)` up to `2^n - 1`. -/
+def bitLength (value : Nat) : Int :=
+  if value = 0 then 0 else (value.log2 + 1 : Nat)
+
+/-- The binary64 infinity's bits, its sign bit clear. -/
+def infinityBits : Nat := 2047 * 2 ^ 52
+
+/-- The binary64 sign bit. -/
+def signBit : Nat := 2 ^ 63
+
+/-- `numerator / (denominator × 2^shift)` truncated, its remainder and
+the divisor it was taken against. -/
+def scaledDivision (numerator denominator : Nat) (shift : Int) : Nat × Nat × Nat :=
+  let (dividend, divisor) :=
+    if 0 ≤ shift then (numerator, denominator * 2 ^ shift.toNat)
+    else (numerator * 2 ^ (-shift).toNat, denominator)
+  (dividend / divisor, dividend % divisor, divisor)
+
+/-- The bits of the binary64 number nearest `numerator / denominator`,
+both positive (`r[semantics.literal.float]`): the quotient scaled to a
+significand of 53 bits, or to the subnormal range's last bit, 2^-1074,
+below it, truncated, then rounded up where twice the remainder exceeds
+the divisor or equals it and the significand is odd, a tie to even
+(`r[semantics.literal.float.tie]`); a significand carried to 2^53
+renormalized, an exponent field of 2047 or more the infinity
+(`r[semantics.literal.float.range]`). -/
+-- spec: semantics.literal.float
+-- spec: semantics.literal.float.tie
+-- spec: semantics.literal.float.range
+def roundQuotient (numerator denominator : Nat) : Nat :=
+  -- numerator / denominator lies in (2^(n-d-1), 2^(n-d+1)), so scaled
+  -- by 2^-first its truncation has 53 or 54 bits.
+  let first := bitLength numerator - bitLength denominator - 53
+  let second := if (scaledDivision numerator denominator first).1 ≥ 2 ^ 53 then first + 1 else first
+  let shift := if second < -1074 then -1074 else second
+  let (quotient, remainder, divisor) := scaledDivision numerator denominator shift
+  let rounded :=
+    if 2 * remainder > divisor || (2 * remainder == divisor && quotient % 2 == 1) then quotient + 1
+    else quotient
+  let (significand, exponent) :=
+    if rounded = 2 ^ 53 then (2 ^ 52, shift + 1) else (rounded, shift)
+  if significand < 2 ^ 52 then significand
+  else
+    let field := exponent + 1075
+    if 2047 ≤ field then infinityBits else field.toNat * 2 ^ 52 + (significand - 2 ^ 52)
+
+/-- The bits of the binary64 number nearest `value`, with its sign
+(`r[semantics.literal.float]`, `r[semantics.literal.float.range]`). With
+`2^(b-1) ≤ significand < 2^b`, `2^(c-1) ≤ radix^scale < 2^c` and
+`10^e ≥ 2^(3e)`, the value is above `2^(b-1-c+3e)` and below
+`2^(b-c+1-3|e|)`, which tells a value at or past 2^1024, an infinity,
+and one below 2^-1075, half the smallest subnormal and so a zero,
+without raising ten to its exponent. -/
+-- spec: semantics.literal.float
+-- spec: semantics.literal.float.range
+def nearestBinary64 (value : ExactNumber) : Nat :=
+  let magnitude :=
+    if value.significand = 0 then 0
+    else
+      let radixPower := value.radix ^ value.scale
+      let significandBits := bitLength value.significand
+      let radixPowerBits := bitLength radixPower
+      if 0 ≤ value.exponent ∧ significandBits - 1 - radixPowerBits + 3 * value.exponent ≥ 1024 then
+        infinityBits
+      else if value.exponent < 0 ∧
+          significandBits - radixPowerBits + 1 + 3 * value.exponent ≤ -1075 then 0
+      else if 0 ≤ value.exponent then
+        roundQuotient (value.significand * 10 ^ value.exponent.toNat) radixPower
+      else roundQuotient value.significand (radixPower * 10 ^ (-value.exponent).toNat)
+  if value.negative then magnitude + signBit else magnitude
+
+/-- The bits of the binary64 number a number with a fraction or an
+exponent denotes: its exact value rounded once (`r[semantics.literal.float]`). -/
 -- spec: semantics.literal.float
 -- spec: semantics.literal.radix
-def floatValue (text : String) : ExactNumber :=
-  let parts := numberParts text
-  ⟨signed parts.negative (digitsValue parts.radix (parts.integerDigits ++ parts.fractionDigits)),
-    parts.radix, parts.fractionDigits.length, parts.exponent⟩
+def floatValue (text : String) : Nat :=
+  nearestBinary64 (exactValue text)
 
 /-- A single-quoted string's characters with each doubled quote read as
 one (`r[lex.string.single-quoted]`). -/

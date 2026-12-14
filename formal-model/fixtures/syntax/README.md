@@ -225,7 +225,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   the number `-2` sent `r101` (`lex.number.radix`).
 - `modules/text-080.ns`, `class A = () ( m = ( ^{16r-1.8e-2. 36rZ.Z.
   2r0.01. 1.50e-3. 007.0. 123456789012345678901234567890} ) )`: the
-  exact values of numbers, a radix one's sign, fraction and exponent, a
+  values of numbers, a radix one's sign, fraction and exponent, a
   trailing and a leading zero, an integer beyond 64 bits
   (`semantics.literal.integer`, `semantics.literal.radix`).
 - `modules/text-081.ns`, `class A = () ( m = ( ^{'it''s'. ''''.
@@ -243,6 +243,12 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-085.ns`, `class A = () ( class B = () () : () ) : ( (*
   a comment, layout *) )`: an empty class side on a nested class and one
   holding a comment alone, each read as absent (`syntax.class-side`).
+- `modules/text-086.ns`, `class A = () ( m = ( ^{16r3e-1. 3r1.2.
+  9007199254740993.0. 1e400. -1e-400. 3e-324. 1e99999999999999999999.
+  -0.0} ) )`: floats rounded once from their exact values, a tie to
+  even, an infinity, a negative zero, a subnormal and an exponent of
+  twenty digits (`semantics.literal.float`,
+  `semantics.literal.float.tie`, `semantics.literal.float.range`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):

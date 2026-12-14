@@ -802,27 +802,32 @@ type's `colons_in_keywords` are left out, since each says only how the
 source was written; spellings stay (decision 21), each literal its text
 as written and its value beside it, as the book's semantics define it.
 An integer's value is its digits read in its radix and signed
-(`r[semantics.literal.integer]`); a float's is exact, unreduced, as
-four parts -- its significand, its digits and its fraction's read in its
-radix and signed, its radix, its scale, the number of its fraction's
-digits, and its exponent, the value being `significand × radix ^
-(-scale) × 10 ^ exponent` (`r[semantics.literal.radix]`) -- so that
-computing it takes time linear in the text, where `1e99999999` reduced
-is a number of a hundred million digits, and the binary64 number the
-runtime rounds it to is not the abstract syntax's
-(`r[semantics.literal.float]`); a string's is the text it holds, a
+(`r[semantics.literal.integer]`); a float's is the bits of the binary64
+number nearest its exact value, a tie to even, beyond the range an
+infinity and below it a zero of its sign (`r[semantics.literal.float]`,
+`r[semantics.literal.float.tie]`, `r[semantics.literal.float.range]`).
+The model computes the exact value as its sign and four parts -- its
+significand, its digits and its fraction's read in its radix, its
+radix, its scale, the number of its fraction's digits, and its
+exponent, the value being `significand × radix ^ (-scale) × 10 ^
+exponent` (`r[semantics.literal.radix]`), `ExactNumber` -- and rounds
+it once by dividing exact integers (`nearestBinary64`,
+`roundQuotient`), deciding a value beyond either end of the range from
+the parts' bit counts before ten is raised to its exponent, so that
+`1e99999999999999999999` costs nothing; a string's is the text it holds, a
 single-quoted one's doubled quote read as one
 (`r[semantics.literal.string]`); a symbol's is its text, a quoted
 one's read as a string's (`r[semantics.literal.symbol]`). Each integer
-is written in JSON as a decimal string, which no reader rounds. The
-model computes them from the text (`Abstract.lean`'s `numberParts`,
-`integerValue`, `floatValue`, `stringValue`, `symbolValue`); the dump
-takes a string's and a symbol's from `ns-syntax`'s
-`Literal::String` and `Literal::Symbol` `value`, which the runtime
-compiles from, and a number's from the dump's own reading of its text
-(`syntax_dump.rs`'s `NumberParts`), since `ns-syntax` keeps a number's
-text alone and the runtime reads it into a binary64 or an integer as it
-compiles. So the grammar's differential run holds every literal's value
+is written in JSON as a decimal string, which no reader rounds, and a
+float's bits as sixteen hexadecimal digits. The model computes the
+values from the text (`Abstract.lean`'s `numberParts`, `integerValue`,
+`floatValue`, `stringValue`, `symbolValue`); the dump takes a string's
+and a symbol's from `ns-syntax`'s `Literal::String` and
+`Literal::Symbol` `value`, which the runtime compiles from, and a
+number's from the runtime's own reader,
+`ns_runtime::number_literal::read_number_literal`, the one function the
+compiler reads every number literal with ([compiler.md](compiler.md)),
+since `ns-syntax` keeps a number's text alone. So the grammar's differential run holds every literal's value
 to the model's, and the syntax fixtures `text-080` to `text-083` pin
 the numbers, strings, symbols and pattern literals whose reading has a
 case of its own. Five places take another shape than the AST's, each
@@ -894,7 +899,7 @@ of an object's keys never counts.
 | `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value` |
 | `MessageSend` | `selector`, `arguments`, `eventual`, `type_arguments` |
 | `Selector` | `Unary`, `Binary` or `Keyword`, each `name`, a keyword selector with every colon |
-| `Literal` | `Integer` `text`, `value` (a decimal string); `Float` `text`, `value` (`significand` and `exponent` decimal strings, `radix`, `scale`); `String` `text`, `value`; `Symbol` `text`, `value`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
+| `Literal` | `Integer` `text`, `value` (a decimal string); `Float` `text`, `value` (the binary64 bits, sixteen lowercase hexadecimal digits); `String` `text`, `value`; `Symbol` `text`, `value`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
 | `Pattern` | `Wildcard`; `Literal` `literal`; `Keywords` `keywords` |
 | `PatternKeyword` | `keyword` (with its colon), `value` |
 | `PatternValue` | `Wildcard`; `Literal` `literal`; `Binding` `name`; `Nested` `pattern` |
