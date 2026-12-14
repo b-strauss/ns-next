@@ -439,6 +439,28 @@ the PEG's way, one arrow meaning two readings in two chapters; and the
 predicates read as the PEG reads them, as the book first said, so that
 the normative grammar could not be read without the PEG.
 
+**An empty class side and an absent one are one abstract syntax**
+(decision 44, the user's decision of 2026-12-14, `r[syntax.class-side]`,
+`r[semantics.class-side]`). Bracha §6.3 writes `classBody → classHeader
+sideDecl [classSideDecl]` and `classSideDecl → colon lparen
+methodDecl* rparen`, the class side the mixin of the metaclass's
+methods, and gives an empty one no meaning the absent one lacks; the
+book's class side declares the class object's methods and nothing else;
+and Bracha's parser makes an absent class side the very AST an empty
+one is (`NewspeakParsing.ns:247-252` and `:290-297`, `classSide isNil
+ifTrue: [ emptySide ]`). So the two are one program, and the abstract
+syntax -- the model's `abstractOf` and `dump-syntax` alike -- reads
+`: ()` as absent, while `ns-syntax`'s AST keeps it as written, `Some`
+with no member, for the comments inside it and the printer that keeps
+such a side when a comment stands there (`docs/design/frontend.md`,
+"Empty parts as written"). The formatter's rule 8 drops an empty class
+side (`formatting.md`), and with this reading its output means what its
+input meant in the abstract syntax too, so the printer's round trip
+(issue 424) needs no normalization for it. Options weighed: the AST
+itself reading `: ()` as absent, which would leave a comment inside it
+without an anchor; and the formatter keeping `: ()`, which would make
+the one part rule 8 drops for saying nothing the one it keeps.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
@@ -803,7 +825,7 @@ text alone and the runtime reads it into a binary64 or an integer as it
 compiles. So the grammar's differential run holds every literal's value
 to the model's, and the syntax fixtures `text-080` to `text-083` pin
 the numbers, strings, symbols and pattern literals whose reading has a
-case of its own. Four places take another shape than the AST's, each
+case of its own. Five places take another shape than the AST's, each
 the book's:
 
 - **A chain of messages is one `send`** with its messages in a list,
@@ -827,6 +849,12 @@ the book's:
   expressions are expressions, not statements (`r[syntax.class-header]`).
 - **A type annotation is its type expression**, type arguments a list
   of type expressions.
+- **An empty class side is absent** (decision 44): `class A = B () ()
+  : ()` and `class A = B () ()` have one abstract syntax, `class_side`
+  `null`, where the AST keeps `: ()` as written, `Some` with no member,
+  so that a comment inside it keeps its anchor. `Abstract.lean`'s
+  `classSideOf` and the dump read it so, as `Module::without_positions`
+  does for the formatter's property tests.
 
 ### The abstract syntax as JSON
 
@@ -2303,9 +2331,9 @@ module with `parse`'s link by link as it drops a chain, and a parser
 whose every split shifted the tokens after it, quadratic in the
 splits, fails the limit.
 
-The last run, on 2026-12-14: the sources and the fixtures, 1,068
-files, 1,016 accepted and 52 refused, the round trip over the same
-1,068 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
+The last run, on 2026-12-14: the sources and the fixtures, 1,070
+files, 1,018 accepted and 52 refused, the round trip over the same
+1,070 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
 about 16 seconds, most of it the debug build's dumps of the four
 mebibytes of splits; no disagreement. The run over the sources and the
 fixtures took about seven seconds on the development machine, most of

@@ -50,6 +50,21 @@ fn a_module_with_every_node_kind_dumps_the_recorded_line() {
     );
 }
 
+/// An empty class side `: ()` and an absent one are the same program, so
+/// the abstract syntax reads the first as absent and the formatter, which
+/// drops it (formatting.md, rule 8), leaves the abstract syntax as it was.
+// spec: syntax.class-side
+// spec: semantics.class-side
+#[test]
+fn formatting_away_an_empty_class_side_leaves_the_abstract_syntax_unchanged() {
+    let source = "class A = B () () : ()\n";
+    let formatted = ns_syntax::format(source).expect("the source is valid");
+    assert!(!formatted.contains(':'), "the formatter drops `: ()`");
+    let before = dump(source, "A.ns", Reading::Module);
+    assert_eq!(dump(&formatted, "A.ns", Reading::Module), before);
+    assert!(before.contains(r#""class_side":null"#));
+}
+
 /// A refused module dumps the rule its first refusal names, and no
 /// position.
 // spec: syntax.slot-definition

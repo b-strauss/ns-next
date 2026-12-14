@@ -34,18 +34,17 @@ accept exactly the valid trees (`parseText_spec`), and the generated
 programs already print a tree as a text read back as exactly that tree
 (`parseText_print`). A printer of the abstract syntax in the model,
 proved to print a text `parseText` reads back as the same abstract
-syntax up to the normal form the printer's rules make, and
-`ns-syntax`'s printer held to it by a differential run -- the printed
-text of every source and generated program compared with the model's
-reading -- as the parser is held to the reference parser. The round
-trip is not the identity: rule 8 of
-[formatting.md](../design/formatting.md), "Empty parts", drops an
-empty class side, so `class A = B () () : ()` prints as `class A = B
-() ()`, whose `class_side` reads back absent rather than empty. The
-theorem states `parseText (print tree)`'s abstract syntax equal to
-`normalize tree`, a function of the model that makes every empty class
-side absent and names, for each further normalization a printer's rule
-makes, that rule; the differential run compares the same way.
+syntax, and `ns-syntax`'s printer held to it by a differential run --
+the printed text of every source and generated program compared with
+the model's reading -- as the parser is held to the reference parser.
+Rule 8 of [formatting.md](../design/formatting.md), "Empty parts",
+drops an empty class side, `class A = B () () : ()` printing as `class
+A = B () ()`; the abstract syntax already reads an empty class side as
+absent ([formal-model.md](../design/formal-model.md), decision 44), so
+the two texts have one abstract syntax and the theorem needs no
+normalization for it: `parseText (print tree)`'s abstract syntax is the
+tree's. A printer's rule found to drop anything else the abstract
+syntax keeps is a normalization the theorem then names, with that rule.
 
 ### Where
 

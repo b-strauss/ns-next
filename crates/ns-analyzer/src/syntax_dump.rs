@@ -248,7 +248,17 @@ fn class_declaration_json(declaration: &ClassDeclaration) -> Value {
         "mixin_applications":
             declaration.mixin_applications.iter().map(inheritance_clause_json).collect::<Vec<_>>(),
         "instance_side": class_body_json(&declaration.instance_side),
-        "class_side": optional(declaration.class_side.as_ref(), class_body_json),
+        // An empty class side `: ()` and an absent one are the same
+        // program (`r[semantics.class-side]`; formal-model.md, decision
+        // 44): the AST keeps the first as written, for the comments inside
+        // it, and the abstract syntax reads it as absent.
+        "class_side": optional(
+            declaration
+                .class_side
+                .as_ref()
+                .filter(|side| !side.members.is_empty()),
+            class_body_json
+        ),
     })
 }
 

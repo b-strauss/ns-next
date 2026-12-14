@@ -502,9 +502,17 @@ def readClassDeclaration (children : List Fragment) : Option Fragment := do
       instanceSide, classSide⟩
   | _ => none
 
+/-- The class side of `members`: none where it declares nothing, since
+an empty class side `: ()` and an absent one are the same program
+(decision 44). -/
+-- spec: syntax.class-side
+-- spec: semantics.class-side
+def classSideOf (members : List Member) : Option ClassBody :=
+  if members.isEmpty then none else some ⟨[], [], members⟩
+
 /-- A class body's two sides: the header's slots and expressions and the
-instance side's members, and the class side's methods
-(`r[syntax.class-body]`). -/
+instance side's members, and the class side's methods, an empty class
+side read as none (`r[syntax.class-body]`, `classSideOf`). -/
 -- spec: syntax.class-body
 def readClassBody (children : List Fragment) : Option (ClassBody × Option ClassBody) := do
   let (slots, expressions) ← children.findSome? fun fragment =>
@@ -513,7 +521,7 @@ def readClassBody (children : List Fragment) : Option (ClassBody × Option Class
     | _ => none
   match children.filterMap Fragment.members? with
   | [members] => return (⟨slots, expressions, members⟩, none)
-  | [members, classMembers] => return (⟨slots, expressions, members⟩, some ⟨[], [], classMembers⟩)
+  | [members, classMembers] => return (⟨slots, expressions, members⟩, classSideOf classMembers)
   | _ => none
 
 /-- The two sides a `classBody` node's fragment or a mixin application's

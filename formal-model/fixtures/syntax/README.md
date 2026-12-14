@@ -238,6 +238,11 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-083.ns`, `class A = () ( m = ( ^<x: 16r1.8 y: #'a''b'
   z: 'c''d'> ) )`: a pattern's literals with their values
   (`syntax.pattern`).
+- `modules/text-084.ns`, `class A = B () () : ()`: an empty class side,
+  read as absent (`syntax.class-side`, `semantics.class-side`).
+- `modules/text-085.ns`, `class A = () ( class B = () () : () ) : ( (*
+  a comment, layout *) )`: an empty class side on a nested class and one
+  holding a comment alone, each read as absent (`syntax.class-side`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
