@@ -617,10 +617,12 @@ grammar and lexical chapters' generated regions
 between `<!-- generated: <rule> -->` and `<!-- end generated -->`, a
 `lex.` rule's in the lexical chapter) as the formal model's
 `generate-grammar` prints them, which the `lean` group checks current,
-each under its own rule and no code block outside one but a
-`spec-table` block, which its own tests check, the blocks read by `pulldown-cmark` at mdBook 0.5.4's version and
-with its options, a dependency of xtask's alone (`grammar_blocks.rs`;
-formal-model.md, "The book"); and `issues`, which writes the index
+each under its own rule and no code block outside one but the lexical
+chapter's three tables, `reserved-words`, `words-with-tokens` and
+`special-characters`, which `ns-syntax`'s tests read, the blocks read by
+`pulldown-cmark` at mdBook 0.5.4's version and with its options, a
+dependency of xtask's alone (`grammar_blocks.rs`; formal-model.md, "The
+book"); and `issues`, which writes the index
 of the open issues into `docs/issues/README.md` and with `--check`, the
 commit gate's step, checks the issue files -- every header, every body's
 headings and width, a closed issue's `### Resolution` and `### Rationale`

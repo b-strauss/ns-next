@@ -13,9 +13,9 @@
 //! the chapter has that the model does not and each the model prints
 //! that the chapter lacks, and that neither chapter holds a block of
 //! productions nothing checks: each region stands under its own rule's
-//! `r[<rule>]` line, and no code block stands outside a region but a
-//! `spec-table` block, which the tests that read it hold to the code,
-//! the blocks read by `pulldown-cmark` as mdBook reads the book;
+//! `r[<rule>]` line, and no code block stands outside a region but one
+//! of the lexical chapter's three tables (`TABLES`), which `ns-syntax`'s
+//! tests read and hold to the code, the blocks read by `pulldown-cmark` as mdBook reads the book;
 //! `cargo xtask grammar-blocks` writes them.
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
@@ -44,6 +44,12 @@ fn chapter_of(rule: &str) -> &'static str {
 /// The info string of a block the check leaves to the tests that read
 /// it: a table of the book's, held to the code by them.
 const TABLE_INFO: &str = "spec-table ";
+
+/// The tables a block outside every region may hold, each read by
+/// `ns-syntax`'s tests through `spec_tables::lexical_table` and held to
+/// the lexer and the parser there: a table no test reads would be a
+/// block nothing checks, so only these names are admitted.
+const TABLES: [&str; 3] = ["reserved-words", "words-with-tokens", "special-characters"];
 
 /// A region's first line is this, the rule's identifier and `CLOSE`.
 const OPEN: &str = "<!-- generated: ";
@@ -112,7 +118,7 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 /// Whether every region of a chapter, whose line ends are line feeds,
 /// stands under its own rule -- the last `r[...]` line before it names
 /// the region's rule -- and no code block stands outside a region but a
-/// `spec-table` block, which the tests that read it hold to the code:
+/// block of one of `TABLES`, which `ns-syntax`'s tests hold to the code:
 /// a region moved under another rule, or a production written by hand
 /// in a block, would be a block of productions the gate holds to
 /// nothing. The code blocks are those mdBook
@@ -176,7 +182,8 @@ fn placement(text: &str) -> Result<(), String> {
 /// Whether a code block is one of the book's tables, a fenced block
 /// whose info string names one.
 fn is_table(kind: &CodeBlockKind) -> bool {
-    matches!(kind, CodeBlockKind::Fenced(info) if info.starts_with(TABLE_INFO))
+    matches!(kind, CodeBlockKind::Fenced(info)
+        if info.strip_prefix(TABLE_INFO).is_some_and(|name| TABLES.contains(&name.trim())))
 }
 
 /// The options mdBook 0.5.4 parses the book with: those
@@ -405,13 +412,41 @@ mod tests {
     }
 
     /// A table's block, which its own tests hold to the code, may stand
-    /// outside every region; no other block may.
+    /// outside every region; no other block may, a table of a name no
+    /// test reads among them.
     #[test]
     fn a_table_block_stands_outside_the_regions() {
         let table = "r[lex.a]\n```spec-table special-characters\n+ *\n```\n";
         assert!(placement(table).is_ok());
         let other = table.replace("spec-table special-characters", "spec-tables");
         assert!(placement(&other).is_err());
+        let unknown = table.replace("special-characters", "unread-characters");
+        assert!(placement(&unknown).is_err());
+    }
+
+    /// Every table the check admits is one `ns-syntax`'s tests read, so
+    /// that the admitted blocks are the checked ones.
+    #[test]
+    fn every_admitted_table_is_read_by_a_test_of_ns_syntax() {
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/ns-syntax/src");
+        let mut texts = String::new();
+        let mut directories = vec![sources];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(&directory).expect("ns-syntax's sources") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    texts.push_str(&std::fs::read_to_string(&path).expect("a source"));
+                }
+            }
+        }
+        for name in TABLES {
+            assert!(
+                texts.contains(&format!("lexical_table(\"{name}\")")),
+                "no test of ns-syntax reads the table {name}"
+            );
+        }
     }
 
     #[test]

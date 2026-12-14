@@ -2249,6 +2249,7 @@ xtask::bin/xtask grammar_blocks::tests::a_stale_region_is_named_and_replaced_wit
 xtask::bin/xtask grammar_blocks::tests::a_table_block_stands_outside_the_regions
 xtask::bin/xtask grammar_blocks::tests::a_text_block_outside_a_region_is_refused
 xtask::bin/xtask grammar_blocks::tests::an_inline_span_of_three_backticks_is_no_block
+xtask::bin/xtask grammar_blocks::tests::every_admitted_table_is_read_by_a_test_of_ns_syntax
 xtask::bin/xtask grammar_blocks::tests::every_code_block_outside_a_region_is_refused
 xtask::bin/xtask grammar_blocks::tests::the_chapters_have_well_formed_regions
 xtask::bin/xtask issues::tests::a_closed_date_before_the_opened_one_is_refused
