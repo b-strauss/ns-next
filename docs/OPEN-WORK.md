@@ -10,7 +10,7 @@ piece of work.
 
 **The formal model's later layers** (decided with the user on 2026-12-08;
 [issue
-417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
+417](issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md);
 [formal-model.md](design/formal-model.md)). The first layer, the grammar,
 is built in Lean 4 in two batches (2026-12-10 and 2026-12-14): the book's
 lexical structure and grammar as a declarative segmentation and a

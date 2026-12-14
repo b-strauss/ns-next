@@ -9917,7 +9917,7 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
 
 Plan: [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md).
 Branch `feature/lean-grammar`. The first batch of the first layer of
-[issue 417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+[issue 417](issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md),
 designed with the user on 2026-12-08 and 2026-12-09
 ([formal-model.md](design/formal-model.md)).
 
@@ -9983,7 +9983,7 @@ designed with the user on 2026-12-08 and 2026-12-09
 
 Plan: [lean-grammar](superpowers/plans/2026-12-11-1608-lean-grammar.md).
 Branch `feature/lean-grammar`. The second batch of the first layer of
-[issue 417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+[issue 417](issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md),
 which the first layer completes ([formal-model.md](design/formal-model.md)).
 
 - **The language** (with the user, 2026-12-11 to 2026-12-14;

@@ -7,7 +7,7 @@ grammar derives, with exactly the tree it derives, and differential tests
 that hold `ns-syntax` to the model on every program the repository has
 and on programs the model generates. The model is the grammar's one
 source: the book's grammar blocks are generated from it. This is the
-first layer of [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
+first layer of [issue 417](../issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md);
 the static and the dynamic semantics, algorithms of the runtime and a
 type checker are its later layers.
 
@@ -79,7 +79,7 @@ holds. NewspeakNext's own productions are a later batch's (decision
 33; [issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
 and the later layers -- the static and the dynamic semantics, the
 runtime's algorithms and a type checker -- are not built
-([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)).
+([issue 417](../issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md)).
 
 ## Why
 
@@ -2575,7 +2575,7 @@ alike share one body, or one tactic closes them all.
 - JSCert, KJS, λJS and λπ: mechanized semantics of dynamically typed
   languages, the later layers' precedents.
 
-Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+Open: [issue 417](../issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md),
 the semantics, the printer and the runtime's algorithms are checked by
 no formal model; [issue
 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md),

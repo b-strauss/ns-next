@@ -22,7 +22,7 @@ apart unnoticed. What a test would check against it -- the parser's productions,
 or a parser generated from it run over the corpus -- is undecided.
 
 Taken up by [issue
-417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)
+417](0417-semantics-printer-and-runtime-checked-by-no-formal-model.md)
 (with the user on 2026-12-08): the grammar as a relation in Lean, proved
 unambiguous, and a reference parser proved for it that `ns-syntax`'s parser
 is tested against; the work that builds it closes this issue.
@@ -73,7 +73,7 @@ records the declarative grammar as a departure from Bracha's PEG. The
 generated blocks name every nonterminal, the number's and the object
 literal's among them, which no block showed before. Built on the branch
 feature/lean-grammar, batch 2 of [issue
-417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
+417](0417-semantics-printer-and-runtime-checked-by-no-formal-model.md);
 [formal-model.md](../design/formal-model.md), "The book", describes the
 mechanism.
 

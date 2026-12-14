@@ -68,7 +68,7 @@ but not the tokens joined after it. The second batch of the formal
 model takes it up with the grammar over the model's tokens and its
 joined bit, and holds the parser to it by the grammar's differential
 test ([issue
-417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
+417](0417-semantics-printer-and-runtime-checked-by-no-formal-model.md);
 `docs/design/formal-model.md`). `docs/design/frontend.md`, "Lexer",
 describes the reading.
 
