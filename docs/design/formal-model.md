@@ -882,12 +882,12 @@ a leading zero after a `-` where it is negative, which no reader rounds
 and which both sides write and read from the bits, in time linear in
 its length where decimal takes time quadratic in it, and a float's
 bits as sixteen hexadecimal digits. The model computes the values from
-the text (`Abstract.lean`'s `numberParts`, `integerValue`,
-`floatValue`, `stringValue`, `symbolValue`), its compiled code reading
-a literal's digits by halves (`digitsValueByHalves`, the `@[csimp]`
-theorem `digitsValue_eq_digitsValueByHalves`), so that a literal of a
-mebibyte of digits is read in time near a multiplication's; the dump takes a string's
-and a symbol's from `ns-syntax`'s `Literal::String` and
+the text (`Abstract.lean`'s `numberParts`, `integerValue`, `floatValue`,
+`stringValue`, `symbolValue`), its compiled code reading a literal's
+digits by halves (`digitsValueByHalves`, the `@[csimp]` theorem
+`digitsValue_eq_digitsValueByHalves`), so that a literal of a mebibyte
+of digits is read in time near a multiplication's; the dump takes a
+string's and a symbol's from `ns-syntax`'s `Literal::String` and
 `Literal::Symbol` `value`, which the runtime compiles from, and a
 number's from the runtime's own reader,
 `ns_runtime::number_literal::read_number_literal`, the one function the
