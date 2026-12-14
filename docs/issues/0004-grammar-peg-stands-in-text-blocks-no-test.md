@@ -63,16 +63,17 @@ each dialect. The `lean` gate's step `grammar blocks`
 (`xtask/src/grammar_blocks.rs`) compares the book's regions with the
 printed ones and fails naming each that differs, each the book has that
 the model does not print and each it lacks; `cargo xtask grammar-blocks`
-writes them, both refusing a region under another rule and a `text`
-block outside every region, and `cargo xtask spec` builds the book from
-the committed text without Lean. The book's notation, `r[syntax.peg]`
-and `r[syntax.dialect]` were rewritten for the two forms, `→` throughout
-the book a production read declaratively and `←` one read as a PEG, the
-lexical chapter's productions included, and the appendix of differences
-records the declarative grammar as a departure from Bracha's PEG. The
-generated blocks name every nonterminal, the number's and the object
-literal's among them, which no block showed before. Built on the branch
-feature/lean-grammar, batch 2 of [issue
+writes them, both refusing a region under another rule and a code block
+outside every region, read as mdBook reads the book, and `cargo xtask
+spec` builds the book from the committed text without Lean. The book's
+notation, `r[syntax.peg]` and `r[syntax.dialect]` were rewritten for the
+two forms, `→` throughout the book a production read declaratively and
+`←` one read as a PEG, the lexical chapter's productions included, and
+the appendix of differences records the declarative grammar as a
+departure from Bracha's PEG. The generated blocks name every
+nonterminal, the number's and the object literal's among them, which no
+block showed before. Built on the branch feature/lean-grammar, batch 2
+of [issue
 417](0417-semantics-printer-and-runtime-checked-by-no-formal-model.md);
 [formal-model.md](../design/formal-model.md), "The book", describes the
 mechanism.

@@ -9,10 +9,11 @@
 //! the book is the model's, failing naming each that differs, each the
 //! book has that the model does not and each the model prints that the
 //! book lacks, and that the book holds no grammar block nothing checks:
-//! each region stands under its own rule's `r[<rule>]` line, and no
-//! `text` block stands outside a region; `cargo xtask grammar-blocks`
-//! writes them.
+//! each region stands under its own rule's `r[<rule>]` line, and no code
+//! block stands outside a region, the blocks read by `pulldown-cmark` as
+//! mdBook reads the book; `cargo xtask grammar-blocks` writes them.
 
+use pulldown_cmark::{Event, Parser, Tag};
 use std::path::Path;
 use std::process::Command;
 
@@ -27,37 +28,6 @@ const CLOSE: &str = " -->";
 
 /// A region's last line.
 const END: &str = "<!-- end generated -->";
-
-/// The shortest run of backticks or tildes that opens a fenced block.
-const SHORTEST_FENCE: usize = 3;
-
-/// The fence `line` opens or closes, its character and its length: three
-/// or more backticks or tildes, a backtick fence's info string holding no
-/// backtick, as CommonMark reads one -- so that a line beginning with an
-/// inline span of three backticks is no fence -- but at any indentation,
-/// where CommonMark allows at most three spaces: a line indented further
-/// that begins with a fence is taken for one on purpose, so that the
-/// check refuses more than CommonMark's fences, never fewer. A fence
-/// inside a list item or a block quote is not found.
-fn fence(line: &str) -> Option<(char, usize)> {
-    let trimmed = line.trim_start();
-    let character = trimmed
-        .chars()
-        .next()
-        .filter(|first| matches!(first, '`' | '~'))?;
-    let length = trimmed
-        .chars()
-        .take_while(|next| *next == character)
-        .count();
-    if length < SHORTEST_FENCE {
-        return None;
-    }
-    let info = &trimmed[length..];
-    if character == '`' && info.contains('`') {
-        return None;
-    }
-    Some((character, length))
-}
 
 /// One region: the rule it stands under and its lines between the two
 /// markers, each ended by a line feed.
@@ -116,52 +86,55 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 
 /// Whether every region of the book, whose line ends are line feeds,
 /// stands under its own rule -- the last `r[...]` line before it names
-/// the region's rule -- and no fenced block `fence` finds stands outside
-/// a region: the grammar chapter holds no other block, so a region moved
-/// under another rule, or a production written by hand in a fenced
-/// block, would be a grammar block the gate holds to nothing. An
-/// indented code block and a fence inside a list item or a block quote
-/// are not found. The problems are named, each with its line.
+/// the region's rule -- and no code block stands outside a region: the
+/// grammar chapter holds no other block, so a region moved under another
+/// rule, or a production written by hand in a block, would be a grammar
+/// block the gate holds to nothing. The code blocks are those CommonMark
+/// reads, as mdBook's parser reads them -- fenced blocks of every fence,
+/// indentation and info string, indented code blocks, and blocks inside a
+/// list item or a block quote -- so that what the book renders as a block
+/// is what the check finds. The problems are named, each with its line.
 fn placement(text: &str) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut rule: Option<&str> = None;
-    let mut inside = false;
-    // The fence a block outside every region was opened with, until the
-    // line that closes it.
-    let mut open_fence: Option<(char, usize)> = None;
-    for (index, line) in text.lines().enumerate() {
+    // The byte ranges between each region's markers.
+    let mut regions: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut opened: Option<usize> = None;
+    let mut offset = 0;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
         let number = index + 1;
-        if let Some((character, length)) = open_fence {
-            if fence(line).is_some_and(|(closing, closing_length)| {
-                closing == character && closing_length >= length
-            }) {
-                open_fence = None;
-            }
-            continue;
-        }
-        if let Some(named) = line
+        let bare = line.trim_end_matches('\n');
+        if let Some(named) = bare
             .strip_prefix("r[")
             .and_then(|rest| rest.strip_suffix(']'))
         {
             rule = Some(named);
-        } else if let Some(region) = line
+        } else if let Some(region) = bare
             .strip_prefix(OPEN)
             .and_then(|rest| rest.strip_suffix(CLOSE))
         {
-            inside = true;
+            opened = Some(offset);
             if rule != Some(region) {
                 problems.push(format!(
                     "the region of {region} on line {number} stands under {}",
                     rule.map_or("no rule".to_string(), |named| format!("r[{named}]"))
                 ));
             }
-        } else if line == END {
-            inside = false;
-        } else if !inside && let Some(opened) = fence(line) {
+        } else if bare == END
+            && let Some(start) = opened.take()
+        {
+            regions.push(start..offset);
+        }
+        offset += line.len();
+    }
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        if let Event::Start(Tag::CodeBlock(_)) = event
+            && !regions.iter().any(|region| region.contains(&range.start))
+        {
+            let number = text[..range.start].matches('\n').count() + 1;
             problems.push(format!(
-                "a fenced block on line {number} stands outside every region"
+                "a code block on line {number} stands outside every region"
             ));
-            open_fence = Some(opened);
         }
     }
     if problems.is_empty() {
@@ -409,18 +382,21 @@ mod tests {
         assert!(refused.contains("no rule"), "{refused}");
     }
 
-    /// Every shape of fence opens a block the check refuses outside a
-    /// region, and a line beginning with an inline span opens none.
+    /// Every shape of code block CommonMark reads opens a block the check
+    /// refuses outside a region: each fence, at any indentation it allows
+    /// and with any info string, an indented code block, and a fence
+    /// inside a list item or a block quote.
     #[test]
-    fn every_fenced_block_outside_a_region_is_refused() {
-        for opening in [
+    fn every_code_block_outside_a_region_is_refused() {
+        let fences = [
             "```",
             "  ```text",
             "```rust",
             "~~~",
             "````text",
             "   ~~~~ peg",
-        ] {
+        ];
+        for opening in fences {
             let character = opening.trim_start().chars().next().expect("a fence");
             let closing: String = std::iter::repeat_n(character, 4).collect();
             let written = format!("r[syntax.b]\n{opening}\nb → c\n{closing}\nafter\n");
@@ -428,6 +404,37 @@ mod tests {
             assert!(refused.contains("line 2"), "{opening}: {refused}");
             assert!(!refused.contains(';'), "{opening}: one problem, {refused}");
         }
+        let containers = [
+            (
+                "an indented code block",
+                "r[syntax.b]\nprose\n\n    b → c\n",
+            ),
+            (
+                "a fence in a list item",
+                "r[syntax.b]\n- item\n\n  ```text\n  b → c\n  ```\n",
+            ),
+            (
+                "a fence in a list item's first line",
+                "r[syntax.b]\n- ```text\n  b → c\n  ```\n",
+            ),
+            (
+                "a fence in a block quote",
+                "r[syntax.b]\n> ```text\n> b → c\n> ```\n",
+            ),
+        ];
+        for (shape, written) in containers {
+            let refused = placement(written).expect_err(shape);
+            assert!(
+                refused.contains("outside every region"),
+                "{shape}: {refused}"
+            );
+        }
+    }
+
+    /// A line beginning with an inline span of three backticks opens no
+    /// block, as the book's rules write one.
+    #[test]
+    fn an_inline_span_of_three_backticks_is_no_block() {
         let span = "r[syntax.b]\n``` `outer` is followed by a name ```. More.\n";
         assert!(placement(span).is_ok());
     }

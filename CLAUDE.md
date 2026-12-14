@@ -614,8 +614,9 @@ of the tree, each held to its SHA-256 (`references.rs`;
 grammar chapter's generated regions (`docs/spec/language/grammar.md`,
 each between `<!-- generated: <rule> -->` and `<!-- end generated -->`)
 as the formal model's `generate-grammar` prints them, which the `lean`
-group checks current (`grammar_blocks.rs`; formal-model.md, "The
-book"); and `issues`, which writes the index
+group checks current, each under its own rule and no code block outside
+one, the blocks read by `pulldown-cmark`, mdBook's parser, xtask's
+alone (`grammar_blocks.rs`; formal-model.md, "The book"); and `issues`, which writes the index
 of the open issues into `docs/issues/README.md` and with `--check`, the
 commit gate's step, checks the issue files -- every header, every body's
 headings and width, a closed issue's `### Resolution` and `### Rationale`

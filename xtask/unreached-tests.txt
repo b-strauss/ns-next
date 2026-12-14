@@ -2245,7 +2245,8 @@ xtask::bin/xtask grammar_blocks::tests::a_region_on_one_side_only_is_refused
 xtask::bin/xtask grammar_blocks::tests::a_region_stands_under_its_own_rule
 xtask::bin/xtask grammar_blocks::tests::a_stale_region_is_named_and_replaced_with_the_rest_kept
 xtask::bin/xtask grammar_blocks::tests::a_text_block_outside_a_region_is_refused
-xtask::bin/xtask grammar_blocks::tests::every_fenced_block_outside_a_region_is_refused
+xtask::bin/xtask grammar_blocks::tests::an_inline_span_of_three_backticks_is_no_block
+xtask::bin/xtask grammar_blocks::tests::every_code_block_outside_a_region_is_refused
 xtask::bin/xtask grammar_blocks::tests::the_book_has_well_formed_regions
 xtask::bin/xtask issues::tests::a_closed_date_before_the_opened_one_is_refused
 xtask::bin/xtask issues::tests::a_closed_issue_ends_with_its_resolution_and_rationale

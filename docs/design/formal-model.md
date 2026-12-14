@@ -2466,8 +2466,12 @@ in and the `lean` gate checks them current, failing naming each region
 that differs, so that `cargo xtask spec` and mdBook build the book
 without Lean; `cargo xtask grammar-blocks` writes them
 (`xtask/src/grammar_blocks.rs`). Both refuse a region that stands under
-another rule's identifier line and a `text` block outside every region,
-so that no grammar block of the chapter goes unchecked. This closed
+another rule's identifier line and a code block outside every region --
+every block CommonMark reads, fenced, indented or inside a list item or
+a block quote, read by `pulldown-cmark`, the parser and version mdBook
+renders the book with, a dependency of xtask alone (decided with the
+user on 2026-12-14) -- so that no grammar block of the chapter goes
+unchecked. This closed
 issue 4. Each lexical
 rule lists the model's declarations that state it, by their `-- spec:`
 lines, beside its tests. The normative
