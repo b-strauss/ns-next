@@ -3215,8 +3215,9 @@ mod method_tests {
     #[test]
     fn temporaries_keep_their_full_declaration_including_mutability() {
         // `| x = 1. y ::= 2. z |`: three declarations, their mutabilities and
-        // initializers kept, not just their names -- Task 3 reads `mutability`
-        // to tell a setter-bearing local from one that declares no setter.
+        // initializers kept, not just their names -- the resolver's
+        // `LocalScope` reads `mutability` to tell a setter-bearing local from
+        // one that declares no setter.
         let method = method("foo = ( | x = 1. y ::= 2. z | ^ x )");
         assert_eq!(
             method
