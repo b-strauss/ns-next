@@ -2677,8 +2677,11 @@ lexer, its comparison test or its Gradle build, or the code in
 the `commit` group needs no Lean (decision 10). A CI job,
 `.github/workflows/lean.yml`, runs it on Linux at every pull request
 touching those paths, any file under `xtask/` or the workflow, and at
-every push to `master`; its timeout of 42 minutes is about three times
-the 14 minutes its first run took.
+every push to `master`; its timeout of 75 minutes is provisional: the
+lexer's runs took 11 to 14 minutes, no run of the grammar's gate has
+been measured in the CI yet and its length is estimated at 21 to 27
+minutes with a cold Lake directory, and once one has, the timeout
+becomes three times its length.
 
 The model is about 44,700 lines of Lean: 9,940 in the lexical
 model's 14 modules, 32,900 in the grammar's 36 -- a fifth of them
