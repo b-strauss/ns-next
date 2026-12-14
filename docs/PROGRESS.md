@@ -10038,10 +10038,16 @@ which closed with it ([formal-model.md](design/formal-model.md)).
 - **The book**: every grammar block printed from the model by
   `generate-grammar` and checked current by the `lean` gate, which
   closed [issue 4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md).
-- **Left open**: NewspeakNext's own syntax, the next work
-  ([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md);
-  [OPEN-WORK.md](OPEN-WORK.md), "Next"); of the grammar layer, the
-  proof that every production is reachable and productive
+- **Left open**, the next work in the order the user decided on
+  2026-12-14 ([OPEN-WORK.md](OPEN-WORK.md), "Next"): NewspeakNext's own
+  syntax ([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
+  then splitting at a fast path's merge
+  ([issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
+  then hot swap's batch B
+  ([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)),
+  then the formal model's later layers, issues 423 to 428 below. Of the
+  grammar layer, the proof that every production is reachable and
+  productive
   ([issue 423](issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md))
   and the printer's round trip
   ([issue 424](issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md));

@@ -499,8 +499,10 @@ there are no actors: an asynchronous send signals the gap.
   proved to compute exactly them, `ns-syntax`'s lexer and parser held
   to them by the differential runs of its gate, `cargo xtask gates
   lean`, and the book's grammar blocks printed from it, which the gate
-  checks current; the semantics are the later layers, issues 425 and
-  426 (below).
+  checks current. The first layer still leaves open the proof that
+  every production is reachable and productive and the printer's round
+  trip, issues 423 and 424; the semantics are the later layers, issues
+  425 and 426 (below).
 
 Open: [issue
 425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md),

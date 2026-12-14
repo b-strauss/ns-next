@@ -332,3 +332,11 @@ syntax,
   round trip, which the proposal left for later, was not built. Both
   are issues of their own, as is every later layer, so that each can be
   taken up and closed alone.
+- **The closure** (with the user on 2026-12-14): the issue closes with
+  its first layer under the title it was filed with, which names the
+  whole aim, rather than a title narrowed to the grammar; what it leaves
+  open is filed as issues 423 to 428, one a part, the two proofs of the
+  grammar layer and the four later layers; and the work after it goes in
+  the order NewspeakNext's own syntax (issue 421), splitting at a fast
+  path's merge (issue 75), hot swap's batch B (issue 1), then the formal
+  model's later layers.
