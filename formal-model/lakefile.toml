@@ -61,8 +61,9 @@ leanOptions = { warningAsError = true }
 # run"): `lake exe generate-lexical --random <count> --seed <seed>
 # --exhaustive <length> <out-dir>` writes random sequences of atoms with
 # their near misses and every short text over the reduced alphabet, which
-# the gate compares and of which the plugin's lexer test reads a fixed
-# set. A default target, so that the gate's `lake build` compiles it.
+# the gate compares with `ns-syntax` and the plugin's lexer test compares
+# every one of. A default target, so that the gate's `lake build`
+# compiles it.
 [[lean_exe]]
 name = "generate-lexical"
 root = "Differential.GenerateLexical"
@@ -95,7 +96,7 @@ leanOptions = { warningAsError = true }
 # --exhaustive <length> <out-dir>` writes random derivations of the
 # grammar, each read back as exactly its tree (`parseText_print`), with
 # their near misses, and every short token sequence over the reduced
-# token alphabet in three frames, which the gate compares and the
+# token alphabet in five frames, which the gate compares and the
 # plugin's lexer test reads. A default target, so that the gate's `lake
 # build` compiles it.
 [[lean_exe]]
