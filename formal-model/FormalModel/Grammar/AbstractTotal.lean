@@ -795,6 +795,10 @@ macro "close_node" : tactic => `(tactic| (invert_fragments
     | (constructor <;> first | rfl | simp_all)
     | (split <;> constructor)))
 
+-- One induction over every constructor of `Derives`, each node's shape
+-- closed by `close_node`'s inversion: it needs between 800,000 and
+-- 1,200,000 heartbeats (measured on 2026-12-14), the default being
+-- 200,000, so the limit stands at about twice that.
 set_option maxHeartbeats 2000000 in
 /-- What a derived node means has its nonterminal's shape. -/
 theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
