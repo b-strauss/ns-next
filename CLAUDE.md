@@ -1516,3 +1516,20 @@ and Are We Fast Yet (`benchmarks/are-we-fast-yet/java/`).
   `heap` module (`heap.rs` and its submodules, `heap/value.rs` among them, which
   puts the index into a word); add a missing accessor in `heap.rs`. Accessors
   copy out rather than lend out (`memory.md`, "The seam").
+
+## Agent skills
+
+### Issue tracker
+
+Issues are files under `docs/issues/`, never GitHub Issues. See
+`docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+No labels: the triage roles map onto an issue's header. See
+`docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context, decisions in the living documents of `docs/design/`, no
+ADRs. See `docs/agents/domain.md`.
