@@ -727,4 +727,57 @@ def messageBeginsPredicate : PremisePredicate beginsWithMessage where
     ⟨fun begins => messageBegins_succeeds begins,
       fun ⟨_, _, _, evaluated⟩ => messageBegins_success evaluated⟩
 
+/-! ## Premises written through another function's predicate
+
+Two premises ask something other than a Boolean function of the tokens
+they read, and the book writes each through another function's proved
+predicate. Each is paired with that predicate here, the pairing
+carrying the theorem that justifies it, so that the generator reads
+the pairing off these values and a wrong one fails to elaborate. -/
+
+/-- A premise on a module's first token that answers the dialect the
+token selects, written as `&e` in the dialect `selected` and `!e` in
+the other, `e` the predicate of `function`, which holds of the tokens
+from the first exactly where the premise answers `selected`. -/
+structure DialectPremise (premise : GrammarToken → Dialect) where
+  selected : Dialect
+  function : List GrammarToken → Bool
+  predicate : PremisePredicate function
+  agrees : ∀ {identifier : GrammarToken} {later : List GrammarToken} {dialect : Dialect},
+    premise identifier = dialect ↔ function (identifier :: later) = (dialect == selected)
+
+/-- `selectedDialect` written as `"NewspeakNext"`: `&` in NewspeakNext,
+`!` in Newspeak3 (`selectedDialect_iff`). -/
+def selectedDialectPremise : DialectPremise selectedDialect where
+  selected := .newspeakNext
+  function := beginsWithNewspeakNext
+  predicate := newspeakNextPredicate
+  agrees := selectedDialect_iff
+
+/-- A premise on an instance side's members that asks each member to
+answer `member`, written as `!e` before each lazy slot and method, `e`
+the predicate of `function`, which holds of the tokens a lazy slot or a
+method is derived from exactly where `member` does not, and before no
+nested class, which `member` always answers. -/
+structure MemberPremise (premise : DerivationForest → Bool) where
+  member : DerivationTree → Bool
+  each : ∀ children, premise children = children.toList.all member
+  function : List GrammarToken → Bool
+  predicate : PremisePredicate function
+  agrees : ∀ {dialect : Dialect} {nonterminal : Nonterminal} {input rest : List GrammarToken}
+    {tree : DerivationTree}, (nonterminal = .lazySlot ∨ nonterminal = .method) →
+    Derives dialect nonterminal input rest tree → member tree = !function input
+  nested : ∀ {dialect : Dialect} {input rest : List GrammarToken} {tree : DerivationTree},
+    Derives dialect .nestedClass input rest tree → member tree = true
+
+/-- `membersCommitted` written as `!([accessModifier] "class" name)`
+before each lazy slot and method (`memberCommitted_iff`). -/
+def membersCommittedPremise : MemberPremise membersCommitted where
+  member := memberCommitted
+  each _ := rfl
+  function := beginsWithClassHead
+  predicate := classHeadPredicate
+  agrees := memberCommitted_iff
+  nested derives := by cases derives <;> rfl
+
 end FormalModel.Grammar

@@ -85,9 +85,12 @@ the model cannot drift from the model, and the model is held to
 reference parser's theorems, so the book, the model and the parser say
 one thing. Reading the relation's constructors off the elaborated
 inductive, rather than writing a table of them beside it, keeps a second
-copy of the grammar from existing at all; the premises' notation is the
-one hand-written part, each proved to say what its premise says in both
-readings, and an unknown premise fails the build. The
+copy of the grammar from existing at all. The premises' predicates are
+the one hand-written part, each a value whose type proves it says what
+its premise says in both readings, and the generator reads both the
+predicates and the two premises written through another function's
+predicate off those values, so that no table pairs a premise with its
+predicate by hand and an unknown premise fails the build. The
 committed text keeps the book buildable without Lean, as decision 9
 asks, and the gate's check keeps it current. Decided with the user on
 2026-12-08 and 2026-12-09 ([formal-model.md](../design/formal-model.md),

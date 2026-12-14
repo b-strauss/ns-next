@@ -393,10 +393,10 @@ written `→` is read as a context-free grammar reads it and one written
 `←` as a PEG reads it: the lexical structure's productions, which are
 read the PEG's way, are written `←`, and a production quoted from
 Bracha keeps his `→`, which the grammar chapter's notation says. Every
-predicate in the grammar's `→` productions -- `&messageBegins`,
-`&operandBegins`, each `!(…)` and `&(…)` -- has a declarative reading
-of its own, a condition on the tokens that follow, and the two named
-predicates have `→` productions, so that the normative text stands
+predicate in the grammar's `→` productions -- `&messageBegins`, which
+reads `operandBegins` after a binary operator, and each other `!(…)`
+and `&(…)` -- has a declarative reading of its own, a condition on the
+tokens that follow, and the two named predicates have `→` productions, so that the normative text stands
 without the PEG; each premise's predicate is proved to read so and to
 be what the PEG's predicate written alike decides ("The book"). Options
 weighed: the lexical chapter's `→` kept, its notation saying it is read
@@ -2412,13 +2412,19 @@ ask the same, and the grammar's needs no PEG to be read. The generator
 takes the expressions from a list of these predicates
 (`premise_predicates%`), each under the name of the function its type
 names, so that no expression can stand for another function's premise,
-and a premise whose function has none fails the build. Two premises are
-written through another function's predicate, each by a theorem:
-`selectedDialect` on a module's first token is `&"NewspeakNext"` in
+and a premise whose function has none, or is no bare constant, fails
+the build. Two premises ask something else and are written through
+another function's predicate, each paired with it by a value whose type
+carries the theorem that justifies the pairing, from which the
+generator reads it (`translated_premises%`), so that no hand-written
+mapping remains and a wrong pairing fails to elaborate: `selectedDialect`
+on a module's first token, a `DialectPremise`, is `&"NewspeakNext"` in
 NewspeakNext and `!"NewspeakNext"` in Newspeak3 (`selectedDialect_iff`),
-and `membersCommitted` is `!([accessModifier] "class" name)` before each
-lazy slot or method, which holds of a member exactly where it holds of
-the tokens it is derived from (`memberCommitted_iff`). `messageBegins`
+and `membersCommitted`, a `MemberPremise`, is
+`!([accessModifier] "class" name)` before each lazy slot or method,
+which holds of a member exactly where it holds of the tokens it is
+derived from (`memberCommitted_iff`), and before no nested class, which
+is always committed. `messageBegins`
 reads `"||" (~ specialToken)* !(~ specialToken) operandBegins`: the
 `!(~ specialToken)` changes nothing the PEG reads, whose repetition
 takes every joined special token, and states, for the grammar's reading

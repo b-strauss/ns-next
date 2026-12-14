@@ -32,7 +32,10 @@ predicate printed for a premise is the expression proved, in
 `Grammar/Lookaheads.lean`, to ask what the premise's function answers
 in both of the book's readings (`PremisePredicate`), taken by the
 function's name from the predicate's type (`premise_predicates%`); a
-premise whose function has no such predicate, or that stands where the
+premise that asks something else is written through the predicate its
+`DialectPremise` or `MemberPremise` pairs it with, by the theorem the
+pairing carries (`translated_premises%`); a premise whose function has
+no such predicate or pairing, or is no bare constant, or that stands where the
 generator cannot place it, fails the elaboration, naming the
 constructor. The `lean` gate compares the regions with the book's and
 fails naming each that differs; `cargo xtask grammar-blocks` writes them
@@ -57,8 +60,8 @@ inductive Reading where
   deriving BEq, Repr
 
 /-- A premise of a constructor: a Boolean function of the tokens it
-reads, asked to answer `holds`, or, for `selectedDialect`, to answer the
-constructor's dialect. -/
+reads, asked to answer `holds`, or, for a dialect premise, to answer
+the constructor's dialect. -/
 structure Premise where
   function : String
   reading : Reading
@@ -132,9 +135,13 @@ elab "derives_constructors%" : term => do
         else if type.isAppOfArity ``Eq 3 then
           let function := type.getArg! 1
           let value := type.getArg! 2
-          let name ← match function.getAppFn.constName? with
-            | some name => pure name
-            | none => throwError "{constructor}: a premise of no named function, {type}"
+          -- The function must be a bare constant applied to one
+          -- argument: a premise through a partially applied or a
+          -- composite function would be printed as its head's
+          -- predicate, which says something else.
+          unless function.isApp && function.appFn!.isConst do
+            throwError "{constructor}: a premise of no bare named function, {type}"
+          let name := function.appFn!.constName!
           let reading ← readingOf input rest tree function.appArg!
           let holds ←
             if value.isConstOf ``Bool.true then pure true
@@ -356,9 +363,12 @@ elab "premise_predicates%" "[" predicates:term,* "]" : term => do
     unless type.isAppOfArity ``PremisePredicate 1 do
       throwError "{predicate} is no `PremisePredicate`, but of the type {type}"
     let function := type.appArg!
-    let name ← match function.getAppFn.constName? with
-      | some name => pure name
-      | none => throwError "{predicate} is proved for no named function, {function}"
+    -- Only a bare constant names the premise function the predicate is
+    -- listed under; an applied or composite one would pair the
+    -- predicate with its head, for which nothing is proved.
+    unless function.isConst do
+      throwError "{predicate} is proved for no bare named function, {function}"
+    let name := function.constName!
     let expression := mkApp2 (mkConst ``PremisePredicate.expression) function value
     entries := entries.push (mkApp4 (mkConst ``Prod.mk [Level.zero, Level.zero])
       (mkConst ``String) (mkConst ``PegExpression) (mkStrLit (lastComponent name)) expression)
@@ -380,44 +390,81 @@ def predicateOf (function : String) : Except String PegExpression :=
   | some (_, expression) => .ok expression
   | none => .error s!"no predicate is proved for the premise {function}"
 
-/-- What a premise asks, as the predicate the book writes for it, `&e`
-where it asks the function to hold and `!e` where it asks it not to:
+/-- How a premise written through another function's predicate is
+written: a dialect premise's `&e` in the dialect it selects and `!e` in
+the other, or a member premise's `!e` before each lazy slot and
+method. -/
+inductive Translation where
+  | dialect (selected : Dialect) (expression : PegExpression)
+  | members (expression : PegExpression)
 
-- `selectedDialect` on a module's first token, which selects the
-  dialect, is `&"NewspeakNext"` in NewspeakNext and `!"NewspeakNext"` in
-  Newspeak3 (`selectedDialect_iff`);
-- `membersCommitted` on an instance side's members is
-  `!([accessModifier] "class" name)` before each that is no nested
-  class (`memberCommitted_iff`);
-- every other premise is its function's own predicate.
+/-- `translated_premises% [premise, …]`, a `List (String × Translation)`:
+each `DialectPremise` or `MemberPremise`, under the name of the premise
+function its type names, with the predicate and the dialect it carries,
+so that a premise is written through the predicate its value is proved
+to agree with, and through no other. -/
+elab "translated_premises%" "[" premises:term,* "]" : term => do
+  let mut entries : Array Expr := #[]
+  for premise in premises.getElems do
+    let value ← elabTerm premise none
+    let type ← whnfR (← inferType value)
+    unless type.isApp && type.appArg!.isConst do
+      throwError "{premise} is proved for no bare named premise function, {type}"
+    let function := type.appArg!
+    let name := mkStrLit (lastComponent function.constName!)
+    let expression ← mkAppM ``PremisePredicate.expression
+      #[← mkAppM (if type.isAppOfArity ``DialectPremise 1 then ``DialectPremise.predicate
+        else ``MemberPremise.predicate) #[value]]
+    let translation ←
+      if type.isAppOfArity ``DialectPremise 1 then
+        pure (mkApp2 (mkConst ``Translation.dialect)
+          (← mkAppM ``DialectPremise.selected #[value]) expression)
+      else if type.isAppOfArity ``MemberPremise 1 then
+        pure (mkApp (mkConst ``Translation.members) expression)
+      else throwError "{premise} is no `DialectPremise` and no `MemberPremise`, but {type}"
+    entries := entries.push (mkApp4 (mkConst ``Prod.mk [Level.zero, Level.zero])
+      (mkConst ``String) (mkConst ``Translation) name translation)
+  mkListLit (mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``String)
+    (mkConst ``Translation)) entries.toList
 
-A premise of another shape fails, naming the constructor. -/
+/-- The premises written through another function's predicate, each
+with the theorem that pairs them (`Grammar/Lookaheads.lean`). -/
+def translatedPremises : List (String × Translation) :=
+  translated_premises% [selectedDialectPremise, membersCommittedPremise]
+
+/-- What a premise asks, as the predicate the book writes for it: a
+translated premise as its `Translation` says, where it reads the tokens
+its pairing speaks of -- a dialect premise its first token, a member
+premise the children --, and every other premise its function's own
+predicate, `&e` where it asks the function to hold and `!e` where it
+asks it not to. A premise of another shape fails, naming the
+constructor. -/
 def premiseExpression (dialect : Dialect) (constructor : Constructor) (premise : Premise) :
     Except String PegExpression := do
   let asked (expression : PegExpression) : PegExpression :=
     if premise.holds then .followedBy expression else .notFollowedBy expression
-  match premise.function, premise.reading with
-  | "selectedDialect", .head =>
+  match translatedPremises.find? (·.1 == premise.function), premise.reading with
+  | some (_, .dialect selected expression), .head =>
     unless premise.holds do
-      throw s!"{constructor.name}: `selectedDialect` asked for another dialect than its own"
-    let expression ← predicateOf "beginsWithNewspeakNext"
-    return if dialect == .newspeakNext then .followedBy expression else .notFollowedBy expression
-  | "membersCommitted", .children =>
+      throw s!"{constructor.name}: `{premise.function}` asked for another dialect than its own"
+    return if dialect == selected then .followedBy expression else .notFollowedBy expression
+  | some (_, .members expression), .children =>
     unless premise.holds do
-      throw s!"{constructor.name}: `membersCommitted` asked not to hold"
-    return .notFollowedBy (← predicateOf "beginsWithClassHead")
-  | "selectedDialect", _ =>
-    throw s!"{constructor.name}: `selectedDialect` reads other tokens than the first"
-  | "membersCommitted", _ =>
-    throw s!"{constructor.name}: `membersCommitted` reads other than the children"
-  | function, .children =>
-    throw s!"{constructor.name}: the premise {function} reads the children"
-  | function, _ => return asked (← predicateOf function)
+      throw s!"{constructor.name}: `{premise.function}` asked not to hold"
+    return .notFollowedBy expression
+  | some (_, .dialect _ _), _ =>
+    throw s!"{constructor.name}: `{premise.function}` reads other tokens than the first"
+  | some (_, .members _), _ =>
+    throw s!"{constructor.name}: `{premise.function}` reads other than the children"
+  | none, .children =>
+    throw s!"{constructor.name}: the premise {premise.function} reads the children"
+  | none, _ => return asked (← predicateOf premise.function)
 
-/-- `membersCommitted`'s predicate placed where it asks: before every
-member of the instance side's repetition that is no nested class --
-the one shape `memberCommitted_iff` speaks of, a repetition of a choice
-of a nested class, a lazy slot and a method. -/
+/-- A member premise's predicate placed where it asks: before every
+member of the instance side's repetition that is a lazy slot or a
+method, and before no nested class -- the one shape `MemberPremise`'s
+`agrees` and `nested` speak of, a repetition of a choice of a nested
+class, a lazy slot and a method. -/
 def committedMembers (constructor : Constructor) (predicate : PegExpression) :
     List PegExpression → Except String (List PegExpression)
   | [.star (.choice alternatives)] => do
@@ -429,10 +476,10 @@ def committedMembers (constructor : Constructor) (predicate : PegExpression) :
         if members.all fun member =>
             member matches .nonterminal .lazySlot | .nonterminal .method then
           pure (.sequence [predicate, alternative])
-        else throw s!"{constructor.name}: a member `membersCommitted` does not speak of"
-      | _ => throw s!"{constructor.name}: a member `membersCommitted` does not speak of"
+        else throw s!"{constructor.name}: a member the member premise does not speak of"
+      | _ => throw s!"{constructor.name}: a member the member premise does not speak of"
     return [.star (.choice placed)]
-  | _ => throw s!"{constructor.name}: `membersCommitted` on items that are no repetition \
+  | _ => throw s!"{constructor.name}: a member premise on items that are no repetition \
       of members"
 
 /-- Whether an item's expression reads exactly one token as it stands:
@@ -450,7 +497,7 @@ def readsOneToken : PegExpression → Bool
 they read the tokens: one on the input or its first token before the
 alternative, one on the tokens after the first token after the first
 item, which must read exactly that token, one on the rest after the
-alternative, and `membersCommitted` inside the repetition it speaks of.
+alternative, and a member premise inside the repetition it speaks of.
 A premise that fits none of these fails, naming the constructor. -/
 def alternativeExpression (dialect : Dialect) (constructor : Constructor) :
     Except String PegExpression := do
