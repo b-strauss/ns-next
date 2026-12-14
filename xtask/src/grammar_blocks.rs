@@ -1,0 +1,321 @@
+//! The book's grammar blocks, generated from the formal model
+//! (`docs/design/formal-model.md`, "The book"): the formal model's
+//! `generate-grammar` prints, for every rule of the grammar chapter with
+//! productions, a region between `<!-- generated: <rule> -->` and
+//! `<!-- end generated -->` -- the grammar as the relation's constructors
+//! state it and the PEG as the table states it -- and the book holds the
+//! same regions, committed, so that `cargo xtask spec` and mdBook build
+//! the book without Lean. The `lean` group checks that every region of
+//! the book is the model's, failing naming each that differs, each the
+//! book has that the model does not and each the model prints that the
+//! book lacks; `cargo xtask grammar-blocks` writes them.
+
+use std::path::Path;
+use std::process::Command;
+
+/// The grammar chapter, relative to the repository's root.
+pub const BOOK: &str = "docs/spec/language/grammar.md";
+
+/// A region's first line is this, the rule's identifier and `CLOSE`.
+const OPEN: &str = "<!-- generated: ";
+
+/// What ends a region's first line.
+const CLOSE: &str = " -->";
+
+/// A region's last line.
+const END: &str = "<!-- end generated -->";
+
+/// One region: the rule it stands under and its lines between the two
+/// markers, each ended by a line feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    pub rule: String,
+    pub content: String,
+}
+
+/// A text with its line ends as line feeds alone.
+fn with_line_feeds(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// The regions of `text`, whose line ends are line feeds, in order, each
+/// with the byte range of its content, or what is malformed: a region
+/// never ended, an end without a region, a region inside another or a
+/// rule's region twice.
+fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> {
+    let mut found: Vec<(Region, std::ops::Range<usize>)> = Vec::new();
+    let mut open: Option<(String, usize)> = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end_matches('\n');
+        let next = offset + line.len();
+        if let Some(rule) = bare
+            .strip_prefix(OPEN)
+            .and_then(|rest| rest.strip_suffix(CLOSE))
+        {
+            if let Some((outer, _)) = &open {
+                return Err(format!("the region of {rule} begins inside {outer}'s"));
+            }
+            if found.iter().any(|(region, _)| region.rule == rule) {
+                return Err(format!("{rule} has two regions"));
+            }
+            open = Some((rule.to_string(), next));
+        } else if bare == END {
+            let Some((rule, start)) = open.take() else {
+                return Err("a region ends that never began".to_string());
+            };
+            found.push((
+                Region {
+                    rule,
+                    content: text[start..offset].to_string(),
+                },
+                start..offset,
+            ));
+        }
+        offset = next;
+    }
+    match open {
+        Some((rule, _)) => Err(format!("the region of {rule} never ends")),
+        None => Ok(found),
+    }
+}
+
+/// The regions of `text`, in order.
+pub fn regions(text: &str) -> Result<Vec<Region>, String> {
+    Ok(located(&with_line_feeds(text))?
+        .into_iter()
+        .map(|(region, _)| region)
+        .collect())
+}
+
+/// The book's text with every region's content the generated one, and
+/// the rules whose regions differed, in the book's order; or, naming
+/// them, the regions the book has and the model does not print and those
+/// the model prints and the book lacks. Line ends are line feeds.
+fn spliced(book: &str, generated: &[Region]) -> Result<(String, Vec<String>), String> {
+    let located = located(book)?;
+    let unknown: Vec<&str> = located
+        .iter()
+        .filter(|(region, _)| !generated.iter().any(|printed| printed.rule == region.rule))
+        .map(|(region, _)| region.rule.as_str())
+        .collect();
+    let missing: Vec<&str> = generated
+        .iter()
+        .filter(|printed| {
+            !located
+                .iter()
+                .any(|(region, _)| region.rule == printed.rule)
+        })
+        .map(|printed| printed.rule.as_str())
+        .collect();
+    if !unknown.is_empty() || !missing.is_empty() {
+        let mut problems = Vec::new();
+        if !unknown.is_empty() {
+            problems.push(format!(
+                "the book has regions the model does not print: {}",
+                unknown.join(", ")
+            ));
+        }
+        if !missing.is_empty() {
+            problems.push(format!(
+                "the book lacks regions the model prints: {}",
+                missing.join(", ")
+            ));
+        }
+        return Err(problems.join("; "));
+    }
+    let mut text = String::with_capacity(book.len());
+    let mut stale = Vec::new();
+    let mut copied = 0;
+    for (region, range) in &located {
+        let printed = generated
+            .iter()
+            .find(|printed| printed.rule == region.rule)
+            .expect("every region is printed");
+        if printed.content != region.content {
+            stale.push(region.rule.clone());
+        }
+        text.push_str(&book[copied..range.start]);
+        text.push_str(&printed.content);
+        copied = range.end;
+    }
+    text.push_str(&book[copied..]);
+    Ok((text, stale))
+}
+
+/// The regions the formal model prints: `generate-grammar` built and run
+/// by `lake exe`, which puts the Lean library it links on its path.
+fn generated(formal_model: &Path) -> Result<Vec<Region>, String> {
+    let output = Command::new("lake")
+        .args(["exe", "generate-grammar"])
+        .current_dir(formal_model)
+        .output()
+        .map_err(|error| format!("start lake exe generate-grammar: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "lake exe generate-grammar failed ({}):\n{}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let printed = String::from_utf8(output.stdout)
+        .map_err(|error| format!("generate-grammar printed no UTF-8: {error}"))?;
+    let printed = regions(&printed)?;
+    if printed.is_empty() {
+        return Err("generate-grammar printed no region".to_string());
+    }
+    Ok(printed)
+}
+
+/// The book's text as it stands and with its line ends as line feeds,
+/// and whether they were carriage returns and line feeds, which a
+/// written book keeps.
+fn read_book(root: &Path) -> Result<(String, bool), String> {
+    let path = root.join(BOOK);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let carriage_returns = text.contains("\r\n");
+    Ok((with_line_feeds(&text), carriage_returns))
+}
+
+/// Every region of the book held to the model's, failing naming each
+/// that differs.
+pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
+    let printed = generated(formal_model)?;
+    let (book, _) = read_book(root)?;
+    let (_, stale) = spliced(&book, &printed)?;
+    if stale.is_empty() {
+        println!("{} grammar regions current", printed.len());
+        Ok(())
+    } else {
+        Err(format!(
+            "the book's grammar regions differ from the formal model's under {} -- \
+             `cargo xtask grammar-blocks` writes them",
+            stale.join(", ")
+        ))
+    }
+}
+
+/// Every region of the book written as the model prints it.
+pub fn write(root: &Path, formal_model: &Path) -> Result<(), String> {
+    let printed = generated(formal_model)?;
+    let (book, carriage_returns) = read_book(root)?;
+    let (text, stale) = spliced(&book, &printed)?;
+    let text = if carriage_returns {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    };
+    let path = root.join(BOOK);
+    std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))?;
+    if stale.is_empty() {
+        println!("{} grammar regions current", printed.len());
+    } else {
+        println!("wrote the grammar regions under {}", stale.join(", "));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn region(rule: &str, content: &str) -> Region {
+        Region {
+            rule: rule.to_string(),
+            content: content.to_string(),
+        }
+    }
+
+    const BOOK_TEXT: &str = "intro\n\
+        <!-- generated: syntax.a -->\n\
+        old a\n\
+        <!-- end generated -->\n\
+        between\n\
+        <!-- generated: syntax.b -->\n\
+        b\n\
+        <!-- end generated -->\n\
+        outro\n";
+
+    /// The book's committed regions are well formed, so that
+    /// `cargo xtask spec` builds what the `lean` gate compares.
+    #[test]
+    fn the_book_has_well_formed_regions() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the repository's root");
+        let (book, _) = read_book(root).expect("the book");
+        let found = regions(&book).expect("well-formed regions");
+        assert!(
+            found
+                .iter()
+                .any(|region| region.rule == "syntax.compilation-unit")
+        );
+        assert!(
+            found
+                .iter()
+                .all(|region| region.content.starts_with("```text\n")
+                    && region.content.ends_with("```\n"))
+        );
+    }
+
+    #[test]
+    fn a_region_is_its_lines_between_the_markers() {
+        assert_eq!(
+            regions(BOOK_TEXT).expect("regions"),
+            vec![region("syntax.a", "old a\n"), region("syntax.b", "b\n")]
+        );
+        assert_eq!(
+            regions(&BOOK_TEXT.replace('\n', "\r\n")).expect("regions"),
+            vec![region("syntax.a", "old a\n"), region("syntax.b", "b\n")]
+        );
+    }
+
+    #[test]
+    fn a_stale_region_is_named_and_replaced_with_the_rest_kept() {
+        let (text, stale) = spliced(
+            BOOK_TEXT,
+            &[region("syntax.a", "new a\n"), region("syntax.b", "b\n")],
+        )
+        .expect("spliced");
+        assert_eq!(stale, vec!["syntax.a".to_string()]);
+        assert_eq!(text, BOOK_TEXT.replace("old a", "new a"));
+    }
+
+    #[test]
+    fn a_region_on_one_side_only_is_refused() {
+        let unknown = spliced(BOOK_TEXT, &[region("syntax.a", "old a\n")]).expect_err("refused");
+        assert!(unknown.contains("syntax.b"), "{unknown}");
+        let missing = spliced(
+            BOOK_TEXT,
+            &[
+                region("syntax.a", "old a\n"),
+                region("syntax.b", "b\n"),
+                region("syntax.c", "c\n"),
+            ],
+        )
+        .expect_err("refused");
+        assert!(missing.contains("syntax.c"), "{missing}");
+    }
+
+    #[test]
+    fn a_malformed_region_is_refused() {
+        assert!(regions("<!-- generated: syntax.a -->\n").is_err());
+        assert!(regions("<!-- end generated -->\n").is_err());
+        assert!(
+            regions(
+                "<!-- generated: syntax.a -->\n<!-- generated: syntax.b -->\n\
+                 <!-- end generated -->\n<!-- end generated -->\n"
+            )
+            .is_err()
+        );
+        assert!(
+            regions(
+                "<!-- generated: syntax.a -->\n<!-- end generated -->\n\
+                 <!-- generated: syntax.a -->\n<!-- end generated -->\n"
+            )
+            .is_err()
+        );
+    }
+}

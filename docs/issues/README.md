@@ -191,7 +191,6 @@ copy.
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
 | [421](0421-newspeaknext-has-no-syntax-of-its-own.md) | NewspeakNext has no syntax of its own | design-question | syntax | P2 |
 | [422](0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md) | The formatter spaces some tokens of types and where clauses against its rules | bug | syntax | P2 |
-| [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |

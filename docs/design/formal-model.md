@@ -20,8 +20,7 @@ proved to compute its one solution, and the comparison of
 `ns-syntax`'s lexer and the plugin's with it over every source of the
 repository and over generated texts ("The lexical model", "The
 differential run"). The second, the grammar, is under way
-([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
-[issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md)):
+([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)):
 the book states the decided grammar, and `ns-syntax` reads it -- type
 annotations by the canonical type grammar, the class header's two
 readings, pattern literals kept structured, vertical bars read as
@@ -61,11 +60,11 @@ having one (`abstractOf_of_valid`, `AbstractTotal.lean`), and
 `dump-syntax`, whose JSON the model reads back byte for byte ("The
 abstract syntax of a derivation tree"); and the grammar's differential
 run, `ns-syntax`'s parser and its editor's recovery held to the
-reference parser over every source and over fixtures of every refusal
-("The differential run"). Not built yet are the generated programs the
-grammar is compared over and the book's grammar blocks generated from
-the model. NewspeakNext's own productions are a
-later batch's (decision 33).
+reference parser over every source and over fixtures of every refusal,
+and over generated programs ("The differential run"); and the book's
+grammar blocks, printed from the relation's constructors and the PEG's
+table by `generate-grammar` ("The book"). NewspeakNext's own
+productions are a later batch's (decision 33).
 
 ## Why
 
@@ -73,13 +72,10 @@ What ns-next guarantees about its syntax is checked by examples: the
 goldens, the corpus, the core library, the benchmarks, the lexer
 comparison with the plugin and the formatting gate. They show that the
 programs the repository has are read as intended; they say nothing of
-the programs it does not have. The book states the grammar as a PEG in
-`text` blocks nothing holds to the parser
-([issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md)),
-and a PEG decides every ambiguity silently by the order of its choices,
-so an ordered-choice artefact -- `lazy public = 1.` refused because the
-choice that reads `lazy` as a modifier comes first -- is a rule of the
-language that no one chose.
+the programs it does not have. A PEG decides every ambiguity silently
+by the order of its choices, so an ordered-choice artefact -- `lazy
+public = 1.` refused because the choice that reads `lazy` as a modifier
+comes first -- is a rule of the language that no one chose.
 
 The approach is verification-guided development, as AWS Cedar's: the
 grammar is modelled and proved in Lean, `ns-syntax` follows it, and
@@ -2335,12 +2331,50 @@ again at every level ([frontend.md](frontend.md), "Grammar").
 Lean is the grammar's one source. The book shows both forms, generated
 from it: the declarative grammar with its side conditions as the
 normative text, each production carrying its rule's identifier, and the
-PEG beside it as the procedure proved to recognize the same. The
-generated blocks are checked in and the Lean job checks them current, so
-that the book builds without Lean. This closes issue 4. The second
-batch builds it; until then the book's grammar blocks stand as
-written, and each lexical rule lists the model's declarations that
-state it, by their `-- spec:` lines, beside its tests. The normative
+PEG beside it as the procedure proved to recognize the same. Each rule
+of the grammar chapter with productions holds one region, between
+`<!-- generated: <rule> -->` and `<!-- end generated -->`, of two `text`
+blocks: the grammar, each production written `nonterminal → …`, and
+the PEG, each written `nonterminal ← …`, as Ford writes a parsing
+expression grammar -- but `r[syntax.super]`'s, which defines only two
+predicates and holds the one block. The executable `generate-grammar`
+(`Differential/GenerateGrammar.lean`) prints every region:
+
+- the grammar from `Derives` itself, read when the module is
+  elaborated -- an elaborator walks the relation's constructors and
+  takes each one's items, its dialect and its premises, so that what the
+  book prints is what the relation states, and a constructor of another
+  shape, or a premise without a notation, fails the build naming it --
+  one alternative a constructor, in the constructors' order, `x x*`
+  written `x+`, each premise as the predicate the PEG writes for it,
+  where it reads the tokens: before the alternative, after its first
+  item or after it, and `membersCommitted` before each member of the
+  instance side's repetition that is no nested class;
+- the PEG from `grammarTable`, its labels, throws and predicates, and the
+  nesting limit's levels as `level(x)` and `opensLevel(x)`; the
+  predicates `messageBegins` and `operandBegins`, which the table writes
+  once, by their names, defined under `r[syntax.super]`;
+- the terminals by the book's names, the two splits of decision 28 as
+  `closingAngle` and `expectedBar`, the end of input as `end`, a
+  number's sign as the `-` joined to it (decision 2);
+- a production the two dialects state alike once, one they state
+  differently for each dialect, marked `compilationUnit (Newspeak3)`.
+
+Three `#guard`s hold the generator to the model as its module is
+elaborated: every nonterminal stands under exactly one rule, every
+named predicate is defined once, and each nonterminal's constructors
+number its alternatives from 0 without a gap, as many as the PEG's
+production has. The conditions on the derived tree -- the reserved
+words, the nesting limit's depth, the class declaration's and the slot
+section's placement (decision 39), the module class's access modifier,
+the number's radix -- are no constructor's premises, and the book's
+prose states them under their rules. The generated blocks are checked
+in and the `lean` gate checks them current, failing naming each region
+that differs, so that `cargo xtask spec` and mdBook build the book
+without Lean; `cargo xtask grammar-blocks` writes them
+(`xtask/src/grammar_blocks.rs`). This closed issue 4. Each lexical
+rule lists the model's declarations that state it, by their `-- spec:`
+lines, beside its tests. The normative
 form departs from Bracha's, whose grammar is a PEG, and the content does
 not, which the proof secures; that is an entry in the appendix of
 differences (decision 9). The book stays mdBook; Verso, Lean's
@@ -2357,14 +2391,15 @@ v4.36.0, its dependencies by `lake-manifest.json`, Batteries and
 Plausible at the tags made for it, an upgrade a commit of its own. It
 uses Lean's core, Batteries and Plausible; Mathlib is not used now, and a
 later layer that needs it decides that then (decisions 10 and 11). Its
-library `FormalModel` holds the model, and seven executables run it:
+library `FormalModel` holds the model, and eight executables run it:
 `check-axioms`, `lex-file`, `lexer-differential`, `generate-lexical`,
-`syntax-round-trip`, `syntax-differential` and `generate-syntax`
-(`formal-model/README.md`,
-"The layout").
+`syntax-round-trip`, `syntax-differential`, `generate-syntax` and
+`generate-grammar` (`formal-model/README.md`, "The layout").
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`;
-`lake exe check-axioms` ("Trust"); the compiled lexer, `lake exe
+`lake exe check-axioms` ("Trust"); the book's grammar blocks held to
+what `lake exe generate-grammar` prints ("The book"); the compiled
+lexer, `lake exe
 lex-file`, over a comment nested 10,000 deep, an identifier of one
 mebibyte and a mebibyte of signed numbers, `-1` again and again, their
 pieces checked, and the differential run over the three, every run
@@ -2390,9 +2425,7 @@ the `commit` group needs no Lean (decision 10). A CI job,
 `.github/workflows/lean.yml`, runs it on Linux at every pull request
 touching those paths, any file under `xtask/` or the workflow, and at
 every push to `master`; its timeout of 42 minutes is about three times
-the 14 minutes its first run took. Checking the book's
-generated grammar blocks current joins the group with them, in the
-second batch.
+the 14 minutes its first run took.
 
 The model is about 40,800 lines of Lean: 7,650 in the lexical
 model's 11 modules, 32,000 in the grammar's 35 -- a fifth of them
@@ -2443,6 +2476,4 @@ alike share one body, or one tactic closes them all.
   languages, the later layers' precedents.
 
 Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-the grammar and the semantics are checked by no formal model;
-[issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
-the grammar's PEG stands in `text` blocks no test holds to the parser.
+the grammar and the semantics are checked by no formal model.

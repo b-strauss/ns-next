@@ -23,6 +23,11 @@ directory:
   one whose compiled code an `implemented_by` or an `extern` replaces,
   but the `ctorIdx` Lean generates for an inductive type, and every file
   under `FormalModel/` that `FormalModel.lean` does not import;
+- the book's grammar blocks, every region of
+  `docs/spec/language/grammar.md` between `<!-- generated: <rule> -->`
+  and `<!-- end generated -->` compared with what `lake exe
+  generate-grammar` prints, each that differs named; `cargo xtask
+  grammar-blocks` writes them (`xtask/src/grammar_blocks.rs`);
 - `lex-file` over three long texts, then the differential run over
   them, then a chain of 100,000 messages and every kind the nesting
   limit counts at 128 and 129 levels deep through the grammar's
@@ -107,6 +112,14 @@ directory:
   reduced token alphabet the exhaustive sequences are spelled in;
   `GenerateProofs.lean`, every written program parsed back as exactly
   its tree (`parseText_print`).
+- `Differential/GenerateGrammar.lean`, `lake exe generate-grammar`: the
+  book's grammar blocks, for each rule of the grammar chapter with
+  productions the grammar as the constructors of `Derives` state it --
+  read off the relation by an elaborator when the module is built -- and
+  the PEG as `grammarTable` states it, a production the dialects state
+  differently once for each. It imports Lean for the elaborator and links
+  its library, so it runs through `lake exe`, which puts that library on
+  its path.
 - `Differential/GenerateSyntax.lean`, `lake exe generate-syntax
   --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
   random programs and their near misses into `random/`, every framed

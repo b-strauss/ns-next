@@ -48,10 +48,10 @@ In layers, each on the one before, beginning with the grammar:
    in the book, and in its appendix of differences from Bracha's
    Newspeak -- with the canonical implementation's executable grammar
    (`prior-art/newspeak/NewspeakGrammar.ns`) as a third witness beside
-   the PDF and the book. The layer closes
+   the PDF and the book. The layer closed
    [issue 4](0004-grammar-peg-stands-in-text-blocks-no-test.md), whose
-   cause is the same -- the book's PEG stands in `text` blocks nothing
-   holds to the parser -- and answers the question
+   cause was the same -- the book's PEG stood in `text` blocks nothing
+   held to the parser -- and answers the question
    [specification.md](../design/specification.md)'s "Open" leaves for
    later, whether a mechanized model checks the specification.
 2. **A reference parser** in Lean, proved sound and complete for the
@@ -133,7 +133,7 @@ The second batch, the grammar, is next: the grammar over the model's
 tokens with its side conditions, the PEG as data and the reference
 parser of item 2, the abstract syntax, `dump-syntax` and the grammar's
 differential tests, and the book's grammar blocks generated, which
-closes issue 4.
+closed issue 4 (2026-12-14).
 
 ### Prior art
 

@@ -1,30 +1,68 @@
 # Grammar
 
 How the tokens of the lexical structure form a module. The grammar is
-written over tokens: a quoted `"x"` is the token spelled `x`, a lowercase
-name is a production, `[x]` is optional, `!x` derives nothing and holds
+written over tokens, and each rule's productions stand in two blocks:
+first the grammar, each production written `nonterminal → …`, then the
+parsing expression grammar that reads it, each written `nonterminal ←
+…` ([`syntax.peg`](#r-syntax.peg)). A quoted `"x"` is the token spelled
+`x`, a lowercase name is a production, `[x]` is optional, `x*` is any
+number of `x` and `x+` one or more, `!x` derives nothing and holds
 only where `x` does not begin there, `&x` derives nothing and holds only
-where `x` begins there, `x ~ y` is `x` followed by `y` with
+where `x` begins there -- the `x` of either read as the parsing
+expression grammar reads it --, `x ~ y` is `x` followed by `y` with
 `y`'s first token touching `x`'s last -- no whitespace and no comment
-between them --, `x (~ y)*` is `x` followed by any number of `y`, each
-touching the token before it, `x but not y` derives what `x` derives
-except where `y` derives the same tokens, `empty` derives nothing, and
-`identifier`, `keyword`, `setterKeyword`, `binarySelector`, `number`,
-`string` and `symbol` are the tokens of
-[Lexical structure](lexical-structure.md). `name` is an identifier --
+between them --, `~ y` alone is `y` with its first token touching the
+token before it, so that `x (~ y)*` is `x` followed by any number of
+`y`, each touching the token before it, `x but not y` derives what `x`
+derives except where `y` derives the same tokens, `empty` derives
+nothing, and `identifier`, `keyword`, `setterKeyword`, `binarySelector`,
+`decimalNumber`, `radixNumber`, `string` and `symbol` are the tokens of
+[Lexical structure](lexical-structure.md), a decimal number without its
+sign, which the grammar reads as a `-` joined to it
+([`syntax.literal.number`](#r-syntax.literal.number)), and `end` is the
+end of the input. `closingAngle` is a `>`, or the first `>` of a binary
+selector that begins with one
+([`syntax.closing-angle`](#r-syntax.closing-angle)), and `expectedBar`
+a `|`, or the first `|` of a `||`
+([`syntax.vertical-bar`](#r-syntax.vertical-bar)). `name` is an identifier --
 a reserved word among them, which is lexed as one
 ([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words)) and
 which [`syntax.reserved-word`](#r-syntax.reserved-word) refuses where it
 would name something, a condition on the derived tree rather than on
 the derivation -- or one of the words with tokens of their own
-([`syntax.unreserved-word`](#r-syntax.unreserved-word)), `reservedWord`
-is one of `"self"`, `"super"`, `"outer"`, `"true"`, `"false"` and
-`"nil"`, and `unarySelector` is a name.
+([`syntax.unreserved-word`](#r-syntax.unreserved-word)), and
+`reservedWord` is one of `"self"`, `"super"`, `"outer"`, `"true"`,
+`"false"` and `"nil"`. A production that differs between the dialects
+is written for each, marked with its name, `compilationUnit (Newspeak3)
+→ …` ([`syntax.dialect`](#r-syntax.dialect)).
 
 ## How the grammar is read
 
 r[syntax.peg]
-The grammar is a parsing expression grammar over tokens. An optional part
+The grammar, the productions written with `→`, says which modules there
+are, read as a context-free grammar reads its productions: an optional
+part `[x]` present or absent, a repetition `x*` or `x+` taken any number
+of times, any alternative of `a | b`, and a predicate `!x` or `&x`
+holding where the tokens from that point do not, or do, begin as `x`
+reads them. A module is a sequence of tokens that `compilationUnit`
+derives, followed by the end of input, whose derived tree breaks none of
+the conditions this chapter states on it -- a reserved word where a name
+stands ([`syntax.reserved-word`](#r-syntax.reserved-word)), the nesting
+limit ([`syntax.nesting-limit`](#r-syntax.nesting-limit)), and the
+others its rules name, among them that the class declaration's and the
+slot section's second alternative stand only where their first derives
+nothing within the nesting limit
+([`syntax.class-declaration`](#r-syntax.class-declaration),
+[`syntax.slot-section`](#r-syntax.slot-section)). Where the
+parsing expression grammar's order, a predicate or a greedy part decides
+what a module is, the grammar states the decision as a predicate of the
+alternative it decides or as such a condition; where they decide only
+which rule a refusal names, the grammar leaves them out.
+
+The parsing expression grammar, the productions written with `←`, reads
+the grammar's modules: it accepts exactly the modules the grammar
+derives, with the one tree the grammar derives for each, and names the
+rule a refusal is refused under. An optional part
 `[x]` is taken whenever it matches and is never retried as absent; a
 repetition `x*` or `x+` takes as many as match; of alternatives `a | b`
 the first that matches in full wins. A not-predicate `!x` consumes no
@@ -34,8 +72,12 @@ sequence `x ~ y` is the sequence `x y` that fails where a whitespace or a
 comment stands between the two, and in `x (~ y)*` each `y` is so joined to
 the token before it, the repetition ending at the first that is not. Where a production could be read two
 ways, the production written first is tried in full and the other only
-when it fails. A module whose tokens the production `compilationUnit`
-does not derive, followed by the end of input, is refused.
+when it fails. `level(x)` reads `x` one level of the nesting limit
+deeper, and `opensLevel(x)` reads `x` and puts what follows it in its
+production one level deeper
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)). A module whose
+tokens the production `compilationUnit` does not derive, followed by the
+end of input, is refused.
 
 A refusal names a rule of this chapter, its label, as Maidl, Medeiros,
 Mascarenhas and Ierusalimschy's labeled failures name one ("Error
@@ -172,12 +214,24 @@ class category, and one class declaration, the module's class. Nothing
 may follow it but whitespace and comments:
 `unexpected tokens after the top-level class`.
 
+<!-- generated: syntax.compilation-unit -->
 ```text
-compilationUnit → [languageId] [classCategory] classDeclaration
+compilationUnit (Newspeak3) → !"NewspeakNext" languageId [classCategory] classDeclaration
+                            | !(("class" | accessModifier) &(classCategory | [accessModifier] "class" name)) [classCategory] classDeclaration
+compilationUnit (NewspeakNext) → &"NewspeakNext" languageId [classCategory] classDeclaration
 languageId → ("class" | accessModifier) &(classCategory | [accessModifier] "class" name)
            | !("class" | accessModifier) name
 classCategory → string
 ```
+
+```text
+compilationUnit (Newspeak3) ← !"NewspeakNext" [languageId] [classCategory] classDeclaration
+compilationUnit (NewspeakNext) ← &"NewspeakNext" [languageId] [classCategory] classDeclaration
+languageId ← ("class" | accessModifier) &(classCategory | [accessModifier] "class" name)
+           | !("class" | accessModifier) name
+classCategory ← string
+```
+<!-- end generated -->
 
 r[syntax.language-id]
 The language id names the dialect the module is written in, as Bracha
@@ -201,9 +255,11 @@ A language id other than `Newspeak3` and `NewspeakNext` is refused:
 
 r[syntax.dialect]
 Every production of this chapter holds in both dialects, Newspeak3 and
-NewspeakNext, until a production says otherwise; none says otherwise
-yet, so a module headed `NewspeakNext` derives what the same module
-headed `Newspeak3` derives. The lexical structure
+NewspeakNext, until a production says otherwise. Only the compilation
+unit's says otherwise yet, and only to read a module in the dialect its
+language id selects: NewspeakNext's begins with the language id
+`NewspeakNext`, Newspeak3's with none or another, so a module headed
+`NewspeakNext` derives what the same module headed `Newspeak3` derives. The lexical structure
 ([Lexical structure](lexical-structure.md)) is the same in both. A
 code body the debugger evaluates at a stop is read in the dialect of the
 module its frame stands in.
@@ -268,11 +324,21 @@ follows, the second alternative decides: `class A = Object new ( ] )
 ()` is refused in its class header, `class A () ()` and `class A foo ()
 ()` at the token after the class's name.
 
+<!-- generated: syntax.class-declaration -->
 ```text
 classDeclaration → [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
-                   /{L} [accessModifier] "class" name [classTypeParameters] "="^syntax.class-declaration inheritanceListAndOrBody^syntax.class-declaration
-inheritanceListAndOrBody → classBody | inheritanceClause (classBody | mixinApplications)^syntax.inheritance-clause
+                 | [accessModifier] "class" name [classTypeParameters] "=" inheritanceListAndOrBody
+inheritanceListAndOrBody → classBody
+                         | inheritanceClause (classBody | mixinApplications)
 ```
+
+```text
+classDeclaration ← [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
+                   /{L} [accessModifier] "class" name [classTypeParameters] "="^syntax.class-declaration inheritanceListAndOrBody^syntax.class-declaration
+inheritanceListAndOrBody ← classBody
+                         | inheritanceClause (classBody | mixinApplications)^syntax.inheritance-clause
+```
+<!-- end generated -->
 
 r[syntax.inheritance-clause]
 A superclass clause, Bracha's inheritance clause, is an optional prefix --
@@ -287,15 +353,31 @@ runs at once on the new object (§6.3), so `class A = S <-: new ( ) ( )`
 is refused, here and after a `<:`. An argument in parentheses may still
 send asynchronously: `class A = S new: (x <-: value) ( ) ( )`.
 
+<!-- generated: syntax.inheritance-clause -->
 ```text
-inheritanceClause → inheritancePrefix name^syntax.inheritance-clause [typeArguments] [message]
+inheritanceClause → inheritancePrefix name [typeArguments] [message]
                   | !("outer" | "self" | "super") name [typeArguments] [message]
-inheritancePrefix → "outer" name^syntax.inheritance-clause | "self" | "super"
-message → unarySelector [typeArguments] !":"
+inheritancePrefix → "outer" name
+                  | "self"
+                  | "super"
+message → name [typeArguments]
+        | binaryOperator primary unaryMessage*
+        | genericKeyword keywordArgument (keyword keywordArgument)*
+        | (keyword primary unaryMessage* binaryMessage*)+
+```
+
+```text
+inheritanceClause ← inheritancePrefix name^syntax.inheritance-clause [typeArguments] [message]
+                  | !("outer" | "self" | "super") name [typeArguments] [message]
+inheritancePrefix ← "outer" name^syntax.inheritance-clause
+                  | "self"
+                  | "super"
+message ← name [typeArguments] !":"
         | binaryOperator primary unaryMessage*
         | genericKeyword keywordArgument (keyword keywordArgument)*
         | (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
 ```
+<!-- end generated -->
 
 r[syntax.mixin-application]
 After an explicit superclass clause, one or more mixin applications may
@@ -304,9 +386,15 @@ a declaration that adds no members of its own, by `.`:
 `class C = S new <: M1 new <: M2 new ( … ) ( … )`, or
 `class C = S new <: M new.` The clauses keep their written order.
 
+<!-- generated: syntax.mixin-application -->
 ```text
-mixinApplications → ("<:" inheritanceClause^syntax.mixin-application)+ ("." | classBody)^syntax.mixin-application
+mixinApplications → ("<:" inheritanceClause)+ ("." | classBody)
 ```
+
+```text
+mixinApplications ← ("<:" inheritanceClause^syntax.mixin-application)+ ("." | classBody)^syntax.mixin-application
+```
+<!-- end generated -->
 
 r[syntax.class-body]
 A class body is a header in parentheses, the instance side in
@@ -315,9 +403,15 @@ instance side is required, however empty: `class C = () ()`. A header
 without the instance side after it is refused, ``expected the instance side's `( ... )` after the class
 header (§6.3)``.
 
+<!-- generated: syntax.class-body -->
 ```text
-classBody → "(" classHeader ")"^syntax.class-header "("^syntax.class-body instanceSide ")"^syntax.instance-side [":" "("^syntax.class-side classSide ")"^syntax.class-side]
+classBody → "(" classHeader ")" "(" instanceSide ")" [":" "(" classSide ")"]
 ```
+
+```text
+classBody ← "(" classHeader ")"^syntax.class-header "("^syntax.class-body instanceSide ")"^syntax.instance-side [":" "("^syntax.class-side classSide ")"^syntax.class-side]
+```
+<!-- end generated -->
 
 r[syntax.class-header]
 A class header is an optional slot section, sequential or simultaneous,
@@ -325,9 +419,15 @@ and then the initializer expressions, separated by single dots, a dot
 after the last one allowed. Bracha's `classComment` is a comment and so,
 like every comment, no production of the grammar.
 
+<!-- generated: syntax.class-header -->
 ```text
 classHeader → [slotSection] [expression ("." expression)* ["."]]
 ```
+
+```text
+classHeader ← [slotSection] [!(")" | "." | end) expression ("." !(")" | "." | end) expression)* ["."]]
+```
+<!-- end generated -->
 
 r[syntax.instance-side]
 The instance side is any number of members, each a nested class, a lazy
@@ -346,19 +446,32 @@ while `class = ( ^1 )` and `class: x = ( ^1 )`, where no name follows
 its level is entered
 ([`syntax.nesting-limit`](#r-syntax.nesting-limit)).
 
+<!-- generated: syntax.instance-side -->
 ```text
-instanceSide → (nestedClass | !([accessModifier] "class" name) (lazySlot /{L} method))*
-nestedClass → &([accessModifier] "class" name) classDeclaration
+instanceSide → (nestedClass | !([accessModifier] "class" name) (lazySlot | method))*
+nestedClass → classDeclaration
 ```
+
+```text
+instanceSide ← (nestedClass | !([accessModifier] "class" name) (lazySlot /{L} method))*
+nestedClass ← &([accessModifier] "class" name) level(classDeclaration)
+```
+<!-- end generated -->
 
 r[syntax.class-side]
 The class side is any number of methods, with nothing between them: a dot
 between two is refused, ``no `.` stands between a class side's methods
 (§6.3)``. A class side declares no slots, lazy slots or nested classes.
 
+<!-- generated: syntax.class-side -->
 ```text
 classSide → method*
 ```
+
+```text
+classSide ← method*
+```
+<!-- end generated -->
 
 r[syntax.access-modifier]
 An access modifier is one of `public`, `protected` and `private`. It may
@@ -389,10 +502,17 @@ simultaneous form throws only after its two bars, and from those the
 sequential form derives an empty section. So `[:x | || x + ]` is
 refused where the statement `x` ends.
 
+<!-- generated: syntax.slot-section -->
 ```text
-slotSection → "|" "|" slotDefinition* "|"^syntax.slot-section "|"^syntax.slot-section
-              /{L} "|" slotDefinition* "|"^syntax.slot-section
+slotSection → expectedBar expectedBar slotDefinition* expectedBar expectedBar
+            | expectedBar slotDefinition* expectedBar
 ```
+
+```text
+slotSection ← expectedBar expectedBar slotDefinition* expectedBar^syntax.slot-section expectedBar^syntax.slot-section
+              /{L} expectedBar slotDefinition* expectedBar^syntax.slot-section
+```
+<!-- end generated -->
 
 r[syntax.slot-definition]
 A slot definition is an optional access modifier, the slot's name, and
@@ -401,10 +521,18 @@ expression -- a mutable one --, or nothing -- an uninitialized mutable
 slot. The dot after an initializer is required, ``expected `.` after a
 slot's initializer (§6.3.2)``; after an uninitialized slot it is optional.
 
+<!-- generated: syntax.slot-definition -->
 ```text
-slotDefinition → (accessModifier slotName^syntax.slot-definition | !accessModifier slotName) [("=" | "::=") expression^syntax.slot-definition "."^syntax.slot-definition | "."]
+slotDefinition → accessModifier slotName [("=" | "::=") expression "." | "."]
+               | !accessModifier slotName [("=" | "::=") expression "." | "."]
 slotName → name [type]
 ```
+
+```text
+slotDefinition ← (accessModifier slotName^syntax.slot-definition | !accessModifier slotName) [("=" | "::=") expression^syntax.slot-definition "."^syntax.slot-definition | "."]
+slotName ← name [type]
+```
+<!-- end generated -->
 
 r[syntax.lazy-slot]
 A lazy slot is `lazy` and an access modifier in either order, or `lazy`
@@ -418,9 +546,17 @@ choice ([`syntax.peg`](#r-syntax.peg)): `lazy a 1.` is refused under the
 lazy slot's label, while `lazy 3 = 4.`, in which no lazy slot gets past
 its modifiers, is no member at all, the instance side's closer met.
 
+<!-- generated: syntax.lazy-slot -->
 ```text
-lazySlot → ("lazy" [accessModifier] | accessModifier "lazy") slotName ("=" | "::=")^syntax.lazy-slot expression^syntax.lazy-slot "."^syntax.lazy-slot
+lazySlot → "lazy" !accessModifier slotName ("=" | "::=") expression "."
+         | "lazy" accessModifier slotName ("=" | "::=") expression "."
+         | accessModifier "lazy" slotName ("=" | "::=") expression "."
 ```
+
+```text
+lazySlot ← ("lazy" [accessModifier] | accessModifier "lazy") slotName ("=" | "::=")^syntax.lazy-slot expression^syntax.lazy-slot "."^syntax.lazy-slot
+```
+<!-- end generated -->
 
 ## Methods
 
@@ -429,9 +565,16 @@ A method is an optional access modifier, a message pattern, `=`, and the
 method's code body in parentheses. A method whose body is not closed is
 refused, ``expected `)` to end the method body``.
 
+<!-- generated: syntax.method -->
 ```text
-method → [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method
+method → accessModifier messagePattern "=" "(" codeBody ")"
+       | !accessModifier messagePattern "=" "(" codeBody ")"
 ```
+
+```text
+method ← [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method
+```
+<!-- end generated -->
 
 r[syntax.message-pattern]
 A message pattern is one or more keywords, each with a parameter, the
@@ -454,13 +597,25 @@ the generic form throws at `m[T]` and `m[T] = ( )` is the unary pattern.
 A unary pattern is not taken where a `:` follows it, so that where no
 form derives, the refusal is the keyword form's.
 
+<!-- generated: syntax.message-pattern -->
 ```text
-messagePattern → (keywordPattern /{L} binaryPattern /{L} unaryPattern) [returnType] [whereClause]
-keywordPattern → genericKeywordPattern | (keyword parameter^syntax.message-pattern)+
+messagePattern → (keywordPattern | binaryPattern | unaryPattern) [returnType] [whereClause]
+keywordPattern → genericKeywordPattern
+               | (keyword parameter)+
 binaryPattern → binaryOperator parameter
-unaryPattern → name [selectorTypeParameters] !":" !"<"^syntax.message-pattern
+unaryPattern → name [selectorTypeParameters]
 parameter → name [type]
 ```
+
+```text
+messagePattern ← (keywordPattern /{L} binaryPattern /{L} unaryPattern) [returnType] [whereClause]
+keywordPattern ← genericKeywordPattern
+               | (keyword parameter^syntax.message-pattern)+
+binaryPattern ← binaryOperator parameter
+unaryPattern ← name [selectorTypeParameters] !":" !"<"^syntax.message-pattern
+parameter ← name [type]
+```
+<!-- end generated -->
 
 ## Type annotations
 
@@ -503,9 +658,15 @@ symbol, a tuple, a pattern, a block, a parenthesized expression,
 `(Box)[Integer]`, `3[E]` -- and a type after
 a unary pattern's selector, `run <Integer> = ( ^1 )`, are refused.
 
+<!-- generated: syntax.type-annotation -->
 ```text
 returnType → "^" type
 ```
+
+```text
+returnType ← "^" type
+```
+<!-- end generated -->
 
 r[syntax.type]
 A type is `<`, a type expression and `>`. A type expression is a type
@@ -538,20 +699,47 @@ else stands inside a type: `<Foo <: Bar>` and `<List<E>>` are refused.
 Where a type's `>` touches the characters after it, `<Integer>=`,
 [`syntax.closing-angle`](#r-syntax.closing-angle) reads it.
 
+<!-- generated: syntax.type -->
 ```text
-type → "<" typeExpr^syntax.type ">"^syntax.type
-typeExpr → typeTerm [("|" | ";" | "/") typeExpr^syntax.type]
+type → "<" typeExpr closingAngle
+typeExpr → typeTerm [("|" | ";" | "/") typeExpr]
 typeTerm → typeFactor typePrimary*
-typeFactor → typePrimary | blockType | tupleType | "(" typeExpr^syntax.type ")"^syntax.type
+typeFactor → typePrimary
+           | blockType
+           | tupleType
+           | "(" typeExpr ")"
 typePrimary → name [typeArguments]
-typeArguments → "[" typeExpr^syntax.type ("," typeExpr^syntax.type)* "]"^syntax.type
-tupleType → "{" [typeExpr ("." typeExpr^syntax.type)*] "}"^syntax.type
-blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"^syntax.type
+typeArguments → "[" typeExpr ("," typeExpr)* "]"
+tupleType → "{" [typeExpr ("." typeExpr)*] "}"
+blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"
 nonEmptyBlockArgList → ":" blockArgTypes ["|" blockReturnType]
-blockArgTypes → keywordTerm blockArgTypes | typeTerm [":" blockArgTypes]
-keywordTerm → keyword | typeFactor typePrimary* keyword
+blockArgTypes → keywordTerm blockArgTypes
+              | typeTerm [":" blockArgTypes]
+keywordTerm → keyword
+            | typeFactor typePrimary* keyword
 blockReturnType → typeExpr
 ```
+
+```text
+type ← "<" typeExpr^syntax.type closingAngle^syntax.type
+typeExpr ← typeTerm [("|" | ";" | "/") typeExpr^syntax.type]
+typeTerm ← typeFactor typePrimary*
+typeFactor ← typePrimary
+           | &"[" level(blockType)
+           | &"{" level(tupleType)
+           | &"(" level("(" typeExpr^syntax.type ")"^syntax.type)
+typePrimary ← name [typeArguments]
+typeArguments ← &"[" level("[" typeExpr^syntax.type ("," typeExpr^syntax.type)* "]"^syntax.type)
+tupleType ← "{" [typeExpr ("." typeExpr^syntax.type)*] "}"^syntax.type
+blockType ← "[" (nonEmptyBlockArgList | [blockReturnType]) "]"^syntax.type
+nonEmptyBlockArgList ← ":" blockArgTypes ["|" blockReturnType]
+blockArgTypes ← keywordTerm blockArgTypes
+              | typeTerm [":" blockArgTypes]
+keywordTerm ← keyword
+            | typeFactor typePrimary* keyword
+blockReturnType ← typeExpr
+```
+<!-- end generated -->
 
 r[syntax.type-parameters]
 A class's type parameters take one of two forms. Bracha §6's is `<`,
@@ -570,13 +758,23 @@ type arguments, which throw their label wherever these names fail, so a
 selector's type parameters are refused under
 [`syntax.type`](#r-syntax.type).
 
+<!-- generated: syntax.type-parameters -->
 ```text
-classTypeParameters → "<" "[" name^syntax.type-parameters ("," name^syntax.type-parameters)* "]"^syntax.type-parameters ">"^syntax.type-parameters
+classTypeParameters → "<" "[" name ("," name)* "]" closingAngle
                     | typeParameterDecl
-typeParameterDecl → "[" typeParameter^syntax.type-parameters ("," typeParameter^syntax.type-parameters)* "]"^syntax.type-parameters
-typeParameter → name ["<:" typeExpr^syntax.type]
-selectorTypeParameters → "[" name^syntax.type ("," name^syntax.type)* "]"^syntax.type
+typeParameterDecl → "[" typeParameter ("," typeParameter)* "]"
+typeParameter → name ["<:" typeExpr]
+selectorTypeParameters → "[" name ("," name)* "]"
 ```
+
+```text
+classTypeParameters ← "<" "[" name^syntax.type-parameters ("," name^syntax.type-parameters)* "]"^syntax.type-parameters closingAngle^syntax.type-parameters
+                    | typeParameterDecl
+typeParameterDecl ← "[" typeParameter^syntax.type-parameters ("," typeParameter^syntax.type-parameters)* "]"^syntax.type-parameters
+typeParameter ← name ["<:" typeExpr^syntax.type]
+selectorTypeParameters ← "[" name^syntax.type ("," name^syntax.type)* "]"^syntax.type
+```
+<!-- end generated -->
 
 r[syntax.where-clause]
 A where clause, after a message pattern and its return type, is the
@@ -618,13 +816,16 @@ their text, as `lazy` is
 ([`syntax.lazy-slot`](#r-syntax.lazy-slot)). Nothing else stands in a
 where clause: `where { E <: Object :: nil }` is refused.
 
+<!-- generated: syntax.where-clause -->
 ```text
-whereClause → "where" "{" whereClauseEntry^syntax.where-clause ("," whereClauseEntry^syntax.where-clause)* "}"^syntax.where-clause
-whereClauseEntry → name "<:" setterBound inferenceExpr^syntax.where-clause
-                   /{L} name ["<:" typeExpr] ":" ~ ":" inferenceExpr
-                   /{L} setterKeyword inferenceExpr
-setterBound → setterTerm | typeTerm ("|" | ";" | "/") setterBound
-setterTerm → setterKeyword | typeFactor typePrimary* setterKeyword
+whereClause → "where" "{" whereClauseEntry ("," whereClauseEntry)* "}"
+whereClauseEntry → name "<:" setterBound inferenceExpr
+                 | name ["<:" typeExpr] ":" ~ ":" inferenceExpr
+                 | setterKeyword inferenceExpr
+setterBound → setterTerm
+            | typeTerm ("|" | ";" | "/") setterBound
+setterTerm → setterKeyword
+           | typeFactor typePrimary* setterKeyword
 inferenceExpr → messageInferenceExpr
               | argInferenceExpr
               | receiverTypeInferenceExpr
@@ -633,8 +834,33 @@ argInferenceExpr → "arg" number ["of" "(" inferenceExpr ")"]
 receiverTypeInferenceExpr → "receiverType"
 returnTypeInferenceExpr → "returnType" "of" "(" inferenceExpr ")"
 messageInferenceExpr → messageSelector "message" "of" "(" inferenceExpr ")"
-messageSelector → keyword+ | binaryOperator | unarySelector
+messageSelector → keyword+
+                | binaryOperator
+                | name
 ```
+
+```text
+whereClause ← "where" "{" whereClauseEntry^syntax.where-clause ("," whereClauseEntry^syntax.where-clause)* "}"^syntax.where-clause
+whereClauseEntry ← name "<:" setterBound inferenceExpr^syntax.where-clause
+                   /{L} name ["<:" typeExpr] ":" ~ ":" inferenceExpr
+                   /{L} setterKeyword inferenceExpr
+setterBound ← setterTerm
+            | typeTerm ("|" | ";" | "/") setterBound
+setterTerm ← setterKeyword
+           | typeFactor typePrimary* setterKeyword
+inferenceExpr ← level(messageInferenceExpr)
+              | level(argInferenceExpr)
+              | level(receiverTypeInferenceExpr)
+              | level(returnTypeInferenceExpr)
+argInferenceExpr ← "arg" number ["of" "(" inferenceExpr ")"]
+receiverTypeInferenceExpr ← "receiverType"
+returnTypeInferenceExpr ← "returnType" "of" "(" inferenceExpr ")"
+messageInferenceExpr ← messageSelector "message" "of" "(" inferenceExpr ")"
+messageSelector ← keyword+
+                | binaryOperator
+                | name
+```
+<!-- end generated -->
 
 r[syntax.generic-keyword]
 The first keyword of a keyword message or a keyword message pattern may
@@ -650,18 +876,28 @@ message is not taken where a `:` follows it, so `self make[Integer]: 3`
 is one keyword message, not the unary `make[Integer]`. Its arguments
 and parameters are those of the plain forms.
 
+<!-- generated: syntax.generic-keyword -->
 ```text
 genericKeyword → name typeArguments ":"
 genericKeywordMessage → ["<-:"] genericKeyword keywordArgument (keyword keywordArgument)*
-genericKeywordPattern → genericKeyword parameter^syntax.message-pattern (keyword parameter^syntax.message-pattern)*
-keywordArgument → primary^syntax.primary unaryMessage* binaryMessage*
+genericKeywordPattern → genericKeyword parameter (keyword parameter)*
+keywordArgument → primary unaryMessage* binaryMessage*
 ```
+
+```text
+genericKeyword ← name typeArguments ":"
+genericKeywordMessage ← ["<-:"] genericKeyword keywordArgument (keyword keywordArgument)*
+genericKeywordPattern ← genericKeyword parameter^syntax.message-pattern (keyword parameter^syntax.message-pattern)*
+keywordArgument ← primary^syntax.primary unaryMessage* binaryMessage*
+```
+<!-- end generated -->
 
 r[syntax.closing-angle]
 Where a `>` closes a type ([`syntax.type`](#r-syntax.type)), a class's
 type parameters in Bracha §6's form
 ([`syntax.type-parameters`](#r-syntax.type-parameters)) or a pattern
-literal ([`syntax.pattern`](#r-syntax.pattern)), a binary selector that
+literal ([`syntax.pattern`](#r-syntax.pattern)), the grammar's
+`closingAngle`, a binary selector that
 begins with `>` is read as that `>` followed by the tokens the lexical
 rules read from the rest of its characters, which a closing `>` further
 out may split again. So `| count <Integer>| … |` closes the slot section
@@ -681,8 +917,8 @@ Specification reduces `>>` to `>` where a type argument list closes
 r[syntax.vertical-bar]
 Where the grammar expects the token `|` -- the end of a block's
 parameters ([`syntax.block`](#r-syntax.block)) and a slot section's
-delimiters ([`syntax.slot-section`](#r-syntax.slot-section)) -- the
-token `||` is read as two `|`: the first is the `|` expected, and the
+delimiters ([`syntax.slot-section`](#r-syntax.slot-section)), the
+grammar's `expectedBar` -- the token `||` is read as two `|`: the first is the `|` expected, and the
 second the token after it. So `[:x || t | t]` ends the parameters and
 opens the temporaries `| t |`, `[:x ||| x]` ends them and writes the
 empty section `||`, and `||` and `| |` delimit a simultaneous section
@@ -720,9 +956,15 @@ a slot section with the full form of slot definitions
 statements: `| x = 1. y |` declares an initialized immutable temporary
 `x` and an uninitialized mutable one `y`.
 
+<!-- generated: syntax.code-body -->
 ```text
 codeBody → [slotSection] statements
 ```
+
+```text
+codeBody ← [slotSection] statements
+```
+<!-- end generated -->
 
 r[syntax.statements]
 Statements are expressions separated by single dots, a dot after the
@@ -737,11 +979,19 @@ method's ([`syntax.method`](#r-syntax.method)), the block's
 ([`syntax.block`](#r-syntax.block)), or for a code body standing alone
 the start symbol's, `syntax.code-body`.
 
+<!-- generated: syntax.statements -->
 ```text
-statements → "^" expression^syntax.statements ["."]
+statements → "^" expression ["."]
            | expression ["." statements]
+           | empty
+```
+
+```text
+statements ← "^" expression^syntax.statements ["."]
+           | !("]" | ")" | "." | end) expression ["." statements]
            | !"."^syntax.statements
 ```
+<!-- end generated -->
 
 ## Expressions
 
@@ -754,11 +1004,19 @@ refused, and a setter keyword never begins a message pattern. Bracha
 §5.4.3 writes one optional setter keyword, yet gives as its rationale "to
 enable chaining of setter sends, e.g., `w::x::y`"; the chain is accepted.
 
+<!-- generated: syntax.expression -->
 ```text
-expression → setterKeyword* sendExpression !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send
-sendExpression → keywordMessage !";"^syntax.implicit-keyword-send
+expression → setterKeyword* sendExpression
+sendExpression → keywordMessage
+               | primary [messages]
+```
+
+```text
+expression ← opensLevel(setterKeyword)* sendExpression !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send
+sendExpression ← keywordMessage !";"^syntax.implicit-keyword-send
                | primary (messages | !";"^syntax.cascade)
 ```
+<!-- end generated -->
 
 r[syntax.implicit-keyword-send]
 A keyword message with no receiver before it is sent to the implicit
@@ -775,14 +1033,27 @@ than keyword, and binary messages associate to the left. A binary
 message's argument is a primary with its unary messages; each argument of
 a keyword message is a primary with its unary and binary messages.
 
+<!-- generated: syntax.precedence -->
 ```text
 messages → unaryMessage+ binaryMessage* [keywordMessage] [cascade]
          | binaryMessage+ [keywordMessage] [cascade]
          | keywordMessage [cascade]
-unaryMessage → ["<-:"] unarySelector [typeArguments] !":"
+unaryMessage → ["<-:"] name [typeArguments]
 binaryMessage → ["<-:"] binaryOperator primary unaryMessage*
-keywordMessage → genericKeywordMessage | ["<-:"] (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
+keywordMessage → genericKeywordMessage
+               | ["<-:"] (keyword primary unaryMessage* binaryMessage*)+
 ```
+
+```text
+messages ← unaryMessage+ binaryMessage* [keywordMessage] [cascade]
+         | binaryMessage+ [keywordMessage] [cascade]
+         | keywordMessage [cascade]
+unaryMessage ← ["<-:"] name [typeArguments] !":"
+binaryMessage ← ["<-:"] binaryOperator primary unaryMessage*
+keywordMessage ← genericKeywordMessage
+               | ["<-:"] (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
+```
+<!-- end generated -->
 
 r[syntax.binary-operator]
 Wherever a binary message can stand, its selector is a binary selector or
@@ -793,9 +1064,25 @@ in `a ||> b`, is one selector with them
 selector with no operand after it is not taken as a message, so the `|`
 that closes a slot section stays one.
 
+<!-- generated: syntax.binary-operator -->
 ```text
-binaryOperator → binarySelector | "=" | "<" | ">" | "|" | doubleBarSelector
+binaryOperator → binarySelector
+               | "="
+               | "<"
+               | ">"
+               | "|"
+               | doubleBarSelector
 ```
+
+```text
+binaryOperator ← binarySelector
+               | "="
+               | "<"
+               | ">"
+               | "|"
+               | doubleBarSelector
+```
+<!-- end generated -->
 
 r[syntax.double-bar-selector]
 Bracha §4.2's `specialCharacter` includes `|`, and its greedy `binSel →
@@ -830,10 +1117,27 @@ two bars ([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
 and a code body that begins with `|||` begins with an empty slot
 section and a `|` no statement begins with, and is refused.
 
+<!-- generated: syntax.double-bar-selector -->
 ```text
-doubleBarSelector → "||" (~ specialToken)*
-specialToken → (binarySelector but not minusSelector) | "=" | "<" | ">" | "|" | "||"
+doubleBarSelector → "||" (~ specialToken)* !(~ specialToken)
+specialToken → (binarySelector but not minusSelector)
+             | "="
+             | "<"
+             | ">"
+             | "|"
+             | "||"
 ```
+
+```text
+doubleBarSelector ← "||" (~ specialToken)*
+specialToken ← (binarySelector but not minusSelector)
+             | "="
+             | "<"
+             | ">"
+             | "|"
+             | "||"
+```
+<!-- end generated -->
 
 `minusSelector` is a binary selector that begins with `-`.
 
@@ -845,9 +1149,15 @@ alone is refused, ``a cascade follows a message sent to its receiver
 (§5.4.4)``: `self; foo`, `(self foo); bar`, `outer Bank; foo`. A `;` with no message after it
 is refused, ``expected a message after `;` ``.
 
+<!-- generated: syntax.cascade -->
 ```text
-cascade → (";" (keywordMessage | binaryMessage | unaryMessage)^syntax.cascade)+
+cascade → (";" (keywordMessage | binaryMessage | unaryMessage))+
 ```
+
+```text
+cascade ← (";" (keywordMessage | binaryMessage | unaryMessage)^syntax.cascade)+
+```
+<!-- end generated -->
 
 r[syntax.eventual-send]
 An asynchronous send writes `<-:` before its message, wherever a unary,
@@ -885,16 +1195,39 @@ The `name` of `primary` is a name but not a reserved word
 alternatives that spell them, so each is derived in one place, its type
 arguments with it, and `super` without a message is no primary.
 
+<!-- generated: syntax.primary -->
 ```text
 primary → (name but not reservedWord) [typeArguments]
         | "self" [typeArguments]
         | literal
         | block
-        | "(" expression^syntax.primary ")"^syntax.primary
-        | "super" [typeArguments] &messageBegins^syntax.super
+        | "(" expression ")"
+        | "super" [typeArguments] &messageBegins
         | outerSend
-literal → number | string | symbol | tuple | pattern | ("true" | "false" | "nil") [typeArguments]
+literal → number
+        | string
+        | symbol
+        | tuple
+        | pattern
+        | ("true" | "false" | "nil") [typeArguments]
 ```
+
+```text
+primary ← level((name but not reservedWord) [typeArguments])
+        | level("self" [typeArguments])
+        | level(literal)
+        | level(block)
+        | level("(" expression^syntax.primary ")"^syntax.primary)
+        | level("super" [typeArguments]) &messageBegins^syntax.super
+        | outerSend
+literal ← number
+        | string
+        | symbol
+        | tuple
+        | pattern
+        | ("true" | "false" | "nil") [typeArguments]
+```
+<!-- end generated -->
 
 r[syntax.self]
 `self` is a primary, the receiver of the current method. `true`, `false`
@@ -925,11 +1258,21 @@ reading stops, under the rule of the place: `super foo : 1` and
 [`syntax.method`](#r-syntax.method), where no statement goes on after
 `super foo`.
 
+<!-- generated: syntax.super -->
 ```text
-messageBegins → ["<-:"] (name | keyword | operatorBegins)
-operatorBegins → (binarySelector | "=" | "<" | ">" | "|" | doubleBarSelector) operandBegins
-operandBegins → name | number | string | symbol | "(" | "[" | "{" | "<"
+messageBegins ← ["<-:"] (name | keyword | (binarySelector | "=" | "<" | ">" | "|") operandBegins | "||" (~ specialToken)* operandBegins)
+operandBegins ← name
+              | string
+              | decimalNumber
+              | radixNumber
+              | symbol
+              | "("
+              | "["
+              | "{"
+              | "<"
+              | "-" ~ decimalNumber
 ```
+<!-- end generated -->
 
 r[syntax.outer.send]
 An outer send is `outer` and the name of a lexically enclosing class,
@@ -947,9 +1290,15 @@ would send its message to: `outer Bank` alone answers the enclosing
 `Bank`. Bracha §5.9 defines `outer N` only as a send's receiver; see the
 appendix.
 
+<!-- generated: syntax.outer.alone -->
 ```text
-outerSend → "outer" [typeArguments] name^syntax.outer.send [typeArguments]
+outerSend → "outer" [typeArguments] name [typeArguments]
 ```
+
+```text
+outerSend ← level("outer" [typeArguments]) name^syntax.outer.send [typeArguments]
+```
+<!-- end generated -->
 
 ## Literals
 
@@ -972,15 +1321,35 @@ its radix: ``the radix of `37r1` is not between 2 and 36 (§5.1.1)``,
 stands, a where clause's argument index too, `arg 37r1`
 ([`syntax.where-clause`](#r-syntax.where-clause)).
 
+<!-- generated: syntax.literal.number -->
+```text
+number → decimalNumber
+       | radixNumber
+       | "-" ~ decimalNumber
+```
+
+```text
+number ← decimalNumber
+       | radixNumber
+       | "-" ~ decimalNumber
+```
+<!-- end generated -->
+
 r[syntax.tuple]
 A tuple is `{`, expressions separated by single dots, a dot after the
 last one allowed, and `}`: `{}`, `{1. 2}`, `{1. 2.}`. Two elements without
 a dot between them are refused, ``expected `.` between a tuple's
 elements``.
 
+<!-- generated: syntax.tuple -->
 ```text
-tuple → "{" [expression ("." expression)* ["."]] "}"^syntax.tuple
+tuple → "{" [expression ("." expression)* ["."]] "}"
 ```
+
+```text
+tuple ← "{" [!("}" | "]" | ")" | end) expression ("." !("}" | "]" | ")" | end) expression)* ["."]] "}"^syntax.tuple
+```
+<!-- end generated -->
 
 r[syntax.block]
 A block is `[`, optional parameters -- each `:` and a name with an
@@ -990,9 +1359,15 @@ The parameters' `|` may be the first bar of a `||`
 ([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
 `[:x || sum | sum:: x. sum]`.
 
+<!-- generated: syntax.block -->
 ```text
-block → "[" [(":" parameter^syntax.message-pattern)+ "|"^syntax.block] codeBody "]"^syntax.block
+block → "[" [(":" parameter)+ expectedBar] codeBody "]"
 ```
+
+```text
+block ← "[" [(":" parameter^syntax.message-pattern)+ expectedBar^syntax.block] codeBody "]"^syntax.block
+```
+<!-- end generated -->
 
 r[syntax.pattern]
 A pattern literal is `<`, a pattern and `>`: `_`, a literal -- a number,
@@ -1008,11 +1383,31 @@ keyword's value none of its forms
 pattern literal evaluates to is the semantics' to say
 ([Semantics](semantics.md)).
 
+<!-- generated: syntax.pattern -->
 ```text
-pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+)^syntax.pattern ">"^syntax.pattern
-patternLiteral → number | symbol | string | tuple
-patternValue → "_" | patternLiteral | "?" name | pattern
+pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+) closingAngle
+patternLiteral → number
+               | symbol
+               | string
+               | tuple
+patternValue → "_"
+             | patternLiteral
+             | "?" name
+             | pattern
 ```
+
+```text
+pattern ← &"<" level("<" ("_" | patternLiteral | (keyword [patternValue])+)^syntax.pattern closingAngle^syntax.pattern)
+patternLiteral ← number
+               | symbol
+               | string
+               | tuple
+patternValue ← "_"
+             | patternLiteral
+             | "?" name
+             | pattern
+```
+<!-- end generated -->
 
 ## Gaps
 
@@ -1022,7 +1417,19 @@ Bracha §5.1.10 defines object literals, `objectLiteral → [identifier
 to a new object, and marks them *Unimplemented*. ns-next does not parse
 them: the production is reachable from no other, so Bracha does not say
 where one may stand, and it is ambiguous with a parenthesized expression
-and a keyword send. This is a gap.
+and a keyword send. This is a gap. The grammar writes the production
+as Bracha does, a name where he writes an identifier, and no other
+production reaches it.
+
+<!-- generated: syntax.gap.object-literal -->
+```text
+objectLiteral → [name [keywordMessage]] classBody
+```
+
+```text
+objectLiteral ← [name [keywordMessage]] classBody
+```
+<!-- end generated -->
 
 r[syntax.gap.chain]
 Bracha §5.4.4 describes chains, `e :| μ`, equivalent to `(e) μ`, marks

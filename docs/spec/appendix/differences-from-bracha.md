@@ -138,6 +138,30 @@ cannot do, and a token the compiler drops makes the text read as a
 program it is not. Decided with the user on 2026-12-14
 (`docs/design/formal-model.md`, decision 42).
 
+## The grammar is declarative, the parsing expression grammar beside it
+
+**Bracha §4.2:** "Here is the lexical grammar for Newspeak. It is a PEG
+(Parser Expression Grammar) with no distinction between scanning and
+parsing", and his productions, the specification's and his canonical
+grammar's (`NewspeakGrammar.ns`), are read as one: where an ordered
+choice, a predicate or a greedy part decides, the order decides what a
+text is.
+**This book:** the grammar over tokens is read as a context-free grammar
+reads its productions, each point where the parsing expression
+grammar's order, a predicate or a greedy part decides what a module is
+stated outright, as a predicate of the alternative it decides or as a
+condition on the derived tree; the parsing expression grammar stands
+beside it, accepting exactly the modules the grammar derives, with the
+one tree the grammar derives, and naming the rule a refusal is refused
+under ([`syntax.peg`](../language/grammar.md#r-syntax.peg)).
+**Why:** a parsing expression grammar is unambiguous by construction,
+so whether it reads what is meant cannot be seen from it; the grammar
+states what a module is, and the formal model of ns-next's grammar
+proves the parsing expression grammar sound and complete for it, so the
+language stays Bracha's. Decided with the user on 2026-12-08 and
+2026-12-09 (`docs/design/formal-model.md`, "The model", "The book",
+decision 9).
+
 ## A class declaration's second reading is a condition
 
 **Bracha §6:** `classDeclaration` is two alternatives, one with the

@@ -98,8 +98,11 @@ Each decided with the user on 2026-11-23.
    in the text as a gap, as Bracha marks what is *Unimplemented*; what was
    never discussed stays a marked gap and nothing is invented for it. For
    the formats the current state is the contract.
-4. **Prose in fixed forms.** The grammar is a PEG over tokens, with a
-   lexical grammar beneath it; the semantics are named abstract
+4. **Prose in fixed forms.** The grammar is a declarative grammar over
+   tokens with the PEG that reads it beside it, both printed from the
+   formal model into each rule's generated region of the grammar chapter
+   ([formal-model.md](formal-model.md), "The book"), with a lexical
+   grammar beneath them; the semantics are named abstract
    operations in numbered steps, as ECMA-262 writes them; each instruction
    has a page in the frame of the JVM specification's chapter 6 --
    operands, encoding, the registers read and written, outer reach, jump
@@ -489,11 +492,12 @@ there are no actors: an asynchronous send signals the gap.
   [formal-model.md](formal-model.md)'s, and the project, `formal-model/`,
   has its first batch built, the lexical structure modelled and proved
   and `ns-syntax`'s lexer held to it, its gate `cargo xtask gates
-  lean`; the grammar is the second batch.
+  lean`, and of its second, the grammar, the relation, the reference
+  parser proved sound and complete for it, the differential runs and
+  the book's grammar blocks printed from it, which the gate checks
+  current.
 
-Open: [issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
-the grammar's PEG stands in `text` blocks no test holds to the parser;
-[issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
 the grammar and the semantics are checked by no formal model;
 [issue 5](../issues/0005-libtest-mimic-trial-cannot-name-rule-of-book.md),
 a `libtest-mimic` trial cannot name a rule of the book;

@@ -5,7 +5,7 @@
 name = "formal-model"
 defaultTargets = [
   "FormalModel", "check-axioms", "lex-file", "lexer-differential", "generate-lexical",
-  "syntax-round-trip", "syntax-differential", "generate-syntax",
+  "syntax-round-trip", "syntax-differential", "generate-syntax", "generate-grammar",
 ]
 
 [[require]]
@@ -101,4 +101,18 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "generate-syntax"
 root = "Differential.GenerateSyntax"
+leanOptions = { warningAsError = true }
+
+# The book's grammar blocks (`docs/design/formal-model.md`, "The book"):
+# `lake exe generate-grammar` prints, for every rule of the book with
+# productions, the grammar as `Derives`'s constructors state it and the
+# PEG as `grammarTable` states it, which the gate compares with the
+# book's blocks and `cargo xtask grammar-blocks` writes. It reads the
+# relation's constructors when its module is elaborated, so it imports
+# Lean, whose library it links. A default target, so that the gate's
+# `lake build` compiles it.
+[[lean_exe]]
+name = "generate-grammar"
+root = "Differential.GenerateGrammar"
+supportInterpreter = true
 leanOptions = { warningAsError = true }

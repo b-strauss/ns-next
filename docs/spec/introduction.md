@@ -74,9 +74,11 @@ one Bracha marks *Unimplemented*, or one a decision left open -- the rule
 says so: what the construct would be, and what ns-next does instead. A gap
 is a defect the book records, not a rule it makes.
 
-**Notation.** The grammar is a parsing expression grammar over tokens:
-an optional part is taken whenever it matches, and of several alternatives
-the first that matches in full wins. Beneath it a lexical grammar over
+**Notation.** The grammar is a grammar over tokens with its conditions
+stated outright, and beside it stands the parsing expression grammar
+that reads it -- an optional part taken whenever it matches, of several
+alternatives the first that matches in full -- which accepts exactly
+the modules the grammar derives. Beneath them a lexical grammar over
 characters says what the tokens are. Semantics are written as named
 abstract operations in numbered steps. Machine-readable tables stand in
 fenced blocks whose info string begins with `spec-table`, and tests hold

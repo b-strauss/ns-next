@@ -26,6 +26,7 @@ mod archive;
 mod codegen;
 mod generated_programs;
 mod generated_texts;
+mod grammar_blocks;
 mod issues;
 mod lexer_differential;
 mod long_inputs;
@@ -51,6 +52,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
        cargo xtask spec
        cargo xtask issues [--check]
        cargo xtask references
+       cargo xtask grammar-blocks
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
   commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
@@ -63,7 +65,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
-  lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
+  lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the book's grammar blocks held to the model's, then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
@@ -595,6 +597,10 @@ enum Part {
     /// The issue files under `docs/issues/`, every link to them and
     /// their index checked (`issues.rs`), in this process as the book is.
     Issues,
+    /// The book's grammar blocks held to the formal model's
+    /// (`grammar_blocks.rs`): every region `lake exe generate-grammar`
+    /// prints compared with the book's, each that differs named.
+    GrammarBlocks,
     /// The formal model's compiled lexer, `lake exe lex-file`, run over
     /// the long texts `long_inputs.rs` writes and its pieces checked, so
     /// that a lexer that recurses as deep as its input fails the gate.
@@ -776,13 +782,15 @@ fn group(name: &str) -> Option<Vec<Part>> {
         ]),
         "codegen" => vec![Part::Codegen],
         // The proofs first, then the trust check over what they built,
-        // then the compiled lexer and parser over the long inputs and
-        // against `ns-syntax`'s over every source.
+        // then the book's grammar blocks against the model's, then the
+        // compiled lexer and parser over the long inputs and against
+        // `ns-syntax`'s over every source.
         "lean" => vec![
             Part::Steps(vec![
                 Step::lake("lean build", &["build"]),
                 Step::lake("axiom check", &["exe", "check-axioms"]),
             ]),
+            Part::GrammarBlocks,
             Part::LongInputs,
             Part::LexerDifferential,
             Part::SyntaxDifferential,
@@ -943,6 +951,10 @@ fn main() -> ExitCode {
     if task == "references" && groups.is_empty() {
         return references::fetch(&repository_root());
     }
+    if task == "grammar-blocks" && groups.is_empty() {
+        let root = repository_root();
+        return report_outcome(grammar_blocks::write(&root, &root.join(FORMAL_MODEL)));
+    }
     if task == "issues" {
         return match groups {
             [] => report_outcome(issues::run(&repository_root(), false)),
@@ -1040,6 +1052,7 @@ fn main() -> ExitCode {
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
             Part::Issues => run_issues(&root, &mut times),
+            Part::GrammarBlocks => run_grammar_blocks(&root, &mut times),
             Part::LongInputs => run_long_inputs(&root, &mut times),
             Part::LexerDifferential => run_lexer_differential(&root, &mut times),
             Part::SyntaxDifferential => run_syntax_differential(&root, &mut times),
@@ -1275,6 +1288,7 @@ fn part_labels(part: &Part) -> Vec<String> {
         Part::Codegen => vec!["codegen".to_string()],
         Part::Spec => vec!["spec book".to_string()],
         Part::Issues => vec!["issues".to_string()],
+        Part::GrammarBlocks => vec!["grammar blocks".to_string()],
         Part::LongInputs => vec!["long inputs".to_string()],
         Part::LexerDifferential => vec!["lexer differential".to_string()],
         Part::SyntaxDifferential => vec!["syntax differential".to_string()],
@@ -1458,6 +1472,7 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
             Part::RecordedSuite
             | Part::Codegen
             | Part::Spec
+            | Part::GrammarBlocks
             | Part::LongInputs
             | Part::LexerDifferential
             | Part::SyntaxDifferential
@@ -1526,6 +1541,16 @@ fn run_long_inputs(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(
     let started = Instant::now();
     let outcome = long_inputs::check(root, &root.join(FORMAL_MODEL));
     times.push(("long inputs".to_string(), started.elapsed()));
+    outcome
+}
+
+/// The book's grammar blocks held to the formal model's
+/// (`grammar_blocks.rs`), timed as a step is.
+fn run_grammar_blocks(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    println!("\n==> grammar blocks");
+    let started = Instant::now();
+    let outcome = grammar_blocks::check(root, &root.join(FORMAL_MODEL));
+    times.push(("grammar blocks".to_string(), started.elapsed()));
     outcome
 }
 
@@ -1718,6 +1743,7 @@ mod tests {
                 | Part::Codegen
                 | Part::Spec
                 | Part::Issues
+                | Part::GrammarBlocks
                 | Part::LongInputs
                 | Part::LexerDifferential
                 | Part::SyntaxDifferential
@@ -1868,7 +1894,8 @@ mod tests {
     }
 
     /// The formal model's group builds the proofs, then checks their
-    /// axioms, both in the model's directory, then runs the compiled lexer
+    /// axioms, both in the model's directory, then holds the book's
+    /// grammar blocks to the model's, then runs the compiled lexer
     /// and parser over the long inputs and against `ns-syntax`'s over
     /// every source, and is no part of a batch's end: a commit touching the model runs
     /// it, as `analyzer` and `memory`.
@@ -1877,6 +1904,7 @@ mod tests {
         let mut parts = group("lean").expect("a group");
         let [
             Part::Steps(steps),
+            Part::GrammarBlocks,
             Part::LongInputs,
             Part::LexerDifferential,
             Part::SyntaxDifferential,
@@ -1884,8 +1912,8 @@ mod tests {
         ] = parts.as_slice()
         else {
             panic!(
-                "lean is one run of steps, then the long inputs, then the lexer's and the \
-                 grammar's differential runs, then the generated inputs"
+                "lean is one run of steps, then the grammar blocks, then the long inputs, then \
+                 the lexer's and the grammar's differential runs, then the generated inputs"
             );
         };
         assert!(steps.iter().all(|step| step.program == Program::Lake));
@@ -1905,6 +1933,7 @@ mod tests {
                 "shipped code",
                 "lean build",
                 "axiom check",
+                "grammar blocks",
                 "long inputs",
                 "lexer differential",
                 "syntax differential",
@@ -1913,6 +1942,8 @@ mod tests {
         );
         let kept = only(parts.clone(), "axiom check").expect("a step of the group");
         assert_eq!(labels_of(&kept), ["shipped code", "axiom check"]);
+        let kept = only(parts.clone(), "grammar blocks").expect("a part of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "grammar blocks"]);
         let kept = only(parts.clone(), "long inputs").expect("a part of the group");
         assert_eq!(labels_of(&kept), ["shipped code", "long inputs"]);
         let kept = only(parts.clone(), "lexer differential").expect("a part of the group");
@@ -1924,6 +1955,7 @@ mod tests {
         let batch = labels_of(&group("end-of-batch").expect("a group"));
         assert!(!batch.iter().any(|label| {
             label == "lean build"
+                || label == "grammar blocks"
                 || label == "long inputs"
                 || label == "lexer differential"
                 || label == "syntax differential"

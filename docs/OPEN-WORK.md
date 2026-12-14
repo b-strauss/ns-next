@@ -10,9 +10,7 @@ piece of work.
 
 **The grammar checked by a formal model, its second batch: the grammar**
 (decided with the user on 2026-12-08 and 2026-12-09; [issue
-417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-which closes [issue
-4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md) with it;
+417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
 [formal-model.md](design/formal-model.md)). The first batch, the lexer,
 is built (2026-12-10): the book's lexical structure in Lean 4 as a
 declarative segmentation, a lexer proved to compute its one solution,
@@ -37,7 +35,10 @@ grammar unambiguous, its labels safe, its refusals sound, and the
 theorem composing it with the lexer (`formal-model.md`, "The reference
 parser's theorems"), and the grammar's differential tests over the
 sources and generated programs (`formal-model.md`, "The differential
-run").
+run"), and the book's grammar blocks printed from the model and checked
+current by the gate, which closed [issue
+4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md)
+(`formal-model.md`, "The book").
 The questions known before it began -- a class header's two readings
 and the type annotations against the canonical type grammar -- were
 decided with the user on 2026-12-11 (`formal-model.md`, decisions 25 to
