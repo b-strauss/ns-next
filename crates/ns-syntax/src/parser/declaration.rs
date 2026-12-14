@@ -1625,13 +1625,25 @@ impl<'a> Parser<'a> {
                 _ if self.at_lazy_slot() => {
                     members.extend(self.parse_lazy_slot_declaration().map(Member::LazySlot));
                 }
+                // `lazySlot /{L} method`: past a lazy slot's modifiers and
+                // name the lazy slot throws where it goes no further, so the
+                // method is taken only where it derives in full, and the
+                // lazy slot's refusal stands otherwise, whatever the method
+                // threw: `lazy where { )` is refused under
+                // `syntax.lazy-slot`, not under the where clause its
+                // method reading throws in.
+                _ if self.at_lazy_slot_prefix() => {
+                    let checkpoint = self.checkpoint();
+                    let method = self.parse_method_declaration();
+                    if self.first_derivation_failure_since(checkpoint).is_none() {
+                        members.extend(method.map(Member::Method));
+                    } else {
+                        self.restore(checkpoint);
+                        members.extend(self.parse_lazy_slot_declaration().map(Member::LazySlot));
+                    }
+                }
                 _ if self.looks_like_method() => {
                     members.extend(self.parse_method_declaration().map(Member::Method));
-                }
-                // Neither matched in full: a declaration that starts as a lazy
-                // slot is reported as one, so its error names what is missing.
-                _ if self.at_lazy_slot_prefix() => {
-                    members.extend(self.parse_lazy_slot_declaration().map(Member::LazySlot));
                 }
                 _ => {
                     let token = self.current();

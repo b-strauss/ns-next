@@ -979,8 +979,18 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
 // spec: syntax.method
 // spec: syntax.eventual-send
 // spec: syntax.where-clause
+// spec: syntax.lazy-slot
 #[test]
 fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
+    // `lazySlot /{L} method`: past `lazy` and a name the lazy slot throws,
+    // and a method reading that throws too leaves the lazy slot's label.
+    assert_refused(
+        "class A = () ( lazy where { )",
+        "expected Equals, found LeftBrace",
+        "syntax.lazy-slot",
+    );
+    // A method that derives in full is still taken.
+    assert!(ns_syntax::parse("class A = () ( lazy where { T :: arg 1 } = ( ) )").is_ok());
     // `!"<-:"^syntax.eventual-send` ends an expression: a `<-:` before a
     // keyword no message of the expression takes is refused there.
     assert_refused(
