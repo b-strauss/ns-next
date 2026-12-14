@@ -5,7 +5,7 @@
 name = "formal-model"
 defaultTargets = [
   "FormalModel", "check-axioms", "lex-file", "lexer-differential", "generate-lexical",
-  "syntax-round-trip", "syntax-differential",
+  "syntax-round-trip", "syntax-differential", "generate-syntax",
 ]
 
 [[require]]
@@ -88,4 +88,17 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "syntax-differential"
 root = "Differential.Syntax"
+leanOptions = { warningAsError = true }
+
+# The generated programs (`docs/design/formal-model.md`, "The differential
+# run"): `lake exe generate-syntax --random <count> --seed <seed>
+# --exhaustive <length> <out-dir>` writes random derivations of the
+# grammar, each read back as exactly its tree (`parseText_print`), with
+# their near misses, and every short token sequence over the reduced
+# token alphabet in three frames, which the gate compares and the
+# plugin's lexer test reads. A default target, so that the gate's `lake
+# build` compiles it.
+[[lean_exe]]
+name = "generate-syntax"
+root = "Differential.GenerateSyntax"
 leanOptions = { warningAsError = true }

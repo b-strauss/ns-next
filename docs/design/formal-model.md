@@ -2098,9 +2098,11 @@ executable `lake exe generate-lexical --random <count> --seed <seed>
 --exhaustive <length> <out-dir>`, `xtask/src/generated_texts.rs`), in
 three families. Random sequences of *atoms* -- a token, a run of
 whitespace or a comment, each spelled concretely -- drawn with
-Plausible's `Gen` from a catalogue of 125 that holds every kind of token
+Plausible's `Gen` from a catalogue of 137 that holds every kind of token
 the book names, every punctuation token, the reserved words and the
-words with tokens of their own, whitespace of each of the book's five
+words with tokens of their own, the words the grammar reads by their
+text and the language ids of both dialects, which the generated
+programs print, whitespace of each of the book's five
 characters, a carriage return and a line feed together among them,
 block, nested, metadata and line comments, characters outside ASCII of
 two, three and four bytes in strings and comments, and the near
@@ -2222,16 +2224,60 @@ about two seconds; no disagreement. The run over the sources and the
 fixtures took about ten seconds on the development machine, most of it
 the dumps.
 
-On which programs: the corpus, the goldens, the core library and the
-benchmarks, built; and, not built yet, random derivations of the
-declarative grammar printed as programs, with near-miss mutations -- a
-token deleted or swapped, a reserved word as a name -- built on
-Plausible; and every short token
-sequence over a reduced alphabet, enumerated exhaustively, since the
-cases a PEG decides silently are short (the small-scope hypothesis;
-SmallCheck) (decision 8). Chains as long as
-[issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)'s
-are among the generated programs.
+Beside the sources and the fixtures the parsers are compared over
+generated programs (decision 8; `formal-model/FormalModel/Grammar/Generate.lean`,
+the executable `lake exe generate-syntax --random <count> --seed <seed>
+--exhaustive <length> <out-dir>`, `xtask/src/generated_programs.rs`),
+in three families, as the texts are. Random derivations of the
+grammar: a walk over the PEG's table in Plausible's `Gen`, bounded in
+its depth, its types' depth and its tokens -- past a bound each
+nonterminal takes its least costly alternative -- headed by
+`Newspeak3`, `NewspeakNext` or no language id, its tokens spelled by
+the lexical catalogue's atoms and separated by spaces, line breaks, a
+tab and comments, `arrange` putting a space where two would touch; the
+first two programs hold a unary and a binary chain of 20,000 messages,
+as long as
+[issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)'s.
+A draft is written only where a decidable check holds -- its atoms
+catalogued, its arrangement one `arrange` joins, its text within the
+source limit, and the reference parser accepting its tree -- and such a
+program prints as a text `parseText` accepts with exactly the tree the
+walk built (`parseText_print`, `GenerateProofs.lean`, and with it a
+`Valid` tree in the dialect its id selects), so a failed comparison is
+never the generator's fault; about three drafts in ten fail the check,
+most of them at a `super` or a label the walk does not look ahead for.
+Beside each program stand three near misses, about which nothing is
+claimed: a token deleted, two neighbouring tokens swapped, a name made a
+reserved word. And every sequence of up to three tokens over a reduced
+alphabet of 38, one for each class the grammar tells apart, each
+justified in its comment (`tokenAlphabet`) -- a name, the
+pseudo-variables, `lazy`, `class` and an access word, a keyword and a
+setter keyword, the literals, the binary selectors and the
+punctuation that is one (`-` for the sign, `<`, `>`, `|` and `||` for
+the two splits), the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` --
+each in three frames, a code body, a class header and an instance
+side, since the cases a PEG decides silently are short (the
+small-scope hypothesis; SmallCheck); four tokens would write 38 times
+as many files. The gate draws 10,000 programs from a seed fresh at
+every run, which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and
+writes them with the near misses and the 169,065 framed sequences into
+`target/formal-model/generated-programs/`, 209,065 files, never
+committed; `generate-syntax` exits with status 1 and the gate fails
+where fewer were written than asked, as for the texts. They are
+compared as the sources are, by `dump-syntax` and
+`syntax-differential`, and then by the plugin's `lexerComparisonTest`,
+to which `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
+`NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
+
+The last run, on 2026-12-14: 10,000 programs from 14,176 drafts and
+30,000 near misses, the 169,065 sequences, 209,065 files, 27,249
+accepted and 181,816 refused, the counts varying with the seed; no
+disagreement. The programs took about a minute and a half on the
+development machine: their writing 32 seconds, the model's comparison
+29 and the plugin's 33. The runs before it found the defects of
+`ns-syntax` the book's grammar named -- a refusal under another rule
+than the one its PEG meets first, a text accepted the grammar derives
+nothing from -- and one language question, decision 42.
 
 The plugin's lexer stays compared with `dump-tokens`, transitively held
 to the model; the generated texts join its inputs in the `lean` gate,
@@ -2311,9 +2357,10 @@ v4.36.0, its dependencies by `lake-manifest.json`, Batteries and
 Plausible at the tags made for it, an upgrade a commit of its own. It
 uses Lean's core, Batteries and Plausible; Mathlib is not used now, and a
 later layer that needs it decides that then (decisions 10 and 11). Its
-library `FormalModel` holds the model, and six executables run it:
+library `FormalModel` holds the model, and seven executables run it:
 `check-axioms`, `lex-file`, `lexer-differential`, `generate-lexical`,
-`syntax-round-trip` and `syntax-differential` (`formal-model/README.md`,
+`syntax-round-trip`, `syntax-differential` and `generate-syntax`
+(`formal-model/README.md`,
 "The layout").
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`;
@@ -2331,8 +2378,9 @@ seconds too (`xtask/src/long_inputs.rs`); the lexer's differential
 run over the sources and the fixtures; the grammar's, over the sources
 and its fixtures, then the round trip of every line of its dump and of
 the analyzer's recorded line through the model's JSON; and the
-generated texts, compared with the model and then by the plugin's
-`lexerComparisonTest`, which needs a JDK ("The differential run").
+generated texts and programs, compared with the model and then by the
+plugin's `lexerComparisonTest`, which needs a JDK ("The differential
+run").
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
 syntax dump, a source the differential runs compare, the plugin's
@@ -2346,12 +2394,12 @@ the 14 minutes its first run took. Checking the book's
 generated grammar blocks current joins the group with them, in the
 second batch.
 
-The model is about 39,500 lines of Lean: 7,650 in the lexical
-model's 11 modules, 31,100 in the grammar's 33 -- a fifth of them
+The model is about 40,800 lines of Lean: 7,650 in the lexical
+model's 11 modules, 32,000 in the grammar's 35 -- a fifth of them
 the alphabet, the abstract syntax, the relation, the PEG table and the
-examples, the rest the reference parser's proofs and the abstract
-syntax's totality -- and the executables'. It declares 12,310
-constants, 6,168 of them theorems, the equation lemmas and induction
+examples, the rest the reference parser's proofs, the abstract
+syntax's totality and the generated programs -- and the executables'.
+It declares 12,740 constants, 6,319 of them theorems, the equation lemmas and induction
 principles Lean derives among them. On the development machine
 `lake build` from a clean library takes two to two and a half minutes,
 the length of the chain of imports from `Characters.lean` through the

@@ -508,8 +508,13 @@ ones from a seed fresh at every run, which the log prints and
 `NS_NEXT_LEXICAL_SEED` repeats, and every text of up to four
 characters, written at every run and never committed, compared the
 same way and then by the plugin's `lexerComparisonTest` over the same
-directory, about two minutes of the gate's three ([formal-model.md](formal-model.md), "The
-differential run"; `xtask/src/generated_texts.rs`); the commit
+directory, and the generated programs, random derivations of the
+grammar from a seed `NS_NEXT_SYNTAX_SEED` repeats, their near misses
+and every sequence of up to three tokens over a reduced alphabet, each
+read back as its tree where the model claims it, written at every run
+and never committed, compared as the sources are and then by the same
+test, the generated inputs about three minutes of the gate's four ([formal-model.md](formal-model.md), "The differential run";
+`xtask/src/generated_texts.rs`, `xtask/src/generated_programs.rs`); the commit
 group needs no Lean, so it is a group of its own, run at a commit
 touching the model or what it is held to. The stress modes run the suite again, each with one of the
 runtime's own stress switches set, and the stress gate runs it once more

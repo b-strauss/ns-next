@@ -42,7 +42,16 @@ directory:
   characters -- compared the same way, and then by the plugin's
   `lexerComparisonTest`, which the variable
   `NS_NEXT_GENERATED_LEXER_TEXTS` points at them
-  (`xtask/src/generated_texts.rs`).
+  (`xtask/src/generated_texts.rs`);
+- the generated programs, written by `generate-syntax` -- random
+  derivations of the grammar from a seed fresh at every run, which the
+  log prints and the variable `NS_NEXT_SYNTAX_SEED` repeats, their near
+  misses, and every sequence of up to three tokens over the reduced
+  token alphabet in three frames -- compared as the grammar's
+  differential run compares the sources, and then by the plugin's
+  `lexerComparisonTest`, which the variable
+  `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` points at them
+  (`xtask/src/generated_programs.rs`).
 
 ## The layout
 
@@ -91,6 +100,20 @@ directory:
   `parseCodeBodyText`, compares its abstract syntax or its refusal's
   rule with `ns-syntax`'s and the editor's recovery with decision 16,
   and fails on any disagreement.
+- `FormalModel/Grammar/Generate.lean`, the generated programs: a
+  depth-bounded walk over the PEG's table drawn with Plausible, its
+  tokens spelled by the lexical catalogue's atoms, the check a draft
+  must pass to be written (`ClaimedProgram`), the near misses, and the
+  reduced token alphabet the exhaustive sequences are spelled in;
+  `GenerateProofs.lean`, every written program parsed back as exactly
+  its tree (`parseText_print`).
+- `Differential/GenerateSyntax.lean`, `lake exe generate-syntax
+  --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
+  random programs and their near misses into `random/`, every framed
+  sequence of each length up to `<length>` into `exhaustive/`. The
+  `lean` gate writes them into
+  `target/formal-model/generated-programs/` at every run and compares
+  them with `ns-syntax` and with the plugin's lexer; none is committed.
 - `fixtures/syntax/`, texts the grammar's differential run compares
   beside the repository's modules: a refusal under every rule a text
   can break, the headers and their dialects, the ordered choices, the
