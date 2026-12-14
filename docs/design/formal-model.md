@@ -2264,28 +2264,30 @@ words read only inside a where clause, `arg`, `of`, `message`,
 `receiverType` and `returnType`, stand after its `{`, four tokens and
 more into a sequence, and the language ids only before a module's
 class, where no frame puts a sequence, so that each reads as any name
-where a sequence stands. Each sequence stands in three frames, a code
-body, read in both dialects, a class header and an instance side,
+where a sequence stands. Each sequence stands in five frames, a code
+body, read in both dialects, and a class header and an instance side in
+a module of each dialect, the NewspeakNext one headed by its language
+id, so that no sequence is read in one dialect only,
 since the cases a PEG decides silently are short (the small-scope
 hypothesis; SmallCheck); four tokens would write 39 times as many
 files. The gate draws 10,000 programs from a seed fresh at every run,
 which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
-with the near misses and the 182,640 framed sequences into
-`target/formal-model/generated-programs/`, 232,640 files, never
-committed, and compares 293,520, the code bodies once in each dialect; `generate-syntax` exits with status 1 and the gate fails
+with the near misses and the 304,400 framed sequences into
+`target/formal-model/generated-programs/`, 354,400 files, never
+committed, and compares 415,280, the code bodies once in each dialect; `generate-syntax` exits with status 1 and the gate fails
 where fewer were written than asked, as for the texts. They are
 compared as the sources are, by `dump-syntax` and
 `syntax-differential`, and then by the plugin's `lexerComparisonTest`,
 to which `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-14: 10,000 programs from 14,082 drafts, 3,271
-headed by `Newspeak3`, 3,368 by `NewspeakNext` and 3,361 by none, and
-40,000 near misses, the 182,640 sequences, 293,520 compared, 31,718
-accepted and 261,802 refused, the counts varying with the seed; no
+The last run, on 2026-12-14: 10,000 programs from 14,144 drafts, 3,353
+headed by `Newspeak3`, 3,396 by `NewspeakNext` and 3,251 by none, and
+40,000 near misses, the 304,400 sequences, 415,280 compared, 34,935
+accepted and 380,345 refused, the counts varying with the seed; no
 disagreement. The programs took about two minutes on the development
-machine: their writing 33 seconds, the model's comparison 36 and the
-plugin's 49. The runs before it found the defects of
+machine: their writing 45 seconds, the model's comparison 45 and the
+plugin's 27. The runs before it found the defects of
 `ns-syntax` the book's grammar named -- a refusal under another rule
 than the one its PEG meets first, a text accepted the grammar derives
 nothing from -- and one language question, decision 42.

@@ -514,11 +514,11 @@ same way and then by the plugin's `lexerComparisonTest` over the same
 directory, and the generated programs, random derivations of the
 grammar from a seed `NS_NEXT_SYNTAX_SEED` repeats, each over the table
 of its header's dialect, their near misses and every sequence of up to
-three tokens over a reduced alphabet, the code bodies read in both
-dialects, each
+three tokens over a reduced alphabet in a code body read in both
+dialects and in a module of each dialect, each
 read back as its tree where the model claims it, written at every run
 and never committed, compared as the sources are and then by the same
-test, the generated inputs about three minutes of the gate's four ([formal-model.md](formal-model.md), "The differential run";
+test, the generated inputs about three and a half minutes of the gate's four ([formal-model.md](formal-model.md), "The differential run";
 `xtask/src/generated_texts.rs`, `xtask/src/generated_programs.rs`); the commit
 group needs no Lean, so it is a group of its own, run at a commit
 touching the model or what it is held to. The stress modes run the suite again, each with one of the

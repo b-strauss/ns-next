@@ -17,7 +17,9 @@ differential run"), each a `.ns` file of its exact bytes:
 - `exhaustive/<frame>/<length>/<n>.ns`, every sequence of each length
   from 0 to `length` over the reduced token alphabet in each frame,
   numbered in the alphabet's order: `code-body`, read as a code body in
-  each dialect, and `class-header` and `instance-side`, read as modules.
+  each dialect, and `class-header`, `instance-side`,
+  `class-header-newspeaknext` and `instance-side-newspeaknext`, read as
+  modules, the last two headed by `NewspeakNext`.
 
 A number is written with as many digits as the largest of its kind, so
 that the files sort in their order. The same arguments write the same

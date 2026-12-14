@@ -39,8 +39,8 @@ in three families:
 - every sequence of tokens up to a length over a reduced token
   alphabet, one token for each class the grammar tells apart
   (`tokenAlphabet`), printed with the separators `arrange` puts, in
-  three frames: a code body, which the run reads in both dialects, a
-  class header and an instance side.
+  a code body, which the run reads in both dialects, and in a class
+  header and an instance side of a module of each dialect.
 
 Every function the run applies to a whole program's atoms or children
 is a loop, so that a chain of any length is never recursed along: the
@@ -845,20 +845,31 @@ this line, so that both are corrected with it. -/
 theorem tokenAlphabet_length : tokenAlphabet.length = 39 := by decide +kernel
 
 /-- Where an exhaustive sequence stands: a code body alone, which the run
-reads in each dialect, a class header's slots and expressions, or an
-instance side's members. -/
+reads in each dialect, or a class header's slots and expressions or an
+instance side's members in a module of each dialect -- headed by no
+language id, which selects Newspeak3, or by `NewspeakNext` -- so that a
+production one dialect has of its own meets every short sequence. -/
 inductive ExhaustiveFrame where
   | codeBody
-  | classHeader
-  | instanceSide
+  | classHeader (dialect : Dialect)
+  | instanceSide (dialect : Dialect)
   deriving DecidableEq, Repr
 
 /-- Every frame, each the name of its directory. -/
 def ExhaustiveFrame.all : List (ExhaustiveFrame × String) :=
-  [(.codeBody, "code-body"), (.classHeader, "class-header"), (.instanceSide, "instance-side")]
+  [(.codeBody, "code-body"), (.classHeader .newspeak3, "class-header"),
+    (.instanceSide .newspeak3, "instance-side"),
+    (.classHeader .newspeakNext, "class-header-newspeaknext"),
+    (.instanceSide .newspeakNext, "instance-side-newspeaknext")]
+
+/-- The header of a module frame in a dialect: none for Newspeak3, which
+no language id selects, and `NewspeakNext` for its own. -/
+def frameHeader : Dialect → List Atom
+  | .newspeak3 => []
+  | .newspeakNext => tokenAtomOf .identifier "NewspeakNext"
 
 /-- A sequence in its frame: `class a = ( … ) ( )` or `class a = ( ) ( … )`
-around it, or nothing. -/
+around it after the dialect's header, or nothing. -/
 def ExhaustiveFrame.wrap (frame : ExhaustiveFrame) (sequence : List Atom) : List Atom :=
   let opening := tokenAtomOf .classWord "class" ++ tokenAtomOf .identifier "a" ++
     tokenAtomOf .equals "=" ++ tokenAtomOf .leftParenthesis "("
@@ -866,8 +877,8 @@ def ExhaustiveFrame.wrap (frame : ExhaustiveFrame) (sequence : List Atom) : List
   let closing := tokenAtomOf .rightParenthesis ")"
   match frame with
   | .codeBody => sequence
-  | .classHeader => opening ++ sequence ++ between ++ closing
-  | .instanceSide => opening ++ between ++ sequence ++ closing
+  | .classHeader dialect => frameHeader dialect ++ opening ++ sequence ++ between ++ closing
+  | .instanceSide dialect => frameHeader dialect ++ opening ++ between ++ sequence ++ closing
 
 /-- The token sequence of exactly `length` tokens numbered `index` over
 the alphabet: the index's digits in base the alphabet's size, the first

@@ -6,7 +6,9 @@
 //! the tree it was derived as (`parseText_print`), with their near
 //! misses, drawn from a seed fresh at every run and printed in the log,
 //! and every sequence of up to three tokens over its reduced token
-//! alphabet in three frames, into `target/formal-model/generated-programs/`;
+//! alphabet in five frames -- a code body, and a class header and an
+//! instance side in a module of each dialect -- into
+//! `target/formal-model/generated-programs/`;
 //! the grammar's differential run (`syntax_differential.rs`) compares
 //! `ns-syntax`'s parser with the reference parser over them, every random
 //! program, near miss and framed sequence as a module, the sequences of
@@ -49,7 +51,13 @@ const TOKEN_ALPHABET: u64 = 39;
 
 /// The frames the exhaustive sequences stand in, each the name of its
 /// directory: `ExhaustiveFrame.all` in `Grammar/Generate.lean`.
-const FRAMES: [&str; 3] = ["code-body", "class-header", "instance-side"];
+const FRAMES: [&str; 5] = [
+    "code-body",
+    "class-header",
+    "instance-side",
+    "class-header-newspeaknext",
+    "instance-side-newspeaknext",
+];
 
 /// The frame whose sequences are read as code bodies, the others as
 /// modules.
@@ -134,14 +142,15 @@ mod tests {
 
     /// The count the gate holds `generate-syntax` to: every program with
     /// its four near misses, and the sequences of lengths 0 to 3 over 39
-    /// tokens in each of three frames.
+    /// tokens in each of five frames: a code body, and a class header and
+    /// an instance side in a module of each dialect.
     #[test]
     fn the_expected_files_count_programs_near_misses_and_framed_sequences() {
-        assert_eq!(expected_files(0, 0), 3);
-        assert_eq!(expected_files(10, 1), 50 + 3 * 40);
+        assert_eq!(expected_files(0, 0), 5);
+        assert_eq!(expected_files(10, 1), 50 + 5 * 40);
         assert_eq!(
             expected_files(10_000, 3),
-            50_000 + 3 * (1 + 39 + 39 * 39 + 39 * 39 * 39)
+            50_000 + 5 * (1 + 39 + 39 * 39 + 39 * 39 * 39)
         );
     }
 

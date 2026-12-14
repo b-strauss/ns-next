@@ -53,7 +53,8 @@ directory:
   log prints and the variable `NS_NEXT_SYNTAX_SEED` repeats, each walked
   over the table of the dialect its header selects, their near misses,
   and every sequence of up to three tokens over the reduced token
-  alphabet in three frames, the code bodies read in both dialects --
+  alphabet in five frames, a code body read in both dialects and a
+  class header and an instance side in a module of each dialect --
   compared as the grammar's
   differential run compares the sources, and then by the plugin's
   `lexerComparisonTest`, which the variable
