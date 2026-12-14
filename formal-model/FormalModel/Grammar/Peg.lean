@@ -13,9 +13,9 @@ certificate the kernel checks (`Admissible.lean`).
 
 An expression answers a success with the children it derived and the
 input it left, a plain failure, or a throw of a label (`Outcome`); a
-nonterminal wraps its alternative's children in a node of Task 8's
-`DerivationTree`, numbered by the alternative of the book's production
-it took, an inner choice told apart by its children
+nonterminal wraps its alternative's children in a node of
+`DerivationTree` (`Derivation.lean`), numbered by the alternative of the
+book's production it took, an inner choice told apart by its children
 (`formal-model.md`, "The grammar as a declarative relation").
 
 **Termination without fuel.** The interpreter carries the weight of the
