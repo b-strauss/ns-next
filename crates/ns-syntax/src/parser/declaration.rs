@@ -514,7 +514,7 @@ impl<'a> Parser<'a> {
         let pattern = if self.at_binary_selector_pattern() {
             let (name, span) = self.take_binary_selector();
             let selector = Identifier { name, span };
-            // `binaryPattern → binaryOperator parameter` carries no label:
+            // `binaryPattern ← binaryOperator parameter` carries no label:
             // `class A = ( ... )` is read past the first alternative's `=`
             // pattern without its parameter (`r[syntax.class-declaration]`).
             let name = self
@@ -1936,7 +1936,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// Whether a member of a side is read as a method: `method →
+    /// Whether a member of a side is read as a method: `method ←
     /// [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method`
     /// is the member where its pattern throws a label of its own, or
     /// derives with `= (` after it; where the pattern or the `= (` fails

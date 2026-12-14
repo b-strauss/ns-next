@@ -824,7 +824,7 @@ impl<'a> Parser<'a> {
     /// message the source does not have is left out.
     fn parse_cascade_message(&mut self) -> Option<MessageSend> {
         let start = self.current().span;
-        // `cascade → (";" (keywordMessage | binaryMessage |
+        // `cascade ← (";" (keywordMessage | binaryMessage |
         // unaryMessage)^syntax.cascade)+`: a `<-:` no message follows is
         // the cascade message's failure (`r[syntax.cascade]`).
         let eventual = self.eat_eventual_send_operator(Some("syntax.cascade"), |parser| {
@@ -993,7 +993,7 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// `expression → setterKeyword* sendExpression
+    /// `expression ← setterKeyword* sendExpression
     /// !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send`: a
     /// setter keyword after a whole expression -- a cascade's too, `x foo;
     /// bar y:: 1` -- is no message of it, and a `<-:` left there began

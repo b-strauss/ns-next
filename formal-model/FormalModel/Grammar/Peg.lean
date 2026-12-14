@@ -37,7 +37,7 @@ admissibility certificate proves never happens.
 
 **Repetitions are loops.** A repetition, a sequence and a choice are
 tail-recursive over their parts, and a nonterminal's own tail call --
-`statements → expression ["." statements]`, `typeExpr`, `setterBound`,
+`statements ← expression ["." statements]`, `typeExpr`, `setterBound`,
 `blockArgTypes`, which the book accepts at any length -- is run by
 `step`, a loop over a stack of frames on the heap that assembles Task
 8's right-nested tree when the innermost alternative completes. So the
