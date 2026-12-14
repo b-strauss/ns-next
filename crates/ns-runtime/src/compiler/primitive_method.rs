@@ -321,7 +321,7 @@ fn parameter_names(pattern: &ast::MessagePattern) -> Vec<&str> {
     match pattern {
         ast::MessagePattern::Unary { .. } => Vec::new(),
         ast::MessagePattern::Binary { parameter, .. } => vec![parameter.name.name.as_str()],
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| part.parameter.name.name.as_str())
             .collect(),

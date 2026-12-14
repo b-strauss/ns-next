@@ -1,0 +1,560 @@
+import FormalModel.Grammar.Levels
+
+/-!
+# Every derivation is bracket-balanced
+
+`docs/design/formal-model.md`, "The class-side lemma": where the first
+alternative of a class declaration throws at its class side, the second
+alternative reads the same tokens otherwise, and where what it reads
+ends is located by the brackets around it. Every production of the
+grammar writes its parentheses, square brackets and braces in pairs,
+each optional part, repetition and alternative of a choice balanced on
+its own, so every derivation's frontier is balanced in each pair: as
+many closing brackets as opening ones, and no prefix with more
+(`Derives.balanced`).
+
+A list's *profile* in a pair is its net count, opening minus closing,
+and the lowest net count any of its prefixes reaches, the empty one
+included; a list is balanced where its profile is `(0, 0)`. The
+profile of an alternative's parts is computed from its items alone
+(`itemsProfile`), a nonterminal counting as balanced, so that one
+decision per production, by evaluation, covers it.
+-/
+
+namespace FormalModel.Grammar
+
+open FormalModel.Lexical
+
+/-- The three pairs of brackets the grammar nests. -/
+inductive BracketPair where
+  | parentheses
+  | squareBrackets
+  | braces
+  deriving DecidableEq, Repr
+
+/-- The kind of a pair's opening bracket. -/
+def BracketPair.opening : BracketPair → TokenKind
+  | .parentheses => .leftParenthesis
+  | .squareBrackets => .leftBracket
+  | .braces => .leftBrace
+
+/-- The kind of a pair's closing bracket. -/
+def BracketPair.closing : BracketPair → TokenKind
+  | .parentheses => .rightParenthesis
+  | .squareBrackets => .rightBracket
+  | .braces => .rightBrace
+
+/-- What a token of the kind adds to the pair's count: one for the
+opening bracket, minus one for the closing one. -/
+def BracketPair.step (pair : BracketPair) (kind : TokenKind) : Int :=
+  if kind = pair.opening then 1 else if kind = pair.closing then -1 else 0
+
+/-- What the token a terminal reads adds to the pair's count: only a
+token of exactly a bracket's kind is a bracket. -/
+def Terminal.bracketStep (pair : BracketPair) : Terminal → Int
+  | .kind expected => pair.step expected
+  | _ => 0
+
+/-- Two profiles one after the other: the counts add, and the lowest
+count is the first part's or the first's net count and the second's
+lowest. -/
+def combineProfiles (first second : Int × Int) : Int × Int :=
+  (first.1 + second.1, min first.2 (first.1 + second.2))
+
+/-- A list of tokens' profile in the pair: its net count and the lowest
+count of its prefixes. -/
+def tokensProfile (pair : BracketPair) : List GrammarToken → Int × Int
+  | [] => (0, 0)
+  | token :: later =>
+    combineProfiles (pair.step token.kind, min 0 (pair.step token.kind))
+      (tokensProfile pair later)
+
+/-- A balanced part's profile, or none where the part is not balanced. -/
+def balancedPart : Option (Int × Int) → Option (Int × Int)
+  | some (0, 0) => some (0, 0)
+  | _ => none
+
+mutual
+
+/-- An item's profile: a terminal's step, a nonterminal balanced, an
+optional part or a repetition balanced if its items are, a choice
+balanced if every alternative is, a joined part its items' profile;
+none where a part that may be left out or repeated is unbalanced. -/
+def itemProfile (pair : BracketPair) : Item → Option (Int × Int)
+  | .terminal terminal => some (terminal.bracketStep pair, min 0 (terminal.bracketStep pair))
+  | .symbol _ => some (0, 0)
+  | .optional inner => balancedPart (itemsProfile pair inner)
+  | .many inner => balancedPart (itemsProfile pair inner)
+  | .choice alternatives => alternativesProfile pair alternatives
+  | .touching inner => itemsProfile pair inner
+
+/-- The profile of items one after another. -/
+def itemsProfile (pair : BracketPair) : List Item → Option (Int × Int)
+  | [] => some (0, 0)
+  | item :: later =>
+    match itemProfile pair item, itemsProfile pair later with
+    | some first, some second => some (combineProfiles first second)
+    | _, _ => none
+
+/-- A choice's profile: balanced if every alternative is. -/
+def alternativesProfile (pair : BracketPair) : List (List Item) → Option (Int × Int)
+  | [] => some (0, 0)
+  | alternative :: others =>
+    match balancedPart (itemsProfile pair alternative), alternativesProfile pair others with
+    | some _, some _ => some (0, 0)
+    | _, _ => none
+
+end
+
+theorem combineProfiles_assoc (first second third : Int × Int) :
+    combineProfiles (combineProfiles first second) third =
+      combineProfiles first (combineProfiles second third) := by
+  simp only [combineProfiles, Prod.mk.injEq]
+  constructor <;> omega
+
+/-- A balanced part in front changes no profile whose lowest count is at
+most zero. -/
+theorem combineProfiles_balanced_left {profile : Int × Int} (lowest : profile.2 ≤ 0) :
+    combineProfiles (0, 0) profile = profile := by
+  obtain ⟨net, low⟩ := profile
+  simp only [combineProfiles, Prod.mk.injEq]
+  constructor <;> omega
+
+/-- The empty prefix counts too: no list's lowest count is above zero. -/
+theorem tokensProfile_lowest (pair : BracketPair) :
+    (tokens : List GrammarToken) → (tokensProfile pair tokens).2 ≤ 0
+  | [] => by simp [tokensProfile]
+  | token :: later => by
+    simp only [tokensProfile, combineProfiles]
+    omega
+
+theorem tokensProfile_append (pair : BracketPair) :
+    (first second : List GrammarToken) →
+      tokensProfile pair (first ++ second) =
+        combineProfiles (tokensProfile pair first) (tokensProfile pair second)
+  | [], second => by
+    simp only [List.nil_append, tokensProfile]
+    exact (combineProfiles_balanced_left (tokensProfile_lowest pair second)).symm
+  | token :: later, second => by
+    simp only [List.cons_append, tokensProfile, tokensProfile_append pair later second,
+      combineProfiles_assoc]
+
+theorem balancedPart_eq_some {part : Option (Int × Int)} {balanced : Int × Int}
+    (equal : balancedPart part = some balanced) : part = some (0, 0) ∧ balanced = (0, 0) := by
+  match part, equal with
+  | some (0, 0), equal =>
+    simp only [balancedPart, Option.some.injEq] at equal
+    exact ⟨rfl, equal.symm⟩
+
+theorem itemsProfile_cons {pair : BracketPair} {item : Item} {later : List Item}
+    {profile : Int × Int} (equal : itemsProfile pair (item :: later) = some profile) :
+    ∃ first second, itemProfile pair item = some first ∧ itemsProfile pair later = some second ∧
+      profile = combineProfiles first second := by
+  simp only [itemsProfile] at equal
+  split at equal
+  · rename_i first second itemEqual laterEqual
+    simp only [Option.some.injEq] at equal
+    exact ⟨first, second, itemEqual, laterEqual, equal.symm⟩
+  · cases equal
+
+theorem alternativesProfile_balanced {pair : BracketPair} :
+    {alternatives : List (List Item)} → {profile : Int × Int} →
+      alternativesProfile pair alternatives = some profile → profile = (0, 0)
+  | [], _, equal => by
+    simp only [alternativesProfile, Option.some.injEq] at equal
+    exact equal.symm
+  | _ :: _, _, equal => by
+    simp only [alternativesProfile] at equal
+    split at equal
+    · simp only [Option.some.injEq] at equal
+      exact equal.symm
+    · cases equal
+
+mutual
+
+/-- No item's lowest count is above zero. -/
+theorem itemProfile_lowest {pair : BracketPair} :
+    (item : Item) → {profile : Int × Int} → itemProfile pair item = some profile →
+      profile.2 ≤ 0
+  | .terminal _, _, equal => by
+    simp only [itemProfile, Option.some.injEq] at equal
+    subst equal
+    exact Int.min_le_left _ _
+  | .symbol _, _, equal => by
+    simp only [itemProfile, Option.some.injEq] at equal
+    subst equal
+    exact Int.le_refl _
+  | .optional _, _, equal
+  | .many _, _, equal => by
+    simp only [itemProfile] at equal
+    rw [(balancedPart_eq_some equal).2]
+    exact Int.le_refl _
+  | .choice _, _, equal => by
+    simp only [itemProfile] at equal
+    rw [alternativesProfile_balanced equal]
+    exact Int.le_refl _
+  | .touching inner, _, equal => by
+    simp only [itemProfile] at equal
+    exact itemsProfile_lowest inner equal
+
+/-- No items' lowest count is above zero. -/
+theorem itemsProfile_lowest {pair : BracketPair} :
+    (items : List Item) → {profile : Int × Int} → itemsProfile pair items = some profile →
+      profile.2 ≤ 0
+  | [], _, equal => by
+    simp only [itemsProfile, Option.some.injEq] at equal
+    subst equal
+    exact Int.le_refl _
+  | item :: _, _, equal => by
+    obtain ⟨first, second, itemEqual, _, rfl⟩ := itemsProfile_cons equal
+    have := itemProfile_lowest item itemEqual
+    simp only [combineProfiles]
+    omega
+
+end
+
+theorem itemsProfile_append {pair : BracketPair} :
+    (first : List Item) → {second : List Item} → {firstProfile secondProfile : Int × Int} →
+      itemsProfile pair first = some firstProfile →
+      itemsProfile pair second = some secondProfile →
+        itemsProfile pair (first ++ second) =
+          some (combineProfiles firstProfile secondProfile)
+  | [], _, _, _, firstEqual, secondEqual => by
+    simp only [itemsProfile, Option.some.injEq] at firstEqual
+    subst firstEqual
+    rw [List.nil_append, secondEqual,
+      combineProfiles_balanced_left (itemsProfile_lowest _ secondEqual)]
+  | item :: later, _, _, _, firstEqual, secondEqual => by
+    obtain ⟨itemProfileValue, laterProfile, itemEqual, laterEqual, rfl⟩ :=
+      itemsProfile_cons firstEqual
+    simp only [List.cons_append, itemsProfile, itemEqual,
+      itemsProfile_append later laterEqual secondEqual, combineProfiles_assoc]
+
+theorem alternativesProfile_cons {pair : BracketPair} {alternative : List Item}
+    {others : List (List Item)} {profile : Int × Int}
+    (equal : alternativesProfile pair (alternative :: others) = some profile) :
+    itemsProfile pair alternative = some (0, 0) ∧ alternativesProfile pair others = some (0, 0) := by
+  simp only [alternativesProfile] at equal
+  split at equal
+  · rename_i first second firstEqual othersEqual
+    refine ⟨(balancedPart_eq_some firstEqual).1, ?_⟩
+    rw [othersEqual, alternativesProfile_balanced othersEqual]
+  · cases equal
+
+/-- Whether a kind is one of the six brackets. -/
+def isBracketKind : TokenKind → Bool
+  | .leftParenthesis | .rightParenthesis | .leftBracket | .rightBracket | .leftBrace
+  | .rightBrace => true
+  | _ => false
+
+/-- A token of no bracket's kind changes no pair's count. -/
+theorem BracketPair.step_eq_zero {pair : BracketPair} {kind : TokenKind}
+    (notBracket : isBracketKind kind = false) : pair.step kind = 0 := by
+  cases pair <;> cases kind <;>
+    simp_all [isBracketKind, BracketPair.step, BracketPair.opening, BracketPair.closing]
+
+/-- What a terminal reads adds to a pair's count what the terminal's
+class says: only a token of exactly a bracket's kind is a bracket, and a
+split's piece is a `>` or a `|`. -/
+theorem Matches.bracketStep {pair : BracketPair} {terminal : Terminal}
+    {input after : List GrammarToken} {token : GrammarToken}
+    (matched : Matches terminal input after token) :
+    pair.step token.kind = terminal.bracketStep pair := by
+  cases matched with
+  | whole accepted =>
+    cases terminal
+    case kind expected =>
+      simp only [Terminal.accepts, beq_iff_eq] at accepted
+      simp only [Terminal.bracketStep, accepted]
+    all_goals
+      simp only [Terminal.bracketStep]
+      apply BracketPair.step_eq_zero
+      revert accepted
+      simp only [Terminal.accepts, TokenCondition.isName, TokenCondition.isNameButNotReserved,
+        TokenCondition.isAccessModifier, TokenCondition.isString, TokenCondition.isWord,
+        TokenCondition.isSelectorButNotMinus]
+      generalize token.kind = kind
+      cases kind <;> simp [isBracketKind]
+  | closingAngleSplit split =>
+    rw [(splitClosingAngle_covers split).2.1]
+    cases pair <;> rfl
+  | expectedBarSplit split =>
+    rw [(splitDoubleBar_covers split).2.1]
+    cases pair <;> rfl
+
+theorem combineProfiles_balanced_twice (profile : Int × Int) :
+    combineProfiles (0, 0) (combineProfiles (0, 0) profile) = combineProfiles (0, 0) profile := by
+  simp only [combineProfiles, Prod.mk.injEq]
+  constructor <;> omega
+
+/-- The parts of an alternative have the profile their items give, and
+every derivation among them is balanced in each pair of brackets. -/
+theorem DerivesItems.profile {pair : BracketPair} {dialect : Dialect} {items : List Item}
+    {input rest : List GrammarToken} {children : DerivationForest}
+    (derivation : DerivesItems dialect items input rest children) {profile : Int × Int}
+    (equal : itemsProfile pair items = some profile) :
+    tokensProfile pair children.frontier = profile := by
+  revert profile
+  show ∀ {profile : Int × Int}, itemsProfile pair items = some profile → _
+  induction derivation using DerivesItems.rec
+    (motive_1 := fun _ _ _ _ tree _ => tokensProfile pair tree.frontier = (0, 0))
+  case done =>
+    intro profile equal
+    simp only [itemsProfile, Option.some.injEq] at equal
+    subst equal
+    rfl
+  case terminal matched _ later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile, Option.some.injEq] at itemEqual
+    subst itemEqual
+    simp only [DerivationForest.frontier, DerivationTree.frontier, List.singleton_append,
+      tokensProfile, Matches.bracketStep matched, later laterEqual]
+  case symbol _ _ derives later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile, Option.some.injEq] at itemEqual
+    subst itemEqual
+    simp only [DerivationForest.frontier, tokensProfile_append, derives, later laterEqual]
+  case optionalPresent _ _ present later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨innerEqual, rfl⟩ := balancedPart_eq_some itemEqual
+    simp only [DerivationForest.frontier_append, tokensProfile_append, present innerEqual,
+      later laterEqual]
+  case optionalAbsent _ later | manyDone _ later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨-, rfl⟩ := balancedPart_eq_some itemEqual
+    rw [later laterEqual, combineProfiles_balanced_left (itemsProfile_lowest _ laterEqual)]
+  case manyMore _ again =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨innerEqual, rfl⟩ := balancedPart_eq_some itemEqual
+    rw [again (itemsProfile_append _ innerEqual equal), combineProfiles_balanced_twice]
+  case choiceFirst _ chosen =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨firstEqual, -⟩ := alternativesProfile_cons itemEqual
+    rw [alternativesProfile_balanced itemEqual]
+    exact chosen (itemsProfile_append _ firstEqual laterEqual)
+  case choiceLater _ chosen =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    obtain ⟨-, othersEqual⟩ := alternativesProfile_cons itemEqual
+    rw [alternativesProfile_balanced itemEqual]
+    exact chosen (by simp only [itemsProfile, itemProfile, othersEqual, laterEqual])
+  case touching _ _ later =>
+    intro profile equal
+    obtain ⟨first, second, itemEqual, laterEqual, rfl⟩ := itemsProfile_cons equal
+    simp only [itemProfile] at itemEqual
+    exact later (itemsProfile_append _ itemEqual laterEqual)
+  all_goals first
+    | rfl
+    | (simp only [DerivationTree.frontier]; apply_assumption; cases pair <;> decide)
+
+/-- Every derivation is balanced in each pair of brackets: its frontier
+closes every bracket it opens and closes none it did not open. -/
+theorem Derives.balanced {pair : BracketPair} {dialect : Dialect} {nonterminal : Nonterminal}
+    {input rest : List GrammarToken} {tree : DerivationTree}
+    (derivation : Derives dialect nonterminal input rest tree) :
+    tokensProfile pair tree.frontier = (0, 0) := by
+  induction derivation using Derives.rec (motive_2 := fun _ _ _ _ _ _ => True)
+  all_goals first
+    | exact True.intro
+    | exact DerivesItems.profile ‹DerivesItems _ _ _ _ _› (by cases pair <;> decide)
+    | rfl
+
+/-! ## The profile carried over to the input
+
+A derivation reads its frontier from its input (`Derives.consumes`),
+each terminal the token itself or the first piece of a split. A split's
+pieces are a `>` or a `|` and a rest of kinds a selector's characters are
+read as (`continuesSelector`, decision 28), never a bracket, so the
+input a derivation consumes has its frontier's profile in every pair,
+and what it leaves is the rest of the input with bracket-free pieces in
+front (`consumeAll_carries`). So two balanced readings from one input,
+each followed by a closing bracket, leave the same input
+(`balanced_rests_agree`), whatever reads them. -/
+
+/-- No token of the list is a bracket. -/
+def BracketFree (pieces : List GrammarToken) : Prop :=
+  ∀ piece ∈ pieces, isBracketKind piece.kind = false
+
+theorem bracketFree_nil : BracketFree [] := fun _ member => nomatch member
+
+/-- A selector's characters are never read as a bracket. -/
+theorem isBracketKind_of_continuesSelector {kind : TokenKind}
+    (continues : continuesSelector kind = true) : isBracketKind kind = false := by
+  cases kind <;> simp_all [continuesSelector, isBracketKind]
+
+/-- A bracket-free list is balanced in every pair. -/
+theorem tokensProfile_bracketFree {pair : BracketPair} :
+    {pieces : List GrammarToken} → BracketFree pieces → tokensProfile pair pieces = (0, 0)
+  | [], _ => rfl
+  | piece :: later, free => by
+    have head := BracketPair.step_eq_zero (pair := pair) (free piece (List.mem_cons_self ..))
+    have tail := tokensProfile_bracketFree (pair := pair) (pieces := later)
+      fun other member => free other (List.mem_cons_of_mem _ member)
+    simp only [tokensProfile, head, tail, combineProfiles]
+    decide
+
+/-- A terminal read from the input is its first token, of the same step
+in every pair, or a split's first piece, the split's other pieces left
+in front of the rest. -/
+theorem consumeTerminal_carries {input rest : List GrammarToken} {terminal : GrammarToken}
+    (consumed : consumeTerminal input terminal = some rest) :
+    ∃ token suffix pieces, input = token :: suffix ∧ rest = pieces ++ suffix ∧
+      BracketFree pieces ∧ ∀ pair : BracketPair, pair.step token.kind = pair.step terminal.kind := by
+  cases input with
+  | nil => simp [consumeTerminal] at consumed
+  | cons token later =>
+    by_cases same : token = terminal
+    · subst same
+      simp only [consumeTerminal, ite_true, Option.some.injEq] at consumed
+      subst consumed
+      exact ⟨token, later, [], rfl, rfl, bracketFree_nil, fun _ => rfl⟩
+    · cases angle : splitClosingAngle token with
+      | some split =>
+        obtain ⟨first, more⟩ := split
+        by_cases isFirst : first = terminal
+        · subst isFirst
+          simp only [consumeTerminal, same, angle, ite_true, ite_false,
+            Option.some.injEq] at consumed
+          subst consumed
+          obtain ⟨selector, angleKind, _, _, kinds, _⟩ := splitClosingAngle_covers angle
+          refine ⟨token, later, more, rfl, rfl,
+            fun piece member => isBracketKind_of_continuesSelector (kinds piece member),
+            fun pair => ?_⟩
+          rw [selector, angleKind]
+          cases pair <;> rfl
+        · simp [consumeTerminal, same, angle, isFirst] at consumed
+      | none =>
+        cases bar : splitDoubleBar token with
+        | some split =>
+          obtain ⟨first, more⟩ := split
+          by_cases isFirst : first = terminal
+          · subst isFirst
+            simp only [consumeTerminal, same, angle, bar, ite_true, ite_false,
+              Option.some.injEq] at consumed
+            subst consumed
+            obtain ⟨bars, barKind, _, kinds, _, _⟩ := splitDoubleBar_covers bar
+            refine ⟨token, later, more, rfl, rfl,
+              fun piece member => by rw [kinds piece member]; rfl, fun pair => ?_⟩
+            rw [bars, barKind]
+            cases pair <;> rfl
+          · simp [consumeTerminal, same, angle, bar, isFirst] at consumed
+        | none => simp [consumeTerminal, same, angle, bar] at consumed
+
+/-- What a frontier is read from: a part of the input of the frontier's
+profile in every pair, and the input after it, with bracket-free pieces
+of a split in front, left. -/
+theorem consumeAll_carries :
+    (frontier : List GrammarToken) → {input rest : List GrammarToken} →
+      consumeAll input frontier = some rest →
+        ∃ consumed suffix pieces, input = consumed ++ suffix ∧ rest = pieces ++ suffix ∧
+          BracketFree pieces ∧
+          ∀ pair : BracketPair, tokensProfile pair consumed = tokensProfile pair frontier
+  | [], input, rest, consumed => by
+    simp only [consumeAll] at consumed
+    cases consumed
+    exact ⟨[], input, [], rfl, rfl, bracketFree_nil, fun _ => rfl⟩
+  | terminal :: later, input, rest, consumed => by
+    simp only [consumeAll] at consumed
+    cases first : consumeTerminal input terminal with
+    | none => simp [first] at consumed
+    | some middle =>
+      simp only [first, Option.bind_some] at consumed
+      obtain ⟨token, suffix, pieces, rfl, rfl, free, steps⟩ := consumeTerminal_carries first
+      obtain ⟨laterConsumed, laterSuffix, laterPieces, middleIs, rfl, laterFree, profiles⟩ :=
+        consumeAll_carries later consumed
+      rcases List.append_eq_append_iff.mp middleIs with
+        ⟨extra, laterIs, suffixIs⟩ | ⟨extra, piecesIs, laterSuffixIs⟩
+      · -- The later terminals read past the pieces, into the input.
+        subst laterIs suffixIs
+        refine ⟨token :: extra, laterSuffix, laterPieces, by simp, rfl, laterFree,
+          fun pair => ?_⟩
+        have extraProfile := profiles pair
+        rw [tokensProfile_append, tokensProfile_bracketFree free,
+          combineProfiles_balanced_left (tokensProfile_lowest pair extra)] at extraProfile
+        simp only [tokensProfile, steps pair, extraProfile]
+      · -- The later terminals read within the pieces.
+        subst piecesIs laterSuffixIs
+        refine ⟨[token], suffix, laterPieces ++ extra, rfl, by simp,
+          fun piece member => ?_, fun pair => ?_⟩
+        · rcases List.mem_append.mp member with inLater | inExtra
+          · exact laterFree piece inLater
+          · exact free piece (List.mem_append_right _ inExtra)
+        · have readFree : BracketFree laterConsumed :=
+            fun piece member => free piece (List.mem_append_left _ member)
+          have laterProfile := profiles pair
+          rw [tokensProfile_bracketFree readFree] at laterProfile
+          simp only [tokensProfile, steps pair, ← laterProfile]
+
+/-- What a frontier leaves where a closing bracket follows is the rest
+of the input after a part of the frontier's profile: no piece of a split
+stands in front of a bracket. -/
+theorem consumeAll_before_closing {pair : BracketPair} {frontier input rest : List GrammarToken}
+    (consumed : consumeAll input frontier = some rest)
+    (closes : ∃ token later, rest = token :: later ∧ pair.step token.kind = -1) :
+    ∃ part, input = part ++ rest ∧ tokensProfile pair part = tokensProfile pair frontier := by
+  obtain ⟨part, suffix, pieces, rfl, rfl, free, profiles⟩ := consumeAll_carries frontier consumed
+  obtain ⟨token, later, restIs, closing⟩ := closes
+  cases pieces with
+  | nil => exact ⟨part, by simp, profiles pair⟩
+  | cons piece more =>
+    simp only [List.cons_append, List.cons.injEq] at restIs
+    obtain ⟨rfl, -⟩ := restIs
+    rw [BracketPair.step_eq_zero (free piece (List.mem_cons_self ..))] at closing
+    cases closing
+
+/-- Two balanced frontiers read from one input, each followed by a
+closing bracket of the pair, leave the same input: the shorter part of
+the input they consume would be followed in the longer by an unmatched
+closing bracket. -/
+theorem balanced_rests_agree {pair : BracketPair}
+    {input first second firstRest secondRest : List GrammarToken}
+    (firstConsumed : consumeAll input first = some firstRest)
+    (secondConsumed : consumeAll input second = some secondRest)
+    (firstBalanced : tokensProfile pair first = (0, 0))
+    (secondBalanced : tokensProfile pair second = (0, 0))
+    (firstCloses : ∃ token later, firstRest = token :: later ∧ pair.step token.kind = -1)
+    (secondCloses : ∃ token later, secondRest = token :: later ∧ pair.step token.kind = -1) :
+    firstRest = secondRest := by
+  obtain ⟨firstPart, firstIs, firstProfile⟩ := consumeAll_before_closing firstConsumed firstCloses
+  obtain ⟨secondPart, secondIs, secondProfile⟩ :=
+    consumeAll_before_closing secondConsumed secondCloses
+  rw [firstBalanced] at firstProfile
+  rw [secondBalanced] at secondProfile
+  have unmatched : ∀ {shorter longer extra rest : List GrammarToken},
+      tokensProfile pair shorter = (0, 0) → tokensProfile pair longer = (0, 0) →
+      longer = shorter ++ extra → rest = extra ++ (rest.drop extra.length) →
+      (∃ token later, rest = token :: later ∧ pair.step token.kind = -1) → extra = [] := by
+    intro shorter longer extra rest shorterProfile longerProfile longerIs restIs closes
+    cases extra with
+    | nil => rfl
+    | cons token more =>
+      obtain ⟨closing, later, restCons, steps⟩ := closes
+      rw [restCons, List.cons_append, List.cons.injEq] at restIs
+      obtain ⟨rfl, -⟩ := restIs
+      rw [longerIs, tokensProfile_append, shorterProfile] at longerProfile
+      have lowest := tokensProfile_lowest pair more
+      simp only [tokensProfile, steps, combineProfiles, Prod.mk.injEq] at longerProfile
+      omega
+  rcases List.append_eq_append_iff.mp (firstIs.symm.trans secondIs) with
+    ⟨extra, longerIs, restIs⟩ | ⟨extra, longerIs, restIs⟩
+  · have empty := unmatched firstProfile secondProfile longerIs
+      (by rw [restIs, List.drop_left]) firstCloses
+    subst empty
+    simpa using restIs
+  · have empty := unmatched secondProfile firstProfile longerIs
+      (by rw [restIs, List.drop_left]) secondCloses
+    subst empty
+    simpa using restIs.symm
+
+end FormalModel.Grammar

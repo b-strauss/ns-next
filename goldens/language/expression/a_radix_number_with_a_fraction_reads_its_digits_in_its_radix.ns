@@ -1,0 +1,29 @@
+/// A radix number with a fraction or an exponent denotes the `Float`
+/// nearest its digits read in its radix, those after the point included,
+/// times ten to its exponent: the exponent is a power of ten whatever the
+/// radix, as the radix itself is written in base ten.
+class RadixFloats = () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: 16r1.8 printString;
+        newLine.
+    transcript
+        show: 2r0.01 printString;
+        newLine.
+    transcript
+        show: 2r1e3 printString;
+        newLine.
+    transcript
+        show: 16r1Fe2 printString;
+        newLine.
+    transcript
+        show: 16r-1.8 printString;
+        newLine.
+    transcript
+        show: 36rZ.I printString;
+        newLine.
+  )
+)

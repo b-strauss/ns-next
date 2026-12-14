@@ -1,0 +1,8 @@
+rules = ["syntax.type"]
+stdout = '''
+3
+42
+nil
+2 0
+#done
+'''

@@ -2,10 +2,13 @@
 
 mod declaration;
 mod expression;
+mod tokens;
+mod types;
 
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::token::{Token, TokenKind};
+use tokens::Tokens;
 
 /// Maximum nesting depth for the recursive parser productions guarded by
 /// [`Parser::enter`] / [`Parser::leave`] (`parse_primary`,
@@ -35,7 +38,9 @@ const RECOVERY_WORK_PER_TOKEN: usize = 256;
 
 pub struct Parser<'a> {
     source: &'a str,
-    tokens: Vec<Token>,
+    /// The tokens as split so far, a gap buffer so that a split costs
+    /// what the parse already paid for ([`Tokens`]).
+    tokens: Tokens,
     position: usize,
     diagnostics: Vec<Diagnostic>,
     /// Current recursion depth across the guarded productions. Incremented by
@@ -69,20 +74,69 @@ pub struct Parser<'a> {
     /// wrong. Each statement of a run of half-typed members asks again for
     /// the members after it.
     member_ends: std::collections::HashMap<(u32, u32), Option<u32>>,
+    /// Whether a class declaration whose name an `=` and a name follow
+    /// was read with a message pattern (`parse_class_declaration`), keyed
+    /// by the offset of that `=`, the innermost bound after it and the
+    /// depth it was parsed at -- all its choice depends on. The budget is
+    /// not: the reading is decided by where each reading's first failure
+    /// to derive stands, and a recovery, the budget's only spender, runs
+    /// only after a failure to derive, never before the first.
+    /// Each reading is tried at most once per key, so a nest of such
+    /// declarations that each fail with a factory is parsed again only for
+    /// the reading each level keeps, not anew for every reading of every
+    /// level above it, which took work exponential in the nest's depth.
+    class_readings: std::collections::HashMap<(u32, u32, u32), bool>,
+    /// Whether a slot section that opens with two bars was read as a
+    /// simultaneous one (`parse_slot_declarations`), keyed as
+    /// `class_readings` is, by the offset of its first bar, the innermost
+    /// bound after it and the depth, and for the same reason: the
+    /// simultaneous reading is tried over the whole section first and the
+    /// sequential one where it fails, so a nest of such sections in
+    /// initializers that each fail the simultaneous reading -- `[ || a = [
+    /// || a = 1 || a ] || a ]`, valid -- took work exponential in the
+    /// nest's depth.
+    slot_section_readings: std::collections::HashMap<(u32, u32, u32), bool>,
     /// How many times [`Parser::enter`] refused to go deeper: an answer
     /// the depth guard cut short depends on the depth it was asked at, so
     /// `member_ends` does not keep it.
     depth_refusals: usize,
-    /// The empty parts and pattern literals parsed so far, for the
+    /// The empty parts parsed so far, for the
     /// attachment of a parse without an error (`attach::Exclusions`);
     /// rolled back with the cursor by [`Parser::restore`].
     exclusions: crate::attach::Exclusions,
-    /// How many pattern literals the parse is inside. A pattern's tuple
-    /// holds expressions, so pattern literals and blocks are parsed inside
-    /// one, but all of it is the outer literal's text, which the tree keeps
-    /// as text: nothing inside is recorded. Balanced by construction, so no
-    /// checkpoint keeps it.
-    pattern_depth: u32,
+    /// The tokens split -- a closing `>` off a binary selector
+    /// ([`Parser::take_closing_angle`]), a `||` into two `|`
+    /// ([`Parser::take_bar`]), a negative number --, in the order split,
+    /// so that [`Parser::restore`] puts back the token a speculative parse
+    /// split.
+    splits: Vec<Split>,
+    /// The indices in `diagnostics` of the refusals made where the book's
+    /// grammar fails without a label (`r[syntax.peg]`): a message pattern
+    /// none of whose forms begins, a binary pattern without its parameter.
+    /// A choice that meets one goes on to its next alternative, where a
+    /// thrown label would end the parse (`Parser::first_failure_throws`).
+    plain_failures: Vec<usize>,
+    /// Whether a statement's recovery keeps the diagnostic it drops, put
+    /// before what it reports instead: set for `parse` and
+    /// `parse_code_body`, whose first diagnostic is the book's refusal,
+    /// the first derivation failure of the parse without recovery; left
+    /// unset for `parse_for_editor`, which shows the member it recovered.
+    keeps_dropped_failure: bool,
+    /// The dialect the source is written in (`r[syntax.dialect]`): a
+    /// module's, decided by its language id, or the one a code body
+    /// standing alone is read in. A production NewspeakNext changes will
+    /// branch on it; none does yet.
+    dialect: Dialect,
+    /// The rule of the label the book's grammar meets where the
+    /// expression being parsed cannot begin (`r[syntax.peg]`): the closer
+    /// of the body a statement stands in, `syntax.statements` after a `^`,
+    /// `syntax.primary` in parentheses and a keyword's argument, the
+    /// rule of the construct an initializer or an element stands in.
+    expression_rule: &'static str,
+    /// The rule of the label met where a statement of the body being
+    /// parsed is not followed by a `.` or the body's end: the closer of a
+    /// method's, a block's or a code body's standing alone.
+    closer_rule: &'static str,
     /// Every step the parse takes -- each token bumped, each position the
     /// recovery scans or checks for a member, each closer it looks up -- so
     /// a test can hold the parse's work to a bound without timing it.
@@ -98,7 +152,21 @@ pub(crate) struct Checkpoint {
     pub(crate) diagnostics: usize,
     empty_bars: usize,
     empty_class_sides: usize,
-    patterns: usize,
+    joined_selectors: usize,
+    splits: usize,
+}
+
+/// A token the parser split -- a binary selector into a closing `>` and
+/// the tokens of the rest of its characters, a `||` into two `|`, or a
+/// negative number into `-` and the number -- recorded so that `restore`
+/// undoes it: the token at `index` was `original`, and the `inserted`
+/// tokens after it are the split's. Every change to the tokens is one, so
+/// the splits are undone newest first and each index is exact.
+#[derive(Clone, Copy)]
+struct Split {
+    index: usize,
+    original: Token,
+    inserted: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -106,7 +174,7 @@ impl<'a> Parser<'a> {
         let recovery_work_left = tokens.len().saturating_mul(RECOVERY_WORK_PER_TOKEN);
         Parser {
             source,
-            tokens,
+            tokens: Tokens::new(tokens),
             position: 0,
             diagnostics: Vec::new(),
             depth: 0,
@@ -115,12 +183,35 @@ impl<'a> Parser<'a> {
             recovering: 0,
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
+            class_readings: std::collections::HashMap::new(),
+            slot_section_readings: std::collections::HashMap::new(),
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
-            pattern_depth: 0,
+            splits: Vec::new(),
+            plain_failures: Vec::new(),
+            keeps_dropped_failure: false,
+            dialect: Dialect::Newspeak3,
+            expression_rule: "syntax.compilation-unit",
+            closer_rule: "syntax.code-body",
             #[cfg(test)]
             steps: 0,
         }
+    }
+
+    /// Makes a statement's recovery keep the diagnostic it drops
+    /// (`Parser::keeps_dropped_failure`), as `parse` and `parse_code_body`
+    /// need.
+    pub fn keeping_dropped_failures(mut self) -> Parser<'a> {
+        self.keeps_dropped_failure = true;
+        self
+    }
+
+    /// The parser over a source written in `dialect`, for a code body
+    /// standing alone; a module's own language id decides its dialect.
+    pub fn in_dialect(source: &'a str, tokens: Vec<Token>, dialect: Dialect) -> Parser<'a> {
+        let mut parser = Parser::new(source, tokens);
+        parser.dialect = dialect;
+        parser
     }
 
     /// Enter a guarded recursive production. Returns `false` once the nesting
@@ -219,15 +310,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect(&mut self, kind: TokenKind) -> Option<Token> {
+    /// Consumes a token of `kind`, or refuses the text under `rule`, the
+    /// rule of the production that expects the token there and fails to
+    /// derive without it.
+    fn expect(&mut self, kind: TokenKind, rule: &'static str) -> Option<Token> {
         if self.at_kind(kind) {
             Some(self.bump())
         } else {
             let token = self.current();
-            self.diagnostics.push(Diagnostic::error(
+            self.push_refusal(
                 token.span,
-                format!("expected {kind:?}, found {}", self.found(token)),
-            ));
+                &format!("expected {kind:?}, found {}", self.found(token)),
+                rule,
+            );
             None
         }
     }
@@ -259,25 +354,124 @@ impl<'a> Parser<'a> {
     /// every place an identifier is declared or sent, with a message naming
     /// that place (`docs/design/frontend.md`, "The six reserved words").
     /// `role` completes "cannot ...": "name a parameter", "be assigned".
+    ///
+    /// The refusal is a condition on a tree already derived, as Bracha's
+    /// compiler checks it, never a failure to derive: it is pushed under
+    /// [`RESERVED_WORD`], which [`Parser::first_derivation_failure_since`]
+    /// passes over, so that a forbidden word is an error and never a reason
+    /// to read the text another way (`r[syntax.reserved-word]`).
     fn refuse_reserved_word(&mut self, name: &str, span: crate::span::Span, role: &str) {
         if RESERVED_WORDS.contains(&name) {
-            self.push_error(
+            self.push_refusal(
                 span,
                 &format!("`{name}` is a reserved word and cannot {role} (§4.1)"),
+                RESERVED_WORD,
             );
         }
+    }
+
+    /// Where the first diagnostic since `checkpoint` that fails a
+    /// derivation starts: an error, but not a side condition's refusal
+    /// over the derived tree ([`is_condition`]). Every
+    /// choice between two readings of the same tokens asks this, never
+    /// whether any error was pushed, so that a side condition never steers
+    /// it.
+    pub(crate) fn first_derivation_failure_since(&self, checkpoint: Checkpoint) -> Option<u32> {
+        self.first_derivation_failure_index(checkpoint)
+            .map(|index| self.diagnostics[index].span.start)
+    }
+
+    /// The index in `diagnostics` of the first diagnostic since
+    /// `checkpoint` that fails a derivation, as
+    /// [`Parser::first_derivation_failure_since`] counts one.
+    fn first_derivation_failure_index(&self, checkpoint: Checkpoint) -> Option<usize> {
+        (checkpoint.diagnostics..self.diagnostics.len()).find(|index| {
+            let diagnostic = &self.diagnostics[*index];
+            diagnostic.severity == crate::diagnostic::Severity::Error && !is_condition(diagnostic)
+        })
+    }
+
+    /// The first derivation failure since `checkpoint`, copied, for a
+    /// recovery that is about to drop it (`Parser::keeps_dropped_failure`).
+    pub(super) fn first_derivation_failure(&self, checkpoint: Checkpoint) -> Option<Diagnostic> {
+        self.first_derivation_failure_index(checkpoint)
+            .map(|index| self.diagnostics[index].clone())
+    }
+
+    /// Puts `diagnostic` at `index` of `diagnostics`, the indices of the
+    /// plain failures after it moved on with it.
+    pub(super) fn insert_diagnostic(&mut self, index: usize, diagnostic: Diagnostic) {
+        self.diagnostics.insert(index, diagnostic);
+        for plain in &mut self.plain_failures {
+            if *plain >= index {
+                *plain += 1;
+            }
+        }
+    }
+
+    /// `parse` with `expression_rule` set to `rule` for its length, and
+    /// restored after it.
+    pub(super) fn with_expression_rule<T>(
+        &mut self,
+        rule: &'static str,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = std::mem::replace(&mut self.expression_rule, rule);
+        let result = parse(self);
+        self.expression_rule = saved;
+        result
+    }
+
+    /// `parse` with `closer_rule` and `expression_rule` set to `rule` for
+    /// its length -- a body whose statements end at that closer -- and
+    /// restored after it.
+    pub(super) fn with_closer_rule<T>(
+        &mut self,
+        rule: &'static str,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = std::mem::replace(&mut self.closer_rule, rule);
+        let result = self.with_expression_rule(rule, parse);
+        self.closer_rule = saved;
+        result
+    }
+
+    /// [`Parser::declared_identifier`] at a place where the book's grammar
+    /// fails without a label: its refusal is recorded as a plain failure
+    /// (`Parser::plain_failures`).
+    fn declared_identifier_without_label(
+        &mut self,
+        role: &str,
+        rule: &'static str,
+    ) -> Option<Identifier> {
+        let index = self.diagnostics.len();
+        let identifier = self.declared_identifier(role, rule);
+        if identifier.is_none() {
+            self.plain_failures.push(index);
+        }
+        identifier
+    }
+
+    /// Whether the first derivation failure since `checkpoint` throws a
+    /// label, `Some(false)` where it is a plain failure, `None` where
+    /// nothing failed.
+    pub(crate) fn first_failure_throws(&self, checkpoint: Checkpoint) -> Option<bool> {
+        let index = self.first_derivation_failure_index(checkpoint)?;
+        Some(!self.plain_failures.contains(&index))
     }
 
     /// `identifier`, refused if it is a reserved word (`refuse_reserved_word`)
     /// or no name at all -- then nothing is consumed and there is none: a
     /// declaration without its name is left out, never given an empty one
-    /// the resolver would call a duplicate.
-    fn declared_identifier(&mut self, role: &str) -> Option<Identifier> {
+    /// the resolver would call a duplicate. A missing name is refused under
+    /// `rule`, the label the book's grammar throws there.
+    fn declared_identifier(&mut self, role: &str, rule: &'static str) -> Option<Identifier> {
         if !self.at_name() {
             let token = self.current();
-            self.push_error(
+            self.push_refusal(
                 token.span,
                 &format!("expected a name to {role}, found {}", self.found(token)),
+                rule,
             );
             return None;
         }
@@ -286,207 +480,189 @@ impl<'a> Parser<'a> {
         Some(identifier)
     }
 
-    fn push_error(&mut self, span: crate::span::Span, message: &str) {
+    /// An error the book's rule `rule` refuses the text under. Every
+    /// diagnostic the parser pushes is one, so that a tool comparing a
+    /// refusal with the formal model's names the rule the book does.
+    fn push_refusal(&mut self, span: crate::span::Span, message: &str, rule: &'static str) {
         self.diagnostics
-            .push(crate::diagnostic::Diagnostic::error(span, message));
+            .push(Diagnostic::refusal(span, message.to_string(), rule));
     }
 
-    /// The tokens consumed since `start`, as a type annotation; `None` when
-    /// there are none.
-    fn type_annotation_since(&self, start: usize) -> Option<TypeAnnotation> {
-        let tokens = self.tokens.get(start..self.position)?;
-        let (first, last) = (tokens.first()?, tokens.last()?);
-        Some(TypeAnnotation {
-            tokens: tokens
-                .iter()
-                .map(|token| TypeToken {
-                    kind: token.kind,
-                    text: self.text(*token).to_string(),
-                })
-                .collect(),
-            span: first.span.merge(last.span),
-        })
+    /// Whether the cursor is at a `>` that can close a type, a class's §6
+    /// type parameters or a pattern literal: the `>` token, or a binary
+    /// selector that begins with one (`r[syntax.closing-angle]`).
+    pub(super) fn at_closing_angle(&self) -> bool {
+        self.at_kind(TokenKind::GreaterThan)
+            || (self.at_kind(TokenKind::BinarySelector)
+                && self.text(self.current()).starts_with('>'))
     }
 
-    /// A method pattern's `where { ... }` type-constraint clause
-    /// (`whereClause`, `NewspeakGrammar.ns:443`; the `<:` / `::` inference
-    /// grammar of lines 382-434), kept as its tokens: the sub-grammar is large
-    /// and only documents, so the clause is taken by balancing `{}` / `[]` /
-    /// `()` until its closing brace. On an unterminated clause it pushes a
-    /// diagnostic and stops at `EndOfInput` (parity with
-    /// [`Parser::take_type_annotation`] / [`Parser::take_type_arguments`]).
-    fn take_where_clause(&mut self) -> Option<TypeAnnotation> {
-        let start = self.position;
-        self.consume_where_clause();
-        self.type_annotation_since(start)
+    /// Consumes the `>` that closes a type, a class's §6 type parameters or
+    /// a pattern literal, and answers its span; `None`, consuming nothing,
+    /// when no `>` stands at the cursor. A binary selector that begins
+    /// with `>` is split: its first character is the `>` consumed, and the
+    /// rest of its characters are read by the lexical rules into the
+    /// tokens that follow it, so that `| count <Integer>| … |` closes the
+    /// slot section with the `|` and `<x: <y: 1>>` closes both patterns
+    /// (`r[syntax.closing-angle]`; a closing `>` further out may split the
+    /// rest again). The split is undone by [`Parser::restore`] when a
+    /// speculative parse made it; [`Parser::take_bar`] splits a `||` the
+    /// same way.
+    pub(super) fn take_closing_angle(&mut self) -> Option<crate::span::Span> {
+        if self.at_kind(TokenKind::GreaterThan) {
+            return Some(self.bump().span);
+        }
+        if !self.at_closing_angle() {
+            return None;
+        }
+        let original = self.current();
+        let start = original.span.start;
+        let rest_start = start as usize + 1;
+        let rest = &self.source[rest_start..original.span.end as usize];
+        // The rest of a binary selector's characters are special characters
+        // alone, which the lexer reads without any context.
+        let (lexed, _) = crate::lexer::Lexer::new(rest).run();
+        let rest_tokens: Vec<Token> = lexed
+            .into_iter()
+            .filter(|token| token.kind != TokenKind::EndOfInput)
+            .map(|token| Token {
+                kind: token.kind,
+                span: crate::span::Span::from_offsets(
+                    rest_start + token.span.start as usize,
+                    rest_start + token.span.end as usize,
+                ),
+            })
+            .collect();
+        let closing = Token {
+            kind: TokenKind::GreaterThan,
+            span: crate::span::Span::new(start, start + 1),
+        };
+        self.split_current(closing, &rest_tokens);
+        Some(self.bump().span)
     }
 
-    fn consume_where_clause(&mut self) {
-        if !(self.at_kind(TokenKind::Identifier)
-            && self.text(self.current()) == "where"
-            && self.peek2() == TokenKind::LeftBrace)
+    /// Replaces the current token by `first` and the `rest` after it,
+    /// recorded so that [`Parser::restore`] undoes it. The split is made
+    /// at the cursor, where [`Tokens`] makes it cost no more than the
+    /// cursor's way there.
+    pub(super) fn split_current(&mut self, first: Token, rest: &[Token]) {
+        let index = self.position;
+        self.splits.push(Split {
+            index,
+            original: self.current(),
+            inserted: rest.len(),
+        });
+        self.tokens.split(index, first, rest);
+    }
+
+    /// Whether a `|` stands at the cursor where the grammar expects one:
+    /// the token `|`, or `||`, which is two of them there
+    /// (`r[syntax.vertical-bar]`).
+    pub(super) fn at_bar(&self) -> bool {
+        matches!(self.peek(), TokenKind::Bar | TokenKind::DoubleBar)
+    }
+
+    /// Whether two `|` stand at the cursor, as a simultaneous slot section
+    /// opens: `||`, or `|` and a `|` or `||` after it, whatever stands
+    /// between them (`r[syntax.vertical-bar]`).
+    pub(super) fn at_two_bars(&self) -> bool {
+        self.at_kind(TokenKind::DoubleBar)
+            || (self.at_kind(TokenKind::Bar)
+                && matches!(self.peek2(), TokenKind::Bar | TokenKind::DoubleBar))
+    }
+
+    /// Consumes the `|` the grammar expects at the cursor -- a block's
+    /// parameters' end, a slot section's delimiter -- and answers it;
+    /// `None`, consuming nothing, when no bar stands there. A `||` is
+    /// split into its two `|`, the first consumed, as Bracha's grammar,
+    /// which has no `||` token, reads it (`r[syntax.vertical-bar]`); the
+    /// split is undone by [`Parser::restore`] when a speculative parse
+    /// made it, as [`Parser::take_closing_angle`]'s is.
+    pub(super) fn take_bar(&mut self) -> Option<Token> {
+        match self.peek() {
+            TokenKind::Bar => Some(self.bump()),
+            TokenKind::DoubleBar => {
+                let start = self.current().span.start;
+                let bar = |offset: u32| Token {
+                    kind: TokenKind::Bar,
+                    span: crate::span::Span::new(start + offset, start + offset + 1),
+                };
+                self.split_current(bar(0), &[bar(1)]);
+                Some(self.bump())
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Parser::take_bar`], refusing the text under `rule` where no bar
+    /// stands, as [`Parser::expect`] refuses a missing token.
+    pub(super) fn expect_bar(&mut self, rule: &'static str) -> Option<Token> {
+        match self.take_bar() {
+            Some(bar) => Some(bar),
+            None => self.expect(TokenKind::Bar, rule),
+        }
+    }
+
+    /// The index of the first token past the binary selector that begins
+    /// at the cursor, where the grammar expects one: a `||` and every token
+    /// of special characters alone that touches the one before it, nothing
+    /// -- no whitespace, no comment -- between them, are one selector, as
+    /// Bracha's greedy `binSel` reads `|||`, `||>` and `||=`
+    /// (`r[syntax.double-bar-selector]`). Any other token is a selector of
+    /// its own. The tokens are only read, never joined in place: what
+    /// expects no binary selector -- a slot section's `||` -- reads them
+    /// as the lexer left them.
+    pub(super) fn binary_selector_end(&self) -> usize {
+        let mut end = self.position + 1;
+        if self.peek() != TokenKind::DoubleBar {
+            return end;
+        }
+        while let (Some(previous), Some(next)) = (self.tokens.get(end - 1), self.tokens.get(end))
+            && next.span.start == previous.span.end
+            && self.is_special_characters_alone(*next)
         {
-            return;
+            end += 1;
         }
-        self.bump(); // `where`
-        let open = self.bump(); // `{`
-        let mut depth: u32 = 1;
-        loop {
-            match self.peek() {
-                TokenKind::EndOfInput => {
-                    self.push_error(open.span, "unterminated `where { ... }` clause");
-                    return;
-                }
-                TokenKind::LeftBrace | TokenKind::LeftBracket | TokenKind::LeftParenthesis => {
-                    depth += 1;
-                    self.bump();
-                }
-                TokenKind::RightBrace | TokenKind::RightBracket | TokenKind::RightParenthesis => {
-                    self.bump();
-                    depth -= 1;
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {
-                    self.bump();
-                }
-            }
+        end
+    }
+
+    /// Whether `token` is spelled with special characters alone: `=`, `<`,
+    /// `>`, `|`, `||` or a binary selector that does not begin with `-`,
+    /// the one character that begins a selector but continues none.
+    fn is_special_characters_alone(&self, token: Token) -> bool {
+        match token.kind {
+            TokenKind::Equals
+            | TokenKind::LessThan
+            | TokenKind::GreaterThan
+            | TokenKind::Bar
+            | TokenKind::DoubleBar => true,
+            TokenKind::BinarySelector => !self.text(token).starts_with('-'),
+            _ => false,
         }
     }
 
-    /// A balanced `[...]` type-argument / type-parameter list
-    /// (`typeArguments`, `NewspeakGrammar.ns:376`; `typeParameterDecl`,
-    /// `:465`) — e.g. the `[E]` in `class List[E] ...` or `Collection[E] new`,
-    /// or `[K, V]` in `Map[K, V]` -- kept as its tokens. Nested `[...]` are
-    /// balanced; the scan stops at `EndOfInput`.
-    fn take_type_arguments(&mut self) -> Option<TypeAnnotation> {
-        let start = self.position;
-        self.consume_type_arguments();
-        self.type_annotation_since(start)
+    /// The kind of the token at `index`, the end of input past the last.
+    pub(super) fn kind_at(&self, index: usize) -> TokenKind {
+        self.tokens
+            .get(index)
+            .map_or(TokenKind::EndOfInput, |token| token.kind)
     }
 
-    fn consume_type_arguments(&mut self) {
-        if !self.at_kind(TokenKind::LeftBracket) {
-            return;
+    /// Consumes the binary selector at the cursor, its tokens to
+    /// [`Parser::binary_selector_end`], and answers its spelling and span.
+    pub(super) fn take_binary_selector(&mut self) -> (String, crate::span::Span) {
+        let end = self.binary_selector_end();
+        let mut span = self.bump().span;
+        while self.position < end {
+            span = span.merge(self.bump().span);
         }
-        let open = self.bump(); // `[`
-        let mut depth: u32 = 1;
-        loop {
-            match self.peek() {
-                TokenKind::EndOfInput => {
-                    self.push_error(open.span, "unterminated `[...]` type arguments");
-                    return;
-                }
-                TokenKind::LeftBracket => {
-                    depth += 1;
-                    self.bump();
-                }
-                TokenKind::RightBracket => {
-                    self.bump();
-                    depth -= 1;
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {
-                    self.bump();
-                }
-            }
+        let selector = span.text(self.source).to_string();
+        // The printer writes the selector as one token, so the attachment
+        // counts it as one (`attach::is_joined_selector`).
+        if crate::attach::is_joined_selector(&selector) {
+            self.exclusions.joined_selectors.push(span);
         }
-    }
-
-    /// A declaration-position `<Type>` annotation, kept as its tokens.
-    ///
-    /// Typed Newspeak3 annotates declarations with `<Type>` — method/block
-    /// parameters (`selector: platform <Platform>`, `+ other <Foo>`), slot
-    /// names (`public foo <Bar> = expression.`), and return positions. The
-    /// vendored grammar wires these in via `typeArguments = lbracket ,
-    /// (typeExpr ...) , rbracket` (`corpus/reference/NewspeakGrammar.ns:376`)
-    /// and the `<:` bound operator (`:49`, `:216`); type bodies therefore nest
-    /// through `<...>` and `[...]` (`<Tuple[String]>`, `<Map[K, V]>`, `<Foo <:
-    /// Bar>`).
-    ///
-    /// The specification gives no type grammar, so the annotation is kept as
-    /// the tokens written, not parsed further. Nested `<`, `[`, `{` and `(`
-    /// groups are consumed until
-    /// the `>` that closes the annotation, each closer matching the group it
-    /// closes; the `<:` bound operator is one token, so it is not a nesting
-    /// open. The scan never runs past a declaration boundary (`=`, `::=`, a
-    /// closer the annotation did not open) or `EndOfInput`: on a malformed /
-    /// unterminated `<...>` it pushes a diagnostic and returns without
-    /// panicking. Every branch consumes a token or returns, so the loop
-    /// always terminates.
-    fn take_type_annotation(&mut self) -> Option<TypeAnnotation> {
-        let start = self.position;
-        self.consume_type_annotation();
-        self.type_annotation_since(start)
-    }
-
-    fn consume_type_annotation(&mut self) {
-        if !self.at_kind(TokenKind::LessThan) {
-            return;
-        }
-        let open = self.bump(); // `<`
-        let mut expected_closers = vec![TokenKind::GreaterThan];
-        loop {
-            match self.peek() {
-                TokenKind::EndOfInput => {
-                    self.push_error(open.span, "unterminated `<...>` type annotation");
-                    return;
-                }
-                TokenKind::LessThan => {
-                    expected_closers.push(TokenKind::GreaterThan);
-                    self.bump();
-                }
-                // The bound operator `<:` inside a type body (`<Foo <: Bar>`)
-                // lexes as one token, so it never opens a nesting level; it
-                // falls through to the default arm below and is taken with
-                // the rest of the annotation.
-                TokenKind::LeftBracket => {
-                    expected_closers.push(TokenKind::RightBracket);
-                    self.bump();
-                }
-                TokenKind::LeftBrace => {
-                    expected_closers.push(TokenKind::RightBrace);
-                    self.bump();
-                }
-                TokenKind::LeftParenthesis => {
-                    expected_closers.push(TokenKind::RightParenthesis);
-                    self.bump();
-                }
-                kind @ (TokenKind::GreaterThan
-                | TokenKind::RightBracket
-                | TokenKind::RightBrace
-                | TokenKind::RightParenthesis) => {
-                    // A closer the annotation did not open belongs to the
-                    // declaration around it: `| a <Foo |` then `)` must leave
-                    // the header's `)` to the header.
-                    if expected_closers.last() != Some(&kind) {
-                        self.push_error(open.span, "unterminated `<...>` type annotation");
-                        return;
-                    }
-                    self.bump();
-                    expected_closers.pop();
-                    if expected_closers.is_empty() {
-                        return;
-                    }
-                }
-                // Safety net: a declaration boundary means the `<` never opened
-                // an annotation — bail rather than eat the declaration. `.` is a legal
-                // tuple-type separator (`<{String. Namespace}>`) and `(` `)`
-                // wrap arrow-type groups (`<[:(E | X) :E | X def]>`), so those
-                // are not boundaries; a malformed `<...>` instead runs to a
-                // closer it did not open or to `EndOfInput`.
-                TokenKind::Equals | TokenKind::ColonColonEquals => {
-                    self.push_error(open.span, "unterminated `<...>` type annotation");
-                    return;
-                }
-                _ => {
-                    self.bump();
-                }
-            }
-        }
+        (selector, span)
     }
 
     /// Save the cursor position, the current diagnostics length and the
@@ -498,7 +674,21 @@ impl<'a> Parser<'a> {
             diagnostics: self.diagnostics.len(),
             empty_bars: self.exclusions.empty_bars.len(),
             empty_class_sides: self.exclusions.empty_class_sides.len(),
-            patterns: self.exclusions.patterns.len(),
+            joined_selectors: self.exclusions.joined_selectors.len(),
+            splits: self.splits.len(),
+        }
+    }
+
+    /// Drop the diagnostics pushed since a [`Parser::checkpoint`], the
+    /// cursor left where it is: what a skip read refuses nothing.
+    pub(crate) fn drop_diagnostics_since(&mut self, checkpoint: Checkpoint) {
+        self.diagnostics.truncate(checkpoint.diagnostics);
+        while self
+            .plain_failures
+            .last()
+            .is_some_and(|index| *index >= checkpoint.diagnostics)
+        {
+            self.plain_failures.pop();
         }
     }
 
@@ -509,33 +699,50 @@ impl<'a> Parser<'a> {
     pub(crate) fn restore(&mut self, checkpoint: Checkpoint) {
         self.position = checkpoint.position;
         self.diagnostics.truncate(checkpoint.diagnostics);
+        while self
+            .plain_failures
+            .last()
+            .is_some_and(|index| *index >= checkpoint.diagnostics)
+        {
+            self.plain_failures.pop();
+        }
         self.exclusions.empty_bars.truncate(checkpoint.empty_bars);
         self.exclusions
             .empty_class_sides
             .truncate(checkpoint.empty_class_sides);
-        self.exclusions.patterns.truncate(checkpoint.patterns);
-    }
-
-    /// Records an exclusion, unless the parse is inside a pattern literal,
-    /// whose text holds whatever it parses.
-    pub(crate) fn record_exclusion(&mut self, record: impl FnOnce(&mut crate::attach::Exclusions)) {
-        if self.pattern_depth == 0 {
-            record(&mut self.exclusions);
+        self.exclusions
+            .joined_selectors
+            .truncate(checkpoint.joined_selectors);
+        while self.splits.len() > checkpoint.splits {
+            let Some(split) = self.splits.pop() else {
+                break;
+            };
+            debug_assert_eq!(
+                self.tokens[split.index].span.start, split.original.span.start,
+                "a split is undone where it was made"
+            );
+            self.tokens
+                .undo_split(split.index, split.original, split.inserted);
         }
     }
 
-    /// The empty parts and pattern literals recorded so far, for the
+    /// Records an exclusion, an empty part.
+    pub(crate) fn record_exclusion(&mut self, record: impl FnOnce(&mut crate::attach::Exclusions)) {
+        record(&mut self.exclusions);
+    }
+
+    /// The empty parts recorded so far, for the
     /// attachment of a parse without an error.
     pub(crate) fn take_exclusions(&mut self) -> crate::attach::Exclusions {
         std::mem::take(&mut self.exclusions)
     }
 
     /// The tokens as the parser ended with them (after it split `-4` and
-    /// `>>`), and its diagnostics. Comments are attached against these
+    /// a closing `>`), and its diagnostics. Comments are attached against these
     /// tokens, so a reader that prints `-` and `4` apart counts as the
     /// attachment did.
     pub(crate) fn into_parts(self) -> (Vec<Token>, Vec<Diagnostic>) {
-        (self.tokens, self.diagnostics)
+        (self.tokens.into_vec(), self.diagnostics)
     }
 
     // `parse_expression` and the full precedence ladder live in
@@ -543,6 +750,49 @@ impl<'a> Parser<'a> {
 }
 
 /// §4.1's reserved words, which no program may use as an ordinary identifier.
+/// The rule a reserved word where a name stands is refused under, a side
+/// condition over the derived tree, not a failure to derive.
+const RESERVED_WORD: &str = "syntax.reserved-word";
+
+/// The rules of the conditions on a derived tree (`r[syntax.peg]`): a
+/// reserved word where a name stands, a number that denotes none, an
+/// unknown language id and an access modifier on the module's class. A
+/// refusal under one of them never fails a derivation, so no choice asks
+/// it, and the module's first diagnostic is one only where the module
+/// derives (decision 37 of `docs/design/formal-model.md`).
+const CONDITION_RULES: [&str; 4] = [
+    RESERVED_WORD,
+    "syntax.literal.number",
+    "syntax.language-id.unknown",
+    "syntax.module-class-access",
+];
+
+/// Whether `diagnostic` refuses a condition on the derived tree rather
+/// than failing its derivation.
+pub(crate) fn is_condition(diagnostic: &crate::diagnostic::Diagnostic) -> bool {
+    CONDITION_RULES.contains(&diagnostic.rule)
+}
+
+/// The diagnostics of a source `parse` or `parse_code_body` refuses, in the
+/// order the reference parser answers its refusal (`r[syntax.peg]`,
+/// decision 37 of `docs/design/formal-model.md`): where the derivation
+/// failed, its failures as the parser met them and no condition, since a
+/// condition is one of a derived tree; where it derived, the conditions
+/// the tree breaks in the order of the text.
+pub(crate) fn derivation_failures_first(
+    mut diagnostics: Vec<crate::diagnostic::Diagnostic>,
+) -> Vec<crate::diagnostic::Diagnostic> {
+    let derivation_failed = diagnostics.iter().any(|diagnostic| {
+        diagnostic.severity == crate::diagnostic::Severity::Error && !is_condition(diagnostic)
+    });
+    if derivation_failed {
+        diagnostics.retain(|diagnostic| !is_condition(diagnostic));
+    } else {
+        diagnostics.sort_by_key(|diagnostic| diagnostic.span.start);
+    }
+    diagnostics
+}
+
 pub(super) const RESERVED_WORDS: [&str; 6] = ["self", "super", "outer", "true", "false", "nil"];
 
 /// Whether a token of this kind is an `id` (§4.2). §4.1 reserves only its six
@@ -609,6 +859,171 @@ mod tests {
         let expression = parser.parse_expression_for_test();
         assert!(parser.diagnostics.is_empty(), "{:?}", parser.diagnostics);
         expression
+    }
+
+    /// The kinds and texts of `parser`'s tokens, the end of input left out.
+    fn token_texts(parser: &Parser) -> Vec<(TokenKind, String)> {
+        parser
+            .tokens
+            .iter()
+            .filter(|token| token.kind != TokenKind::EndOfInput)
+            .map(|token| (token.kind, parser.text(*token).to_string()))
+            .collect()
+    }
+
+    // spec: syntax.closing-angle
+    #[test]
+    fn a_split_closing_angle_is_undone_by_a_restore() {
+        let source = "x >=| y >| z";
+        let tokens = crate::lex(source).expect("lex");
+        let mut parser = Parser::new(source, tokens);
+        let before = token_texts(&parser);
+        parser.bump();
+        let checkpoint = parser.checkpoint();
+        assert!(parser.take_closing_angle().is_some());
+        // `=|` lexes again as one binary selector, split again by nothing.
+        assert_eq!(
+            token_texts(&parser)[1..3],
+            [
+                (TokenKind::GreaterThan, ">".to_string()),
+                (TokenKind::BinarySelector, "=|".to_string()),
+            ]
+        );
+        parser.bump();
+        parser.bump();
+        assert!(parser.take_closing_angle().is_some());
+        assert_eq!(token_texts(&parser)[5], (TokenKind::Bar, "|".to_string()));
+        parser.restore(checkpoint);
+        assert_eq!(token_texts(&parser), before);
+        assert_eq!(parser.current().span.text(source), ">=|");
+    }
+
+    // spec: syntax.vertical-bar
+    #[test]
+    fn a_split_double_bar_is_undone_by_a_restore() {
+        let source = "|| x || y";
+        let tokens = crate::lex(source).expect("lex");
+        let mut parser = Parser::new(source, tokens);
+        let before = token_texts(&parser);
+        let checkpoint = parser.checkpoint();
+        let first = parser.take_bar().expect("a bar");
+        assert_eq!(first.span.text(source), "|");
+        assert!(parser.at_bar());
+        parser.bump();
+        parser.bump();
+        assert!(parser.at_two_bars());
+        assert!(parser.expect_bar("syntax.slot-section").is_some());
+        assert_eq!(
+            token_texts(&parser),
+            [
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Identifier, "x".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Identifier, "y".to_string()),
+            ]
+        );
+        assert!(parser.expect_bar("syntax.slot-section").is_some());
+        assert!(
+            parser.expect_bar("syntax.slot-section").is_none(),
+            "no bar before `y`"
+        );
+        parser.restore(checkpoint);
+        assert_eq!(token_texts(&parser), before);
+    }
+
+    // spec: syntax.literal.number
+    // spec: syntax.closing-angle
+    #[test]
+    fn a_split_negative_number_is_undone_by_a_restore_with_the_splits_after_it() {
+        let source = "x -4 >| y";
+        let tokens = crate::lex(source).expect("lex");
+        let mut parser = Parser::new(source, tokens);
+        let before = token_texts(&parser);
+        parser.bump();
+        let checkpoint = parser.checkpoint();
+        parser.split_negative_number();
+        parser.bump();
+        parser.bump();
+        assert!(parser.take_closing_angle().is_some());
+        assert_eq!(
+            token_texts(&parser),
+            [
+                (TokenKind::Identifier, "x".to_string()),
+                (TokenKind::BinarySelector, "-".to_string()),
+                (TokenKind::Number, "4".to_string()),
+                (TokenKind::GreaterThan, ">".to_string()),
+                (TokenKind::Bar, "|".to_string()),
+                (TokenKind::Identifier, "y".to_string()),
+            ]
+        );
+        parser.restore(checkpoint);
+        assert_eq!(token_texts(&parser), before);
+    }
+
+    /// The most tokens moving the gap of [`Tokens`] may carry per token of
+    /// the source. Each split moves the gap from the last split to the
+    /// cursor, and a restore back past splits moves it back over what the
+    /// parse read, so the gap travels about as far as the cursor does: a
+    /// parse that reads a class declaration both ways reads its first
+    /// reading's splits twice, once to make them and once to undo them.
+    /// The runs of `splits_move_tokens_in_proportion_to_the_source` move
+    /// two tokens a token, the declaration read both ways four; inserted
+    /// into a vector, the splits of 4,000 statements moved about 2,000
+    /// tokens a token of the source.
+    const MOVES_PER_TOKEN_AT_MOST: usize = 8;
+
+    /// How many tokens a parse of `source` moved across the gap per token
+    /// of the source, and whether it parsed without a diagnostic.
+    fn moves_per_token(source: &str) -> (usize, bool) {
+        let tokens = crate::lex(source).expect("lex");
+        let count = tokens.len();
+        let mut parser = Parser::new(source, tokens);
+        let _ = parser.parse_module_for_test();
+        (parser.tokens.moves / count, parser.diagnostics.is_empty())
+    }
+
+    /// A split costs what the parse already paid for, however many there
+    /// are: a run of statements each splitting a closing `>>`, a run of
+    /// methods whose annotation's `>` touches their `=`, a run of blocks
+    /// splitting a `||` and a run of subtractions splitting a negative
+    /// number move a bounded number of tokens per token, and so does a
+    /// class declaration read both ways, whose first reading, the header
+    /// `( … )` of a factory `= p`, splits a long send's tokens and is
+    /// undone at `foo` before the second, the superclass `p` sent `=`,
+    /// splits them again.
+    /// The bound is counted, not timed, so that a loaded machine cannot
+    /// fail the test and a quadratic split cannot pass it.
+    // spec: syntax.closing-angle
+    // spec: syntax.vertical-bar
+    // spec: lex.number.sign
+    #[test]
+    fn splits_move_tokens_in_proportion_to_the_source() {
+        let in_method =
+            |statement: &str| format!("class A = () ( m = ( {} ) )\n", statement.repeat(4_000));
+        let sources = [
+            in_method("<x: <y: 1>>. "),
+            in_method("[:a || t | t]. "),
+            in_method("x -1. "),
+            format!(
+                "class A = () ( {})\n",
+                "foo: x <Integer>= ( ) ".repeat(4_000)
+            ),
+            format!(
+                "class A = () ( class B = p = ({}<x: <y: 1>>) foo () () )\n",
+                "<x: <y: 1>> , ".repeat(4_000)
+            ),
+        ];
+        for source in &sources {
+            let (moves, clean) = moves_per_token(source);
+            let shown: String = source.chars().take(60).collect();
+            assert!(clean, "{shown}: refused");
+            assert!(
+                moves <= MOVES_PER_TOKEN_AT_MOST,
+                "{shown}: {moves} moves per token"
+            );
+        }
     }
 
     // Sibling of `parse_expression` that does NOT assert a clean diagnostics
@@ -912,7 +1327,8 @@ mod tests {
     // spec: syntax.type-annotation
     #[test]
     fn typed_block_parameters() {
-        let expression = parse_expression("[:x <Integer> :y <{A. B}> | x + y ]");
+        let source = "[:x <Integer> :y <{A. B}> | x + y ]";
+        let expression = parse_expression(source);
         let ExpressionKind::Block(block) = expression.kind else {
             panic!("{expression:?}")
         };
@@ -922,14 +1338,22 @@ mod tests {
                 .iter()
                 .map(|parameter| (
                     parameter.name.name.as_str(),
-                    parameter.type_annotation.as_ref().map(type_text)
+                    parameter
+                        .type_annotation
+                        .as_ref()
+                        .map(|annotation| annotation.span.text(source))
                 ))
                 .collect::<Vec<_>>(),
-            [
-                ("x", Some("< Integer >".to_string())),
-                ("y", Some("< { A . B } >".to_string()))
-            ]
+            [("x", Some("<Integer>")), ("y", Some("<{A. B}>"))]
         );
+        let annotation = block.parameters[1]
+            .type_annotation
+            .as_ref()
+            .expect("<{A. B}>");
+        assert!(matches!(
+            &annotation.expression.kind,
+            TypeExpressionKind::Tuple(elements) if elements.len() == 2
+        ));
     }
 
     // spec: syntax.unreserved-word
@@ -1041,7 +1465,7 @@ mod tests {
         assert!(
             matches!(
                 send.message.arguments[0].kind,
-                ExpressionKind::Literal(Literal::Pattern { .. })
+                ExpressionKind::Literal(Literal::Pattern(_))
             ),
             "{:?}",
             send.message.arguments[0]
@@ -1093,7 +1517,8 @@ mod tests {
     #[test]
     fn generic_instantiation_keeps_type_arguments() {
         // `Array[E] new: n` — `[E]` type arguments on a primary.
-        let expression = parse_expression("Array[E] new: 3");
+        let source = "Array[E] new: 3";
+        let expression = parse_expression(source);
         let ExpressionKind::Send(send) = expression.kind else {
             panic!("{expression:?}")
         };
@@ -1102,10 +1527,9 @@ mod tests {
             panic!("{:?}", send.receiver)
         };
         assert_eq!(receiver.name, "Array");
-        assert_eq!(
-            type_text(send.receiver.type_arguments.as_ref().expect("[E]")),
-            "[ E ]"
-        );
+        let arguments = send.receiver.type_arguments.as_ref().expect("[E]");
+        assert_eq!(arguments.span.text(source), "[E]");
+        assert_eq!(arguments.arguments.len(), 1);
     }
 
     // spec: syntax.primary
@@ -1137,15 +1561,6 @@ mod tests {
         assert!(!expression.synthesized);
     }
 
-    fn type_text(annotation: &TypeAnnotation) -> String {
-        annotation
-            .tokens
-            .iter()
-            .map(|token| token.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
     // spec: syntax.type-annotation
     #[test]
     fn type_arguments_after_a_unary_selector_are_kept() {
@@ -1161,39 +1576,27 @@ mod tests {
         };
         assert_eq!(inner.message.selector, Selector::Unary("foo".into()));
         let type_arguments = inner.message.type_arguments.as_ref().expect("[E]");
-        assert_eq!(type_text(type_arguments), "[ E ]");
+        assert_eq!(type_arguments.arguments.len(), 1);
         assert_eq!(type_arguments.span.text(source), "[E]");
         assert!(outer.receiver.type_arguments.is_none());
     }
 
-    // spec: syntax.type-annotation
+    // spec: syntax.primary
     #[test]
-    fn type_arguments_after_a_parenthesis_are_kept() {
-        let expression = parse_expression("(Box)[Integer] new");
+    fn type_arguments_stand_inside_a_parenthesis_not_after_it() {
+        let source = "(Box[Integer]) new";
+        let expression = parse_expression(source);
         let ExpressionKind::Send(send) = &expression.kind else {
             panic!("a send");
         };
-        let receiver = &send.receiver;
-        assert!(receiver.type_arguments.is_none());
-        assert_eq!(receiver.parentheses.len(), 1);
-        assert_eq!(
-            type_text(
-                receiver.parentheses[0]
-                    .type_arguments
-                    .as_ref()
-                    .expect("[Integer]")
-            ),
-            "[ Integer ]"
-        );
-        let expression = parse_expression("(Box[Integer]) new");
-        let ExpressionKind::Send(send) = &expression.kind else {
-            panic!("a send");
-        };
-        assert_eq!(
-            type_text(send.receiver.type_arguments.as_ref().expect("[Integer]")),
-            "[ Integer ]"
-        );
-        assert!(send.receiver.parentheses[0].type_arguments.is_none());
+        let arguments = send.receiver.type_arguments.as_ref().expect("[Integer]");
+        assert_eq!(arguments.span.text(source), "[Integer]");
+        // No production takes a `[` after a parenthesis: the expression
+        // ends before it, and the statement's closer refuses it there.
+        let source = "(Box)[Integer] new";
+        let (expression, _) = parse_with_diagnostics(source);
+        assert!(expression.type_arguments.is_none());
+        assert_eq!(expression.span.text(source), "(Box)");
     }
 
     // spec: syntax.eventual-send

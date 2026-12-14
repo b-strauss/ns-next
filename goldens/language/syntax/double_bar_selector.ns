@@ -1,0 +1,63 @@
+/// newspeak-spec.pdf 4.2: specialCharacter includes "|", and binSel is
+/// (specialCharacter | "-") specialCharacter*, read greedily, so a selector
+/// that begins with two bars and goes on -- |||, ||>, ||= -- is one binary
+/// selector, in a method's pattern, a binary send, a cascade's binary
+/// message and a slot's initializer, while the "||" of a simultaneous slot
+/// section stays its delimiter.
+class DoubleBarSelector = Object new () (
+  class Bars = Object new () (
+    public ||| other = (
+      ^other.
+    )
+
+    public ||> other = (
+      ^other + 1.
+    )
+
+    public ||= other = (
+      ^other * 10.
+    )
+
+    protected doesNotUnderstand: message = (
+      ^message selector.
+    )
+  )
+
+  public main: platform args: arguments = (
+    ||
+      t = platform transcript.
+      bars = Bars new.
+      joined = bars ||| 1.
+    ||
+    t
+        show: (bars ||| 1) printString;
+        newLine.
+    t
+        show: (bars ||> 1) printString;
+        newLine.
+    t
+        show: (bars ||= (bars ||> 1)) printString;
+        newLine.
+    t
+        show: (bars
+            ||| 1;
+            ||= 3)
+            printString;
+        newLine.
+    t
+        show: joined printString;
+        newLine.
+    t
+        show: (bars || 1) printString;
+        newLine.
+    t
+        show: (bars ||<= 1) printString;
+        newLine.
+    t
+        show: #||| printString;
+        newLine.
+    t
+        show: ((bars |||| 1) == #||||) printString;
+        newLine.
+  )
+)

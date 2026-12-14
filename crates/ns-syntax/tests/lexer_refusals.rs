@@ -29,7 +29,7 @@ fn assert_refused(source: &str, rule: &str, start: u32) {
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("{source:?}: one diagnostic, not {diagnostics:?}");
     };
-    assert_eq!(diagnostic.rule, Some(rule), "{source:?}");
+    assert_eq!(diagnostic.rule, rule, "{source:?}");
     assert_eq!(diagnostic.span.start, start, "{source:?}");
     assert!(
         lexical_rules().contains(rule),
@@ -93,31 +93,7 @@ fn a_hash_that_no_symbol_follows_is_refused_under_the_symbol_rule() {
 fn a_source_past_four_gibibytes_is_refused_under_the_source_rule() {
     let diagnostic =
         ns_syntax::source_too_long(u32::MAX as usize + 1).expect("one byte too many is refused");
-    assert_eq!(diagnostic.rule, Some("lex.source"));
+    assert_eq!(diagnostic.rule, "lex.source");
     assert_eq!(diagnostic.span.start, 0);
     assert!(ns_syntax::source_too_long(u32::MAX as usize).is_none());
-}
-
-/// The parser's rules are named in a later step; until then none of its
-/// diagnostics claims one, so that no refusal names a rule by accident --
-/// here a class header without its instance side, which the book refuses
-/// under `syntax.class-body`.
-// spec: syntax.class-body
-#[test]
-fn a_parser_diagnostic_names_no_rule_yet() {
-    let Err(diagnostics) = ns_syntax::parse("class A = ( foo") else {
-        panic!("an unclosed class is refused");
-    };
-    assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic
-            .message
-            .starts_with("expected the instance side's `( ... )`")),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.rule.is_none()),
-        "{diagnostics:?}"
-    );
 }

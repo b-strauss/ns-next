@@ -1,0 +1,22 @@
+/// A float literal below the smallest normal binary64 number denotes the
+/// nearest subnormal one: `3e-324` and `5e-324` are both the smallest
+/// subnormal, and `2.2250738585072011e-308` is the largest.
+class Subnormals = () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: 5e-324 printString;
+        newLine.
+    transcript
+        show: 3e-324 printString;
+        newLine.
+    transcript
+        show: (3e-324 = 5e-324) printString;
+        newLine.
+    transcript
+        show: 2.2250738585072011e-308 printString;
+        newLine.
+  )
+)

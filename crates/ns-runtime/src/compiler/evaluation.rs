@@ -24,9 +24,10 @@ use crate::resolver::FrameVariable;
 use crate::types::Binding;
 
 /// `text` parsed as a code body standing alone -- temporaries, then
-/// statements -- or the parser's first error.
-pub(crate) fn parse_expression(text: &str) -> Result<ast::CodeBody, String> {
-    ns_syntax::parse_code_body(text).map_err(|diagnostics| {
+/// statements -- in `dialect`, the dialect of the module whose frame it
+/// stands in (`r[syntax.dialect]`), or the parser's first error.
+pub(crate) fn parse_expression(text: &str, dialect: ast::Dialect) -> Result<ast::CodeBody, String> {
+    ns_syntax::parse_code_body(text, dialect).map_err(|diagnostics| {
         diagnostics
             .into_iter()
             .find(|diagnostic| diagnostic.severity == Severity::Error)
@@ -212,7 +213,7 @@ mod tests {
         ),
         String,
     > {
-        let mut body = parse_expression(expression)?;
+        let mut body = parse_expression(expression, ast::Dialect::Newspeak3)?;
         let classes: Vec<EnclosingClass<'_>> = stop
             .classes
             .iter()

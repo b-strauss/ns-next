@@ -180,7 +180,7 @@ fn selector_of(pattern: &ast::MessagePattern) -> String {
     match pattern {
         ast::MessagePattern::Unary { selector, .. }
         | ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}:", part.keyword.name))
             .collect(),
@@ -191,7 +191,7 @@ fn parameters_of(pattern: &ast::MessagePattern) -> Vec<String> {
     match pattern {
         ast::MessagePattern::Unary { .. } => Vec::new(),
         ast::MessagePattern::Binary { parameter, .. } => vec![parameter.name.name.clone()],
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| part.parameter.name.name.clone())
             .collect(),

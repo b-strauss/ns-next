@@ -1,19 +1,21 @@
-//! The `lean` group's generated texts (`docs/design/formal-model.md`,
+//! The `lean` group's generated inputs (`docs/design/formal-model.md`,
 //! "The differential run"): the formal model's `generate-lexical` writes
 //! random sequences of atoms with their near misses, drawn from a seed
 //! fresh at every run and printed in the log, and every text of up to
 //! four characters over its reduced alphabet into
-//! `target/formal-model/generated/`; the differential run compares
-//! `ns-syntax`'s lexer with the model's over them; and the plugin's
-//! `lexerComparisonTest` compares the Kotlin lexer with `ns-syntax`'s over
-//! the same texts, so that the second lexer meets every text the model
-//! met, generated afresh at every run and never committed.
+//! `target/formal-model/generated/`, and the lexer's differential run
+//! compares `ns-syntax`'s lexer with the model's over them; then the
+//! generated programs (`generated_programs.rs`) are written and compared
+//! by the grammar's; and the plugin's `lexerComparisonTest` compares the
+//! Kotlin lexer with `ns-syntax`'s over the texts and the programs, so
+//! that the second lexer meets every input the model met, generated
+//! afresh at every run and never committed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::lexer_differential;
+use crate::{generated_programs, lexer_differential};
 
 /// How many random sequences the gate draws, each with its near misses.
 const RANDOM_TEXTS: u64 = 10_000;
@@ -43,12 +45,12 @@ const REDUCED_ALPHABET: u64 = 27;
 /// failure is repeated by setting it to the seed its log printed.
 pub const SEED_VARIABLE: &str = "NS_NEXT_LEXICAL_SEED";
 
-/// The seed of this run: the variable's, or one from the clock.
-fn seed() -> Result<u64, String> {
-    match std::env::var(SEED_VARIABLE) {
+/// The seed of this run: `variable`'s, or one from the clock.
+pub fn seed(variable: &str) -> Result<u64, String> {
+    match std::env::var(variable) {
         Ok(value) => value
             .parse()
-            .map_err(|error| format!("{SEED_VARIABLE}={value}: {error}")),
+            .map_err(|error| format!("{variable}={value}: {error}")),
         Err(_) => {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -70,8 +72,8 @@ fn failure(what: &str, output: &std::process::Output) -> String {
     )
 }
 
-/// The generator's arguments for `random` sequences from `seed` and the
-/// exhaustive texts up to `length`, written into `directory`.
+/// A generator's arguments for `random` inputs from `seed` and the
+/// exhaustive inputs up to `length`, written into `directory`.
 fn generator_arguments(random: u64, seed: u64, length: u64, directory: &str) -> Vec<String> {
     vec![
         "--random".to_string(),
@@ -97,42 +99,54 @@ fn expected_files(random: u64, length: u64) -> u64 {
     random * (1 + NEAR_MISSES_PER_TEXT) + exhaustive
 }
 
-/// `directory`, relative to `root`, emptied, then written by
-/// `generate-lexical` with `random` sequences from `seed` and the
-/// exhaustive texts up to `length`, run in the repository's root; its
-/// line is printed. The files it wrote are counted too, so that a
-/// generator that answered success without writing every text it was
-/// asked for -- a seed whose draws failed, leaving the exhaustive texts
-/// alone to compare -- fails here rather than passing on what it wrote.
-fn generate(
-    root: &Path,
-    generator: &Path,
-    random: u64,
-    seed: u64,
-    length: u64,
-    directory: &str,
-) -> Result<(), String> {
-    let arguments = generator_arguments(random, seed, length, directory);
-    let directory = root.join(directory);
+/// What one run of a generator writes: the executable and its name, how
+/// many random inputs from which seed, the exhaustive length, the
+/// directory relative to the repository's root, and how many files those
+/// arguments ask for.
+pub struct Generation<'run> {
+    pub generator: &'run Path,
+    pub name: &'run str,
+    pub random: u64,
+    pub seed: u64,
+    pub length: u64,
+    pub directory: &'run str,
+    pub expected: u64,
+}
+
+/// The generation's directory, relative to `root`, emptied, then written
+/// by its generator, run in the repository's root; its line is printed.
+/// The files it wrote are counted too, so that a generator that answered
+/// success without writing every input it was asked for -- a seed whose
+/// draws failed, leaving the exhaustive inputs alone to compare -- fails
+/// here rather than passing on what it wrote.
+pub fn generate(root: &Path, generation: &Generation) -> Result<(), String> {
+    let arguments = generator_arguments(
+        generation.random,
+        generation.seed,
+        generation.length,
+        generation.directory,
+    );
+    let directory = root.join(generation.directory);
     if directory.exists() {
         std::fs::remove_dir_all(&directory)
             .map_err(|error| format!("remove {}: {error}", directory.display()))?;
     }
-    let output = Command::new(generator)
+    let output = Command::new(generation.generator)
         .args(&arguments)
         .current_dir(root)
         .output()
-        .map_err(|error| format!("start {}: {error}", generator.display()))?;
+        .map_err(|error| format!("start {}: {error}", generation.generator.display()))?;
     if !output.status.success() {
-        return Err(failure("generate-lexical", &output));
+        return Err(failure(generation.name, &output));
     }
     print!("{}", String::from_utf8_lossy(&output.stdout));
     let written = files_under(&directory)?.len() as u64;
-    let expected = expected_files(random, length);
-    if written != expected {
+    if written != generation.expected {
         return Err(format!(
-            "generate-lexical wrote {written} files into {} where {expected} were asked",
-            directory.display()
+            "{} wrote {written} files into {} where {} were asked",
+            generation.name,
+            directory.display(),
+            generation.expected
         ));
     }
     Ok(())
@@ -164,48 +178,64 @@ fn files_under(directory: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The texts generated, compared with the model, then compared by the
-/// plugin's lexer comparison; each phase's time printed.
-pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
+/// A formal model's executable built by `lake build`, and its path.
+pub fn build_model_executable(formal_model: &Path, name: &str) -> Result<PathBuf, String> {
     let lake = Command::new("lake")
-        .args(["build", "generate-lexical"])
+        .args(["build", name])
         .current_dir(formal_model)
         .output()
         .map_err(|error| format!("start lake build: {error}"))?;
     if !lake.status.success() {
-        return Err(failure("lake build generate-lexical", &lake));
+        return Err(failure(&format!("lake build {name}"), &lake));
     }
-    let generator = formal_model
+    Ok(formal_model
         .join(".lake")
         .join("build")
         .join("bin")
-        .join(format!("generate-lexical{}", std::env::consts::EXE_SUFFIX));
-    let seed = seed()?;
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+}
+
+/// The texts generated and compared with the model, then the programs
+/// generated and compared, then both compared by the plugin's lexer
+/// comparison; each phase's time printed.
+pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
+    let generator = build_model_executable(formal_model, "generate-lexical")?;
+    let seed = seed(SEED_VARIABLE)?;
     println!("seed {seed} (repeat with {SEED_VARIABLE}={seed})");
     let started = Instant::now();
     generate(
         root,
-        &generator,
-        RANDOM_TEXTS,
-        seed,
-        EXHAUSTIVE_LENGTH,
-        GENERATED,
+        &Generation {
+            generator: &generator,
+            name: "generate-lexical",
+            random: RANDOM_TEXTS,
+            seed,
+            length: EXHAUSTIVE_LENGTH,
+            directory: GENERATED,
+            expected: expected_files(RANDOM_TEXTS, EXHAUSTIVE_LENGTH),
+        },
     )?;
     println!("generated in {:.1?}", started.elapsed());
     let compared = Instant::now();
     let names = lexer_differential::names_under(root, &[GENERATED])?;
     lexer_differential::compare(root, formal_model, &names, DUMP, None)?;
     println!("compared in {:.1?}", compared.elapsed());
+    generated_programs::check(root, formal_model)?;
     let plugin = Instant::now();
     let status = crate::gradle_command(root)
         .args(["-p", "editors/jetbrains", "lexerComparisonTest"])
         .env(PLUGIN_TEXTS_VARIABLE, root.join(GENERATED))
+        .env(
+            generated_programs::PLUGIN_PROGRAMS_VARIABLE,
+            root.join(generated_programs::GENERATED),
+        )
         .current_dir(root)
         .status()
         .map_err(|error| format!("start the plugin's Gradle wrapper: {error}"))?;
     if !status.success() {
         return Err(format!(
-            "the plugin's lexerComparisonTest over {GENERATED} failed ({status})"
+            "the plugin's lexerComparisonTest over {GENERATED} and {} failed ({status})",
+            generated_programs::GENERATED
         ));
     }
     println!("compared by the plugin's lexer in {:.1?}", plugin.elapsed());

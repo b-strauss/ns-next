@@ -183,7 +183,9 @@ compared token by token.
 The editor tooling is a crate of its own with a binary of its own,
 `ns-next-analyzer`: everything that looks at Newspeak without running it. Its
 commands are `lsp`, the language server; `dump-tokens`, for the lexer
-comparison; `parse` and `parse-corpus` ([frontend.md](frontend.md)); `disasm`,
+comparison; `dump-syntax`, for the formal model's differential run
+([formal-model.md](formal-model.md), "The abstract syntax of a
+derivation tree"); `parse` and `parse-corpus` ([frontend.md](frontend.md)); `disasm`,
 which prints one compiled body ([compiler.md](compiler.md)); `inspect`,
 which prints an image's structure ([image-format.md](image-format.md),
 "Reading an artifact"); and `fmt`, the one command that writes, which
@@ -217,6 +219,21 @@ Modules:
   (`formal-model.md`). It refuses
   a file longer than a span can address (`ns_syntax::source_too_long`) on
   stderr with a failing exit status, as it does an unreadable one.
+  `dump-syntax [--code-body <dialect>] <files…>` prints each file's
+  abstract syntax, or the rule of its first refusal, as one JSON line
+  (`syntax_dump.rs`), for the formal model's differential run: the AST
+  without layout, each chain of messages one send walked by
+  `Send::receiver_chain`, written as the model's `Json.compress` writes
+  it, so that the model reads it back byte for byte
+  ([formal-model.md](formal-model.md), "The abstract syntax of a
+  derivation tree"). A module's line carries `editor`, what
+  `parse_for_editor` answers for the same text beside `parse`'s
+  verdict -- `errors`, `same` where it reports no error and answers
+  `parse`'s module exactly, `neither` otherwise -- by which the
+  differential run holds the recovery to its two properties; a code
+  body's names its dialect, accepted or refused. A file too long for a
+  span is a refusal of its own, `lex.source`; an unreadable one fails
+  the command.
 - `server.rs` — the message loop over `lsp-server`, synchronous on one thread.
   Lexing, parsing and resolving one file takes milliseconds, so neither a
   debounce nor a worker pool buys anything. Open documents are keyed by the
@@ -2264,8 +2281,10 @@ The server's own tests are described under its section, above ("Testing").
   the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`,
   and over the texts no source has: the formal model's lexical fixtures
   (`formal-model/fixtures/lexical/`), and, when the formal model's gate
-  runs it, the texts `generate-lexical` wrote for that run, named by
-  `NS_NEXT_GENERATED_LEXER_TEXTS` and compared in parallel batches
+  runs it, the texts `generate-lexical` and the programs
+  `generate-syntax` wrote for that run, named by
+  `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`
+  and compared in parallel batches
   (`formal-model.md`, "The differential run"): kind and span of every
   token must agree, the tokens of a refused text included; kind, span and metadata bit of every comment, the
   Kotlin side's `NewspeakDocComments.isMetadataText` held to
@@ -2275,8 +2294,9 @@ The server's own tests are described under its section, above ("Testing").
   command line under Windows' length limit.
   It is a test task of its own, `lexerComparisonTest`, which `check`
   depends on beside `test`: its inputs are those `.ns` files -- and,
-  when the variable names the generated texts, their directory's name,
-  the run then never up to date nor cached, since each draw is new --
+  when the variables name the generated texts and programs, their
+  directories' names, the run then never up to date nor cached, since
+  each draw is new --
   not a
   golden's `.toml`, which the comparison does not read -- and what
   `dump-tokens` answers derive from, `ns-syntax`'s sources, the analyzer's

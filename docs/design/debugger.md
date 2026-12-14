@@ -4390,6 +4390,10 @@ breakpoint's condition and log, evaluated the same way at
 the safepoint a reach leaves for ("Hot conditions"; "Hit counts and
 temporary breakpoints"). `compiler/evaluation.rs`
 parses it as a code body standing alone (`ns_syntax::parse_code_body`),
+in the dialect of the module its frame stands in, which the declaration
+chain below carries from the module's current text
+(`DeclarationChain::dialect`; `r[syntax.dialect]`), so that no second
+copy of it can drift from the text;
 `resolver::resolve_evaluation` resolves it -- a marked label is the
 block's parameter, a name of the frame's variable table
 `Binding::FrameVariable`, every other name resolved against the stopped

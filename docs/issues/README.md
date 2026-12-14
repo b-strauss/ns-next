@@ -128,7 +128,6 @@ copy.
 | [265](0265-bench-newarg-ns-and-bench-new-ns-are.md) | `bench_newarg.ns` and `bench_new.ns` are slower without primitive methods, and four instantiating sources after mixin application | investigation | interpreter, library | P2 |
 | [266](0266-bench-do-ns-shifts-without-cause-on-code.md) | `bench_do.ns` shifts without a cause on code a change does not execute | investigation | interpreter | P2 |
 | [273](0273-collections-remaining-cost-havlak-6-3-and-deltablue.md) | The collections' remaining cost: Havlak +6.3% and DeltaBlue +4.7% | performance | library | P2 |
-| [278](0278-ast-derived-partialeq-and-debug-recurse-along-chain.md) | The AST's derived `PartialEq` and `Debug` recurse along a chain of messages | bug | syntax | P2 |
 | [281](0281-level-over-shipped-class-side-cannot-be-written.md) | A level over a shipped class side cannot be written into an image | bug | image | P2 |
 | [282](0282-refusal-of-level-over-shipped-class-side-prints.md) | The refusal of a level over a shipped class side prints the mixin as `class side` | bug | image | P2 |
 | [283](0283-plugin-debugger-test-timed-out-once-under-load.md) | A plugin debugger test timed out once under load | bug | plugin, debugger | P2 |
@@ -187,11 +186,16 @@ copy.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
-| [417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md) | The grammar and the semantics are checked by no formal model | enhancement | syntax, tooling | P2 |
 | [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
-| [420](0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md) | A binary selector beginning with `\|\|` and longer than it is not parsed | spec-deviation | syntax | P2 |
-| [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
+| [421](0421-newspeaknext-has-no-syntax-of-its-own.md) | NewspeakNext has no syntax of its own | design-question | syntax | P2 |
+| [422](0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md) | The formatter spaces some tokens of types and where clauses against its rules | bug | syntax | P2 |
+| [423](0423-not-every-grammar-production-is-proved-reachable-and-productive.md) | Not every grammar production is proved reachable and productive | enhancement | syntax, tooling | P2 |
+| [424](0424-the-printers-round-trip-is-proved-by-no-formal-model.md) | The printer's round trip is proved by no formal model | enhancement | syntax, tooling | P2 |
+| [425](0425-the-static-semantics-are-checked-by-no-formal-model.md) | The static semantics are checked by no formal model | enhancement | compiler, tooling | P2 |
+| [426](0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md) | The dynamic semantics have no executable reference interpreter | enhancement | interpreter, tooling | P2 |
+| [427](0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md) | The runtime's algorithms are proved by no formal model | enhancement | compiler, interpreter, jit, tooling | P2 |
+| [428](0428-no-checker-of-the-optional-types-is-proved-sound.md) | No checker of the optional types is proved sound | enhancement | compiler, tooling | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |

@@ -1,6 +1,7 @@
 #![warn(clippy::all)]
 
-//! Lexer, AST, and parser for the Newspeak3 textual syntax.
+//! Lexer, AST, and parser for Newspeak's textual syntax, in each dialect a
+//! module's language id selects (`ast::Dialect`).
 
 pub mod ast;
 mod attach;
@@ -43,7 +44,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
 /// Parse `source` into a [`Module`], every comment attached to the node it
 /// belongs to (`ast::AttachedComment`). Returns `Err` on any error-severity
 /// diagnostic (from either the lexer or the parser), or if `source` is
-/// longer than a `Span` can address.
+/// longer than a `Span` can address. The parser's diagnostics come in the
+/// reference parser's order (`r[syntax.peg]`): a failure to derive first,
+/// without the conditions on a tree, and where the module derives, the
+/// conditions it breaks by position.
 pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return Err(vec![diagnostic]);
@@ -54,12 +58,12 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     if has_error(&lexed.diagnostics) {
         return Err(lexed.diagnostics);
     }
-    let mut parser = parser::Parser::new(source, lexed.tokens);
+    let mut parser = parser::Parser::new(source, lexed.tokens).keeping_dropped_failures();
     let mut module = parser.parse_module();
     let exclusions = parser.take_exclusions();
     let (tokens, diagnostics) = parser.into_parts();
     if has_error(&diagnostics) {
-        return Err(diagnostics);
+        return Err(parser::derivation_failures_first(diagnostics));
     }
     attach::attach_clean_comments(&mut module, &tokens, &lexed.comments, source, &exclusions);
     Ok(module)
@@ -68,9 +72,14 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
 /// Parse `source` as a code body standing alone -- temporaries, then
 /// statements, as a method's or a block's body is written -- the whole of
 /// it, for a tool that compiles code outside any module, as the
-/// debugger's evaluation does. Returns `Err` on any error-severity
-/// diagnostic, as [`parse`] does; its comments are not attached.
-pub fn parse_code_body(source: &str) -> Result<ast::CodeBody, Vec<Diagnostic>> {
+/// debugger's evaluation does, read in `dialect`, the dialect of the module
+/// the code stands in (`r[syntax.dialect]`). Returns `Err` on any
+/// error-severity diagnostic, ordered as [`parse`] orders them; its comments are not
+/// attached.
+pub fn parse_code_body(
+    source: &str,
+    dialect: ast::Dialect,
+) -> Result<ast::CodeBody, Vec<Diagnostic>> {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return Err(vec![diagnostic]);
     }
@@ -78,11 +87,11 @@ pub fn parse_code_body(source: &str) -> Result<ast::CodeBody, Vec<Diagnostic>> {
     if has_error(&lexer_diagnostics) {
         return Err(lexer_diagnostics);
     }
-    let mut parser = parser::Parser::new(source, tokens);
+    let mut parser = parser::Parser::in_dialect(source, tokens, dialect).keeping_dropped_failures();
     let body = parser.parse_whole_code_body();
     let (_, diagnostics) = parser.into_parts();
     if has_error(&diagnostics) {
-        return Err(diagnostics);
+        return Err(parser::derivation_failures_first(diagnostics));
     }
     Ok(body)
 }
@@ -108,8 +117,10 @@ pub struct EditorParse {
 /// Parse `source` for an editor, which shows a file while it is typed: a
 /// lexer error does not stop the parse, and the module is answered even
 /// when the source has errors, its comments attached as [`parse`] attaches
-/// them. Nothing compiles such a module; [`parse`]
-/// is the entry for that.
+/// them. Its diagnostics are every one the lexer and the parser met, each
+/// in the order it was met, the conditions on a tree among them where the
+/// recovered module fails to derive. Nothing compiles such a module;
+/// [`parse`] is the entry for that.
 pub fn parse_for_editor(source: &str) -> EditorParse {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return EditorParse {
@@ -157,6 +168,7 @@ fn empty_module() -> Module {
     };
     Module {
         language_id: None,
+        dialect: ast::Dialect::Newspeak3,
         category: None,
         root_class: ast::ClassDeclaration {
             access: None,
@@ -204,11 +216,15 @@ pub fn source_too_long(length: usize) -> Option<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    use super::ast::Dialect;
     use super::{parse_code_body, source_too_long};
 
     #[test]
     fn a_code_body_standing_alone_parses_with_its_temporaries() {
-        let Ok(body) = parse_code_body("| total ::= 0. | total:: total + 1. total") else {
+        let Ok(body) = parse_code_body(
+            "| total ::= 0. | total:: total + 1. total",
+            Dialect::Newspeak3,
+        ) else {
             panic!("the code body parses");
         };
         assert_eq!(body.temporaries.len(), 1);
@@ -217,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_code_body_standing_alone_is_the_whole_input() {
-        let Err(diagnostics) = parse_code_body("count ) foo") else {
+        let Err(diagnostics) = parse_code_body("count ) foo", Dialect::Newspeak3) else {
             panic!("a closing parenthesis ends no body here");
         };
         assert_eq!(

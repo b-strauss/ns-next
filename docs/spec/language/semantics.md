@@ -364,6 +364,35 @@ bytes, is the one canonical NaN, the quiet positive NaN with no payload,
 so the bytes a typed array stores for a NaN never depend on what computed
 it.
 
+r[semantics.literal.float.tie]
+A float literal whose value lies exactly halfway between two binary64
+numbers denotes the one whose significand's last bit is zero, IEEE 754's
+roundTiesToEven: `9007199254740993.0`, 2^53 + 1, is `9007199254740992.0`,
+and `9007199254740995.0` is `9007199254740996.0`.
+
+r[semantics.literal.float.range]
+A float literal is rounded as IEEE 754 rounds to nearest, beyond the
+finite range and below the normal one too: one whose value is at least
+2^1024 - 2^970, halfway past the largest finite binary64 number, denotes
+the infinity of its sign, `1e400` being `Infinity` and `-1e400`
+`-Infinity`; one below the smallest normal number denotes the nearest
+subnormal number, `3e-324` being the smallest, `5e-324`; and one nearer
+zero than half the smallest subnormal denotes the zero of its sign,
+`1e-400` being `0.0` and `-1e-400` `-0.0`.
+
+r[semantics.literal.radix]
+A radix number with a fraction or an exponent denotes the `Float`
+nearest the value of its digits read in its radix -- those after its
+point the radix's negative powers, `16r1.8` being one and eight
+sixteenths -- signed by its `-` and times ten to its exponent, which is
+a power of ten whatever the radix, as the radix itself is always
+written in base ten: `16r1.8` is `1.5`, `2r1e3` is `1000.0`, and
+`16r3e-1`, three tenths, is `0.3`, rounded once from that value and
+never digit by digit. Bracha
+§5.1.1 states an integer's value alone; this is the reading of his
+parser, which computes the fraction's digits in the radix and scales by
+`10 ** exponent`.
+
 r[semantics.number.exact]
 Arithmetic on integers and fractions is exact: dividing two integers that
 do not divide answers a `Fraction` in lowest terms. Numbers of different
@@ -388,7 +417,9 @@ identical, and a string cannot be changed.
 r[semantics.literal.symbol]
 A symbol literal, `#name`, `#at:put:`, `#+` or `#'any text'`, denotes the
 `Symbol` of that text. A symbol is a string, and two equal symbols are
-one object (Bracha §5.1.6).
+one object (Bracha §5.1.6). A quoted symbol's text is the value of its
+string literal, a doubled quote standing for one: `#'it''s'` is the
+symbol `it's`, since §5.1.6 makes the `s` of `#s` a string literal.
 
 r[semantics.literal.boolean-and-nil]
 `true` and `false` denote the unique instances of `True` and `False`, and

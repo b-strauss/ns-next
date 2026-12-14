@@ -20,7 +20,7 @@ fn selector(pattern: &MessagePattern) -> String {
         MessagePattern::Unary { selector, .. } | MessagePattern::Binary { selector, .. } => {
             selector.name.clone()
         }
-        MessagePattern::Keyword { parts } => parts
+        MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}:", part.keyword.name))
             .collect(),
@@ -562,13 +562,14 @@ fn a_half_typed_annotation_does_not_swallow_the_class() {
     let body = &module.root_class.instance_side;
     assert_eq!(body.slots().count(), 1, "{messages:?}");
     assert_eq!(method_names(body), ["run"], "{messages:?}");
-    // `|` is a type operator too (`<E | X>`), so the annotation takes the
-    // bar and stops only at the header's `)`: the section is left unclosed,
-    // and each of the two is reported.
+    // `|` is a type operator too (`<E | X>`), so the type takes the bar
+    // and finds no type after it at the header's `)`: the section is left
+    // unclosed, and each of the two is reported.
     assert_eq!(
         messages,
         [
-            "unterminated `<...>` type annotation",
+            "expected a type -- a name, a block type, a tuple type or a type in parentheses -- \
+             found RightParenthesis",
             "expected Bar, found RightParenthesis",
         ]
     );

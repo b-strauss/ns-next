@@ -15,7 +15,7 @@ use crate::token::{Token, TokenKind};
 
 use super::{
     Tokens, attached, closes, literal_span, merge, placement, widen, widen_annotation,
-    widen_delimiters,
+    widen_arguments, widen_delimiters,
 };
 
 /// Attaches `comments` to `module` as `attach_comments` does, by the
@@ -32,9 +32,6 @@ pub(super) fn attach_comments(
     let mut tree = Tree::build(module, tokens, comments);
     tree.measure();
     for (index, comment) in comments.iter().enumerate() {
-        if tree.inside_a_pattern(comment.span) {
-            continue;
-        }
         let (owner, anchor) = tree.place(comment.span, source);
         let placement = placement(comments, index, source);
         tree.nodes[owner]
@@ -103,13 +100,13 @@ enum Pending<'tree> {
     Expression(&'tree mut Expression),
     Message(&'tree mut MessageSend),
     Block(&'tree mut BlockExpression),
+    Type(&'tree mut TypeExpression),
+    Pattern(&'tree mut Pattern),
 }
 
 struct Tree<'tree> {
     nodes: Vec<Node<'tree>>,
     tokens: Tokens,
-    /// The spans of the pattern literals, in source order.
-    patterns: Vec<Span>,
 }
 
 impl<'tree> Tree<'tree> {
@@ -119,7 +116,7 @@ impl<'tree> Tree<'tree> {
             nodes: Vec::new(),
             pending: Vec::new(),
             dropped: Vec::new(),
-            patterns: Vec::new(),
+            joined: Vec::new(),
             tokens,
             comments,
         };
@@ -142,32 +139,46 @@ impl<'tree> Tree<'tree> {
         let Builder {
             nodes,
             mut dropped,
-            mut patterns,
+            mut joined,
             ..
         } = builder;
         dropped.sort_by_key(|span| span.start);
-        patterns.sort_by_key(|span| span.start);
+        joined.sort_by_key(|span| span.start);
         let mut kept = Tokens {
             starts: Vec::with_capacity(tokens.len()),
             ends: Vec::with_capacity(tokens.len()),
             kinds: Vec::with_capacity(tokens.len()),
         };
+        // A joined selector is one token, as the printer writes it: its
+        // first token stands for the run, and the others are passed over.
         for token in tokens {
-            if token.kind == TokenKind::EndOfInput
-                || dropped
-                    .binary_search_by_key(&token.span.start, |span| span.start)
-                    .is_ok()
-            {
+            let inside_joined = joined
+                .iter()
+                .any(|span| span.start < token.span.start && token.span.end <= span.end);
+            // An empty part's delimiter holds every token it spans: a
+            // simultaneous section's spans its two bars.
+            let inside_dropped = dropped
+                .iter()
+                .any(|span| span.start <= token.span.start && token.span.end <= span.end);
+            if token.kind == TokenKind::EndOfInput || inside_joined || inside_dropped {
                 continue;
             }
-            kept.starts.push(token.span.start);
-            kept.ends.push(token.span.end);
-            kept.kinds.push(token.kind);
+            match joined.iter().find(|span| span.start == token.span.start) {
+                Some(span) => {
+                    kept.starts.push(span.start);
+                    kept.ends.push(span.end);
+                    kept.kinds.push(TokenKind::BinarySelector);
+                }
+                None => {
+                    kept.starts.push(token.span.start);
+                    kept.ends.push(token.span.end);
+                    kept.kinds.push(token.kind);
+                }
+            }
         }
         Tree {
             nodes,
             tokens: kept,
-            patterns,
         }
     }
 
@@ -226,15 +237,6 @@ impl<'tree> Tree<'tree> {
             node.extent = extent;
             node.children = children;
         }
-    }
-
-    fn inside_a_pattern(&self, span: Span) -> bool {
-        let before = self
-            .patterns
-            .partition_point(|pattern| pattern.start <= span.start);
-        before
-            .checked_sub(1)
-            .is_some_and(|index| span.end <= self.patterns[index].end)
     }
 
     /// The node a comment at `span` belongs to, and where on it.
@@ -347,7 +349,8 @@ struct Builder<'tree, 'input> {
     pending: Vec<(Pending<'tree>, usize)>,
     /// The tokens of the empty parts.
     dropped: Vec<Span>,
-    patterns: Vec<Span>,
+    /// The binary selectors the parser joined from several tokens.
+    joined: Vec<Span>,
     tokens: &'input [Token],
     comments: &'input [Comment],
 }
@@ -386,8 +389,9 @@ impl<'tree> Builder<'tree, '_> {
                 } = clause;
                 let mut known = None;
                 widen(&mut known, *span);
-                widen_annotation(&mut known, receiver_type_arguments);
+                widen_arguments(&mut known, receiver_type_arguments);
                 let index = self.add(parent, comments, Shape::Plain, known);
+                self.arguments(receiver_type_arguments, index);
                 self.pending.extend(
                     messages
                         .iter_mut()
@@ -410,12 +414,16 @@ impl<'tree> Builder<'tree, '_> {
                 );
                 widen_annotation(&mut known, type_annotation);
                 let index = self.add(parent, comments, Shape::Plain, known);
+                self.annotation(type_annotation, index);
                 if let Some(initializer) = initializer {
                     self.pending.push((Pending::Expression(initializer), index));
                 }
             }
             Pending::Method(method) => {
                 let MethodDeclaration {
+                    pattern,
+                    return_type,
+                    where_clause,
                     body,
                     body_delimiters,
                     comments,
@@ -426,6 +434,9 @@ impl<'tree> Builder<'tree, '_> {
                 widen(&mut known, *span);
                 widen_delimiters(&mut known, *body_delimiters);
                 let index = self.add(parent, comments, Shape::Plain, known);
+                self.pattern(pattern, index);
+                self.annotation(return_type, index);
+                self.where_clause(where_clause, index);
                 self.pending.push((Pending::Body(body), index));
             }
             Pending::Body(body) => {
@@ -482,11 +493,21 @@ impl<'tree> Builder<'tree, '_> {
                     eventual,
                     type_arguments,
                     comments,
-                    selector_spans: _,
+                    selector_spans,
                     span,
                 } = message;
                 let mut known = None;
-                widen_annotation(&mut known, type_arguments);
+                widen_arguments(&mut known, type_arguments);
+                if let (Selector::Keyword(_), Some(_), Some(first)) =
+                    (&*selector, &*type_arguments, selector_spans.first())
+                {
+                    // A generic keyword's name, before its type arguments.
+                    widen(&mut known, *first);
+                }
+                if let (Selector::Binary(name), Some(first)) = (&*selector, selector_spans.first())
+                {
+                    self.join(name, *first);
+                }
                 let shape = Shape::Message {
                     selector: match selector {
                         Selector::Unary(_) => SelectorShape::Unary,
@@ -497,6 +518,7 @@ impl<'tree> Builder<'tree, '_> {
                     end: span.end,
                 };
                 let index = self.add(parent, comments, shape, known);
+                self.arguments(type_arguments, index);
                 self.pending.extend(
                     arguments
                         .iter_mut()
@@ -505,23 +527,189 @@ impl<'tree> Builder<'tree, '_> {
             }
             Pending::Block(block) => {
                 let BlockExpression {
+                    parameters,
                     body,
                     delimiters,
                     comments,
                     span,
-                    ..
                 } = block;
                 let mut known = None;
                 widen(&mut known, *span);
                 widen_delimiters(&mut known, *delimiters);
                 let index = self.add(parent, comments, Shape::Plain, known);
+                for parameter in parameters {
+                    self.annotation(&mut parameter.type_annotation, index);
+                }
                 self.pending.push((Pending::Body(body), index));
             }
+            Pending::Type(expression) => {
+                let TypeExpression {
+                    kind,
+                    comments,
+                    span,
+                } = expression;
+                let mut known = None;
+                widen(&mut known, *span);
+                let index = self.add(parent, comments, Shape::Plain, known);
+                match kind {
+                    TypeExpressionKind::Primary(primary) => {
+                        self.arguments(&mut primary.arguments, index);
+                    }
+                    TypeExpressionKind::Term { factor, operators } => {
+                        self.pending.push((Pending::Type(factor), index));
+                        for operator in operators {
+                            self.arguments(&mut operator.arguments, index);
+                        }
+                    }
+                    TypeExpressionKind::Combined { operands, .. } => self.types(operands, index),
+                    TypeExpressionKind::Block {
+                        parameters, result, ..
+                    } => {
+                        self.types(parameters, index);
+                        if let Some(result) = result {
+                            self.pending.push((Pending::Type(result), index));
+                        }
+                    }
+                    TypeExpressionKind::Tuple(elements) => self.types(elements, index),
+                    TypeExpressionKind::Parenthesized(inner) => {
+                        self.pending.push((Pending::Type(inner), index));
+                    }
+                }
+            }
+            Pending::Pattern(pattern) => {
+                let Pattern {
+                    body,
+                    delimiters,
+                    comments,
+                    span,
+                } = pattern;
+                let mut known = None;
+                widen(&mut known, *span);
+                widen_delimiters(&mut known, Some(*delimiters));
+                let index = self.add(parent, comments, Shape::Plain, known);
+                match body {
+                    PatternBody::Wildcard(_) => {}
+                    PatternBody::Literal(literal) => self.pattern_literal(literal, index),
+                    PatternBody::Keywords(keywords) => {
+                        for keyword in keywords {
+                            match &mut keyword.value {
+                                Some(PatternValue::Literal(literal)) => {
+                                    self.pattern_literal(literal, index);
+                                }
+                                Some(PatternValue::Nested(nested)) => {
+                                    self.pending.push((Pending::Pattern(nested), index));
+                                }
+                                Some(PatternValue::Wildcard(_) | PatternValue::Binding(_))
+                                | None => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A pattern's literal: a tuple is a child of the pattern at
+    /// `parent`.
+    fn pattern_literal(&mut self, literal: &'tree mut PatternLiteral, parent: usize) {
+        if let PatternLiteral::Tuple(tuple) = literal {
+            self.pending.push((Pending::Expression(tuple), parent));
+        }
+    }
+
+    /// Each of `types`, a child of the node at `parent`.
+    fn types(&mut self, types: &'tree mut [TypeExpression], parent: usize) {
+        self.pending
+            .extend(types.iter_mut().map(|each| (Pending::Type(each), parent)));
+    }
+
+    fn arguments(&mut self, arguments: &'tree mut Option<TypeArguments>, parent: usize) {
+        if let Some(arguments) = arguments {
+            self.types(&mut arguments.arguments, parent);
+        }
+    }
+
+    fn annotation(&mut self, annotation: &'tree mut Option<TypeAnnotation>, parent: usize) {
+        if let Some(annotation) = annotation {
+            self.pending
+                .push((Pending::Type(&mut annotation.expression), parent));
+        }
+    }
+
+    /// A message pattern's types: a generic keyword's type arguments and
+    /// each parameter's type.
+    fn pattern(&mut self, pattern: &'tree mut MessagePattern, parent: usize) {
+        match pattern {
+            MessagePattern::Unary { .. } => {}
+            MessagePattern::Binary {
+                selector,
+                parameter,
+            } => {
+                self.join(&selector.name, selector.span);
+                self.annotation(&mut parameter.type_annotation, parent);
+            }
+            MessagePattern::Keyword {
+                parts,
+                type_arguments,
+            } => {
+                self.arguments(type_arguments, parent);
+                for part in parts {
+                    self.annotation(&mut part.parameter.type_annotation, parent);
+                }
+            }
+        }
+    }
+
+    /// The bounds of a where clause's entries.
+    fn where_clause(&mut self, clause: &'tree mut Option<WhereClause>, parent: usize) {
+        if let Some(clause) = clause {
+            for entry in &mut clause.entries {
+                let mut inference = &entry.inference;
+                loop {
+                    let next = match inference {
+                        InferenceExpression::Message {
+                            selector,
+                            selector_spans,
+                            argument,
+                            ..
+                        } => {
+                            if let (Selector::Binary(name), Some(first)) =
+                                (selector, selector_spans.first())
+                            {
+                                self.join(name, *first);
+                            }
+                            Some(argument)
+                        }
+                        InferenceExpression::Argument { argument, .. } => argument.as_ref(),
+                        InferenceExpression::ReturnType { argument, .. } => Some(argument),
+                        InferenceExpression::ReceiverType { .. } => None,
+                    };
+                    match next {
+                        Some(argument) => inference = argument,
+                        None => break,
+                    }
+                }
+                if let Some(bound) = &mut entry.bound {
+                    self.pending.push((Pending::Type(bound), parent));
+                }
+            }
+        }
+    }
+
+    /// Records a binary selector that begins with `||` and goes on, which
+    /// the lexer reads as several tokens and the printer writes as one.
+    fn join(&mut self, name: &str, span: Span) {
+        if name.len() > 2 && name.starts_with("||") {
+            self.joined.push(span);
         }
     }
 
     fn flatten_class(&mut self, class: &'tree mut ClassDeclaration, parent: usize) {
         let ClassDeclaration {
+            type_parameters,
+            factory,
+            factory_return_type,
+            factory_where_clause,
             superclass,
             mixin_applications,
             instance_side,
@@ -549,6 +737,18 @@ impl<'tree> Builder<'tree, '_> {
         let mut known = None;
         widen(&mut known, *span);
         let index = self.add(parent, comments, Shape::Plain, known);
+        if let Some(parameters) = type_parameters {
+            for parameter in &mut parameters.parameters {
+                if let Some(bound) = &mut parameter.bound {
+                    self.pending.push((Pending::Type(bound), index));
+                }
+            }
+        }
+        if let Some(pattern) = factory {
+            self.pattern(pattern, index);
+        }
+        self.annotation(factory_return_type, index);
+        self.where_clause(factory_where_clause, index);
         if let Some(clause) = superclass {
             self.pending.push((Pending::Superclass(clause), index));
         }
@@ -615,26 +815,23 @@ impl<'tree> Builder<'tree, '_> {
         }
         let mut known = None;
         widen(&mut known, *span);
-        widen_annotation(&mut known, type_arguments);
+        widen_arguments(&mut known, type_arguments);
         for parenthesis in parentheses.iter() {
             widen_delimiters(&mut known, Some(parenthesis.delimiters));
-            widen_annotation(&mut known, &parenthesis.type_arguments);
         }
         match &*kind {
             ExpressionKind::Identifier(identifier) => widen(&mut known, identifier.span),
-            ExpressionKind::Literal(literal) => {
-                let span = literal_span(literal);
-                widen(&mut known, span);
-                if matches!(literal, Literal::Pattern { .. }) {
-                    self.patterns.push(span);
-                }
-            }
+            ExpressionKind::Literal(literal) => widen(&mut known, literal_span(literal)),
             ExpressionKind::Assign { target, .. } => widen(&mut known, target.span),
             ExpressionKind::DynamicArray { span, .. } => widen(&mut known, *span),
             ExpressionKind::Send(_) | ExpressionKind::Cascade(_) | ExpressionKind::Block(_) => {}
         }
         let index = self.add(parent, comments, Shape::Plain, known);
+        self.arguments(type_arguments, index);
         match kind {
+            ExpressionKind::Literal(Literal::Pattern(pattern)) => {
+                self.pending.push((Pending::Pattern(pattern), index));
+            }
             ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
             ExpressionKind::Send(send) => {
                 let Send {
@@ -682,20 +879,20 @@ impl<'tree> Builder<'tree, '_> {
         else {
             return false;
         };
+        // A comment inside a delimiter -- between a simultaneous
+        // section's two bars -- is one between them too.
         let first_after_open = self
             .comments
-            .partition_point(|comment| comment.span.start < open.end);
+            .partition_point(|comment| comment.span.start < open.start);
         let holds_a_comment = self
             .comments
             .get(first_after_open)
-            .is_some_and(|comment| comment.span.end <= close.start);
+            .is_some_and(|comment| comment.span.end <= close.end);
         if holds_a_comment {
             return false;
         }
         self.dropped.push(open);
-        if close != open {
-            self.dropped.push(close);
-        }
+        self.dropped.push(close);
         true
     }
 }
@@ -706,8 +903,8 @@ mod tests {
     use crate::attach::tests::every_source;
 
     /// Over every module the repository holds: a node's children lie
-    /// inside it and apart from each other, and every comment but those a
-    /// pattern literal holds is attached exactly once.
+    /// inside it and apart from each other, and every comment is attached
+    /// exactly once.
     #[test]
     fn the_reference_attaches_every_comment_once_to_a_tree_of_disjoint_extents() {
         for path in every_source() {
@@ -743,12 +940,7 @@ mod tests {
                 }
             }
             let attached: usize = tree.nodes.iter().map(|node| node.comments.len()).sum();
-            let in_patterns = lexed
-                .comments
-                .iter()
-                .filter(|comment| tree.inside_a_pattern(comment.span))
-                .count();
-            assert_eq!(attached, lexed.comments.len() - in_patterns, "{name}");
+            assert_eq!(attached, lexed.comments.len(), "{name}");
         }
     }
 }

@@ -6,13 +6,14 @@
 > document and its layout), `declarations.rs` (the module, classes, slots,
 > methods, patterns, type annotations), `expressions.rs` (statements,
 > chains of messages, keyword messages, cascades, blocks, tuples, literals),
+> `types.rs` (types), `patterns.rs` (pattern literals),
 > `comments.rs` (the comments where the attachment put them); the AST it
 > reads in `ast.rs`, the comment attachment in `attach.rs`, the comparison
 > without positions in `positions.rs` ([frontend.md](frontend.md), "AST",
 > "Comments"); the command in `crates/ns-analyzer/src/commands/fmt.rs`, the
 > `textDocument/formatting` answer in `crates/ns-analyzer/src/server.rs`.
 > **Tests:** `crates/ns-syntax/tests/format_rules.rs`, `format_properties.rs`,
-> `attachment.rs`, `document.rs`'s unit tests;
+> `attachment.rs`, `patterns.rs`, `document.rs`'s unit tests;
 > `crates/ns-analyzer/tests/formatting_gate.rs`, `fmt_command.rs`,
 > `protocol.rs`.
 
@@ -103,11 +104,14 @@ asks for nothing to be decided (a long line left long).
    (`ClassDeclaration::class_comment`), and the formatter never moves a
    comment from one owner to another.
 5. **Slots.** The opening and the closing bar each on their own line at +2,
-   one slot per line at +4, each with its period; `||` and the access
-   modifiers as written; an initializer breaks by the expression rules
-   relative to its slot. An empty slot list (`| |`, `|| ||`) is dropped,
-   unless a comment stands between its bars. No alignment of `=` or `::=`.
-   Never on one line, however short. *Why:* one slot per line makes adding
+   one slot per line at +4, each with its period; the access modifiers
+   as written, and a simultaneous section's two bars `||` however
+   written, `| |` too -- a comment between them on a line of its own
+   between them (`r[syntax.vertical-bar]`); an initializer breaks by the
+   expression rules relative to its slot. An empty slot list (`| |`,
+   `|| ||`) is dropped, unless a comment stands between its bars, and
+   one kept so keeps its kind, a simultaneous one its `||` on each side.
+   No alignment of `=` or `::=`. Never on one line, however short. *Why:* one slot per line makes adding
    or removing a slot a one-line diff, and alignment would make it touch
    every neighbour.
 6. **Periods.** In a multi-line sequence -- a method body, a multi-line
@@ -256,7 +260,20 @@ asks for nothing to be decided (a long line left long).
 18. **Literals exactly as written** -- numbers, strings, symbols, characters
     (`16r1F`, `'it''s'`, `"a"`, `#at:put:`). A multi-line string is never
     re-indented, its line breaks kept byte for byte, and a literal is never
-    broken. A string's line breaks and spaces are its value.
+    broken. A string's line breaks and spaces are its value. A pattern
+    literal is written from its structure and breaks only inside its
+    tuple, which it writes by rule 17 as every tuple (`^<{`, an element a
+    line, `}>`): nothing inside its angles, a space after each keyword and
+    between the pairs, `?` touching its name -- `<_>`, `<x:>`,
+    `<x: ?y z: <w: 1>>`, `<{1. 2}>` -- its literals as written; a `>` is
+    kept apart from a token it would join, `<#+ >`, but for a nested
+    pattern's, so `>>` closes two (`r[syntax.closing-angle]`). A comment
+    among a pattern's tokens stays where it stood, one between `?` and its
+    name between them, `? (* c *)y`; one that ends its line keeps ending
+    it, and the pattern goes on at the start of the next line, at the
+    line's indentation -- a pattern has no broken form to take.
+    *Why:* the structure decides the tokens, as a type's does (rule 20),
+    and a tuple is a tuple wherever it stands.
 19. **Setters** `count:: value`, no space before `::`; slot initializers
     `name = value`, `name ::= value`. Never broken right after `::` or `=`:
     a long value breaks inside itself.
@@ -270,10 +287,11 @@ asks for nothing to be decided (a long line left long).
     (`where { E <: Number }`), and two tokens that written together would lex
     as something else are always separated, so a reprinted type reads back
     as the same tokens. A type is never broken and stays with its name; its
-    spelling is kept and only these spaces are decided. *Why:* the
-    annotations are kept as tokens, not as a type AST
-    ([frontend.md](frontend.md), "What is kept but ignored, and what a
-    reprint drops"), so their spacing is decided from the tokens alone.
+    spelling is kept and only these spaces are decided. A comment inside a
+    type stays where it stood among its tokens. *Why:* the type is printed
+    from its structure ([frontend.md](frontend.md), "AST"), which decides
+    the tokens; their spacing is decided from the tokens alone, as it was
+    when types were kept as tokens, so that no formatted source changes.
 21. **Comments** stay with the node they are attached to
     ([frontend.md](frontend.md), "Comments"): a *leading* comment on its own
     lines belongs to the node after it and moves with it; a *trailing* one,
@@ -343,6 +361,9 @@ asks for nothing to be decided (a long line left long).
     indented.
 25. **Spacing between tokens.** One space around a binary operator, one
     after a keyword, none before `.` or `;`, `receiver <-: message`.
+
+Open: [issue 422](../issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md),
+some tokens of a type or a `where` clause are spaced against rule 20.
 
 ## How the printer works
 

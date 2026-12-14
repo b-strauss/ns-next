@@ -1,0 +1,281 @@
+# The syntax fixtures
+
+Texts the grammar's differential run compares beside the repository's
+modules (`docs/design/formal-model.md`, "The differential run"): a
+refusal under every rule of the book's grammar a text can break, the
+three kinds of header and ids no dialect has, the ordered choices, the
+split `>` and the `-` beside a number of the plan's Review Focus 2, 3
+and 5, and code bodies. Every one is accepted or refused alike by
+`ns-syntax` and the reference parser, with the same abstract syntax or
+under the same rule; the run fails otherwise. The modules are under
+`modules/`; a code body is under `code-bodies/<dialect>/`, read in that
+dialect. Each file is one line, its text and a line feed, written by
+hand and formatted by no one. Below, each is written out where it is
+short, and says what it pins and under which rule. A new fixture takes
+the next number of its directory and a line here:
+`xtask/src/syntax_differential.rs` holds this list to the files, one
+entry a file in their order.
+
+Refusals, one a rule of the book's grammar that a text can break; the
+three gaps (`syntax.gap.object-literal`, `syntax.gap.chain`,
+`syntax.gap.class-expression`) are refused where nothing derives their
+text, under the rule of where the derivation fails, as
+`code-bodies/Newspeak3/body-008.ns` shows:
+
+- `modules/text-001.ns`, `class A = () () x`: tokens after the module's
+  class (`syntax.compilation-unit`).
+- `modules/text-002.ns`, `Newspeak2 class A = () ()`: an unknown
+  language id (`syntax.language-id.unknown`).
+- `modules/text-003.ns`, `Newspeak3 public class A = () ()`: an access
+  modifier on the module's class (`syntax.module-class-access`).
+- `modules/text-004.ns`, `class nil = () ()`: a reserved word naming a
+  class (`syntax.reserved-word`).
+- `modules/text-005.ns`: a statement's primary and 128 parentheses, the
+  129th level, refused at its entry (`syntax.nesting-limit`); the long
+  inputs hold every kind at both depths (`xtask/src/long_inputs.rs`).
+- `modules/text-006.ns`, `class A = () ( m = ( ^37r1 ) )`: a radix
+  beyond 36 (`syntax.literal.number`).
+- `modules/text-007.ns`, `class A () ()`: a class declaration without
+  its `=` (`syntax.class-declaration`).
+- `modules/text-008.ns`, `class A = Object new foo () ()`: a superclass
+  clause of two messages (`syntax.inheritance-clause`; Review Focus 2's
+  `Object new foo`).
+- `modules/text-009.ns`, `class A = S <: 3 ()`: a mixin application to a
+  number (`syntax.mixin-application`).
+- `modules/text-010.ns`, `class A = ()`: a class header without the
+  instance side (`syntax.class-body`).
+- `modules/text-011.ns`, `class A = ( 1 2 ) ()`: two initializer
+  expressions without a `.` between them (`syntax.class-header`).
+- `modules/text-012.ns`, `class A = () ( 3 )`: a number among the
+  instance side's members (`syntax.instance-side`).
+- `modules/text-013.ns`, `class A = () () : ( 3 )`: a number among the
+  class side's methods (`syntax.class-side`).
+- `modules/text-014.ns`, `class A = ( | a ) ()`: a slot section left
+  open (`syntax.slot-section`).
+- `modules/text-015.ns`, `class A = ( | a = 1 | ) ()`: a slot's
+  initializer without its `.` (`syntax.slot-definition`).
+- `modules/text-016.ns`, `class A = () ( lazy a = 1 )`: a lazy slot's
+  initializer without its `.` (`syntax.lazy-slot`).
+- `modules/text-017.ns`, `class A = () ( m = ( ^1 ] ) )`: a method body
+  closed by `]` (`syntax.method`).
+- `modules/text-018.ns`, `class A = () ( foo: = ( ^1 ) )`: a keyword
+  without its parameter (`syntax.message-pattern`).
+- `modules/text-019.ns`, `class A = ( | x <List<E>> | ) ()`: a type of
+  the form `List<E>`, which the canonical type grammar does not derive
+  (`syntax.type`).
+- `modules/text-020.ns`, `class A[3] = () ()`: a number as a class's
+  type parameter (`syntax.type-parameters`).
+- `modules/text-021.ns`, `class A = () ( foo where { E <: Object :: nil
+  } = ( ^1 ) )`: a bound, `::` and a reserved word where an inference
+  expression stands (`syntax.where-clause`).
+- `modules/text-022.ns`, `class A = () ( m = ( . ^1 ) )`: a `.` that
+  ends no statement (`syntax.statements`).
+- `modules/text-023.ns`, `class A = () ( m = ( self foo:: 3 ) )`: a
+  setter send after a receiver (`syntax.expression`).
+- `modules/text-024.ns`, `class A = () ( m = ( self <-: ) )`: `<-:`
+  without a message (`syntax.eventual-send`).
+- `modules/text-025.ns`, `class A = () ( m = ( at: 1; foo ) )`: a
+  cascade on a keyword send to the implicit receiver
+  (`syntax.implicit-keyword-send`).
+- `modules/text-026.ns`, `class A = () ( m = ( self; foo ) )`: a cascade
+  after no message (`syntax.cascade`).
+- `modules/text-027.ns`, `class A = () ( m = ( (1 2) ) )`: two
+  expressions in one parenthesis (`syntax.primary`).
+- `modules/text-028.ns`, `class A = () ( m = ( super ) )`: `super`
+  without a message (`syntax.super`).
+- `modules/text-029.ns`, `class A = () ( m = ( outer 3 ) )`: `outer`
+  before a number (`syntax.outer.send`).
+- `modules/text-030.ns`, `class A = () ( m = ( {1 2} ) )`: two tuple
+  elements without a `.` between them (`syntax.tuple`).
+- `modules/text-031.ns`, `class A = () ( m = ( [:x x] ) )`: a block
+  parameter without its `|` (`syntax.block`).
+- `modules/text-032.ns`, `class A = () ( m = ( <]> ) )`: a pattern of a
+  `]` (`syntax.pattern`).
+
+The headers: none, `Newspeak3` and `NewspeakNext`, with and without a
+category, and ids no dialect has:
+
+- `modules/text-033.ns`, `class A = () ()`: no language id: Newspeak3
+  (`syntax.dialect`).
+- `modules/text-034.ns`, `Newspeak3 class A = () ()`: `Newspeak3`
+  (`syntax.language-id`).
+- `modules/text-035.ns`, `NewspeakNext class A = () ()`: `NewspeakNext`,
+  its own dialect (`syntax.dialect`).
+- `modules/text-036.ns`, `NewspeakNext 'Category' class A = () ( m = (
+  ^1 ) )`: `NewspeakNext` with a category and a method
+  (`syntax.compilation-unit`).
+- `modules/text-037.ns`, `Newspeak3 'Category' class A = () ()`:
+  `Newspeak3` with a category (`syntax.compilation-unit`).
+- `modules/text-038.ns`, `'Category' class A = () ()`: a category
+  without a language id (`syntax.compilation-unit`).
+- `modules/text-039.ns`, `newspeak3 class A = () ()`: a language id
+  spelled in lower case, refused (`syntax.language-id.unknown`).
+- `modules/text-040.ns`, `Newspeak4 'Category' class A = () ()`: an
+  unknown id before a category (`syntax.language-id.unknown`).
+- `modules/text-041.ns`, `class class A = () ()`: `class` as the
+  language id (`syntax.language-id.unknown`).
+- `modules/text-042.ns`, `public class A = () ()`: `public` as the
+  language id: the module's class takes no access modifier, so it stands
+  where an id does (`syntax.language-id.unknown`).
+- `modules/text-043.ns`, `NewspeakNext public class A = () ()`: an
+  access modifier on the module's class in NewspeakNext
+  (`syntax.module-class-access`).
+
+Review Focus 2: the ordered choices, each read as the book's prose reads
+it:
+
+- `modules/text-044.ns`, `class A = () ( lazy public = 1. )`: `lazy
+  public = 1.`, no lazy slot and no method, as `syntax.lazy-slot` says,
+  refused where the instance side meets it (`syntax.instance-side`).
+- `modules/text-045.ns`, `class A = ( | public | ) ()`: `| public |` in
+  a class header: the access modifier taken, no slot name after it
+  (`syntax.slot-definition`).
+- `modules/text-046.ns`, `class A = () ( m = ( | public | ^1 ) )`: `|
+  public |` as a method's temporaries, refused the same way
+  (`syntax.slot-definition`).
+- `modules/text-047.ns`, `class A = () ( public = ( ^1 ) )`: `public = (
+  ^1 )`: the access modifier taken and no message pattern after it, so
+  no method, refused where the instance side meets it (`syntax.method`,
+  `syntax.instance-side`).
+- `modules/text-048.ns`, `class A = () ( m = ( ^[:x | || x + 1] ) )`:
+  `[:x | || x + 1]`: the two bars an empty temporary section
+  (`syntax.slot-section`).
+- `modules/text-049.ns`, `class Pair = other = Object new () ()`: `class
+  Pair = other = Object new () ()`: the factory `= other`
+  (`syntax.class-declaration`).
+- `modules/text-050.ns`, `class A = p = S foo bar () ()`: `class A = p =
+  S foo bar () ()`: the superclass `p` sent `=`
+  (`syntax.class-declaration`).
+- `modules/text-051.ns`, `class A = p = S () ()`: `class A = p = S ()
+  ()`: the factory `= p`, the superclass `S`
+  (`syntax.class-declaration`).
+- `modules/text-052.ns`, `class A = p = 3 () ()`: `class A = p = 3 ()
+  ()`: the superclass `p` sent `= 3` (`syntax.class-declaration`).
+- `modules/text-053.ns`, `class A = p = (S) foo () ()`: `class A = p =
+  (S) foo () ()`: the superclass `p` sent `=`
+  (`syntax.class-declaration`).
+- `modules/text-054.ns`, `class A = p = nil () ()`: `class A = p = nil
+  () ()`: the factory `= p`, its superclass a reserved word
+  (`syntax.reserved-word`).
+- `modules/text-055.ns`, `class A = p = (S) () ()`: `class A = p = (S)
+  () ()`: the factory `= p` kept, a class body no member may begin after
+  it (`syntax.compilation-unit`).
+- `modules/text-056.ns`, `class A = Object new () ()`: `Object new` as a
+  superclass clause, one message (`syntax.inheritance-clause`).
+
+Review Focus 3: the closing `>` split from what touches it, and `>|` and
+`>=` one selector elsewhere:
+
+- `modules/text-057.ns`, `class A = ( | count <Integer>| ) ()`: a header
+  slot's type touching the section's `|` (`syntax.closing-angle`).
+- `modules/text-058.ns`, `class A = () ( m = ( | count <Integer>| ^count
+  ) )`: a temporary's type touching the section's `|`
+  (`syntax.closing-angle`).
+- `modules/text-059.ns`, `class A = () ( m = ( ^[:count <Integer>|
+  count] ) )`: a block parameter's type touching the block's `|`
+  (`syntax.closing-angle`).
+- `modules/text-060.ns`, `class A = ( | count <Integer>= 1. | ) ()`: a
+  slot's type touching its `=` (`syntax.closing-angle`).
+- `modules/text-061.ns`, `class A = ( || a <A>|| ) ()`: a type touching
+  `||`, which closes the simultaneous section (`syntax.closing-angle`,
+  `syntax.vertical-bar`).
+- `modules/text-062.ns`, `class A = () ( run ^<Integer>= ( ^1 ) )`: a
+  return type touching the method's `=` (`syntax.closing-angle`).
+- `modules/text-063.ns`, `class A = () ( m = ( ^<x: <y: 1>> ) )`: a
+  pattern in a pattern, `>>` two closers (`syntax.closing-angle`,
+  `syntax.pattern`).
+- `modules/text-064.ns`, `class A = () ( m = ( ^<x: <y: <z: 1>>> ) )`:
+  three patterns nested, `>>>` three closers (`syntax.closing-angle`,
+  `syntax.pattern`).
+- `modules/text-065.ns`, `class A = () ( m = ( ^3 >| 4 ) )`: `>|`
+  outside a closing position, one binary selector
+  (`syntax.binary-operator`).
+- `modules/text-066.ns`, `class A = () ( m = ( ^3 >= 4 ) )`: `>=`
+  outside a closing position, one binary selector
+  (`syntax.binary-operator`).
+
+Review Focus 5: a `-` beside a number, and radix numbers out of range:
+
+- `modules/text-067.ns`, `class A = () ( m = ( ^3 -4 ) )`: `3 -4`: the
+  binary `-` and `4` (`syntax.literal.number`, `lex.number.sign`).
+- `modules/text-068.ns`, `class A = () ( m = ( ^3-4 ) )`: `3-4`: the
+  binary `-` and `4` (`lex.number.sign`).
+- `modules/text-069.ns`, `class A = () ( m = ( ^{3. -4} ) )`: `{3. -4}`:
+  the element `-4` (`syntax.literal.number`).
+- `modules/text-070.ns`, `class A = () ( m = ( ^self foo: -4 ) )`: `foo:
+  -4`: the argument `-4` (`syntax.literal.number`).
+- `modules/text-071.ns`, `class A = () ( m = ( ^3 - -4 ) )`: `3 - -4`:
+  the binary `-` and `-4` (`syntax.literal.number`).
+- `modules/text-072.ns`, `class A = () ( m = ( ^-16rFF ) )`: `-16rFF`:
+  the number `-16` sent `rFF` (`lex.number.radix`).
+- `modules/text-073.ns`, `class A = () ( m = ( ^#(-1) ) )`: `#(-1)`: the
+  literal array refused by the lexer (`lex.literal-array-refused`).
+- `modules/text-074.ns`, `class A = () ( m = ( ^2r12 ) )`: a digit
+  beyond radix 2 (`syntax.literal.number`).
+- `modules/text-075.ns`, `class A = () ( m = ( ^16rZZ ) )`: letters
+  beyond radix 16 (`syntax.literal.number`).
+- `modules/text-076.ns`, `class A = () ( m = ( ^36rZZ ) )`: `Z`, a digit
+  of radix 36 (`syntax.literal.number`).
+- `modules/text-077.ns`, `class A = () ( m = ( ^1r0 ) )`: radix 1, below
+  2 (`syntax.literal.number`).
+- `modules/text-078.ns`, `class A = () ( m = ( ^2r-101 ) )`: a radix
+  number's `-` after its `r` (`lex.number.radix`,
+  `syntax.literal.number`).
+- `modules/text-079.ns`, `class A = () ( m = ( ^-2r101 ) )`: `-2r101`:
+  the number `-2` sent `r101` (`lex.number.radix`).
+- `modules/text-080.ns`, `class A = () ( m = ( ^{16r-1.8e-2. 36rZ.Z.
+  2r0.01. 1.50e-3. 007.0. 123456789012345678901234567890} ) )`: the
+  values of numbers, a radix one's sign, fraction and exponent, a
+  trailing and a leading zero, an integer beyond 64 bits
+  (`semantics.literal.integer`, `semantics.literal.radix`).
+- `modules/text-081.ns`, `class A = () ( m = ( ^{'it''s'. ''''.
+  """. "it''s". ""} ) )`: the texts strings hold, a doubled quote
+  read as one only in a single-quoted string, the one-character string
+  `"""` and the empty one (`semantics.literal.string`).
+- `modules/text-082.ns`, `class A = () ( m = ( ^{#'it''s'. #''''.
+  #at:put:. #+. #||} ) )`: the texts symbols denote, a quoted one's
+  doubled quote read as one (`semantics.literal.symbol`).
+- `modules/text-083.ns`, `class A = () ( m = ( ^<x: 16r1.8 y: #'a''b'
+  z: 'c''d'> ) )`: a pattern's literals with their values
+  (`syntax.pattern`).
+- `modules/text-084.ns`, `class A = B () () : ()`: an empty class side,
+  read as absent (`syntax.class-side`, `semantics.class-side`).
+- `modules/text-085.ns`, `class A = () ( class B = () () : () ) : ( (*
+  a comment, layout *) )`: an empty class side on a nested class and one
+  holding a comment alone, each read as absent (`syntax.class-side`).
+- `modules/text-086.ns`, `class A = () ( m = ( ^{16r3e-1. 3r1.2.
+  9007199254740993.0. 1e400. -1e-400. 3e-324. 1e99999999999999999999.
+  -0.0} ) )`: floats rounded once from their exact values, a tie to
+  even, an infinity, a negative zero, a subnormal and an exponent of
+  twenty digits (`semantics.literal.float`,
+  `semantics.literal.float.tie`, `semantics.literal.float.range`).
+
+Code bodies, each read whole in the dialect its directory names
+(`syntax.code-body`, `syntax.dialect`):
+
+- `code-bodies/Newspeak3/body-001.ns`, `at: 1. ^2`: a keyword send to
+  the implicit receiver and a return.
+- `code-bodies/Newspeak3/body-002.ns`, `| x | x:: 3. ^x`: a temporary
+  and a setter send.
+- `code-bodies/Newspeak3/body-003.ns`, `1 +`: a binary selector without
+  its argument (`syntax.code-body`).
+- `code-bodies/Newspeak3/body-004.ns`, `^1 ]`: a `]` after a return
+  (`syntax.code-body`).
+- `code-bodies/Newspeak3/body-005.ns`, the empty text: the empty code
+  body.
+- `code-bodies/Newspeak3/body-006.ns`, `self foo; bar`: a cascade.
+- `code-bodies/Newspeak3/body-007.ns`, `^[:x | x] value: 3`: a block
+  sent `value:`.
+- `code-bodies/Newspeak3/body-008.ns`, `class B = () ()`: a class
+  declaration as an expression, a gap, refused where no primary derives
+  it (`syntax.gap.class-expression`, `syntax.primary`).
+- `code-bodies/Newspeak3/body-009.ns`, `3 nil`: a reserved word as a
+  selector (`syntax.reserved-word`).
+- `code-bodies/NewspeakNext/body-001.ns`, `^1`: a return in
+  NewspeakNext.
+- `code-bodies/NewspeakNext/body-002.ns`, `| a <Integer> | a`: a typed
+  temporary in NewspeakNext.
+- `code-bodies/NewspeakNext/body-003.ns`, `^1 ]`: a `]` after a return
+  in NewspeakNext (`syntax.code-body`).
+- `code-bodies/NewspeakNext/body-004.ns`, `outer A foo`: an `outer` send
+  in NewspeakNext (`syntax.outer.send`).

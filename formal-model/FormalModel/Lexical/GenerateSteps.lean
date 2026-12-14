@@ -118,35 +118,45 @@ def GroupReadsAsItself (group : List Atom) : Prop :=
     ∀ atom ∈ group, ∀ character ∈ firstCharacters, atom.boundary.allows character = true →
       ∀ after, ReadsAsItself atom (character :: after)
 
-set_option maxHeartbeats 0 in
 theorem wordAtoms_read_as_themselves : GroupReadsAsItself wordAtoms :=
   ⟨by group_reads_at_end wordAtoms, by group_reads_before wordAtoms⟩
 
-set_option maxHeartbeats 0 in
 theorem keywordAtoms_read_as_themselves : GroupReadsAsItself keywordAtoms :=
   ⟨by group_reads_at_end keywordAtoms, by group_reads_before keywordAtoms⟩
 
-set_option maxHeartbeats 0 in
+-- The group's proof computes the lexer over each of its atoms and,
+-- before each, over every first character its boundary allows, so its
+-- work grows with the group: it needs between 200,000 and 250,000 heartbeats
+-- (measured on 2026-12-14), the default being 200,000, so the limit
+-- stands at about twice that.
+set_option maxHeartbeats 500000 in
 theorem selectorAtoms_read_as_themselves : GroupReadsAsItself selectorAtoms :=
   ⟨by group_reads_at_end selectorAtoms, by group_reads_before selectorAtoms⟩
 
-set_option maxHeartbeats 0 in
+-- The group's proof computes the lexer over each of its atoms and,
+-- before each, over every first character its boundary allows, so its
+-- work grows with the group: it needs between 250,000 and 300,000 heartbeats
+-- (measured on 2026-12-14), the default being 200,000, so the limit
+-- stands at about twice that.
+set_option maxHeartbeats 600000 in
 theorem punctuationAtoms_read_as_themselves : GroupReadsAsItself punctuationAtoms :=
   ⟨by group_reads_at_end punctuationAtoms, by group_reads_before punctuationAtoms⟩
 
-set_option maxHeartbeats 0 in
+-- The group's proof computes the lexer over each of its atoms and,
+-- before each, over every first character its boundary allows, so its
+-- work grows with the group: it needs between 500,000 and 600,000 heartbeats
+-- (measured on 2026-12-14), the default being 200,000, so the limit
+-- stands at about twice that.
+set_option maxHeartbeats 1200000 in
 theorem numberAtoms_read_as_themselves : GroupReadsAsItself numberAtoms :=
   ⟨by group_reads_at_end numberAtoms, by group_reads_before numberAtoms⟩
 
-set_option maxHeartbeats 0 in
 theorem stringAtoms_read_as_themselves : GroupReadsAsItself stringAtoms :=
   ⟨by group_reads_at_end stringAtoms, by group_reads_before stringAtoms⟩
 
-set_option maxHeartbeats 0 in
 theorem whitespaceAtoms_read_as_themselves : GroupReadsAsItself whitespaceAtoms :=
   ⟨by group_reads_at_end whitespaceAtoms, by group_reads_before whitespaceAtoms⟩
 
-set_option maxHeartbeats 0 in
 theorem commentAtoms_read_as_themselves : GroupReadsAsItself commentAtoms :=
   ⟨by group_reads_at_end commentAtoms, by group_reads_before commentAtoms⟩
 

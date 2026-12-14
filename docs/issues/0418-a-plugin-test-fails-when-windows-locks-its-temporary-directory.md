@@ -17,6 +17,15 @@ while deleting its temporary directory, a file in it still locked. The
 gate's plugin step run again alone (`cargo xtask gates commit --only
 plugin`) passed. Every other test of the run passed.
 
+On the branch `feature/lean-grammar`, from 2026-12-11 to 2026-12-14,
+the same test failed the same way at least twelve times, always in the
+commit gate's plugin step run right after the suite, its teardown's
+`FileSystemException` the Windows sharing violation ("the process cannot
+access the file because it is being used by another process"). Once it
+failed in two runs in a row; the plugin step run alone passed every
+time, with the branch's changes and without them, so it does not
+depend on what a commit changes.
+
 ### What should happen
 
 The test passes on every run: whatever holds a file in its directory --

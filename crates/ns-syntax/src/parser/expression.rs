@@ -2,6 +2,9 @@ use super::Parser;
 use crate::ast::*;
 use crate::token::TokenKind;
 
+/// The rule a pattern literal none of its forms is refused under.
+const PATTERN: &str = "syntax.pattern";
+
 impl<'a> Parser<'a> {
     /// Recursion-depth-guarded entry to `primary`. Deeply nested input
     /// (`((((…`, `[[[[…`, …) would otherwise recurse until the
@@ -16,7 +19,11 @@ impl<'a> Parser<'a> {
             self.parse_primary_inner()
         } else {
             let token = self.current();
-            self.push_error(token.span, "expression nested too deeply");
+            self.push_refusal(
+                token.span,
+                "expression nested too deeply",
+                super::types::NESTING_LIMIT,
+            );
             self.skip_to_structural();
             bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
         };
@@ -48,19 +55,21 @@ impl<'a> Parser<'a> {
             TokenKind::LeftParenthesis => {
                 let open = self.bump().span;
                 let before = self.position;
-                let mut expression = self.parse_expression();
+                let mut expression =
+                    self.with_expression_rule("syntax.primary", |parser| parser.parse_expression());
                 let mut close = self.eat_token(TokenKind::RightParenthesis);
                 if close.is_none() {
                     // An expression that consumed nothing has reported its
                     // token already: one diagnostic for one fault.
                     if self.position != before {
                         let token = self.current();
-                        self.push_error(
+                        self.push_refusal(
                             token.span,
                             &format!(
                                 "expected `)` to close the parenthesis, found {}",
                                 self.found(token)
                             ),
+                            "syntax.primary",
                         );
                     }
                     // A parenthesis holds one expression and no `.`: a `.`
@@ -73,7 +82,6 @@ impl<'a> Parser<'a> {
                 expression.span = open.merge(close.unwrap_or(expression.span));
                 expression.parentheses.push(Parenthesis {
                     delimiters: Delimiters { open, close },
-                    type_arguments: None,
                 });
                 expression
             }
@@ -84,40 +92,44 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Identifier => {
                 let token = self.current();
+                // Type arguments follow every word the canonical grammar
+                // reads as a name, the reserved words included
+                // (`r[syntax.primary]`): `self[T]`, `nil[T]`, `super[T] foo`,
+                // `outer[T] Bank`.
                 match self.text(token) {
                     "nil" => {
                         self.bump();
-                        bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
-                    }
-                    "true" => {
-                        self.bump();
-                        bare(ExpressionKind::Literal(Literal::Boolean {
-                            value: true,
+                        self.with_type_arguments(bare(ExpressionKind::Literal(Literal::Nil {
                             span: token.span,
-                        }))
+                        })))
                     }
-                    "false" => {
+                    "true" | "false" => {
                         self.bump();
-                        bare(ExpressionKind::Literal(Literal::Boolean {
-                            value: false,
+                        self.with_type_arguments(bare(ExpressionKind::Literal(Literal::Boolean {
+                            value: self.text(token) == "true",
                             span: token.span,
-                        }))
+                        })))
                     }
                     "super" => {
                         let identifier = self.identifier();
+                        let expression =
+                            self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)));
                         // §5.10: "A super send consists of the reserved word
                         // super, followed by a message clause"; alone it
                         // denotes nothing.
                         if !self.at_message() {
-                            self.push_error(
-                                identifier.span,
+                            self.push_refusal(
+                                token.span,
                                 "`super` is followed by a message (§5.10)",
+                                "syntax.super",
                             );
                         }
-                        bare(ExpressionKind::Identifier(identifier))
+                        expression
                     }
                     "outer" => {
                         let identifier = self.identifier();
+                        let expression =
+                            self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)));
                         // §5.9: "An outer send consists of the reserved word
                         // outer, an identifier N, and a message clause". The
                         // name is required; the message is not, because
@@ -126,35 +138,35 @@ impl<'a> Parser<'a> {
                         // with the user on 2026-09-27;
                         // `docs/design/frontend.md`).
                         if !self.at_name() {
-                            self.push_error(
-                                identifier.span,
+                            self.push_refusal(
+                                token.span,
                                 "`outer` is followed by the name of an enclosing class (§5.9)",
+                                "syntax.outer.send",
                             );
                         }
-                        bare(ExpressionKind::Identifier(identifier))
+                        expression
                     }
-                    _ => bare(ExpressionKind::Identifier(self.identifier())),
+                    _ => {
+                        let identifier = self.identifier();
+                        self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)))
+                    }
                 }
             }
             // `class` and the access modifiers have tokens of their own, but
             // in an expression they are names (`super::is_name`): `class
             // onContext: it`, a slot read `^public`.
             TokenKind::Class | TokenKind::Public | TokenKind::Protected | TokenKind::Private => {
-                bare(ExpressionKind::Identifier(self.identifier()))
+                let identifier = self.identifier();
+                self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)))
             }
-            TokenKind::LessThan => {
-                let literal = self.parse_pattern_literal();
-                if let Literal::Pattern { span, .. } = &literal {
-                    self.record_exclusion(|exclusions| exclusions.patterns.push(*span));
-                }
-                bare(ExpressionKind::Literal(literal))
-            }
+            TokenKind::LessThan => bare(ExpressionKind::Literal(self.parse_pattern_literal())),
             _ => {
                 let token = self.current();
-                self.diagnostics.push(crate::diagnostic::Diagnostic::error(
+                self.push_refusal(
                     token.span,
-                    format!("expected an expression, found {}", self.found(token)),
-                ));
+                    &format!("expected an expression, found {}", self.found(token)),
+                    self.expression_rule,
+                );
                 bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
             }
         }
@@ -205,16 +217,17 @@ impl<'a> Parser<'a> {
     /// refuses the rest while it parses ("Malformed number: digit exceeds
     /// radix", `NewspeakParsing.ns`), and so does this one; a radix is
     /// between 2 and 36, the most that ten digits and 26 letters can spell.
-    fn check_radix_number(&mut self, text: &str, span: crate::span::Span) {
+    pub(super) fn check_radix_number(&mut self, text: &str, span: crate::span::Span) {
         let Some((radix_text, rest)) = text.split_once('r') else {
             return;
         };
         let radix = match radix_text.parse::<u32>() {
             Ok(radix) if (2..=36).contains(&radix) => radix,
             _ => {
-                self.push_error(
+                self.push_refusal(
                     span,
                     &format!("the radix of `{text}` is not between 2 and 36 (§5.1.1)"),
+                    "syntax.literal.number",
                 );
                 return;
             }
@@ -225,169 +238,184 @@ impl<'a> Parser<'a> {
             .filter(|character| character.is_ascii_alphanumeric())
             .find(|character| character.to_digit(36).is_none_or(|value| value >= radix))
         {
-            self.push_error(
+            self.push_refusal(
                 span,
                 &format!("`{digit}` is not a digit of radix {radix} in `{text}` (§5.1.1)"),
+                "syntax.literal.number",
             );
         }
     }
 
-    /// §5.1.9's pattern literal, kept as its source text:
+    /// §5.1.9's pattern literal (`r[syntax.pattern]`):
     ///
     /// ```text
-    /// pattern → "<" patternLiteral ">"
-    /// patternLiteral → wildcardPattern | literalPattern | keywordPattern
-    /// wildcardPattern → "_"
-    /// literalPattern → number | symbol | characterConstant | string | tuple
-    /// keywordPattern → kwPatternPair+
-    /// kwPatternPair → keyword [kwPatternValue]
-    /// kwPatternValue → wildcardPattern | literalPattern | variablePattern | nestedPatternLiteral
-    /// variablePattern → "?" id
+    /// pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+) ">"
+    /// patternLiteral → number | symbol | string | tuple
+    /// patternValue → "_" | patternLiteral | "?" name | pattern
     /// ```
+    ///
+    /// Patterns nest under the depth limit (`r[syntax.nesting-limit]`).
     fn parse_pattern_literal(&mut self) -> Literal {
+        let span = self.current().span;
+        match self.parse_guarded_pattern() {
+            Some(pattern) => Literal::Pattern(Box::new(pattern)),
+            None => Literal::Nil { span },
+        }
+    }
+
+    /// A pattern at the cursor's `<`, or `None` past the depth limit,
+    /// refused.
+    fn parse_guarded_pattern(&mut self) -> Option<Pattern> {
         if !self.enter() {
             self.leave();
             let token = self.current();
-            self.push_error(token.span, "pattern nested too deeply");
+            self.push_refusal(
+                token.span,
+                "pattern nested too deeply",
+                super::types::NESTING_LIMIT,
+            );
             self.skip_to_structural();
-            return Literal::Nil { span: token.span };
+            return None;
         }
-        self.pattern_depth += 1;
-        let literal = self.parse_pattern_literal_inner();
-        self.pattern_depth -= 1;
+        let pattern = self.parse_pattern();
         self.leave();
-        literal
+        Some(pattern)
     }
 
-    fn parse_pattern_literal_inner(&mut self) -> Literal {
-        let start = self.bump(); // `<`
-        if self.at_kind(TokenKind::Keyword) {
-            // `kwPatternPair → keyword [kwPatternValue]`: a keyword's value
-            // is optional before the next keyword too, `<x: y: 1>`.
+    fn parse_pattern(&mut self) -> Pattern {
+        let open = self.bump().span; // `<`
+        let body = if self.at_kind(TokenKind::Keyword) {
+            // `keyword [patternValue]`: a keyword's value is optional
+            // before the next keyword too, `<x: y: 1>`.
+            let mut keywords = Vec::new();
             while self.at_kind(TokenKind::Keyword) {
-                self.bump();
-                if !self.at_pattern_end() && !self.at_kind(TokenKind::Keyword) {
-                    self.parse_pattern_value();
-                }
+                let keyword = self.identifier();
+                let value = if self.at_closing_angle() || self.at_kind(TokenKind::Keyword) {
+                    None
+                } else {
+                    self.parse_pattern_value()
+                };
+                keywords.push(PatternKeyword { keyword, value });
             }
-        } else if !self.parse_wildcard_or_literal_pattern() {
-            self.push_error(
+            PatternBody::Keywords(keywords)
+        } else if let Some(span) = self.take_wildcard() {
+            PatternBody::Wildcard(span)
+        } else if let Some(literal) = self.parse_pattern_literal_value() {
+            PatternBody::Literal(literal)
+        } else {
+            self.push_refusal(
                 self.current().span,
                 "expected `_`, a literal or a keyword in a pattern (§5.1.9)",
+                PATTERN,
             );
+            PatternBody::Keywords(Vec::new())
+        };
+        let close = self.take_closing_angle();
+        if close.is_none() {
+            self.expect(TokenKind::GreaterThan, PATTERN);
         }
-        let end = self.expect_pattern_end().unwrap_or(start.span);
-        let span = start.span.merge(end);
-        Literal::Pattern {
-            text: span.text(self.source).to_string(),
+        let span = open.merge(close.unwrap_or_else(|| self.previous_span()));
+        Pattern {
+            body,
+            delimiters: Delimiters { open, close },
+            comments: Vec::new(),
             span,
         }
     }
 
-    /// `kwPatternValue`.
-    fn parse_pattern_value(&mut self) {
+    /// `patternValue`, or `None` after refusing what stands there.
+    fn parse_pattern_value(&mut self) -> Option<PatternValue> {
         if self.at_kind(TokenKind::LessThan) {
-            let _ = self.parse_pattern_literal();
-            return;
+            return self
+                .parse_guarded_pattern()
+                .map(|nested| PatternValue::Nested(Box::new(nested)));
         }
-        // `variablePattern`: `?` and a name, which whitespace may separate
-        // and which may be any word that names (`docs/spec/`, the rules
+        // `"?" name`, which whitespace may separate and which may be any
+        // word that names (`docs/spec/`, the rules
         // `syntax.whitespace-free` and `syntax.unreserved-word`).
         if self.at_kind(TokenKind::BinarySelector)
             && self.text(self.current()) == "?"
             && super::is_name(self.peek2())
         {
             self.bump();
-            self.bump();
-            return;
+            return Some(PatternValue::Binding(self.identifier()));
         }
-        if !self.parse_wildcard_or_literal_pattern() {
-            self.push_error(
-                self.current().span,
-                "expected `_`, a literal, `?name` or a nested pattern (§5.1.9)",
-            );
-            if !self.at_pattern_end() && !self.at_kind(TokenKind::EndOfInput) {
-                self.bump();
-            }
+        if let Some(span) = self.take_wildcard() {
+            return Some(PatternValue::Wildcard(span));
+        }
+        if let Some(literal) = self.parse_pattern_literal_value() {
+            return Some(PatternValue::Literal(literal));
+        }
+        self.push_refusal(
+            self.current().span,
+            "expected `_`, a literal, `?name` or a nested pattern (§5.1.9)",
+            PATTERN,
+        );
+        if !self.at_closing_angle() && !self.at_kind(TokenKind::EndOfInput) {
+            self.bump();
+        }
+        None
+    }
+
+    /// `"_"`, consumed, at its span.
+    fn take_wildcard(&mut self) -> Option<crate::span::Span> {
+        if self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_" {
+            Some(self.bump().span)
+        } else {
+            None
         }
     }
 
-    /// `wildcardPattern | literalPattern`, answering whether one was there.
-    fn parse_wildcard_or_literal_pattern(&mut self) -> bool {
+    /// `patternLiteral`, consumed, or `None` with nothing consumed.
+    fn parse_pattern_literal_value(&mut self) -> Option<PatternLiteral> {
         match self.peek() {
-            TokenKind::Identifier if self.text(self.current()) == "_" => {
-                self.bump();
-                true
-            }
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
-                let _ = self.parse_literal();
-                true
+                Some(match self.parse_literal() {
+                    Literal::Integer { text, span } => PatternLiteral::Integer { text, span },
+                    Literal::Float { text, span } => PatternLiteral::Float { text, span },
+                    Literal::String { value, text, span } => {
+                        PatternLiteral::String { value, text, span }
+                    }
+                    Literal::Symbol { value, text, span } => {
+                        PatternLiteral::Symbol { value, text, span }
+                    }
+                    other => unreachable!("a number, a string or a symbol reads as {other:?}"),
+                })
             }
             TokenKind::LeftBrace => {
-                let _ = self.parse_dynamic_array();
-                true
+                Some(PatternLiteral::Tuple(Box::new(self.parse_dynamic_array())))
             }
-            _ => false,
+            _ => None,
         }
-    }
-
-    /// Whether the cursor is at a pattern's closing `>`, which the lexer may
-    /// have joined with a nested pattern's (`<a: <b: 1>>` ends in `>>`).
-    fn at_pattern_end(&self) -> bool {
-        self.at_kind(TokenKind::GreaterThan)
-            || (self.at_kind(TokenKind::BinarySelector)
-                && self.text(self.current()).bytes().all(|byte| byte == b'>'))
-    }
-
-    /// Consumes one `>`, splitting it off a run of them, and answers its span.
-    fn expect_pattern_end(&mut self) -> Option<crate::span::Span> {
-        if self.at_kind(TokenKind::GreaterThan) {
-            return Some(self.bump().span);
-        }
-        if self.at_pattern_end() {
-            let token = self.current();
-            let start = token.span.start;
-            let rest = crate::token::Token {
-                kind: if token.span.end - start == 2 {
-                    TokenKind::GreaterThan
-                } else {
-                    TokenKind::BinarySelector
-                },
-                span: crate::span::Span::new(start + 1, token.span.end),
-            };
-            self.tokens[self.position] = rest;
-            return Some(crate::span::Span::new(start, start + 1));
-        }
-        self.expect(TokenKind::GreaterThan);
-        None
     }
 
     fn parse_block(&mut self) -> Expression {
         let left_bracket = self
-            .expect(TokenKind::LeftBracket)
+            .expect(TokenKind::LeftBracket, "syntax.block")
             .unwrap_or(self.current());
         let mut parameters = Vec::new();
         // `blockParameters → blockParameter+ vbar`, `blockParameter → colon
         // slotDecl` (§5.1.8). A parameter without its name is left out, and
-        // the `|` is still the parameters' end, not a temporaries section.
+        // the `|` is still the parameters' end, not a temporaries section;
+        // a `||` there is that `|` and the next (`r[syntax.vertical-bar]`).
         let mut has_parameters = false;
         while self.at_kind(TokenKind::Colon) {
             self.bump();
             has_parameters = true;
-            let name = self.declared_identifier("name a block parameter");
+            let name = self.declared_identifier("name a block parameter", "syntax.message-pattern");
             // `[:x <T> :y <T> | ...]` — block parameters carry the same
             // declaration-position `<Type>` annotations as method parameters.
-            let type_annotation = self.take_type_annotation();
+            let type_annotation = self.take_type();
             parameters.extend(name.map(|name| Parameter {
                 name,
                 type_annotation,
             }));
         }
         if has_parameters {
-            self.expect(TokenKind::Bar);
+            self.expect_bar("syntax.block");
         }
-        let body = self.parse_code_body();
-        let right_bracket = self.expect(TokenKind::RightBracket);
+        let body = self.with_closer_rule("syntax.block", |parser| parser.parse_code_body());
+        let right_bracket = self.expect(TokenKind::RightBracket, "syntax.block");
         let end = right_bracket.map_or_else(|| self.previous_span(), |token| token.span);
         let span = left_bracket.span.merge(end);
         bare(ExpressionKind::Block(Box::new(BlockExpression {
@@ -407,7 +435,9 @@ impl<'a> Parser<'a> {
         let mut elements = Vec::new();
         while !self.at_kind(TokenKind::RightBrace) && !self.at_body_close() {
             let before = self.position;
-            elements.push(self.parse_expression());
+            elements.push(
+                self.with_expression_rule("syntax.tuple", |parser| parser.parse_expression()),
+            );
             if self.eat(TokenKind::Dot) || self.at_kind(TokenKind::RightBrace) {
                 continue;
             }
@@ -415,12 +445,13 @@ impl<'a> Parser<'a> {
             // already: one diagnostic for one fault.
             if self.position != before {
                 let token = self.current();
-                self.push_error(
+                self.push_refusal(
                     token.span,
                     &format!(
                         "expected `.` between a tuple's elements, found {}",
                         self.found(token)
                     ),
+                    "syntax.tuple",
                 );
             }
             // The skip stops at the tuple's own `}`, which closes no group it
@@ -430,7 +461,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let right_brace = self.expect(TokenKind::RightBrace);
+        let right_brace = self.expect(TokenKind::RightBrace, "syntax.tuple");
         let end = right_brace.map_or_else(|| self.previous_span(), |token| token.span);
         bare(ExpressionKind::DynamicArray {
             elements,
@@ -453,7 +484,11 @@ impl<'a> Parser<'a> {
             if !self.enter() {
                 self.leave();
                 let token = self.current();
-                self.push_error(token.span, "expression nested too deeply");
+                self.push_refusal(
+                    token.span,
+                    "expression nested too deeply",
+                    super::types::NESTING_LIMIT,
+                );
                 self.skip_to_structural();
                 return bare(ExpressionKind::Literal(Literal::Nil { span: token.span }));
             }
@@ -476,7 +511,9 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        self.parse_send_expression()
+        let expression = self.parse_send_expression();
+        self.refuse_what_follows_an_expression();
+        expression
     }
 
     /// `sendExpression → implicitKeywordSend | cascadedMessageExpression`,
@@ -485,11 +522,13 @@ impl<'a> Parser<'a> {
     /// follows a primary and at least one message sent to it, never an
     /// implicit-receiver keyword send and never a primary alone.
     fn parse_send_expression(&mut self) -> Expression {
-        if self.at_kind(TokenKind::Keyword) {
+        if self.at_keyword_message() {
             // `implicitKeywordSend`: a keyword message with no explicit
-            // receiver (`foo: x bar: y`) is an implicit send to `self`, whose
-            // receiver is modelled as the identifier `self` with a zero-width
-            // span at the selector's start.
+            // receiver (`foo: x bar: y`), asynchronous too (`<-: at: 1`, as
+            // Bracha's `keywordHereSend = keywordMsg` derives it), is an
+            // implicit send to `self`, whose receiver is modelled as the
+            // identifier `self` with a zero-width span at the message's
+            // start.
             let selector_start = self.current().span.start;
             let mut receiver = bare(ExpressionKind::Identifier(Identifier {
                 name: "self".to_string(),
@@ -497,10 +536,12 @@ impl<'a> Parser<'a> {
             }));
             receiver.synthesized = true;
             let expression = self.parse_keyword_messages(receiver);
+            self.refuse_setter_after_receiver();
             if self.at_kind(TokenKind::Semicolon) {
-                self.push_error(
+                self.push_refusal(
                     self.current().span,
                     "a keyword send to the implicit receiver cannot be cascaded (§5.4.4)",
+                    "syntax.implicit-keyword-send",
                 );
                 return self.parse_cascade_on(expression);
             }
@@ -511,10 +552,15 @@ impl<'a> Parser<'a> {
         if !self.at_kind(TokenKind::Semicolon) {
             return expression;
         }
-        if !sent {
-            self.push_error(
+        // `outer Bank` is one primary, the enclosing object an outer send
+        // goes to (`r[syntax.outer.alone]`), though the tree sends the
+        // class's name to `outer` as a unary message: a cascade after it
+        // follows no message sent to its receiver (`r[syntax.cascade]`).
+        if !sent || names_enclosing_object(&expression) {
+            self.push_refusal(
                 self.current().span,
                 "a cascade follows a message sent to its receiver (§5.4.4)",
+                "syntax.cascade",
             );
         }
         self.parse_cascade_on(expression)
@@ -547,17 +593,24 @@ impl<'a> Parser<'a> {
         })))
     }
 
-    /// A primary and the type arguments of the canonical grammar's generic
-    /// instantiation, `Array[E] new: n` (`NewspeakGrammar.ns:376`): after a
-    /// `)` they are its parenthesis's, otherwise the primary's own.
+    /// A primary, which takes its own type arguments when it is a name
+    /// (`parse_primary_inner`). No other primary -- a literal, a tuple, a
+    /// block, a parenthesized expression -- takes them
+    /// (`r[syntax.primary]`): a `[` after one is left to what encloses the
+    /// expression, which refuses it under its own rule, where the book's
+    /// grammar meets it.
     fn parse_primary_operand(&mut self) -> Expression {
-        let mut primary = self.parse_primary();
-        let type_arguments = self.take_type_arguments();
-        match primary.parentheses.last_mut() {
-            Some(outermost) => outermost.type_arguments = type_arguments,
-            None => primary.type_arguments = type_arguments,
+        self.parse_primary()
+    }
+
+    /// `expression` with the type arguments at the cursor, if any, its
+    /// span widened over them.
+    fn with_type_arguments(&mut self, mut expression: Expression) -> Expression {
+        expression.type_arguments = self.take_type_arguments();
+        if let Some(arguments) = &expression.type_arguments {
+            expression.span = expression.span.merge(arguments.span);
         }
-        primary
+        expression
     }
 
     /// `unarySelector* binaryMsg* [keywordMsg]` sent to `receiver`, and
@@ -591,16 +644,42 @@ impl<'a> Parser<'a> {
 
     fn parse_unary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
-            let eventual = self.eat_eventual_send_operator(|parser| parser.at_name());
+            let before = self.checkpoint();
+            let eventual = self.eat_eventual_send_operator(None, |parser| parser.at_name());
             if !self.at_name() {
+                return receiver;
+            }
+            // The name after `outer` is the enclosing class's
+            // (`r[syntax.outer.send]`), though the tree sends it to
+            // `outer` as a unary message: the refusal names that place.
+            let names_enclosing_class = matches!(
+                &receiver.kind,
+                ExpressionKind::Identifier(identifier) if identifier.name == "outer"
+            );
+            // `unaryMessage ← ["<-:"] name [typeArguments] !":"`: a
+            // name, type arguments and `:` are a generic keyword, the
+            // keyword message's (`r[syntax.generic-keyword]`) -- but for the
+            // class an outer send names, which `outerSend → "outer"
+            // [typeArguments] name [typeArguments]` takes whatever follows
+            // it, so that `outer A[T]: x` sends nothing to `outer`.
+            if !names_enclosing_class && self.at_generic_keyword() {
+                self.restore(before);
                 return receiver;
             }
             let selector_token = self.bump();
             let selector_name = self.text(selector_token).to_string();
-            self.refuse_reserved_word(&selector_name, selector_token.span, "be a message selector");
+            let role = if names_enclosing_class {
+                "name an enclosing class after `outer`"
+            } else {
+                "be a message selector"
+            };
+            self.refuse_reserved_word(&selector_name, selector_token.span, role);
             // `foo bar[E]` — type arguments on a unary send result.
             let type_arguments = self.take_type_arguments();
-            let span = expression_span(&receiver).merge(selector_token.span);
+            let span = expression_span(&receiver).merge(through_arguments(
+                selector_token.span,
+                type_arguments.as_ref(),
+            ));
             receiver = bare(ExpressionKind::Send(Box::new(Send {
                 span,
                 receiver,
@@ -619,7 +698,8 @@ impl<'a> Parser<'a> {
 
     fn parse_binary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
-            let eventual = self.eat_eventual_send_operator(|parser| parser.at_binary_operator());
+            let eventual =
+                self.eat_eventual_send_operator(None, |parser| parser.at_binary_operator());
             if !self.at_binary_operator() {
                 return receiver;
             }
@@ -646,16 +726,22 @@ impl<'a> Parser<'a> {
         if self.at_kind(TokenKind::Number) {
             self.split_negative_number();
         }
-        let operator = self.bump();
-        let argument = self.parse_unary_message();
-        (self.text(operator).to_string(), operator.span, argument)
+        let (operator, operator_span) = self.take_binary_selector();
+        let argument =
+            self.with_expression_rule("syntax.primary", |parser| parser.parse_unary_message());
+        (operator, operator_span, argument)
     }
 
     /// `keywordMsg → (keyword binaryExpression)+` sent to `receiver`.
     fn parse_keyword_messages(&mut self, receiver: Expression) -> Expression {
-        let eventual = self.eat_eventual_send_operator(|parser| parser.at_kind(TokenKind::Keyword));
+        let eventual = self.eat_eventual_send_operator(None, |parser| {
+            parser.at_kind(TokenKind::Keyword)
+                || parser.at_generic_keyword()
+                || parser.at_throwing_type_arguments()
+        });
         let start = expression_span(&receiver);
-        let (selector, selector_spans, arguments, end) = self.parse_keyword_parts(start);
+        let (selector, selector_spans, arguments, type_arguments, end) =
+            self.parse_keyword_parts(start);
         let span = start.merge(end);
         bare(ExpressionKind::Send(Box::new(Send {
             span,
@@ -664,7 +750,7 @@ impl<'a> Parser<'a> {
                 selector: Selector::Keyword(selector),
                 arguments,
                 eventual,
-                type_arguments: None,
+                type_arguments,
                 comments: Vec::new(),
                 selector_spans,
                 span,
@@ -672,32 +758,50 @@ impl<'a> Parser<'a> {
         })))
     }
 
-    /// The `(keyword binaryExpression)+` at the cursor: the selector, the
-    /// span of each keyword token, the arguments, and the span of the last
-    /// argument (`start` when there is none).
-    fn parse_keyword_parts(
+    /// The `(keyword binaryExpression)+` at the cursor, its first keyword
+    /// maybe a generic one (`r[syntax.generic-keyword]`): the selector, the
+    /// span of each keyword (a generic one's its name alone, without its
+    /// `:`), the arguments, the generic keyword's type arguments, and the
+    /// span of the last argument (`start` when there is none).
+    pub(super) fn parse_keyword_parts(
         &mut self,
         start: crate::span::Span,
     ) -> (
         String,
         Vec<crate::span::Span>,
         Vec<Expression>,
+        Option<TypeArguments>,
         crate::span::Span,
     ) {
         let mut selector = String::new();
         let mut selector_spans = Vec::new();
         let mut arguments = Vec::new();
+        let mut type_arguments = None;
         let mut end = start;
+        if !self.at_kind(TokenKind::Keyword)
+            && (self.at_generic_keyword() || self.at_throwing_type_arguments())
+        {
+            let (keyword, generic_arguments) = self.parse_generic_keyword();
+            type_arguments = generic_arguments;
+            selector_spans.push(keyword.span);
+            selector.push_str(&keyword.name);
+            selector.push(':');
+            let argument =
+                self.with_expression_rule("syntax.primary", |parser| parser.parse_binary_message());
+            end = expression_span(&argument);
+            arguments.push(argument);
+        }
         while self.at_kind(TokenKind::Keyword) {
             let keyword = self.bump();
             selector_spans.push(keyword.span);
             selector.push_str(self.text(keyword).trim_end_matches(':'));
             selector.push(':');
-            let argument = self.parse_binary_message();
+            let argument =
+                self.with_expression_rule("syntax.primary", |parser| parser.parse_binary_message());
             end = expression_span(&argument);
             arguments.push(argument);
         }
-        (selector, selector_spans, arguments, end)
+        (selector, selector_spans, arguments, type_arguments, end)
     }
 
     /// §5.4.3: a setter keyword begins an expression and is sent to the
@@ -706,9 +810,10 @@ impl<'a> Parser<'a> {
     fn refuse_setter_after_receiver(&mut self) {
         if self.at_kind(TokenKind::SetterKeyword) {
             let token = self.bump();
-            self.push_error(
+            self.push_refusal(
                 token.span,
                 "a setter send `name:: value` stands only at the start of an expression (§5.4.3)",
+                "syntax.expression",
             );
             let _ = self.parse_binary_message();
         }
@@ -719,16 +824,20 @@ impl<'a> Parser<'a> {
     /// message the source does not have is left out.
     fn parse_cascade_message(&mut self) -> Option<MessageSend> {
         let start = self.current().span;
-        let eventual = self.eat_eventual_send_operator(|parser| {
+        // `cascade ← (";" (keywordMessage | binaryMessage |
+        // unaryMessage)^syntax.cascade)+`: a `<-:` no message follows is
+        // the cascade message's failure (`r[syntax.cascade]`).
+        let eventual = self.eat_eventual_send_operator(Some("syntax.cascade"), |parser| {
             parser.at_kind(TokenKind::Keyword) || parser.at_binary_operator() || parser.at_name()
         });
-        if self.at_kind(TokenKind::Keyword) {
-            let (selector, selector_spans, arguments, end) = self.parse_keyword_parts(start);
+        if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
+            let (selector, selector_spans, arguments, type_arguments, end) =
+                self.parse_keyword_parts(start);
             return Some(MessageSend {
                 selector: Selector::Keyword(selector),
                 arguments,
                 eventual,
-                type_arguments: None,
+                type_arguments,
                 comments: Vec::new(),
                 selector_spans,
                 span: start.merge(end),
@@ -750,44 +859,74 @@ impl<'a> Parser<'a> {
             let selector_token = self.bump();
             let selector_name = self.text(selector_token).to_string();
             self.refuse_reserved_word(&selector_name, selector_token.span, "be a message selector");
+            let type_arguments = self.take_type_arguments();
             return Some(MessageSend {
                 selector: Selector::Unary(selector_name),
                 arguments: Vec::new(),
                 eventual,
-                type_arguments: None,
                 comments: Vec::new(),
                 selector_spans: vec![selector_token.span],
-                span: selector_token.span,
+                span: through_arguments(selector_token.span, type_arguments.as_ref()),
+                type_arguments,
             });
         }
         let token = self.current();
         if token.kind == TokenKind::SetterKeyword {
             self.refuse_setter_after_receiver();
         } else {
-            self.push_error(token.span, "expected a message after `;`");
+            self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
         }
         None
     }
 
-    /// Whether a message -- unary, binary or keyword, or `<-:` before one --
-    /// starts at the cursor.
-    fn at_message(&self) -> bool {
-        self.at_name()
-            || self.at_binary_operator()
-            || self.at_kind(TokenKind::Keyword)
-            || self.at_kind(TokenKind::EventualSendOperator)
+    /// Whether a message begins here (`&messageBegins`, `r[syntax.super]`): a
+    /// unary, binary or keyword message, after a `<-:` or not. A `<-:` no
+    /// message follows begins none, so that `super <-:` is refused as a
+    /// `super` without its message, under the rule of the place the
+    /// message was expected, as `x foo; <-:` is under the cascade's.
+    fn at_message(&mut self) -> bool {
+        if self.at_kind(TokenKind::EventualSendOperator) {
+            self.position += 1;
+            let message_follows = self.at_message_after_operator();
+            self.position -= 1;
+            return message_follows;
+        }
+        self.at_message_after_operator()
     }
 
-    fn at_keyword_message(&self) -> bool {
-        self.at_kind(TokenKind::Keyword)
+    /// Whether a unary, binary or keyword message begins here.
+    fn at_message_after_operator(&self) -> bool {
+        self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword)
+    }
+
+    fn at_keyword_message(&mut self) -> bool {
+        if self.at_kind(TokenKind::Keyword)
             || (self.at_kind(TokenKind::EventualSendOperator) && self.peek2() == TokenKind::Keyword)
+        {
+            return true;
+        }
+        if self.at_kind(TokenKind::EventualSendOperator) {
+            // `keywordMessage ← genericKeywordMessage | …`, whose
+            // `genericKeyword ← name typeArguments ":"` commits at the `[`:
+            // type arguments that do not derive throw their label
+            // (`r[syntax.type]`), so that `<-: a [` is refused there, as `a
+            // [` is, rather than read as no message at all.
+            let checkpoint = self.checkpoint();
+            self.bump();
+            let generic = self.at_generic_keyword() || self.at_throwing_type_arguments();
+            self.restore(checkpoint);
+            return generic;
+        }
+        self.at_generic_keyword()
     }
 
     /// Whether a binary message starts here: a binary selector with an
     /// operand after it. `=`, `<`, `>`, `|` and `||` have tokens of their own
     /// for the declaration syntax but are binary selectors too (§4.2's
-    /// `specialCharacter`), and a negative number against its left operand
-    /// is `-` and a number (§4.2's `binSel`, `3 -4` subtracts). Like the
+    /// `specialCharacter`), a `||` with the special characters touching it is
+    /// one selector (`Parser::binary_selector_end`), and a negative number
+    /// against its left operand is `-` and a number (§4.2's `binSel`, `3 -4`
+    /// subtracts). Like the
     /// PEG's `binaryMsg*`, a selector with no operand after it is not taken:
     /// a slot section's closing `|` stays one.
     pub(super) fn at_binary_operator(&self) -> bool {
@@ -798,7 +937,7 @@ impl<'a> Parser<'a> {
             | TokenKind::LessThan
             | TokenKind::GreaterThan
             | TokenKind::Bar
-            | TokenKind::DoubleBar => starts_primary(self.peek2()),
+            | TokenKind::DoubleBar => starts_primary(self.kind_at(self.binary_selector_end())),
             _ => false,
         }
     }
@@ -809,28 +948,34 @@ impl<'a> Parser<'a> {
     pub(super) fn split_negative_number(&mut self) {
         let token = self.current();
         let start = token.span.start;
-        self.tokens[self.position] = crate::token::Token {
-            kind: TokenKind::BinarySelector,
-            span: crate::span::Span::new(start, start + 1),
-        };
-        self.tokens.insert(
-            self.position + 1,
+        self.split_current(
             crate::token::Token {
+                kind: TokenKind::BinarySelector,
+                span: crate::span::Span::new(start, start + 1),
+            },
+            &[crate::token::Token {
                 kind: TokenKind::Number,
                 span: crate::span::Span::new(start + 1, token.span.end),
-            },
+            }],
         );
     }
 
     /// §5.6's `<-:`, which stands before a message and nowhere else: consumed
-    /// when the message after it is one `message_follows` accepts, left for
-    /// the caller that parses its kind when it is another, and reported when
-    /// no message follows at all. The send is parsed as an ordinary one: there
-    /// are no actors to send it to (`docs/design/frontend.md`, "What is
-    /// kept but ignored, and what a reprint drops"). Answers whether the
-    /// operator was consumed for a message of this kind, which then records
-    /// `eventual`.
-    fn eat_eventual_send_operator(&mut self, message_follows: impl Fn(&Self) -> bool) -> bool {
+    /// when the message after it is one `message_follows` accepts, left in
+    /// place otherwise. Where `rule` is given -- a cascade's message,
+    /// whose label throws there -- a `<-:` no message follows is refused
+    /// under it; an expression's messages leave it to the end of the
+    /// expression, `!"<-:"^syntax.eventual-send`, or to the construct
+    /// around them (`Parser::refuse_what_follows_an_expression`). The
+    /// send is parsed as an ordinary one: there are no actors to send it
+    /// to (`docs/design/frontend.md`, "What is kept but ignored, and what a
+    /// reprint drops"). Answers whether the operator was consumed for a
+    /// message of this kind, which then records `eventual`.
+    fn eat_eventual_send_operator(
+        &mut self,
+        rule: Option<&'static str>,
+        message_follows: impl Fn(&mut Self) -> bool,
+    ) -> bool {
         if !self.at_kind(TokenKind::EventualSendOperator) {
             return false;
         }
@@ -838,17 +983,41 @@ impl<'a> Parser<'a> {
         if message_follows(self) {
             return true;
         }
-        if self.at_kind(TokenKind::Keyword) || self.at_binary_operator() || self.at_name() {
-            self.position -= 1;
+        let no_message =
+            !(self.at_kind(TokenKind::Keyword) || self.at_binary_operator() || self.at_name());
+        if let Some(rule) = rule.filter(|_| no_message) {
+            self.push_refusal(operator.span, "expected a message after `<-:` (§5.6)", rule);
             return false;
         }
-        self.push_error(operator.span, "expected a message after `<-:` (§5.6)");
+        self.position -= 1;
         false
     }
 
-    pub(super) fn is_reserved_identifier(&self, token: crate::token::Token) -> bool {
-        matches!(self.text(token), "nil" | "true" | "false")
+    /// `expression ← opensLevel(setterKeyword)* sendExpression
+    /// !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send`: a
+    /// setter keyword after a whole expression -- a cascade's too, `x foo;
+    /// bar y:: 1` -- is no message of it, and a `<-:` left there began
+    /// none -- `self <-:`, `x at: 1 <-: put: 2`; each is refused there.
+    fn refuse_what_follows_an_expression(&mut self) {
+        self.refuse_setter_after_receiver();
+        if self.at_kind(TokenKind::EventualSendOperator) {
+            let operator = self.bump();
+            self.push_refusal(
+                operator.span,
+                "expected a message after `<-:` (§5.6)",
+                "syntax.eventual-send",
+            );
+        }
     }
+}
+
+/// Whether `expression` is an outer send's receiver alone, `outer Bank`:
+/// the class's name sent to `outer` and no message after it.
+fn names_enclosing_object(expression: &Expression) -> bool {
+    let ExpressionKind::Send(send) = &expression.kind else {
+        return false;
+    };
+    matches!(&send.receiver.kind, ExpressionKind::Identifier(identifier) if identifier.name == "outer")
 }
 
 /// Whether a token of this kind can begin a `primary` (§5.4.3): a name, a
@@ -870,6 +1039,14 @@ pub(super) fn starts_primary(kind: TokenKind) -> bool {
 
 pub(super) fn expression_span(expression: &Expression) -> crate::span::Span {
     expression.span
+}
+
+/// `span` widened over the type arguments after it, if any.
+pub(super) fn through_arguments(
+    span: crate::span::Span,
+    arguments: Option<&crate::ast::TypeArguments>,
+) -> crate::span::Span {
+    arguments.map_or(span, |arguments| span.merge(arguments.span))
 }
 
 /// An expression of `kind` with nothing around it, spanning the shape.

@@ -3,16 +3,19 @@
 > **Status:** built.
 > **Code:** `crates/ns-syntax/` — lexer, tokens, AST (`ast.rs`, lossless
 > except for layout), recursive-descent and Pratt parser, `Span`,
-> diagnostics; the comment attachment (`attach.rs`, held to the test-only
+> diagnostics, each naming the rule of the book that refuses its text
+> (`Diagnostic::rule`); the dialect a language id selects (`ast::Dialect`);
+> types by the canonical type grammar (`parser/types.rs`); the comment
+> attachment (`attach.rs`, held to the test-only
 > reference in `attach/reference.rs`) and the comparison
 > without positions (`positions.rs`); for an editor, `parse_for_editor`
 > (`lib.rs`), the recovery with its work budget (`parser/declaration.rs`,
 > `parser/mod.rs`), the AST's `Delimiters`, and `Send`'s link-by-link drop,
-> clone and `receiver_chain` (`ast.rs`); for code compiled outside any
-> module -- the debugger's evaluated expression -- `parse_code_body`
-> (`lib.rs`), a code body that is the whole input; the recovery's tests in
-> `tests/recovery.rs`, the attachment's in `tests/attachment.rs`; the
-> corpus benchmark in `benches/corpus.rs`. The
+> clone, equality, `Debug` and `receiver_chain` (`ast.rs`); for code
+> compiled outside any module -- the debugger's evaluated expression --
+> `parse_code_body` (`lib.rs`), a code body that is the whole input; the
+> recovery's tests in `tests/recovery.rs`, the attachment's in
+> `tests/attachment.rs`; the corpus benchmark in `benches/corpus.rs`. The
 > printer that writes a module back as source is
 > [formatting.md](formatting.md)'s.
 
@@ -57,25 +60,36 @@ expressions), the instance side, and — after `) : (` — the class side.
 A module may open with §8.1's language id (`Newspeak3`) and its class
 category (`'App'`), in that order, and may leave out either or both. The
 specification requires the language id; ns-next does not, which the
-specification of ns-next adopts as its rule `r[syntax.language-id]`. The id names the language a compilation unit is written
-in, for a later version to announce itself, but nothing reads it: the
-canonical parser discards it (`NewspeakParsing.ns`, `compilationUnit`'s
-`wrapper: [:lid :u :e | u]`), and here it reaches `Module::language_id` and no
-further. The category is the canonical IDE's grouping of modules, which the
-specification itself calls a temporary expedient, and nothing here reads it
-either. Every module the repository writes -- the core library, the goldens,
-the benchmarks, the tests' inline modules -- leaves both out; the corpus keeps
-its headers, and they parse as before.
+specification of ns-next adopts as its rule `r[syntax.language-id]`. The id
+names the dialect the compilation unit is written in, as §8.1 says it
+identifies its language: `Newspeak3`, or no id, selects Newspeak3, and
+`NewspeakNext` selects NewspeakNext (`ast::Dialect`, `Module::dialect`,
+decided by `Dialect::of_language_id`). Any other id is refused, under
+`r[syntax.language-id.unknown]`, a condition on the derived tree:
+`parse_module` reads the id first and refuses it afterwards, and the editor's
+recovered module of such a source is read as Newspeak3. The two dialects
+derive the same trees until a production of NewspeakNext's own says
+otherwise, and none does yet (`r[syntax.dialect]`): the parser carries the
+dialect as one field, set by the module's id, or for a code body standing
+alone by `parse_code_body`'s caller -- the debugger's evaluation passes the
+dialect of the module text its frame's metadata is compiled again from
+(`DeclarationChain::dialect`) -- and nothing branches on it yet. The printer
+writes the id as the source wrote it. The category is the canonical IDE's
+grouping of modules, which the specification itself calls a temporary
+expedient, and nothing here reads it. The modules the repository writes --
+the core library, the benchmarks, the tests' inline modules -- leave both
+out, but for the goldens that pin a header; the corpus keeps its headers,
+every one `Newspeak3`.
 
 Making the id optional makes the start of a module ambiguous, because `class`
-and the access modifiers are unreserved words (§4.1) and so valid ids. A
-leading identifier is always the id. A leading `class`, `public`, `protected`
-or `private` is the id exactly when a `toplevelClass` follows it -- a category,
+and the access modifiers are unreserved words (§4.1) and so names. A leading
+identifier is always the id. A leading `class`, `public`, `protected` or
+`private` is the id exactly when a `toplevelClass` follows it -- a category,
 or `class` and a name, an access modifier before them included -- and opens
-the declaration otherwise: `class class Root = () ()` is the id `class` and the
-class `Root`, `class class = () ()` the class named `class`, and
-`public class Root = () ()` the id `public`, since the reading that refuses
-the module's access modifier is the one that fails.
+the declaration otherwise: `class class = () ()` is the class named `class`,
+while `class class Root = () ()` and `public class Root = () ()` read `class`
+and `public` as their ids, which no dialect answers, and are refused
+(`r[syntax.language-id]`, `r[syntax.language-id.unknown]`).
 
 ## Grammar
 
@@ -88,12 +102,18 @@ for what the specification leaves open or gets wrong, and nothing more.
 forms it accepts and those it refuses; the goldens named `spec_4_2_*`,
 `spec_5_*`, `spec_6_*` and `spec_8_1_*` run the accepted ones.
 
-**How the grammar is read** (`r[syntax.peg]`). §4.2 calls it "a PEG (Parser
-Expression Grammar) with no distinction between scanning and parsing", and
-the specification writes `classDeclaration` as two spelled-out alternatives
-precisely because an optional part, once matched, is never retried as
-absent. The parser reads it that way over the lexer's tokens, not over
-characters. Tokens are what a reader sees, and reading characters would
+**How the grammar is read** (`r[syntax.peg]`). §4.2 calls Bracha's
+grammar "a PEG (Parser Expression Grammar) with no distinction between
+scanning and parsing", and the specification writes `classDeclaration`
+as two spelled-out alternatives precisely because an optional part,
+once matched, is never retried as absent. The book states the grammar
+twice over the lexer's tokens, not over characters: as a declarative
+grammar, its productions written `→` and every point where Bracha's
+PEG's order, a predicate or a greedy part decides what a module is
+stated as a condition, which is the normative text, and as the PEG
+that reads it, written `←`, proved in the formal model to accept the
+same modules with the same trees (`formal-model.md`, "The book"). The
+parser is that PEG. Tokens are what a reader sees, and reading characters would
 make spacing matter where nobody means it to; the one place that shows is
 a difference from Bracha the specification's appendix lists ("Words that
 are not reserved"). Where a rule is
@@ -112,8 +132,14 @@ its own prose decides, and otherwise the canonical grammar:
   first, which read over characters matches every `||` as an empty clause and
   leaves the simultaneous one unreachable, though §6.3.2 defines it. The
   canonical grammar tries `simSlotDecls` first; so does the parser, falling
-  back to the empty sequential clause when no simultaneous one matches
-  (`[:x | || x + 1]`).
+  back to the sequential clause when no simultaneous one matches
+  (`[:x | || x + 1]`, an empty one): the book's labeled choice
+  (`r[syntax.peg]`), whose refusal where both fail would be the
+  simultaneous reading's label -- the sequential one derives an empty
+  section from any two bars. The reading a section takes is kept
+  by where it starts (`Parser::slot_section_readings`), as a class
+  header's is, so that a nest of sections whose simultaneous reading fails
+  is not read both ways afresh at every level.
 - `comma → ""` and the quoting inside `specialCharacter`, `twoDblQuotes` and
   `wildcardPattern` are transcription damage; the lexer reads them as a comma,
   a backslash, a doubled quote and an underscore.
@@ -122,20 +148,45 @@ The productions, and what the parser does with each:
 
 - `compilationUnit → languageId toplevelClass`, `toplevelClass →
   classCategory classDeclaration`, `classCategory → [string]` (§8.1,
-  `r[syntax.compilation-unit]`): the language id is optional too ("The
-  module header"), and the module's class takes no access modifier
-  (`r[syntax.module-class-access]`) -- only `nestedClassDecl →
-  [accessModifier] classDeclaration` has one.
+  `r[syntax.compilation-unit]`): the language id is optional too, selects
+  the dialect and is refused when unknown ("The module header"), and the
+  module's class derives an access modifier, as every `classDecl →
+  accessModifier opt , …` does, which is refused after as a condition on the
+  tree (`r[syntax.module-class-access]`): only a nested class takes one.
 - `classDeclaration` (§6, `r[syntax.class-declaration]`): `class`, a name,
   an optional `typeParameterDecl` (`<[K, V]>`, kept and ignored, "What is
   kept but ignored, and what a reprint drops"), then the factory's
-  `messagePattern` and `=`, or `=` alone -- tried in that order, so
-  `class Pair = other = Object new () ()` has the binary factory `=`.
+  `messagePattern` and `=`, or `=` alone -- tried in that order, the
+  first over the whole declaration, its class body included, and kept
+  wherever it matches, so `class Pair = other = Object new () ()` has the
+  binary factory `=`, `class A = p = S foo bar () ()` and `class A = p =
+  (S) foo () ()` the superclass `p` sent `=`, and `class A = p = (S) ()
+  ()` is refused, its first reading ending before the last `()`
+  (`formal-model.md`, decision 25). Only an `=` and a name after the
+  class's name begin both readings: `Parser::parse_class_read_both_ways`
+  checks first how the reading with a factory fares up to its body
+  (`Parser::factory_reading_head`) -- where it fails there without a
+  label, `class C = Object new ( … ) ( … )`, the other reading is read
+  once --, then parses that reading speculatively, under a checkpoint
+  whose restore undoes every token split, and the other where it fails
+  -- fails to derive: a reserved word's refusal does not count (below,
+  "The six reserved words") --; where both fail, the first's diagnostics
+  are reported, the book's labeled choice (`r[syntax.peg]`; decision
+  36). A failure without a label -- no form of a message pattern begins,
+  a binary pattern's parameter is missing -- is recorded as such
+  (`Parser::plain_failures`), so that a choice reads past it to its next
+  alternative where a thrown label would end it. The reading each
+  declaration takes is kept by the offset of its `=`, the innermost
+  recovery bound and the depth (`Parser::class_readings`), so a nest of
+  such declarations that each fail is not read both ways again at every
+  level above it, which took work exponential in its depth.
 - `inheritanceClause → [inheritancePrefix] unarySelector [message]` (§6.1,
   `r[syntax.inheritance-clause]`): a prefix (`outer N`, `self` or `super`),
   the receiver, and at most one message -- unary, binary or keyword, whose
   arguments may be any binary or unary expressions. `Object new foo` is
-  refused.
+  refused, and so is a `<-:` before the message, which a message clause
+  does not have (formal-model.md, decision 42); a mixin application's
+  clause reads the same.
 - §6.2's mixin application (`r[syntax.mixin-application]`) follows an
   explicit superclass clause: `mixinAppSuffix → (mixinOperator
   inheritanceClause)+ (dot | classBody)`, so `class C = S ms <: M1 m1 <: M2
@@ -144,8 +195,10 @@ The productions, and what the parser does with each:
   own `parse_superclass_clause` and kept,
   in written order, in `ClassDeclaration::mixin_applications`. What the
   runtime builds from it is [object-model.md](object-model.md), "Mixin
-  application". Inside a `<...>` type body or a `where { ... }` clause `<:`
-  is the bound operator (`<Foo <: Bar>`), one of the annotation's tokens.
+  application". In a class's bracketed type parameters and a `where { … }`
+  clause's entry `<:` is the bound operator (`class List[E <: Bound]`),
+  and nowhere inside `<…>` (`r[syntax.type-parameters]`,
+  `r[syntax.where-clause]`).
 - `classBody → classHeader sideDecl [classSideDecl]` (§6.3,
   `r[syntax.class-body]`): the instance side is required, however empty --
   `class C = () ()` -- and the class side optional
@@ -155,9 +208,18 @@ The productions, and what the parser does with each:
   expressions separated by single dots. `sideDecl → lparen (nestedClassDecl |
   lazySlotDecl | methodDecl)* rparen` and `classSideDecl → colon lparen
   methodDecl* rparen` have no separator: a dot between members is refused.
-- `slotDecls → '|' slotDef* '|'` (sequential) or `'||' slotDef* '||'`
+- `slotDecls → '|' slotDef* '|'` (sequential) or `'|' '|' slotDef* '|' '|'`
   (simultaneous), in a class header and as a code body's temporaries alike
-  (`r[syntax.slot-section]`). A simultaneous clause's declarations carry
+  (`r[syntax.slot-section]`), over the token `|`: a `||` where a bar is
+  expected is two (`r[syntax.vertical-bar]`), so `| |` delimits a
+  simultaneous section as `||` does and `[:x || t | t]` ends the
+  parameters and opens the temporaries. `Parser::take_bar` splits the
+  `||` in the parser's tokens, logged for `Parser::restore`, as
+  `Parser::take_closing_angle` splits a closing `>` ("Splitting a
+  token"); a simultaneous
+  section's `Delimiters` span both bars of each side, whatever stands
+  between them, and the attachment counts each bar as the own token the
+  printer writes. A simultaneous clause's declarations carry
   `simultaneous`, which the resolver and the compiler act on
   ([object-model.md](object-model.md), "Simultaneous slots").
   `slotDef → [accessModifier] slotDecl [((= | ::=) expression dot) | dot]`
@@ -204,8 +266,8 @@ The productions, and what the parser does with each:
 - `pattern → "<" patternLiteral ">"` (§5.1.9, `r[syntax.pattern]`): `_`, a
   number, symbol, string or tuple, or keywords each with an optional value
   -- `_`, a literal, `?name` or a nested pattern (`<x: <y: 1>>`, whose
-  closing `>>` the parser splits). Parsed in full and kept as its text;
-  evaluating it signals the gap
+  closing `>>` the parser splits, `r[syntax.closing-angle]`). Parsed
+  into its structure ("AST"); evaluating it signals the gap
   `r[semantics.gap.pattern]` ("What is kept but ignored, and what a reprint
   drops").
 - `super` is followed by a message (§5.10, `r[syntax.super]`) and `outer` by
@@ -220,6 +282,44 @@ The productions, and what the parser does with each:
 - `///` starts a line comment (`r[lex.comment.line]`) to the end of its line
   wherever it stands outside a string or a comment, ending a binary selector
   before it — ns-next's deviation from §4.2's `binSel` (see "Comments").
+
+### Splitting a token
+
+The parser splits a token where the grammar reads it as several, at
+three places: a binary selector that begins with `>` where a `>`
+closes a type or a pattern (`Parser::take_closing_angle`,
+`r[syntax.closing-angle]`), a `||` where a `|` is expected
+(`Parser::take_bar`, `r[syntax.vertical-bar]`), and a negative number
+where a binary message stands (`Parser::split_negative_number`,
+`r[lex.number.sign]`). Each goes through `Parser::split_current`: the
+token at the cursor becomes its first piece and the rest follow it as
+tokens of their own, so that every index past the split names the
+token the parse reads next, as it would after the lexer had read the
+pieces apart. The split is logged, and `Parser::restore` undoes every
+split made since its checkpoint, newest first, each at the index it was
+made at; `Parser::into_parts` hands the tokens as the parse ended with
+them to the comments' attachment, which counts the pieces as the
+printer writes them.
+
+The tokens are a gap buffer (`parser/tokens.rs`, `Tokens`): those
+before the gap in one vector, those after it in another, last first.
+A split moves the gap to the cursor, then inserts at it; an undone
+split moves it to where the split was made and removes the pieces
+there. Every split is made at the cursor, so the gap travels only as
+far as the cursor went since the last split -- forward over tokens the
+parse read, back over what a restore gave up -- work the parse already
+paid for, and a split itself costs its pieces. Indexing reads either
+vector, so every index means what it would in one vector and the parser
+reads, scans and writes the tokens as it would one. A single vector
+spliced at each split shifted every token after it, which made the
+parser quadratic in the splits: a release build took 4.7 s over 80,000
+statements of `<x: <y: 1>>.`, 23 s over 80,000 methods of `foo: x
+<Integer>= ( )` and 9.5 s over a mebibyte of `x -1.`, where it now
+takes 84, 108 and 112 ms. A test holds the gap's moves to a bound per
+token without timing them
+(`parser::tests::splits_move_tokens_in_proportion_to_the_source`), and
+the `lean` gate's long inputs hold a mebibyte of each kind of split to
+its time limit (`xtask/src/long_inputs.rs`).
 
 ## Lexer
 
@@ -269,24 +369,29 @@ whatever code points it is given and does not depend on it.
   selector: which one a `-` before a digit is depends on where it stands,
   which only the parser knows. The lexer always reads `-` against a digit as a
   negative number, and the parser splits it into `-` and the number where the
-  grammar has a binary message (`Parser::split_negative_number`): `3 -4`,
-  `3-4` and `x -1` subtract, `foo: -4` and `{-4}` hold a negative number,
-  `3 - -4` is seven. An earlier rule decided by the whitespace before the `-`
-  instead, and read the corpus's `sd start -1` as a dangling literal.
+  grammar has a binary message (`Parser::split_negative_number`,
+  "Splitting a token"): `3 -4`, `3-4` and `x -1` subtract, `foo: -4` and
+  `{-4}` hold a negative number, `3 - -4` is seven. An earlier rule decided
+  by the whitespace before the `-` instead, and read the corpus's `sd start
+  -1` as a dangling literal.
 - *Binary selectors.* `-` starts a selector and continues none, since it is
   not a `specialCharacter`: `+-4` is `+` and a negative four, `->` one
   selector. §5.6's asynchronous send token `<-:` is one token of its own,
   `EventualSendOperator`; `<:` is §6.2's `MixinOperator`. Two `|` are the
   token `||` outside a symbol, which the parser takes as a binary selector
-  or as the delimiter of simultaneous slots by where it stands; after a
+  or, where a `|` is expected, as two bars by where it stands
+  (`r[syntax.vertical-bar]`); after a
   `#` they begin the symbol's selector, `#||` and `#||>` (decided with the
   user on 2026-12-10, `r[lex.binary-selector]`). A selector that begins
   with `||` and goes on, `|||` or `||>`, is one selector, as §4.2's greedy
-  `binSel` reads it: the lexer keeps `||` and the rest apart, and the
-  parser is to join the tokens with nothing between them wherever it
-  expects a binary selector, as it splits a negative number, and does not
-  yet (decided with the user on 2026-12-10,
-  `r[syntax.gap.double-bar-selector]`).
+  `binSel` reads it: the lexer keeps `||` and the rest apart, and wherever
+  the parser expects a binary selector it reads the `||` and every token
+  of special characters alone touching the one before it as one selector
+  (`Parser::binary_selector_end`, `Parser::take_binary_selector`; decided
+  with the user on 2026-12-10, `r[syntax.double-bar-selector]`). It only
+  reads the tokens, never joins them in the token vector, so nothing is
+  logged for `Parser::restore`, and a slot section reads its `||` as the
+  lexer left it, split into its two bars.
 - *Radix numbers* (`r[lex.number.radix]`). The parser refuses a radix outside 2 to 36 and digits
   not below it (`2r12`, `37r1`), as the canonical parser does while it
   parses. A fraction or an exponent makes any number non-integral, a radix one
@@ -300,9 +405,6 @@ whatever code points it is given and does not depend on it.
   array, and the tuple is §5.1.7's array literal (decided with the user on
   2026-09-27). Its image literal tag, 7, is retired
   ([image-format.md](image-format.md)).
-
-Open: [issue 420](../issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md),
-a binary selector beginning with `||` and longer than it is not parsed.
 
 ### Comments
 
@@ -358,7 +460,8 @@ that is the reader's business.
 syntax tree it belongs to (`attach.rs`, whose module documentation states
 the rule and, for each node, which tokens are its own). Each commentable
 node -- the module, a class, a class side, a slot, a method, a code body,
-a statement, an expression, a message, a block, a superclass clause --
+a statement, an expression, a message, a block, a superclass clause, a
+type expression, a pattern --
 keeps its `comments`, each an `AttachedComment`: its form, its lines
 (a `///` block's text after each `///`; a `(* ... *)`'s lines as written),
 the column its `(*` stood at, its `Anchor` and its `Placement` (on its own
@@ -369,16 +472,15 @@ alone ([formatting.md](formatting.md), rule 21). A comment above a member leads 
 container (`Inner(n)`, after the container's `n`-th own token). The
 anchors count the parser's final tokens, `3 -4` as three, and leave out
 the tokens of an empty slot section, empty temporaries and an empty class
-side, which a reprint drops; a comment inside a pattern literal stays in
-the literal's text. The class comment (`ClassDeclaration::class_comment`)
-is the first comment in a class header, before any slot or initializer
-expression, in either form; a `///` after the header's `(` on its line is
-a remark there, not the class comment. `Module::without_positions` erases
-every position -- spans, and a block comment's column, its continuation
-lines moved with it -- and every comment's `Placement`, since where a
-comment stands on its line is layout (anchors stay compared), and reads an
-empty part as absent, so two parses that say the same compare equal however
-they are laid out.
+side, which a reprint drops. The class comment
+(`ClassDeclaration::class_comment`) is the first comment in a class header,
+before any slot or initializer expression, in either form; a `///` after the
+header's `(` on its line is a remark there, not the class comment.
+`Module::without_positions` erases every position -- spans, and a block
+comment's column, its continuation lines moved with it -- and every
+comment's `Placement`, since where a comment stands on its line is layout
+(anchors stay compared), and reads an empty part as absent, so two parses
+that say the same compare equal however they are laid out.
 
 **Metadata.** §4.3's metadata comments, `(*:tag: payload*)`
 (`r[lex.comment.metadata]`, `r[syntax.metadata]`), are comments
@@ -416,8 +518,8 @@ the *walk* for a source with an error, which `parse_for_editor` recovers,
 and the *clean path* for one without, which every `parse` and most of an
 editor's parses are. The walk does its work in three steps. A prepass walks the tree once and records, for every commentable node in
 pre-order, its known span, its shape and its parent's index, and records the
-empty parts and the pattern literals, since which tokens a comment is
-counted among depends on them. One loop over the records, from the last to
+empty parts, since which tokens a comment is counted among depends on
+them. One loop over the records, from the last to
 the first, then writes for every commentable node an entry of 12 bytes --
 its first and last token and the size of its subtree: a node's descendants
 follow it in pre-order, so its children are finished when the loop reaches
@@ -457,10 +559,11 @@ extent follows the node's last child, that child's last child and on,
 iteratively, until a node that closes itself -- parentheses, a block, a
 method's body, a class side (`widen_by_the_right_edge`, `last_child`,
 which a test holds to the child `describe` appends last). What the
-prepass collected besides, the empty parts and the pattern literals, the
-parser records as it parses them (`attach::Exclusions`), rolled back with
-the speculative parses its checkpoints undo and never inside a pattern
-literal, whose text holds whatever its tuple parses. A recovered tree's
+prepass collected besides, the empty parts and the selectors joined
+from several tokens (`|||`, `||>`, which the attachment counts as the one
+token the printer writes, `r[syntax.double-bar-selector]`), the parser
+records as it parses them (`attach::Exclusions`), rolled back with the
+speculative parses its checkpoints undo. A recovered tree's
 nodes need not span their children, which is why the walk stays for it.
 The argument is not what holds the clean path: the oracle tests hold it
 to the reference over every source and over hand-written sources for
@@ -509,8 +612,10 @@ the runtime pays for comment attachment and discards the comments.
 `MessagePattern` (with `Parameter` and `KeywordPart`), `CodeBody`,
 `Statement`, `Expression` and its `ExpressionKind` (`Identifier`,
 `Literal`, `Send`, `Cascade`, `Assign`, `Block`, `DynamicArray`),
-`MessageSend`, `Selector`, `BlockExpression`, `Literal`, `TypeAnnotation`,
-`AttachedComment`.
+`MessageSend`, `Selector`, `BlockExpression`, `Literal`, the types
+(`TypeAnnotation`, `TypeExpression` and its `TypeExpressionKind`,
+`TypePrimary`, `TypeArguments`, `TypeParameters`, `WhereClause` with its
+`WhereEntry` and `InferenceExpression`), `AttachedComment`.
 
 **The tree is lossless except for layout.** A module printed from its tree
 alone, without the source ([formatting.md](formatting.md)), parses back to
@@ -527,17 +632,18 @@ What a reader of the source sees beyond the meaning is therefore kept:
   text.
 - **The expression envelope.** An `Expression` is its shape, `kind`, and
   what surrounds the shape without changing what it means: its
-  `parentheses`, innermost first, each with its `Delimiters` and the type
-  arguments written after its `)` (`(Box)[Integer]`); the `type_arguments`
-  written right after the shape (`Box[Integer]`); `synthesized`, set on a
-  node the parser made up, which nothing in the source spells (the implicit
-  receiver of a send); its `comments`; and its `span`, widened over the
-  parentheses. Parentheses sit beside the shape, not in a variant of their
-  own, so every match on the shape -- `(outer N) m` in the resolver,
-  `ifTrue: ([…])` inlining, the primitive fast paths -- sees what it sees
-  without them ([dispatch.md](dispatch.md)). `ExpressionKind::span` is the
-  shape's span alone, the key of every side table, so a parenthesised name
-  finds the binding the bare one would.
+  `parentheses`, innermost first, each with its `Delimiters`; the
+  `type_arguments` written right after a name the shape reads
+  (`Box[Integer]`, `self[T]`), never after a `)` (`r[syntax.primary]`);
+  `synthesized`, set on a node the parser made up, which nothing in the
+  source spells (the implicit receiver of a send); its `comments`; and its
+  `span`, widened over the type arguments and the parentheses. Parentheses
+  sit beside the shape, not in a variant of their own, so every match on the
+  shape -- `(outer N) m` in the resolver, `ifTrue: ([…])` inlining, the
+  primitive fast paths -- sees what it sees without them
+  ([dispatch.md](dispatch.md)). `ExpressionKind::span` is the shape's span
+  alone, the key of every side table, so a parenthesised name finds the
+  binding the bare one would.
 - **Statements.** A `Statement` is its `kind`, an expression or a `^`
   return, its `comments` and its span, from its first token (the `^` of a
   return) to its last, the separating `.` excluded.
@@ -547,19 +653,46 @@ What a reader of the source sees beyond the meaning is therefore kept:
   (`a foo[E]`).
 - **Selector tokens.** A `MessageSend` keeps the span of each of its selector
   tokens in source order, `selector_spans`: the identifier of a unary
-  selector, the operator of a binary one, each keyword with its colon. What
+  selector, the operator of a binary one, each keyword with its colon, a
+  generic keyword's name alone (`pick` of `pick[T]:`). What
   the debugger's send entries name (`debugger.md`); the printer and the
   analyzer read the selector as text.
-- **Type annotations** are `TypeAnnotation { tokens, span }`, each token
-  its lexer kind and text, from the opening `<`, `[` or `where` through the
-  closer that ends it, at every place one may stand: a class's type
-  parameters, its factory's return type and `where` clause, a slot's,
-  temporary's or parameter's type, a unary pattern's type parameters, a
-  method's return type and `where` clause, a superclass or `<:` clause's
-  receiver type arguments, and the value-site type arguments above. The
-  specification gives no type grammar and makes the annotations
-  documentation only, so an annotation the parser accepts is kept as its
-  tokens, not as a type AST.
+- **Types** are structured, by the canonical type grammar the book states
+  (`r[syntax.type]` and the rules after it), at every place one may stand.
+  A `TypeAnnotation`, `<…>`, is a slot's, temporary's or parameter's type
+  or a return type, its `delimiters` and one `TypeExpression`; a
+  `TypeExpression` is a `TypePrimary` (a name, a reserved word among them,
+  and optional `TypeArguments`), a term (a factor and the primaries
+  applied to it, `JS Array[String]`), terms combined by `|`, `;` and `/`,
+  kept in one flat list so that a union of any length is no deeper than
+  one, a block type, a tuple type or a type in parentheses; a block
+  type's `colons_in_keywords` records an argument type whose `:` ends the
+  keyword that spelled the name before it (`<[:Class:Symbol]>`). A class's
+  `TypeParameters` keep their form, §6's `<[K, V]>` or the canonical
+  `[E <: Bound]`, a unary pattern's are names; a generic keyword pattern
+  or message keeps its first keyword's `TypeArguments`
+  (`MessagePattern::Keyword::type_arguments`,
+  `MessageSend::type_arguments`); a superclass clause keeps its
+  receiver's, and a `WhereClause` its entries, each a name, an optional
+  bound, whether a setter keyword spelled the name before the `::`
+  (`setter_keyword`) and an `InferenceExpression`. The parser of the
+  types is `parser/types.rs`; it splits a closing `>` touching what
+  follows (`Parser::take_closing_angle` in `parser/mod.rs`,
+  `r[syntax.closing-angle]`), one of the three places a token is split
+  ("Splitting a token"), and undoes a split when it backtracks past it.
+  Nothing after the parser reads a type: the resolver and the compiler
+  ignore it.
+- **Pattern literals** are structured (`r[syntax.pattern]`; formal-model.md,
+  decision 21): `Literal::Pattern` holds a `Pattern`, its `delimiters`, its
+  `comments` and a `PatternBody` -- `_`, a `PatternLiteral` or keywords,
+  each a `PatternKeyword` with an optional `PatternValue`: `_`, a literal,
+  a binding (`?` and a name) or a nested pattern. A `PatternLiteral` is
+  a number, a string or a symbol, its spelling kept, or a tuple, an
+  ordinary tuple expression ([formatting.md](formatting.md), rule 18). Its
+  closing `>` is taken by `Parser::take_closing_angle`, so `<x: <y: 1>>`
+  closes both patterns with the one token `>>`. The runtime lowers a pattern
+  literal to the error naming the gap ("What is kept but ignored, and what a
+  reprint drops").
 - **Members in source order.** See below.
 - **A lazy slot's modifier order.** `lazy public x` and `public lazy x`
   are the same declaration; `SlotDeclaration::access_before_lazy` records
@@ -613,12 +746,13 @@ syntax tree allocates every node and moves large nodes by value.
 ## What is kept but ignored, and what a reprint drops
 
 Typed-Newspeak declaration syntax parses and is kept in the syntax tree as
-the tokens written (`ast::TypeAnnotation`), not as a type AST, and nothing
-after the parser reads it: `<Type>` annotations on parameters and slots,
-`^<Type>` return annotations, `[T]` type parameters on class names and
-selectors, type arguments on a superclass or `<:` clause's receiver
-(`<: Collection[E]`) and at a value site (`Box[Integer] new`, `a foo[E]`,
-`(Box)[Integer]`), and `where { ... }` constraint clauses. §4.3
+structured types ("AST"), and nothing after the parser reads it: `<Type>`
+annotations on parameters and slots, `^<Type>` return annotations, type
+parameters on class names and selectors, type arguments on a superclass
+or `<:` clause's receiver (`<: Collection[E]`), on its unary messages
+(`Object new[Integer]`), at a value site (`Box[Integer] new`, `a foo[E]`,
+`self[T]`) and on a generic keyword (`self make[Integer]: 3`), and
+`where { ... }` constraint clauses. §4.3
 acknowledges this "built-in optional type annotation syntax based on the
 Strongtalk type system" without giving it a grammar, so the canonical
 grammar's is followed, and §6's own `typeParameterDecl`,
@@ -637,12 +771,13 @@ taken runs on (decided with the user on 2026-11-24,
 [specification.md](specification.md), "The second batch's deviations",
 decision 4).
 
-A pattern literal (§5.1.9) is parsed in full and kept as its source text,
-and lowers to `Literal::Unbuilt(Unbuilt::PatternLiteral)`, which raises
-`a pattern literal needs pattern matching, which ns-next does not build yet
-(§5.1.9)` when it is evaluated: the section makes `<_>` `Pattern wildcard`
-and `<l>` `Pattern literal: l`, and there is no `Pattern` class for either
-to reach (decision 6 there).
+A pattern literal (§5.1.9) is parsed into its structure (the AST's
+"Pattern literals" above), and lowers to
+`Literal::Unbuilt(Unbuilt::PatternLiteral)`, which raises `a pattern literal
+needs pattern matching, which ns-next does not build yet (§5.1.9)` when it
+is evaluated: the section makes `<_>` `Pattern wildcard` and `<l>` `Pattern
+literal: l`, and there is no `Pattern` class for either to reach (decision 6
+there).
 
 Open: [issue 141](../issues/0141-pattern-literal-signals-gap-pattern-matching-is-not.md),
 a pattern literal signals the gap, since pattern matching is not built;
@@ -690,6 +825,37 @@ argument it was sent. A keyword that merely begins with one, `ifNil:` or
 `selfish:`, is not an identifier and is unaffected. No corpus module used the
 illegal forms; one golden and one test did, and were renamed.
 
+**The refusal never steers a reading** (decided with the user on
+2026-12-11; `formal-model.md`, decision 4): it is a condition on the
+tree already derived, as Bracha's compiler checks it after his grammar,
+whose names are any identifier, has parsed. It is pushed under the
+rule `syntax.reserved-word`, and every place the parser chooses between
+two readings of the same tokens -- a class header both of §6's
+alternatives begin, a `||` slot section, a lazy slot, a generic keyword
+-- and the recovery's trigger (`parse_statement`) ask
+`Parser::first_derivation_failure_since`, which passes over every
+condition on the tree (`parser::is_condition`), never whether any error
+was pushed. So `class A = p = nil () ()` keeps its
+factory and is refused for `nil`, and a superclass clause's unary
+message is any name, `Object nil` refused for `nil` rather than as a
+second message. The module's class's access modifier is the other
+side condition (`r[syntax.module-class-access]`): `parse_module` refuses
+it before the class declaration, which derives the modifier and is
+parsed as it would be without the refusal, and no choice of a reading
+encloses it; an unknown language id is a third, and a number that
+denotes none -- a radix outside 2 to 36, a digit not below the radix --
+the fourth (`r[syntax.literal.number]`), which steers no reading either.
+The other refusals are failures to derive, which do steer: the `but
+not` predicates on terminals; decision 27's type refusals, forms the
+canonical type grammar does not derive; the cascade's and the implicit
+keyword send's, which neither Bracha's `msgCascade` and `sendExpression` nor
+the book's `messages` and `sendExpression` derive; the
+inheritance clause's one message, a production (decision 25); and the
+nesting limit, where the parser stops deriving, the book's throw at the
+entry of a 129th level, which a choice between two readings counts as a
+failure of the reading it ends (`r[syntax.nesting-limit]`;
+`formal-model.md`, decision 37).
+
 ## Words that are not reserved
 
 §4.1 reserves the six words above and nothing else, so `class`, `public`,
@@ -701,11 +867,13 @@ The lexer gives the first four tokens of their own, `Class`, `Public`,
 it, and leaves `lazy` an `Identifier`; `parser::is_name` is the one place
 that says all of them are names.
 
-Where a word could also begin a declaration, the grammar decides, and the
-grammar is a PEG (§4.2, and the specification's own `classDeclaration`
-spells its two alternatives out for exactly this reason): an optional part
-is taken whenever it matches and never retried as absent, and of several
-alternatives the first that matches in full wins. So:
+Where a word could also begin a declaration, the grammar decides, and
+the parser reads it as its PEG does (§4.2, and the specification's own
+`classDeclaration` spells its two alternatives out for exactly this
+reason): an optional part is taken whenever it matches and never
+retried as absent, and of several alternatives the first that matches
+in full wins; the declarative grammar states each such decision as a
+condition (`r[syntax.peg]`). So:
 
 - `slotDef` and `methodDecl` start with `[accessModifier]`, so an access
   modifier's word standing first is the modifier (the cases are
@@ -804,8 +972,10 @@ benchmark framework, and runs in the release profile.
 
 ## Errors
 
-Lexer and parser collect `Diagnostic { span, message, severity }` and report all
-of them. Malformed input is never a panic.
+Lexer and parser collect `Diagnostic { span, message, severity, rule }` and
+report all of them. Malformed input is never a panic. Every diagnostic names
+the rule of the book that refuses its text, and `parse` and `parse_code_body`
+answer them in the formal model's reference parser's order ("Recovery").
 
 ## Recovery
 
@@ -835,6 +1005,25 @@ them.
   entries answer the same module, which `ns-analyzer`'s
   `the_editor_parse_agrees_with_parse` checks over every corpus module,
   golden and the kernel.
+
+Every diagnostic either entry answers names the rule of the book that
+refuses its text (`Diagnostic::rule`): the lexer's a rule of the lexical
+structure, the parser's the book's label -- the rule the grammar's
+labeled failures throw where they refuse the text (`r[syntax.peg]`;
+[formal-model.md](formal-model.md), decision 36) -- or the rule of the
+side condition the derived tree breaks, a recovery's diagnostics
+included, so that a refusal compares with the formal model's by rule
+(`crates/ns-syntax/tests/parser_refusals.rs`). `parse` and
+`parse_code_body` answer them in the reference parser's order
+(`r[syntax.peg]`; `formal-model.md`, decision 37,
+`parser::derivation_failures_first`): where the source fails to derive,
+its failures as the parser met them and no condition on a tree, since a
+condition is one of a derived module, so that the first names the label
+the grammar meets; where it derives, the conditions its tree breaks by
+position, the first the one whose token comes first. `parse_for_editor`
+answers every diagnostic the lexer and the parser met, in the order
+they met them, the conditions of a source that fails to derive among
+them, since an editor shows each where it stands.
 
 **Resynchronisation.** Two means:
 
@@ -931,10 +1120,11 @@ them.
    - a slot section ends at its bar or at a closing bracket, which no slot
      holds at its top level; a slot without its name is skipped to its `.`
      or the bar;
-   - a type annotation's nested groups are each closed by their own closer;
-     a closer the annotation did not open, `=`, `::=` or the end of input
-     ends it with one diagnostic, so in `| a <Foo |` then `)` the header's
-     `)` stays the header's.
+   - a type that does not follow the type grammar is refused with one
+     diagnostic and skipped, its nested groups each closed by their own
+     closer: a closer the type did not open, `=`, `::=` or the end of input
+     ends it, so in `| a <Foo |` then `)` the header's `)` stays the
+     header's.
 
    A parenthesis or a tuple element whose expression consumed nothing gets
    one diagnostic, not a second for the closer or the `.` missing after it.
@@ -976,12 +1166,12 @@ them.
    the editor's (`ns-analyzer`'s semantic tokens and folds) takes each chain
    from `Send::receiver_chain`. 128,000 unclosed methods, or a valid chain
    of a million messages, parse and are analysed on the server's 8 MiB, and
-   on 1 MiB. `Send`'s `Clone` takes the chain link by link as well, and so
-   do the printer and `Module::without_positions` ([formatting.md](formatting.md)).
-   The compiler, and the AST's derived `PartialEq` and `Debug`, still
-   recurse along a chain
-   ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md),
-   [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md)).
+   on 1 MiB. `Send`'s `Clone`, `PartialEq` and `Debug` take the chain link
+   by link as well, each destructuring every struct whole so that a new
+   field fails to compile there, and so do the printer and
+   `Module::without_positions` ([formatting.md](formatting.md)).
+   The compiler still recurses along a chain
+   ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
 **Left as it is.** An unfinished body whose next line is a valid expression
 is read as that expression: in `first = ( x foo. bar = ( 2 )` followed by
@@ -1011,12 +1201,12 @@ there too, with the methods and the diagnostics it gives;
 `parser::declaration`'s unit tests pin the depth guards, and its
 `recovery_work_tests` hold the recovery to its budget, counted in steps per
 token rather than timed; `ast.rs`'s
-`a_long_chain_of_sends_drops_on_a_small_stack` pins the link-by-link drop.
+`a_long_chain_of_sends_drops_on_a_small_stack`,
+`two_long_chains_of_sends_compare_on_a_small_stack` and
+`a_long_chain_of_sends_formats_on_a_small_stack` pin the link-by-link
+drop, comparison and `Debug` output.
 
-Open: [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md),
-the AST's derived `PartialEq` and `Debug` recurse along a chain of
-messages;
-[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
+Open: [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
 editor recovery keeps only the first of more than 128 consecutive
 unclosed methods;
 [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),

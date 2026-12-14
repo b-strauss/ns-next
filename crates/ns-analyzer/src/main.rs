@@ -9,8 +9,9 @@ use clap::{Parser, Subcommand};
 mod commands;
 
 /// Looks at Newspeak without running it: the language server (`lsp`), the
-/// token dump (`dump-tokens`), parsing (`parse`, `parse-corpus`), a compiled
-/// body's bytecode (`disasm`) and an image's structure (`inspect`). Its one
+/// token dump (`dump-tokens`), the abstract syntax dump (`dump-syntax`),
+/// parsing (`parse`, `parse-corpus`), a compiled body's bytecode
+/// (`disasm`) and an image's structure (`inspect`). Its one
 /// command that writes is `fmt`, which rewrites sources in the formatter's
 /// layout. Running a program is `ns-next`'s.
 #[derive(Parser)]
@@ -46,6 +47,17 @@ enum Command {
     Lsp,
     /// Print each file's tokens as JSON, one document per file.
     DumpTokens {
+        /// Every argument is a file, one beginning with `-` included.
+        #[arg(allow_hyphen_values = true)]
+        files: Vec<String>,
+    },
+    /// Print each file's abstract syntax as JSON, or the rule that refuses
+    /// it, one line per file, for the formal model's differential run.
+    DumpSyntax {
+        /// Read each file as a code body standing alone in this dialect,
+        /// `Newspeak3` or `NewspeakNext`, rather than as a module.
+        #[arg(long, value_name = "DIALECT")]
+        code_body: Option<String>,
         /// Every argument is a file, one beginning with `-` included.
         #[arg(allow_hyphen_values = true)]
         files: Vec<String>,
@@ -143,6 +155,9 @@ fn execute(command: Command) -> ExitCode {
     match command {
         Command::Lsp => commands::lsp::execute(),
         Command::DumpTokens { files } => commands::dump_tokens::execute(&files),
+        Command::DumpSyntax { code_body, files } => {
+            commands::dump_syntax::execute(code_body.as_deref(), &files)
+        }
         Command::Parse { file, ast } => commands::parse::execute(&file, ast),
         Command::ParseCorpus { directory } => commands::parse_corpus::execute(&directory),
         Command::Disasm {

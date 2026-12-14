@@ -250,6 +250,14 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
         outputs.upToDateWhen { false }
         outputs.cacheIf { false }
     }
+    // The formal model's generated programs, which the same gate writes
+    // beside the texts and names by this variable, taken as the texts are.
+    providers.environmentVariable("NS_NEXT_GENERATED_SYNTAX_PROGRAMS").orNull?.let { directory ->
+        systemProperty("nsNext.generatedSyntaxPrograms", directory)
+        inputs.property("generatedSyntaxPrograms", directory)
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
 }
 
 /** The runtime the DAP session test debugs, a debug build for the reason the server's is. */

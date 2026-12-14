@@ -1,0 +1,259 @@
+import FormalModel.Lexical.Determinism
+
+/-!
+# The lexical productions as data
+
+The lexical chapter's productions (`docs/spec/language/lexical-structure.md`)
+as values of one type, `CharacterExpression`, the chapter's notation as
+data, with its meaning, `Matches`: a parsing expression grammar over the
+characters of a text, as Ford reads one -- an ordered choice, a greedy
+repetition, an optional part taken whenever it matches and the
+predicates `!x` and `&x`. The chapter prints them from here
+(`Differential/GenerateGrammar.lean`; `docs/design/formal-model.md`,
+"The book", decision 45), and `ProductionsEquivalence.lean` proves each
+equal to the relation of `Segmentation.lean` that the lexer is proved
+against, so that what the book prints is what the proofs are about.
+-/
+
+namespace FormalModel.Lexical
+
+/-! ## Expressions -/
+
+/-- The names of the lexical chapter's productions, in the book's
+order. -/
+inductive LexicalName where
+  | blockComment | lineComment | lineBreak | metadataText | tag | payload
+  | identifier | letter | digit | keyword | setterKeyword
+  | binarySelector | symbolSelector | decimalNumber | exponent
+  | radixNumber | extendedDigit | singleQuotedString | doubleQuotedString | symbol
+  deriving DecidableEq, Repr
+
+/-- The lexical chapter's parsing expressions over characters: a
+literal spelling, `"(*"`; a range, `"a" - "z"`; any one character; a
+class of characters the chapter's prose defines, printed by its name,
+`whitespace`; a production, by its name; a sequence; an ordered choice;
+the repetitions `x*` and `x+`; an optional part `x?`; and the predicates
+`!x` and `&x`. -/
+inductive CharacterExpression where
+  | literal (spelling : List Char)
+  | range (low high : Char)
+  | any
+  | characterClass (name : String) (holds : Char → Bool)
+  | rule (name : LexicalName)
+  | sequence (items : List CharacterExpression)
+  | choice (alternatives : List CharacterExpression)
+  | star (inner : CharacterExpression)
+  | plus (inner : CharacterExpression)
+  | optional (inner : CharacterExpression)
+  | notFollowedBy (inner : CharacterExpression)
+  | followedBy (inner : CharacterExpression)
+
+/-- Whether `character` lies in the range from `low` to `high`. -/
+def inRange (low high character : Char) : Bool :=
+  low ≤ character && character ≤ high
+
+/-- The number of bytes a spelling takes in UTF-8. -/
+def byteLength (spelling : List Char) : Nat :=
+  (spelling.map Char.utf8Size).sum
+
+/-! ## The productions -/
+
+/-- The book's whitespace (`lex.whitespace`), a class the chapter's
+prose defines. -/
+@[reducible] def whitespaceClass : CharacterExpression :=
+  .characterClass "whitespace" isWhitespace
+
+/-- The book's special characters (`lex.special-characters`), a class
+its table defines. -/
+@[reducible] def specialCharacterClass : CharacterExpression :=
+  .characterClass "specialCharacter" isSpecialCharacter
+
+namespace LexicalName
+
+/-- Every production's name, in the book's order. -/
+def all : List LexicalName :=
+  [blockComment, lineComment, lineBreak, metadataText, tag, payload, identifier, letter, digit,
+    keyword, setterKeyword, binarySelector, symbolSelector, decimalNumber, exponent,
+    radixNumber, extendedDigit, singleQuotedString, doubleQuotedString, symbol]
+
+/-- Every name is among them. -/
+theorem mem_all (name : LexicalName) : name ∈ all := by
+  cases name <;> decide
+
+/-- Each once. -/
+theorem all_nodup : all.Nodup := by decide
+
+/-- The name the book writes. -/
+def spelling : LexicalName → String
+  | blockComment => "blockComment"
+  | lineComment => "lineComment"
+  | lineBreak => "lineBreak"
+  | metadataText => "metadataText"
+  | tag => "tag"
+  | payload => "payload"
+  | identifier => "identifier"
+  | letter => "letter"
+  | digit => "digit"
+  | keyword => "keyword"
+  | setterKeyword => "setterKeyword"
+  | binarySelector => "binarySelector"
+  | symbolSelector => "symbolSelector"
+  | decimalNumber => "decimalNumber"
+  | exponent => "exponent"
+  | radixNumber => "radixNumber"
+  | extendedDigit => "extendedDigit"
+  | singleQuotedString => "singleQuotedString"
+  | doubleQuotedString => "doubleQuotedString"
+  | symbol => "symbol"
+
+/-- The rule of the book whose block prints the production. -/
+def bookRule : LexicalName → String
+  | blockComment => "lex.comment.block"
+  | lineComment | lineBreak => "lex.comment.line"
+  | metadataText | tag | payload => "lex.comment.metadata"
+  | identifier | letter | digit => "lex.identifier"
+  | keyword | setterKeyword => "lex.setter-keyword"
+  | binarySelector | symbolSelector => "lex.binary-selector"
+  | decimalNumber | exponent => "lex.number"
+  | radixNumber | extendedDigit => "lex.number.radix"
+  | singleQuotedString => "lex.string.single-quoted"
+  | doubleQuotedString => "lex.string.one-character"
+  | symbol => "lex.symbol"
+
+end LexicalName
+
+open LexicalName in
+/-- The lexical chapter's productions. A metadata comment's production
+is read against the comment's text between `(*` and `*)`
+(`r[lex.comment.metadata]`), so that it says only what the text holds,
+the comment's extent being `blockComment`'s. -/
+-- spec: lex.comment.block
+-- spec: lex.comment.line
+-- spec: lex.comment.metadata
+-- spec: lex.identifier
+-- spec: lex.keyword
+-- spec: lex.setter-keyword
+-- spec: lex.binary-selector
+-- spec: lex.number
+-- spec: lex.number.radix
+-- spec: lex.string.single-quoted
+-- spec: lex.string.double-quoted
+-- spec: lex.string.one-character
+-- spec: lex.symbol
+def production : LexicalName → CharacterExpression
+  | blockComment =>
+    .sequence [.literal ['(', '*'],
+      .star (.choice [.rule blockComment,
+        .sequence [.notFollowedBy (.choice [.literal ['*', ')'], .literal ['(', '*']]), .any]]),
+      .literal ['*', ')']]
+  | lineComment =>
+    .sequence [.literal ['/', '/', '/'],
+      .star (.sequence [.notFollowedBy (.rule lineBreak), .any])]
+  | lineBreak => .choice [.literal ['\n'], .literal ['\r']]
+  | metadataText =>
+    .sequence [.star whitespaceClass, .literal [':'], .rule tag, .literal [':'], .rule payload]
+  | tag => .plus (.sequence [.notFollowedBy (.choice [whitespaceClass, .literal [':']]), .any])
+  | payload => .star .any
+  | identifier =>
+    .sequence [.choice [.rule letter, .literal ['_']],
+      .star (.choice [.rule letter, .rule digit, .literal ['_']])]
+  | letter => .choice [.range 'a' 'z', .range 'A' 'Z']
+  | digit => .range '0' '9'
+  | keyword =>
+    .sequence [.rule identifier, .literal [':'],
+      .notFollowedBy (.choice [.literal [':'], .literal ['=']])]
+  | setterKeyword =>
+    .sequence [.rule identifier, .literal [':', ':'], .notFollowedBy (.literal ['='])]
+  | binarySelector => .sequence [.notFollowedBy (.literal ['|', '|']), .rule symbolSelector]
+  | symbolSelector =>
+    .sequence [.notFollowedBy (.literal ['/', '/', '/']),
+      .choice [.literal ['-'], specialCharacterClass],
+      .star (.sequence [.notFollowedBy (.literal ['/', '/', '/']), specialCharacterClass])]
+  | decimalNumber =>
+    .sequence [.optional (.literal ['-']), .plus (.rule digit),
+      .optional (.sequence [.literal ['.'], .plus (.rule digit)]), .optional (.rule exponent)]
+  | exponent => .sequence [.literal ['e'], .optional (.literal ['-']), .plus (.rule digit)]
+  | radixNumber =>
+    .sequence [.plus (.rule digit), .literal ['r'], .optional (.literal ['-']),
+      .plus (.rule extendedDigit),
+      .optional (.sequence [.literal ['.'], .plus (.rule extendedDigit)]),
+      .optional (.rule exponent)]
+  | extendedDigit => .choice [.rule digit, .range 'A' 'Z']
+  | singleQuotedString =>
+    .sequence [.literal ['\''],
+      .star (.choice [.literal ['\'', '\''], .sequence [.notFollowedBy (.literal ['\'']), .any]]),
+      .literal ['\'']]
+  | doubleQuotedString =>
+    .choice [.sequence [.literal ['"'], .any, .literal ['"']],
+      .sequence [.literal ['"'], .star (.sequence [.notFollowedBy (.literal ['"']), .any]),
+        .literal ['"']]]
+  | symbol =>
+    .sequence [.literal ['#'],
+      .choice [.rule singleQuotedString, .plus (.rule keyword), .rule identifier,
+        .rule symbolSelector]]
+
+/-! ## Their meaning -/
+
+/-- What an expression reads in `text` from the byte offset `position`:
+`some stop` where it succeeds and leaves the text at `stop`, `none`
+where it fails. A sequence reads its items one after another, a choice
+answers its first alternative that succeeds, a repetition reads its
+inner expression for as long as it succeeds, an optional part is taken
+whenever it succeeds, and `!x` and `&x` read nothing, succeeding where
+`x` fails and where it succeeds. -/
+inductive Matches (text : String) : Nat → CharacterExpression → Option Nat → Prop
+  | literalStands (stands : standsAt text position spelling = true) :
+      Matches text position (.literal spelling) (some (position + byteLength spelling))
+  | literalAbsent (absent : standsAt text position spelling = false) :
+      Matches text position (.literal spelling) none
+  | rangeTaken (first : characterAt text position = some character)
+      (within : inRange low high character = true) :
+      Matches text position (.range low high) (some (position + character.utf8Size))
+  | rangeAbsent (absent : characterIs text position (inRange low high) = false) :
+      Matches text position (.range low high) none
+  | anyTaken (first : characterAt text position = some character) :
+      Matches text position .any (some (position + character.utf8Size))
+  | anyAbsent (ends : characterAt text position = none) : Matches text position .any none
+  | classTaken (first : characterAt text position = some character)
+      (holding : holds character = true) :
+      Matches text position (.characterClass name holds) (some (position + character.utf8Size))
+  | classAbsent (absent : characterIs text position holds = false) :
+      Matches text position (.characterClass name holds) none
+  | rule (inner : Matches text position (production name) result) :
+      Matches text position (.rule name) result
+  | sequenceEmpty : Matches text position (.sequence []) (some position)
+  | sequenceFails (first : Matches text position item none) :
+      Matches text position (.sequence (item :: items)) none
+  | sequenceStep (first : Matches text position item (some middle))
+      (rest : Matches text middle (.sequence items) result) :
+      Matches text position (.sequence (item :: items)) result
+  | choiceEmpty : Matches text position (.choice []) none
+  | choiceFirst (first : Matches text position alternative (some stop)) :
+      Matches text position (.choice (alternative :: alternatives)) (some stop)
+  | choiceNext (first : Matches text position alternative none)
+      (rest : Matches text position (.choice alternatives) result) :
+      Matches text position (.choice (alternative :: alternatives)) result
+  | starStop (inner : Matches text position expression none) :
+      Matches text position (.star expression) (some position)
+  | starStep (inner : Matches text position expression (some middle))
+      (rest : Matches text middle (.star expression) result) :
+      Matches text position (.star expression) result
+  | plusFails (inner : Matches text position expression none) :
+      Matches text position (.plus expression) none
+  | plusStep (inner : Matches text position expression (some middle))
+      (rest : Matches text middle (.star expression) result) :
+      Matches text position (.plus expression) result
+  | optionalTaken (inner : Matches text position expression (some stop)) :
+      Matches text position (.optional expression) (some stop)
+  | optionalAbsent (inner : Matches text position expression none) :
+      Matches text position (.optional expression) (some position)
+  | notSucceeds (inner : Matches text position expression none) :
+      Matches text position (.notFollowedBy expression) (some position)
+  | notFails (inner : Matches text position expression (some stop)) :
+      Matches text position (.notFollowedBy expression) none
+  | andSucceeds (inner : Matches text position expression (some stop)) :
+      Matches text position (.followedBy expression) (some position)
+  | andFails (inner : Matches text position expression none) :
+      Matches text position (.followedBy expression) none
+
+end FormalModel.Lexical

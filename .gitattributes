@@ -14,7 +14,15 @@ goldens/library/mirror-builder/a_module_is_declared_from_source.ns -text
 # The runtime paths the CI's bash reads line by line, untrimmed: LF on every
 # platform (`xtask/src/runtime_paths.rs`).
 .github/runtime-paths.txt text eol=lf
+# The formal model's sources, Lean, its Lake settings and its documents:
+# LF on every platform, so that a checkout under `core.autocrlf` never
+# turns them into CRLF.
+formal-model/** text eol=lf
 # The formal model's lexical fixtures are texts whose every byte counts --
 # carriage returns, a byte-order mark, no final line feed: keep them as
 # committed on every platform.
 formal-model/fixtures/** -text
+# The abstract syntax dump's test module and the line expected of it: the
+# line holds the module's string literals byte for byte, its line feeds
+# among them, so both are kept as committed on every platform.
+crates/ns-analyzer/tests/fixtures/syntax/** -text

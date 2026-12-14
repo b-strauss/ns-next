@@ -1,0 +1,47 @@
+/// Type arguments may follow every name an expression reads -- the reserved
+/// words `self`, `super`, `outer`, `true`, `false` and `nil` included -- and
+/// a unary message's selector, a superclass clause's among them.
+class TypeArgumentsFollowEveryNameASlotNameReads = Object new () (
+  class Base = Object new () (
+    public value = (
+      ^10.
+    )
+  )
+
+  class Derived = Base new[Integer] () (
+    public value = (
+      ^super[Integer] value + 1.
+    )
+
+    public outerValue = (
+      ^outer[Integer] TypeArgumentsFollowEveryNameASlotNameReads constant.
+    )
+  )
+
+  public constant = (
+    ^7.
+  )
+
+  public main: platform args: arguments = (
+    |
+      t = platform transcript.
+      derived = Derived new.
+    |
+    t
+        show: derived value printString;
+        newLine.
+    t
+        show: derived outerValue printString;
+        newLine.
+    t
+        show: (self[Integer] constant + derived value[Integer]) printString;
+        newLine.
+    t
+        show: true[Boolean] printString
+            , ' '
+            , false[Boolean] printString
+            , ' '
+            , nil[Object] printString;
+        newLine.
+  )
+)

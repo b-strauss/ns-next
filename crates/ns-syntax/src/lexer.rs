@@ -1072,7 +1072,7 @@ mod tests {
             read("#at:="),
             (
                 vec![(Symbol, "#at"), (EndOfInput, "")],
-                vec![(Some("lex.assignment-refused"), 3)]
+                vec![("lex.assignment-refused", 3)]
             )
         );
         assert_eq!(
@@ -1098,7 +1098,7 @@ mod tests {
             read("#at:put:="),
             (
                 vec![(Symbol, "#at:"), (Identifier, "put"), (EndOfInput, "")],
-                vec![(Some("lex.assignment-refused"), 7)]
+                vec![("lex.assignment-refused", 7)]
             )
         );
         assert_eq!(

@@ -12,6 +12,13 @@ workspace = true
 
 [dependencies]
 ns-runtime = { path = "../crates/ns-runtime" }
+# The grammar and lexical chapters' code blocks read as mdBook reads them
+# (`grammar_blocks.rs`, `placement`): the check must read the book as the
+# tool that renders it reads it, and mdBook 0.5.4 renders the book through
+# this parser at exactly this version, the one its `Cargo.lock` pins. Its
+# default features -- the HTML writer and a command line -- are left out,
+# since xtask reads only its events.
+pulldown-cmark = { version = "=0.13.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 toml.workspace = true
 

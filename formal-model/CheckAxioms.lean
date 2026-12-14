@@ -1,5 +1,4 @@
 import Lean
-import FormalModel
 
 /-!
 # The trust check
@@ -85,6 +84,44 @@ def nonstandardAxioms (declaration : Name) : CoreM (Array Name) := do
   let axioms ← collectAxioms declaration
   return axioms.filter (fun axiomName => !standardAxioms.contains axiomName)
 
+/-- The axioms each constant met so far depends on. -/
+abbrev AxiomCache := NameMap NameSet
+
+/-- The axioms `constant` depends on, walking its type, its value and an
+inductive type's constructors, every constant met once across the whole
+walk. A constant met again while its own walk runs -- an inductive type
+through its constructors -- answers nothing yet, so that a constant of
+such a cycle may miss what its walk's first constant adds; the first
+constant of every walk, met with nothing running, misses nothing. -/
+partial def axiomsOf (environment : Environment) (constant : Name) :
+    StateM AxiomCache NameSet := do
+  if let some known := (← get).find? constant then return known
+  modify (·.insert constant {})
+  let (expressions, constructors, isAxiom) : List Expr × List Name × Bool :=
+    match environment.find? constant with
+    | some (.axiomInfo info) => ([info.type], [], true)
+    | some (.defnInfo info) => ([info.type, info.value], [], false)
+    | some (.thmInfo info) => ([info.type, info.value], [], false)
+    | some (.opaqueInfo info) => ([info.type, info.value], [], false)
+    | some (.inductInfo info) => ([info.type], info.ctors, false)
+    | some (.ctorInfo info) => ([info.type], [], false)
+    | some (.recInfo info) => ([info.type], [], false)
+    | _ => ([], [], false)
+  let mut found : NameSet := if isAxiom then ({} : NameSet).insert constant else {}
+  for used in expressions.flatMap (·.getUsedConstants.toList) ++ constructors do
+    found := found.append (← axiomsOf environment used)
+  modify (·.insert constant found)
+  return found
+
+/-- Whether every one of `constants` depends on the standard axioms
+only: one walk over all of them, each constant's dependencies walked
+once. Every axiom a constant reaches is in the answer of the walk's
+first constant that reaches it, so that a nonstandard axiom anywhere
+makes the answer false. -/
+def onlyStandardAxioms (environment : Environment) (constants : Array Name) : Bool :=
+  let (answers, _) := (constants.mapM (axiomsOf environment)).run {}
+  answers.all fun axioms => axioms.toList.all standardAxioms.contains
+
 /-- Whether `declaration`'s `implemented_by` is the one Lean generates
 for every inductive type: its `ctorIdx`, the index of a value's
 constructor, computed by `ctorIdx._impl` from the value's
@@ -131,7 +168,10 @@ def main : IO UInt32 := do
   let constants := modelConstants environment
   let context : Core.Context := { fileName := "<check-axioms>", fileMap := default }
   let state : Core.State := { env := environment }
-  let (axiomOffenders, _) ← (constants.filterMapM fun declaration => do
+  -- the one walk decides; only where it finds a nonstandard axiom is
+  -- each constant walked on its own, which names every one exactly
+  let (axiomOffenders, _) ← if onlyStandardAxioms environment constants then pure (#[], state)
+    else (constants.filterMapM fun declaration => do
       let axioms ← nonstandardAxioms declaration
       return if axioms.isEmpty then none else some (declaration, axioms)).toIO context state
   for (declaration, axioms) in axiomOffenders do

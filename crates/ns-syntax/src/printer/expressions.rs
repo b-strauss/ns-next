@@ -6,8 +6,9 @@
 use std::rc::Rc;
 
 use super::comments::{OwnTokens, after, before, on_its_line};
-use super::declarations::{annotation, code_body, name_separator, parameter};
+use super::declarations::{code_body, parameter};
 use super::document::{Document, concat, group, hard_line, indent, line, soft_line, text};
+use super::{patterns, types};
 use crate::ast::{
     Anchor, AttachedComment, BlockExpression, Cascade, Expression, ExpressionKind, Literal,
     MessageSend, Placement, Selector, Send, Statement, StatementKind,
@@ -78,7 +79,7 @@ fn leads_on_a_line_of_its_own(comments: &[AttachedComment]) -> bool {
 }
 
 /// An expression without the comments leading and trailing it.
-fn expression_alone(expression: &Expression) -> Document {
+pub(super) fn expression_alone(expression: &Expression) -> Document {
     if expression.synthesized {
         return text("");
     }
@@ -86,9 +87,16 @@ fn expression_alone(expression: &Expression) -> Document {
         ExpressionKind::Identifier(identifier) => {
             concat(vec![tokens.next(), text(&identifier.name)])
         }
-        ExpressionKind::Literal(value) => {
-            concat(vec![tokens.skip(literal_tokens(value)), literal(value)])
+        ExpressionKind::Literal(Literal::Pattern(pattern)) => {
+            let written = concat(vec![
+                before(&pattern.comments),
+                patterns::pattern(pattern),
+                after(&pattern.comments),
+            ]);
+            tokens.child();
+            written
         }
+        ExpressionKind::Literal(value) => concat(vec![tokens.next(), literal(value)]),
         ExpressionKind::Send(send) => {
             let chain = send_chain(send);
             tokens.child();
@@ -118,18 +126,6 @@ fn expression_alone(expression: &Expression) -> Document {
     })
 }
 
-/// The own tokens a literal is written in: a pattern literal's are as many
-/// as the lexer finds in its text.
-fn literal_tokens(literal: &Literal) -> u32 {
-    match literal {
-        Literal::Pattern { text: written, .. } => {
-            let (tokens, _) = crate::lexer::Lexer::new(written).run();
-            u32::try_from(tokens.len().saturating_sub(1)).unwrap_or(u32::MAX)
-        }
-        _ => 1,
-    }
-}
-
 /// The shape `write` lowers, with what surrounds it in `expression`: each
 /// parenthesis's `(`, outermost first; the shape; its type arguments; then
 /// each `)`, innermost first, with its own type arguments -- the own tokens
@@ -143,18 +139,11 @@ fn enveloped(expression: &Expression, write: impl FnOnce(&mut OwnTokens) -> Docu
     }
     parts.push(write(&mut tokens));
     if let Some(arguments) = &expression.type_arguments {
-        parts.push(annotation(
-            arguments,
-            &mut tokens,
-            name_separator(arguments),
-        ));
+        parts.push(types::type_arguments(arguments, &mut tokens));
     }
-    for parenthesis in &expression.parentheses {
+    for _ in &expression.parentheses {
         parts.push(tokens.next_closer());
         parts.push(text(")"));
-        if let Some(arguments) = &parenthesis.type_arguments {
-            parts.push(annotation(arguments, &mut tokens, ""));
-        }
     }
     parts.push(tokens.end());
     concat(parts)
@@ -401,11 +390,7 @@ fn sent_message(message: &MessageSend, with_trailing: bool) -> Document {
             parts.push(tokens.next());
             parts.push(text(format!("{space}{selector}")));
             if let Some(arguments) = &message.type_arguments {
-                parts.push(annotation(
-                    arguments,
-                    &mut tokens,
-                    name_separator(arguments),
-                ));
+                parts.push(types::type_arguments(arguments, &mut tokens));
             }
         }
         Selector::Binary(selector) => {
@@ -489,7 +474,7 @@ impl Head {
 /// eventual operator, and the comments due before each further keyword
 /// (after the argument before it) and after the last argument.
 struct KeywordParts {
-    keywords: Vec<String>,
+    keywords: Vec<Rc<Document>>,
     lead: Rc<Document>,
     /// A comment leading the message ends its line or stands on one of its
     /// own: the message starts the next line.
@@ -508,9 +493,20 @@ impl KeywordParts {
         let space = if message.eventual { " " } else { "" };
         lead.push(tokens.next());
         lead.push(text(space));
-        let keywords: Vec<String> = selector
+        let keywords: Vec<Rc<Document>> = selector
             .split_terminator(':')
-            .map(|keyword| format!("{keyword}: "))
+            .enumerate()
+            .map(|(index, keyword)| match (index, &message.type_arguments) {
+                // A generic keyword: its name, its type arguments and its
+                // `:`, each an own token.
+                (0, Some(arguments)) => Rc::new(concat(vec![
+                    text(keyword),
+                    types::type_arguments(arguments, &mut tokens),
+                    tokens.next(),
+                    text(": "),
+                ])),
+                _ => Rc::new(text(format!("{keyword}: "))),
+            })
             .collect();
         let mut between = Vec::new();
         for index in 0..keywords.len() {
@@ -658,7 +654,7 @@ fn standard(head: &Head, parts: &KeywordParts, arguments: &[Argument], broken: b
             ),
         };
         if index == 0 {
-            first.push(text(keyword));
+            first.push(Document::Shared(Rc::clone(keyword)));
             first.push(argument);
             // The comments after the first argument of a message with more
             // go with the keywords after it: one on a line of its own then
@@ -668,7 +664,7 @@ fn standard(head: &Head, parts: &KeywordParts, arguments: &[Argument], broken: b
             after_argument.push(parts.between(index));
         } else {
             rest.push(if broken { hard_line() } else { line() });
-            rest.push(text(keyword));
+            rest.push(Document::Shared(Rc::clone(keyword)));
             rest.push(argument);
             rest.push(trailing);
             rest.push(parts.between(index));
@@ -697,7 +693,7 @@ fn hugged(head: &Head, parts: &KeywordParts, arguments: &[Argument]) -> Document
         if index > 0 {
             part.push(text(" "));
         }
-        part.push(text(keyword));
+        part.push(Document::Shared(Rc::clone(keyword)));
         match argument {
             Argument::Block(block) => part.push(block_frame(block, true)),
             Argument::Other {
@@ -972,9 +968,10 @@ fn literal(literal: &Literal) -> Document {
         Literal::Integer { text: written, .. } | Literal::Float { text: written, .. } => {
             text(written)
         }
-        Literal::String { text: written, .. }
-        | Literal::Symbol { text: written, .. }
-        | Literal::Pattern { text: written, .. } => as_written(written),
+        Literal::String { text: written, .. } | Literal::Symbol { text: written, .. } => {
+            as_written(written)
+        }
+        Literal::Pattern(pattern) => patterns::pattern(pattern),
         Literal::Boolean { value, .. } => text(if *value { "true" } else { "false" }),
         Literal::Nil { .. } => text("nil"),
     }

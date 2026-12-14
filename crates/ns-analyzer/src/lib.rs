@@ -6,7 +6,8 @@
 //! tokens, fold ranges, document symbols, hovers, formatting, the lines
 //! a breakpoint can stand on and the expression a debugger's value hint
 //! evaluates for `.ns` files),
-//! the token dump the JetBrains plugin's lexer is checked against, `parse`
+//! the token dump the JetBrains plugin's lexer is checked against, the
+//! abstract syntax dump the formal model's differential run reads, `parse`
 //! and `parse-corpus`, `disasm`, which compiles a module or decodes an image
 //! and prints a body's bytecode, and `inspect`, which prints an image's
 //! structure; `fmt` also rewrites sources in the formatter's layout. None
@@ -14,7 +15,7 @@
 //! decoded, never instantiated or sent anything. Only `disasm` and the
 //! language server's breakable lines bootstrap an interpreter, which
 //! instantiates the shipped core library and nothing else. This library
-//! holds the language server, its hints and the token dump; the other
+//! holds the language server, its hints and the two dumps; the other
 //! commands live with the binary. See
 //! `docs/design/editor-support.md`.
 
@@ -34,4 +35,5 @@ pub mod module_metadata;
 pub mod radix_sign;
 pub mod semantic_tokens;
 pub mod server;
+pub mod syntax_dump;
 pub mod token_dump;

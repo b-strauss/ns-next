@@ -42,6 +42,15 @@ class LexerComparisonTest {
      */
     private val generatedTexts: Path? = System.getProperty("nsNext.generatedLexerTexts")?.let { path -> Path.of(path) }
 
+    /**
+     * The generated programs the same gate writes beside the texts, named
+     * by the system property `nsNext.generatedSyntaxPrograms`, which the
+     * build sets from the variable `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`;
+     * compared as the generated texts are.
+     */
+    private val generatedPrograms: Path? =
+        System.getProperty("nsNext.generatedSyntaxPrograms")?.let { path -> Path.of(path) }
+
     private fun filesUnder(directory: Path): List<Path> =
         Files.walk(directory).use { paths ->
             paths.filter { path -> path.isRegularFile() && path.extension == "ns" }.toList()
@@ -121,10 +130,21 @@ class LexerComparisonTest {
     @Test
     fun theKotlinLexerAgreesWithNsSyntaxOnTheGeneratedTexts() {
         val directory = generatedTexts ?: return
+        compareGenerated(directory, "generated texts")
+    }
+
+    /** The generated programs, when the gate names them, compared as the generated texts are. */
+    @Test
+    fun theKotlinLexerAgreesWithNsSyntaxOnTheGeneratedPrograms() {
+        val directory = generatedPrograms ?: return
+        compareGenerated(directory, "generated programs")
+    }
+
+    private fun compareGenerated(directory: Path, what: String) {
         val files = filesUnder(directory).sorted()
-        assertTrue("found no generated text under $directory", files.isNotEmpty())
+        assertTrue("found no $what under $directory", files.isNotEmpty())
         batches(files).parallelStream().forEach { batch -> compareBatch(batch, rustTokensBatch(batch)) }
-        println("compared ${files.size} generated texts")
+        println("compared ${files.size} $what")
     }
 
     /** Every file of `files` lexed by both lexers and compared, one `dump-tokens` a batch. */

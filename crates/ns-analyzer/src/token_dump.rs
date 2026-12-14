@@ -64,9 +64,8 @@ pub fn dump(text: &str) -> Result<serde_json::Value, String> {
         .collect();
     let refusals: Vec<serde_json::Value> = diagnostics
         .iter()
-        .filter_map(|diagnostic| {
-            let rule = diagnostic.rule?;
-            Some(serde_json::json!({"rule": rule, "bytes": diagnostic.span.start}))
+        .map(|diagnostic| {
+            serde_json::json!({"rule": diagnostic.rule, "bytes": diagnostic.span.start})
         })
         .collect();
     Ok(serde_json::json!({

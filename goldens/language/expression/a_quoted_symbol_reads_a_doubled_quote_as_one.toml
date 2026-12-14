@@ -1,0 +1,6 @@
+rules = ["semantics.literal.symbol"]
+stdout = '''
+#it's
+4
+true
+'''

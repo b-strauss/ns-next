@@ -1,0 +1,32 @@
+/// A float literal too large for a finite binary64 number denotes an
+/// infinity of its sign, and one too small for the smallest subnormal a
+/// zero of its sign; just below the overflow threshold it is the largest
+/// finite number.
+class FloatRange = () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: 1e400 printString;
+        newLine.
+    transcript
+        show: -1e400 printString;
+        newLine.
+    transcript
+        show: 1.7976931348623158e308 printString;
+        newLine.
+    transcript
+        show: 1.7976931348623159e308 printString;
+        newLine.
+    transcript
+        show: 1e-400 printString;
+        newLine.
+    transcript
+        show: -1e-400 printString;
+        newLine.
+    transcript
+        show: 2e-324 printString;
+        newLine.
+  )
+)

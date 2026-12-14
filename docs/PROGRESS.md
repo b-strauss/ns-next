@@ -96,7 +96,8 @@ first.
 | The allocating row stubs -- `Array new:` of a size from 0 to 253 and `String`'s `,` of a result of at most 253 words allocated in eden by row stubs, `Array new:` an optimized node too, a builtin class's accessor its class's machine word, a full eden an exit and no trap, and a decline of `Array new:` recorded at its site -- Storage 66.6%, Havlak 13.4%, DeltaBlue 12.9% and CD 6.3% faster | Complete | 2026-12-07 | [allocating-row-stubs](superpowers/plans/2026-12-07-0900-allocating-row-stubs.md) |
 | Copies across a reclamation, and a trap's repeat per copy -- a full collection keeping every application a live optimized copy relied on once the copy's key lives without it, so that a nested class's application, made per enclosing object, keeps its id and the copies that tested it; a trap counted as a repeat only where its own copy trapped before -- Havlak 8.8% faster | Complete | 2026-12-07 | — |
 | Unboxed floats, road step 9's fifth stage -- every optimized value tagged or a raw `Float64`, a float operation's `Float`, a constant and a phi whose every input is one unboxed and a loop's entry checked once; `Float64` values in float registers between interrupt points and across them in the frame's raw area below its return address, each keeping its tagged word as its shadow in its frame words; the host's float registers saved at the entry into machine code; every NaN the canonical NaN -- Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, the geometric mean 8.82% faster | Complete | 2026-12-10 | [unboxed-floats](superpowers/plans/2026-12-07-2322-unboxed-floats.md) |
-| The formal model's first batch, the lexer -- a Lean 4 project, `formal-model/`, of Lean's core, Batteries and Plausible; the book's lexical structure as a declarative segmentation proved deterministic, and a lexer proved to compute its one solution, 1,598 theorems on the standard axioms only; every lexer diagnostic naming its rule; `ns-syntax`'s lexer and the plugin's held to the proved one over every source, fixtures and every text a run generates by `cargo xtask gates lean` and a CI job; four departures of the Rust and Kotlin lexers from the book found, three fixed in the lexers, and `#||`, a symbol in both lexers that the book refused, decided with the user for Bracha's `binSel`, so that the book now reads `#||` as a symbol | Complete | 2026-12-10 | [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md) |
+| The formal model's first batch, the lexer -- a Lean 4 project, `formal-model/`, of Lean's core, Batteries and Plausible; the book's lexical structure as a declarative segmentation proved deterministic, and a lexer proved to compute its one solution, every theorem on the standard axioms only; every lexer diagnostic naming its rule; `ns-syntax`'s lexer and the plugin's held to the proved one over every source, fixtures and every text a run generates by `cargo xtask gates lean` and a CI job; four departures of the Rust and Kotlin lexers from the book found, three fixed in the lexers, and `#||`, a symbol in both lexers that the book refused, decided with the user for Bracha's `binSel`, so that the book now reads `#||` as a symbol | Complete | 2026-12-10 | [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md) |
+| The formal model's second batch, the grammar -- the book's grammar over the model's tokens as a declarative relation with side conditions, the book's PEG with labeled failures as data, and its interpreter, the reference parser, proved sound and strongly complete for the relation, the grammar unambiguous, the labels changing no derivation, its refusals sound, and the lexer composed with it, 13,669 constants of the model, 6,824 of them theorems, on the standard axioms only; `ns-syntax` reading the decided grammar -- types by the canonical type grammar, the class header's two readings, structured pattern literals, vertical bars as Bracha's, a `||` selector, the dialect the language id selects -- every parser diagnostic naming its rule; `dump-syntax` and the grammar's differential run over every source, fixtures, long inputs and generated programs proved to read back as themselves; the book's grammar blocks generated from the model, each premise's predicate proved to read the same declaratively and as the PEG; a superclass clause's message without `<-:` decided with the user | Complete | 2026-12-14 | [lean-grammar](superpowers/plans/2026-12-11-1608-lean-grammar.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9909,7 +9910,7 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for
-  splitting, the next work (issue 75); untagged `SmallInteger` chains
+  splitting at a fast path's merge (issue 75); untagged `SmallInteger` chains
   (issue 415).
 
 ## The formal model's first batch: the lexer (2026-12-10)
@@ -9934,7 +9935,7 @@ designed with the user on 2026-12-08 and 2026-12-09
   segmentation, proved deterministic (`Segments.unique`); and `lex`, one
   total function without fuel, proved to compute the one segmentation
   of every text (`lex_sound`, `lex_complete`,
-  `segmentation_exists_unique`). 1,598 theorems.
+  `segmentation_exists_unique`).
 - **The language** (with the user, 2026-12-10): an unclosed `#'abc`
   refused under `lex.string.single-quoted`; `lex.source` refusing every
   character that begins nothing, ASCII or not, and stating the bound of
@@ -9950,10 +9951,10 @@ designed with the user on 2026-12-08 and 2026-12-09
   difference from Bracha's `kws` the appendix records. A binary selector
   that begins with `||` and goes on, `|||` or `||>`, is one selector, as
   Bracha's greedy `binSel` reads it: the lexer keeps `||` and the rest
-  apart, and the parser is to join them wherever the grammar expects a
-  binary selector, which it does not yet -- the gap
-  `syntax.gap.double-bar-selector`, [issue
-  420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md).
+  apart, and the parser joins them wherever the grammar expects a
+  binary selector, since the formal model's second batch
+  (`syntax.double-bar-selector`, [issue
+  420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md)).
 - **The lexers held to it** ([formal-model.md](design/formal-model.md),
   "The differential run"): every lexer diagnostic names its rule, and
   `dump-tokens` writes the tokens' bytes and the refusals; the compiled
@@ -9973,8 +9974,92 @@ designed with the user on 2026-12-08 and 2026-12-09
   in the plugin's lexer. Its fourth finding, `#||`, a symbol in both lexers
   that the book refused, was decided with the user for Bracha's
   `binSel`, so that the book now reads `#||` as a symbol (above).
-- **Left open**: the second batch, the grammar
-  ([OPEN-WORK.md](OPEN-WORK.md), "Next"), which takes up [issue
+- **Left open**: the second batch, the grammar, built since ("The
+  formal model's second batch: the grammar", below), which took up
+  [issue
   420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md),
-  a binary selector beginning with `||` and longer than it, not parsed
-  yet.
+  a binary selector beginning with `||` and longer than it.
+
+## The formal model's second batch: the grammar (2026-12-14)
+
+Plan: [lean-grammar](superpowers/plans/2026-12-11-1608-lean-grammar.md).
+Branch `feature/lean-grammar`. The second batch of the first layer of
+[issue 417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+which closed with it ([formal-model.md](design/formal-model.md)).
+
+- **The language** (with the user, 2026-12-11 to 2026-12-14;
+  formal-model.md, decisions 25 to 43): a class declaration reads as
+  §6's two alternatives, the one without a message pattern only where
+  the one with it derives nothing; type annotations by the canonical
+  type grammar, a class's type parameters in both of Bracha's forms;
+  the closing `>` of a type or a pattern and a `||` where a `|` is
+  expected split, the only splits; vertical bars read as Bracha's, a
+  simultaneous section's bars allowed apart; the language id selects
+  the dialect, `Newspeak3` or none, `NewspeakNext`, whose grammar is
+  Newspeak3's for now, any other id refused; a refusal names the label
+  the grammar throws, a failure to derive reported before a condition
+  on the tree; `super` takes a message by its first tokens; a
+  superclass clause's or mixin application's message carries no `<-:`
+  (decision 42); and throughout the book `→` reads declaratively and
+  `←` as a PEG, every predicate of the grammar read both ways
+  (decision 43). Each difference from Bracha is in the appendix.
+- **`ns-syntax`**: the AST's types and pattern literals structured, the
+  dialect carried, every parser diagnostic naming its rule
+  (`Diagnostic::rule`) in the reference parser's order, a binary
+  selector beginning with `||` joined
+  ([issue 420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md)),
+  and `Send`'s equality and `Debug` walking a chain link by link
+  ([issue 278](issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md));
+  the departures from the book's grammar the comparison found -- a
+  refusal under another rule than the one the PEG meets first, a text
+  accepted that the grammar derives nothing from -- fixed in the parser,
+  each with a test.
+- **The model** ([formal-model.md](design/formal-model.md), "The
+  grammar as a declarative relation", "The reference parser", "The
+  reference parser's theorems"): the relation `Derives` and `Valid`;
+  `grammarTable`, proved admissible, and its interpreter, the reference
+  parser `parse`; `parse_sound`, `parse_complete`, `valid_unique`,
+  `labels_change_no_derivation`, `parse_refusal_sound` and
+  `parseText_spec`; the abstract syntax, `abstractOf`, layout changing
+  nothing it says and every valid tree having one; a float literal's
+  value proved the nearest binary64 number
+  (`nearestBinary64_isNearest`). 13,669 constants, 6,824 of them
+  theorems; `lake build` from a clean library 134 seconds.
+- **`ns-syntax` held to it** (formal-model.md, "The differential run"):
+  `ns-next-analyzer dump-syntax`, read back by the model byte for byte;
+  `syntax-differential` over every source and fixtures of every refusal,
+  the ordered choices, the split `>`, the `-` beside a number and code
+  bodies in both dialects, 1,062 files, the editor's recovery held to
+  its two properties, the long inputs among them a chain of 100,000
+  messages; `generate-syntax`'s random derivations proved to read back
+  as themselves (`parseText_print`), their near misses and every
+  sequence of up to three tokens in five frames, 415,280 compared a
+  run, the plugin's lexer compared over them too. No disagreement
+  remains.
+- **The book**: every grammar block printed from the model by
+  `generate-grammar` and checked current by the `lean` gate, which
+  closed [issue 4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md).
+- **Left open**, the next work in the order the user decided on
+  2026-12-14 ([OPEN-WORK.md](OPEN-WORK.md), "Next"): NewspeakNext's own
+  syntax ([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
+  then splitting at a fast path's merge
+  ([issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
+  then hot swap's batch B
+  ([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)),
+  then the formal model's open work: the grammar's remaining proofs,
+  issues 423 and 424, and the later layers, issues 425 to 428, below. Of the
+  grammar layer, the proof that every production is reachable and
+  productive
+  ([issue 423](issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md))
+  and the printer's round trip
+  ([issue 424](issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md));
+  the later layers, the static semantics
+  ([issue 425](issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
+  the dynamic semantics
+  ([issue 426](issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md)),
+  the runtime's algorithms
+  ([issue 427](issues/0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md))
+  and a checker of the optional types
+  ([issue 428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md));
+  the formatter's spacing in types and where clauses
+  ([issue 422](issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md)).

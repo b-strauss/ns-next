@@ -1,0 +1,28 @@
+/// The first keyword of a keyword message or pattern may carry type
+/// arguments, full type expressions among them: the message is the plain
+/// keyword message, `pick:or:`, and a unary message is not taken where a `:`
+/// follows its type arguments.
+class AGenericKeywordCarriesTypeArguments = Object new () (
+  public pick[T]: first <T> or: second <T> ^<T> = (
+    ^first.
+  )
+
+  public wrap[List[T]]: element <T> ^<List[T]> = (
+    ^{element}.
+  )
+
+  public main: platform args: arguments = (
+    |
+      t = platform transcript.
+    |
+    t
+        show: (self pick[Integer]: 1 or: 2) printString;
+        newLine.
+    t
+        show: (pick[String]: 'implicit' or: 'receiver');
+        newLine.
+    t
+        show: (wrap[List[Integer]]: 3) size printString;
+        newLine.
+  )
+)

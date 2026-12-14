@@ -246,12 +246,18 @@ floats"](PROGRESS.md#unboxed-floats-road-step-9s-fifth-stage-2026-12-08);
 tier's foundation", "Speculation", "Inlining", "Floats in machine code",
 "Numbers", "On-stack replacement into optimized code".
 
-Open, after splitting at a fast path's merge, the eleventh stage, decided
-on 2026-12-08 and the road's next work once the grammar's formal model is
-built ([issue
-75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md);
-[OPEN-WORK.md](OPEN-WORK.md), "Next"), in the stages' order: the fourth,
-inlined frame objects and the non-local return
+Splitting at a fast path's merge, the eleventh stage, decided on
+2026-12-08 ([issue
+75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
+is the road's next work; in the order the user decided on 2026-12-14
+([OPEN-WORK.md](OPEN-WORK.md), "Next") it comes after NewspeakNext's own
+syntax ([issue
+421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)) and before
+hot swap's batch B ([issue
+1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)) and the
+formal model's open work: the grammar's remaining proofs (issues 423
+and 424) and the later layers (issues 425 to 428). Open after it, in the
+stages' order: the fourth, inlined frame objects and the non-local return
 into an inlined home ([issue
 3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)); the
 seventh, counting at polymorphic and megamorphic sites ([issue

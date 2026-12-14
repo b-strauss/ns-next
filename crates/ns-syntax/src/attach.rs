@@ -8,60 +8,81 @@
 //!
 //! The *commentable nodes* are `Module`, `ClassDeclaration`, `ClassBody`,
 //! `SlotDeclaration`, `MethodDeclaration`, `CodeBody`, `Statement`,
-//! `Expression`, `MessageSend`, `BlockExpression` and `SuperclassClause`.
-//! Every other part -- an `Identifier`, a `TypeAnnotation`, a `Category`, a
-//! keyword, a delimiter -- consists of *own tokens* of the innermost
-//! commentable node around it. Each node's own tokens and commentable
-//! children (in ‹ ›), in source order:
+//! `Expression`, `MessageSend`, `BlockExpression`, `SuperclassClause`,
+//! `TypeExpression` and `Pattern`. Every other part -- an `Identifier`, a
+//! `TypeAnnotation`'s `<` and `>`, `TypeArguments`' brackets and commas,
+//! `TypeParameters`, a `WhereClause`, a `Category`, a keyword, a delimiter
+//! -- consists of *own tokens* of the innermost commentable node around it,
+//! the type expressions inside them its children. Each node's own tokens
+//! and commentable children (in ‹ ›), in source order; "‹a type›" is `<`
+//! ‹its type expression› `>`, "type arguments" `[` ‹each type expression›
+//! separated by `,` `]`. A binary selector is one own token wherever it
+//! stands, a selector the parser joins from `||` and the tokens touching
+//! it -- `|||`, `||>` -- among them, as the printer writes it
+//! (`r[syntax.double-bar-selector]`; `Exclusions::joined_selectors`):
 //!
 //! - `Module`: the language id, the category string; ‹the root class›.
 //! - `ClassDeclaration`: the access modifier, `class`, the name, the type
-//!   parameters' tokens, the factory pattern's tokens (as a method's
-//!   pattern below), `^` and the factory's return type's tokens, the
-//!   factory's `where` clause's tokens, `=`; ‹the superclass clause›; per
+//!   parameters -- `<` when angled, `[`, each name, `<:` ‹its bound›, the
+//!   `,` between them, `]`, `>` when angled --, the factory pattern's
+//!   tokens (as a method's pattern below), `^` ‹the factory's return
+//!   type›, the factory's `where` clause (as a method's below), `=`; ‹the
+//!   superclass clause›; per
 //!   mixin application `<:` ‹its clause›; then `.` (a mixin application
 //!   without a body) or ‹the instance side›; then `:` ‹the class side›.
-//! - `ClassBody`, instance side: `(`, the slot section's opening `|` or
-//!   `||`, ‹each header slot› and its `.`, its closing bar, ‹each
+//! - `ClassBody`, instance side: `(`, the slot section's opening bar or
+//!   two, ‹each header slot› and its `.`, its closing bar or two, ‹each
 //!   initializer expression› (a `Statement`) and its `.`, `)`, `(`, ‹each
 //!   member› (a lazy slot with its `.`), `)`. Class side: `(` ‹each
 //!   method› `)`.
 //! - `SlotDeclaration` (a header slot, a temporary or a lazy slot): the
-//!   access modifier and `lazy` as written, the name, the type
-//!   annotation's tokens, `=` or `::=` ‹the initializer›. The `.` after
-//!   the slot is its container's.
+//!   access modifier and `lazy` as written, the name, ‹its type›, `=` or
+//!   `::=` ‹the initializer›. The `.` after the slot is its container's.
 //! - `MethodDeclaration`: the access modifier; the pattern's tokens -- a
-//!   unary selector and the type tokens after it, a binary selector, its
-//!   parameter's name and type tokens, or each keyword, its parameter's
-//!   name and type tokens; `^` and the return type's tokens; the `where`
-//!   clause's tokens; `=`, `(` ‹the code body› and the `.` after its last
+//!   unary selector and its type parameters' `[`, names, `,` and `]`, a
+//!   binary selector, its parameter's name and ‹its type›, or each
+//!   keyword (a generic one's name, its type arguments and its `:`), its
+//!   parameter's name and ‹its type›; `^` ‹the return type›; the `where`
+//!   clause's `where`, `{`, and per entry its name, `<:` ‹its bound›, its
+//!   `:` `:` (none of its own where a setter keyword spells the name and
+//!   the `::`), every token of its inference expression, the `,` between
+//!   entries, `}`; `=`, `(` ‹the code body› and the `.` after its last
 //!   statement, `)`.
-//! - `CodeBody`: the temporaries' opening `|` or `||`, ‹each temporary›
-//!   and its `.`, their closing bar, ‹each statement› and the `.` between
-//!   it and the next. The `.` after the last statement is the owner's (the
-//!   method or the block), and goes with the body.
+//! - `CodeBody`: the temporaries' opening bar or two, ‹each temporary›
+//!   and its `.`, their closing bar or two, ‹each statement› and the `.`
+//!   between it and the next. The `.` after the last statement is the
+//!   owner's (the method or the block), and goes with the body.
 //! - `Statement`: `^` for a return; ‹the expression›.
 //! - `Expression`: each parenthesis's `(`, outermost first; the shape's own
-//!   tokens -- an identifier's token, a literal's token (a pattern literal:
-//!   as many as `crate::lex` answers for its `text`, the end of input not
-//!   counted -- a run of `>` is one token there as in the parser), a setter
+//!   tokens -- an identifier's token, a literal's token (a pattern literal
+//!   none: ‹its pattern›), a setter
 //!   keyword `name::` before ‹the assigned value›, a tuple's `{` ‹each
 //!   element› followed by its `.` `}`, a cascade's ‹receiver› ‹first
 //!   message› then `;` ‹message› for each further one, a send's ‹receiver›
 //!   ‹message› and a block's ‹block› with no own token between; then the
-//!   type argument tokens after the shape (`Box[Integer]`); then each `)`,
-//!   innermost first, each followed by its parenthesis's type argument
-//!   tokens (`(Box)[Integer]`). An expression the parser made up (the
-//!   implicit receiver, `synthesized`) has no token.
+//!   type arguments after the shape (`Box[Integer]`); then each `)`,
+//!   innermost first. An expression the parser made up (the implicit
+//!   receiver, `synthesized`) has no token.
 //! - `MessageSend`: `<-:` when eventual; then a unary selector and the type
-//!   argument tokens after it, or a binary selector ‹the argument›, or each
-//!   keyword ‹its argument›.
-//! - `BlockExpression`: `[`, each parameter's `:`, name and type tokens, the
+//!   arguments after it, or a binary selector ‹the argument›, or each
+//!   keyword ‹its argument›, a generic first keyword its name, its type
+//!   arguments and its `:`.
+//! - `BlockExpression`: `[`, each parameter's `:`, name and ‹its type›, the
 //!   parameters' `|`; ‹the code body› and the `.` after its last
 //!   statement; `]`.
 //! - `SuperclassClause`: `self`, `super`, or `outer` and the name after
-//!   it; the receiver's name and the type argument tokens after it; ‹the
+//!   it; the receiver's name and the type arguments after it; ‹the
 //!   message›.
+//! - `TypeExpression`: a primary's name and type arguments; a term's
+//!   ‹factor› and each primary after it; a combination's ‹operands› with
+//!   each `|`, `;` or `/` between them; a block type's `[`, each argument
+//!   type's `:` (none where a keyword spelled the name before it and the
+//!   `:`) ‹the argument type›, `|` ‹the result› and `]`; a tuple type's
+//!   `{` ‹each element› followed by its `.` `}`; `(` ‹the type› `)`.
+//! - `Pattern`: `<`; `_`, a literal's token or ‹a tuple›; or each keyword
+//!   and its value -- `_`, a literal's token, ‹a tuple›, `?` and the name,
+//!   or ‹a nested pattern›; `>`, which may be the first character of a run
+//!   the parser split (`r[syntax.closing-angle]`).
 //!
 //! A `.` right after a child goes with that child: it is an own token of
 //! the node around it, but one `Inner(n)` does not count, and as `P` below
@@ -75,7 +96,10 @@
 //! `^1. (* c *)` both trail the code body.
 //!
 //! The tokens counted are the parser's final ones (`Parser::into_parts`):
-//! `3 -4` is the three tokens `3`, `-`, `4`, as a printer prints it. The
+//! `3 -4` is the three tokens `3`, `-`, `4`, as a printer prints it, and a
+//! slot section's `||` the two bars the parser split it into
+//! (`r[syntax.vertical-bar]`), each its own token as the printer writes
+//! it, a comment between them standing between them. The
 //! tokens of an *empty part*, which a reprint drops, are nobody's: a slot
 //! section or temporaries without a declaration and without a comment
 //! between the bars (`| |`, `||`, `|| ||`), and a class side without a
@@ -103,10 +127,8 @@
 //!    (dangling, before a closer, or between own tokens).
 //!
 //! A comment before the root class is `Before` it, one after it `After`
-//! it, and one among the prologue's tokens `Inner(n)` on the module. A
-//! comment inside a pattern literal is part of the literal's `text` and
-//! attached nowhere else. Several comments on one node keep their source
-//! order. A comment's `Placement` comes from its line: `OwnLine` when only
+//! it, and one among the prologue's tokens `Inner(n)` on the module.
+//! Several comments on one node keep their source order. A comment's `Placement` comes from its line: `OwnLine` when only
 //! whitespace precedes it there, else `EndOfLine` when only whitespace
 //! follows it up to a line break or the end (a `///` block is always one
 //! of the two), else `Inline` -- other comments beside it on the line
@@ -151,12 +173,10 @@ fn attach(module: &mut Module, tokens: &[Token], comments: &[Comment], source: &
     let mut work = 0;
     let mut parts = Parts::new(tokens, comments);
     let records = prepass(module, &mut parts, &mut work);
-    let (dropped, patterns) = parts.sorted();
-    let kept = Tokens::kept(tokens, &dropped);
+    let changes = parts.sorted();
+    let kept = Tokens::kept(tokens, &changes);
     let entries = measure(&records, &kept, &mut work);
-    let placed = (0..comments.len())
-        .filter(|index| !inside_a_pattern(&patterns, comments[*index].span))
-        .collect();
+    let placed = (0..comments.len()).collect();
     let context = Context {
         tokens: &kept,
         entries: Some(&entries),
@@ -230,11 +250,9 @@ fn attach_clean(
         return 0;
     }
     let mut work = 0;
-    let (dropped, patterns) = Parts::from_exclusions(tokens, comments, exclusions).sorted();
-    let kept = Tokens::kept(tokens, &dropped);
-    let placed = (0..comments.len())
-        .filter(|index| !inside_a_pattern(&patterns, comments[*index].span))
-        .collect();
+    let changes = Parts::from_exclusions(tokens, comments, exclusions).sorted();
+    let kept = Tokens::kept(tokens, &changes);
+    let placed = (0..comments.len()).collect();
     let context = Context {
         tokens: &kept,
         entries: None,
@@ -334,8 +352,16 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             })
             .or_else(|| side.initializer_expressions.last().map(Node::Statement))
             .or_else(|| side.header_slots.last().map(Node::Slot)),
-        Node::Superclass(clause) => clause.messages.last().map(Node::Message),
-        Node::Slot(slot) => slot.initializer.as_ref().map(Node::Expression),
+        Node::Superclass(clause) => clause
+            .messages
+            .last()
+            .map(Node::Message)
+            .or_else(|| last_argument(&clause.receiver_type_arguments)),
+        Node::Slot(slot) => slot.initializer.as_ref().map(Node::Expression).or_else(|| {
+            slot.type_annotation
+                .as_ref()
+                .map(|annotation| Node::Type(&annotation.expression))
+        }),
         Node::Method(method) => Some(Node::Body(&method.body)),
         Node::Body(body) => body
             .statements
@@ -349,7 +375,10 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
         }
         Node::Expression(expression) if expression.synthesized => None,
         Node::Expression(expression) => match &expression.kind {
-            ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => None,
+            ExpressionKind::Literal(Literal::Pattern(pattern)) => Some(Node::Pattern(pattern)),
+            ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {
+                last_argument(&expression.type_arguments)
+            }
             ExpressionKind::Send(send) => Some(Node::Message(&send.message)),
             ExpressionKind::Cascade(cascade) => {
                 Some(Node::Message(cascade.rest.last().unwrap_or(&cascade.first)))
@@ -358,9 +387,36 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             ExpressionKind::Block(block) => Some(Node::Block(block)),
             ExpressionKind::DynamicArray { elements, .. } => elements.last().map(Node::Expression),
         },
-        Node::Message(message) => message.arguments.last().map(Node::Expression),
+        Node::Message(message) => message
+            .arguments
+            .last()
+            .map(Node::Expression)
+            .or_else(|| last_argument(&message.type_arguments)),
         Node::Block(block) => Some(Node::Body(&block.body)),
+        Node::Type(expression) => match &expression.kind {
+            TypeExpressionKind::Primary(primary) => last_argument(&primary.arguments),
+            TypeExpressionKind::Term { factor, operators } => operators
+                .iter()
+                .rev()
+                .find_map(|operator| last_argument(&operator.arguments))
+                .or(Some(Node::Type(factor))),
+            TypeExpressionKind::Combined { operands, .. } => operands.last().map(Node::Type),
+            TypeExpressionKind::Block {
+                parameters, result, ..
+            } => result.as_deref().or(parameters.last()).map(Node::Type),
+            TypeExpressionKind::Tuple(elements) => elements.last().map(Node::Type),
+            TypeExpressionKind::Parenthesized(inner) => Some(Node::Type(inner)),
+        },
+        Node::Pattern(pattern) => last_pattern_child(pattern),
     }
+}
+
+/// The last of a node's type arguments, its last child.
+fn last_argument(arguments: &Option<TypeArguments>) -> Option<Node<'_>> {
+    arguments
+        .as_ref()
+        .and_then(|arguments| arguments.arguments.last())
+        .map(Node::Type)
 }
 
 /// Whether `node` knows its own closer, the last token of its subtree, so
@@ -369,6 +425,9 @@ fn closes_itself(node: Node<'_>) -> bool {
     match node {
         Node::Expression(expression) => !expression.parentheses.is_empty(),
         Node::Block(_) | Node::Method(_) | Node::Side(_) => true,
+        // A type's and a pattern's span, which each knows, reach its last
+        // token.
+        Node::Type(_) | Node::Pattern(_) => true,
         _ => false,
     }
 }
@@ -398,6 +457,8 @@ enum Pending<'tree> {
     Expression(&'tree mut Expression),
     Message(&'tree mut MessageSend),
     Block(&'tree mut BlockExpression),
+    Type(&'tree mut TypeExpression),
+    Pattern(&'tree mut Pattern),
 }
 
 /// What the extent of a node takes beyond its known span and its
@@ -436,10 +497,20 @@ struct Description<'tree> {
 struct Parts<'input> {
     tokens: &'input [Token],
     comments: &'input [Comment],
-    /// The tokens of the empty parts.
+    /// The delimiters of the empty parts, each holding the tokens it
+    /// spans: a simultaneous section's spans its two bars.
     dropped: Vec<Span>,
-    /// The spans of the pattern literals.
-    patterns: Vec<Span>,
+    /// The spans of the selectors joined from several tokens.
+    joined: Vec<Span>,
+}
+
+/// What the attachment changes in the parser's tokens before it places a
+/// comment among them: the tokens it drops and the runs it joins into
+/// one, each by start.
+#[derive(Debug, PartialEq)]
+struct Changes {
+    dropped: Vec<Span>,
+    joined: Vec<Span>,
 }
 
 impl<'input> Parts<'input> {
@@ -448,20 +519,38 @@ impl<'input> Parts<'input> {
             tokens,
             comments,
             dropped: Vec::new(),
-            patterns: Vec::new(),
+            joined: Vec::new(),
         }
     }
 
-    /// The dropped tokens and the pattern literals, each by start.
-    fn sorted(self) -> (Vec<Span>, Vec<Span>) {
-        let Parts {
-            mut dropped,
-            mut patterns,
-            ..
-        } = self;
+    /// The dropped tokens and the joined selectors, by start.
+    fn sorted(self) -> Changes {
+        let mut dropped = self.dropped;
         dropped.sort_by_key(|span| span.start);
-        patterns.sort_by_key(|span| span.start);
-        (dropped, patterns)
+        let mut joined = self.joined;
+        joined.sort_by_key(|span| span.start);
+        Changes { dropped, joined }
+    }
+
+    /// Records the selector `name` at `span` as one token when it is one
+    /// the parser joined from several (`is_joined_selector`).
+    fn join(&mut self, name: &str, span: Span) {
+        if is_joined_selector(name) {
+            self.joined.push(span);
+        }
+    }
+
+    /// Records the joined selectors of a message pattern and of the
+    /// inference expressions of the where clause after it.
+    fn join_pattern(&mut self, pattern: &MessagePattern, where_clause: Option<&WhereClause>) {
+        if let MessagePattern::Binary { selector, .. } = pattern {
+            self.join(&selector.name, selector.span);
+        }
+        for entry in where_clause.into_iter().flat_map(|clause| &clause.entries) {
+            for (selector, span) in inference_selectors(&entry.inference) {
+                self.join(selector, span);
+            }
+        }
     }
 
     /// Drops the tokens of an empty part's `delimiters` when no comment
@@ -475,20 +564,20 @@ impl<'input> Parts<'input> {
         else {
             return false;
         };
+        // A comment inside a delimiter -- between a simultaneous
+        // section's two bars -- is one between them too.
         let first_after_open = self
             .comments
-            .partition_point(|comment| comment.span.start < open.end);
+            .partition_point(|comment| comment.span.start < open.start);
         let holds_a_comment = self
             .comments
             .get(first_after_open)
-            .is_some_and(|comment| comment.span.end <= close.start);
+            .is_some_and(|comment| comment.span.end <= close.end);
         if holds_a_comment {
             return false;
         }
         self.dropped.push(open);
-        if close != open {
-            self.dropped.push(close);
-        }
+        self.dropped.push(close);
         true
     }
 
@@ -519,28 +608,69 @@ impl<'input> Parts<'input> {
         exclusions: &Exclusions,
     ) -> Parts<'input> {
         let mut parts = Parts::new(tokens, comments);
+        parts.joined.clone_from(&exclusions.joined_selectors);
         for delimiters in &exclusions.empty_bars {
             parts.drop_if_empty(Some(*delimiters));
         }
         for delimiters in &exclusions.empty_class_sides {
             parts.drop_empty_class_side(Some(*delimiters));
         }
-        parts.patterns.extend_from_slice(&exclusions.patterns);
         parts
     }
 }
 
 /// What the parser records for the attachment of a parse without an error,
 /// which the walk's prepass otherwise collects: the slot sections and
-/// temporaries without a declaration, the class sides without a member,
-/// and the pattern literals (the outermost only), each in the order parsed.
+/// temporaries without a declaration and the class sides without a
+/// member, each in the order parsed.
 /// Whether an empty part's tokens are dropped still depends on the
 /// comments (`Parts::drop_if_empty`).
 #[derive(Debug, Default)]
 pub(crate) struct Exclusions {
     pub(crate) empty_bars: Vec<Delimiters>,
     pub(crate) empty_class_sides: Vec<Delimiters>,
-    pub(crate) patterns: Vec<Span>,
+    /// The spans of the binary selectors joined from several tokens,
+    /// `|||` or `||>` (`r[syntax.double-bar-selector]`).
+    pub(crate) joined_selectors: Vec<Span>,
+}
+
+/// Whether the binary selector `name` is one the parser joins from
+/// several tokens: `||` and the special characters after it, which the
+/// lexer reads apart and the printer writes as one token
+/// (`r[syntax.double-bar-selector]`). The attachment counts it as one
+/// token, as the printer writes it.
+pub(crate) fn is_joined_selector(name: &str) -> bool {
+    name.len() > 2 && name.starts_with("||")
+}
+
+/// The binary selectors of an inference expression's message forms, each
+/// with its span, the expression walked along its one argument chain.
+pub(crate) fn inference_selectors(
+    mut expression: &InferenceExpression,
+) -> impl Iterator<Item = (&str, Span)> {
+    let mut found = Vec::new();
+    loop {
+        match expression {
+            InferenceExpression::Message {
+                selector,
+                selector_spans,
+                argument,
+                ..
+            } => {
+                if let (Selector::Binary(name), Some(span)) = (selector, selector_spans.first()) {
+                    found.push((name.as_str(), *span));
+                }
+                expression = argument;
+            }
+            InferenceExpression::Argument {
+                argument: Some(argument),
+                ..
+            }
+            | InferenceExpression::ReturnType { argument, .. } => expression = argument,
+            _ => break,
+        }
+    }
+    found.into_iter()
 }
 
 /// A commentable node read through a shared reference: what
@@ -559,6 +689,8 @@ enum Node<'tree> {
     Expression(&'tree Expression),
     Message(&'tree MessageSend),
     Block(&'tree BlockExpression),
+    Type(&'tree TypeExpression),
+    Pattern(&'tree Pattern),
 }
 
 impl Pending<'_> {
@@ -575,6 +707,8 @@ impl Pending<'_> {
             Pending::Expression(expression) => Node::Expression(expression),
             Pending::Message(message) => Node::Message(message),
             Pending::Block(block) => Node::Block(block),
+            Pending::Type(expression) => Node::Type(expression),
+            Pending::Pattern(pattern) => Node::Pattern(pattern),
         }
     }
 }
@@ -597,7 +731,7 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
         }
         Node::Superclass(clause) => {
             widen(&mut known, clause.span);
-            widen_annotation(&mut known, &clause.receiver_type_arguments);
+            widen_arguments(&mut known, &clause.receiver_type_arguments);
             Shape::Plain
         }
         Node::Slot(slot) => {
@@ -630,10 +764,9 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
                 Shape::Empty
             } else {
                 widen(&mut known, expression.span);
-                widen_annotation(&mut known, &expression.type_arguments);
+                widen_arguments(&mut known, &expression.type_arguments);
                 for parenthesis in expression.parentheses.iter() {
                     widen_delimiters(&mut known, Some(parenthesis.delimiters));
-                    widen_annotation(&mut known, &parenthesis.type_arguments);
                 }
                 match &expression.kind {
                     ExpressionKind::Identifier(identifier) => widen(&mut known, identifier.span),
@@ -648,7 +781,8 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
             }
         }
         Node::Message(message) => {
-            widen_annotation(&mut known, &message.type_arguments);
+            widen_arguments(&mut known, &message.type_arguments);
+            widen_generic_keyword(&mut known, message);
             Shape::Message {
                 selector: match message.selector {
                     Selector::Unary(_) => SelectorShape::Unary,
@@ -664,13 +798,22 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
             widen_delimiters(&mut known, block.delimiters);
             Shape::Plain
         }
+        Node::Type(expression) => {
+            widen(&mut known, expression.span);
+            Shape::Plain
+        }
+        Node::Pattern(pattern) => {
+            widen(&mut known, pattern.span);
+            widen_delimiters(&mut known, Some(pattern.delimiters));
+            Shape::Plain
+        }
     };
     (known, shape)
 }
 
 /// Describes `node` and appends its children to `children` in the order
 /// the prepass numbers them (the last appended is numbered first); given
-/// `parts`, records the empty parts and the pattern literal the node
+/// `parts`, records the empty parts and the patterns' tuples the node
 /// carries. The one place that says what each kind of node is made of:
 /// the prepass and the descent both read it, so that the descent finds a
 /// child at the index the prepass gave it.
@@ -688,18 +831,34 @@ fn describe<'tree>(
         Pending::Class(class) => describe_class(class, children, parts),
         Pending::Side(side) => describe_side(side, children, parts),
         Pending::Superclass(clause) => {
+            push_arguments(&mut clause.receiver_type_arguments, children);
             children.extend(clause.messages.iter_mut().map(Pending::Message));
             &mut clause.comments
         }
         Pending::Slot(slot) => {
+            push_annotation(&mut slot.type_annotation, children);
             if let Some(initializer) = &mut slot.initializer {
                 children.push(Pending::Expression(initializer));
             }
             &mut slot.comments
         }
         Pending::Method(method) => {
-            children.push(Pending::Body(&mut method.body));
-            &mut method.comments
+            let MethodDeclaration {
+                pattern,
+                return_type,
+                where_clause,
+                body,
+                comments,
+                ..
+            } = method;
+            if let Some(parts) = parts {
+                parts.join_pattern(pattern, where_clause.as_ref());
+            }
+            push_pattern(pattern, children);
+            push_annotation(return_type, children);
+            push_where_clause(where_clause, children);
+            children.push(Pending::Body(body));
+            comments
         }
         Pending::Body(body) => {
             if body.temporaries.is_empty()
@@ -717,15 +876,26 @@ fn describe<'tree>(
             children.push(Pending::Expression(expression));
             &mut statement.comments
         }
-        Pending::Expression(expression) => describe_expression(expression, children, parts),
+        Pending::Expression(expression) => describe_expression(expression, children),
         Pending::Message(message) => {
+            if let (Some(parts), Selector::Binary(name), Some(span)) =
+                (parts, &message.selector, message.selector_spans.first())
+            {
+                parts.join(name, *span);
+            }
+            push_arguments(&mut message.type_arguments, children);
             children.extend(message.arguments.iter_mut().map(Pending::Expression));
             &mut message.comments
         }
         Pending::Block(block) => {
+            for parameter in &mut block.parameters {
+                push_annotation(&mut parameter.type_annotation, children);
+            }
             children.push(Pending::Body(&mut block.body));
             &mut block.comments
         }
+        Pending::Type(expression) => describe_type(expression, children),
+        Pending::Pattern(pattern) => describe_pattern(pattern, children),
     };
     Description {
         comments,
@@ -740,6 +910,10 @@ fn describe_class<'tree>(
     parts: Option<&mut Parts<'_>>,
 ) -> &'tree mut Vec<AttachedComment> {
     let ClassDeclaration {
+        type_parameters,
+        factory,
+        factory_return_type,
+        factory_where_clause,
         superclass,
         mixin_applications,
         instance_side,
@@ -747,11 +921,22 @@ fn describe_class<'tree>(
         comments,
         ..
     } = class;
-    if let (Some(parts), Some(side)) = (parts, class_side.as_ref())
-        && side.members.is_empty()
-    {
-        parts.drop_empty_class_side(side.delimiters);
+    if let Some(parts) = parts {
+        if let Some(pattern) = factory.as_ref() {
+            parts.join_pattern(pattern, factory_where_clause.as_ref());
+        }
+        if let Some(side) = class_side.as_ref()
+            && side.members.is_empty()
+        {
+            parts.drop_empty_class_side(side.delimiters);
+        }
     }
+    push_type_parameters(type_parameters, children);
+    if let Some(pattern) = factory {
+        push_pattern(pattern, children);
+    }
+    push_annotation(factory_return_type, children);
+    push_where_clause(factory_where_clause, children);
     if let Some(clause) = superclass {
         children.push(Pending::Superclass(clause));
     }
@@ -794,10 +979,10 @@ fn describe_side<'tree>(
 fn describe_expression<'tree>(
     expression: &'tree mut Expression,
     children: &mut Vec<Pending<'tree>>,
-    parts: Option<&mut Parts<'_>>,
 ) -> &'tree mut Vec<AttachedComment> {
     let Expression {
         kind,
+        type_arguments,
         synthesized,
         comments,
         ..
@@ -805,13 +990,14 @@ fn describe_expression<'tree>(
     if *synthesized {
         return comments;
     }
+    // A name's type arguments, after the shape, which has no child then.
+    push_arguments(type_arguments, children);
     match kind {
         ExpressionKind::Identifier(_) => {}
-        ExpressionKind::Literal(literal) => {
-            if let (Literal::Pattern { span, .. }, Some(parts)) = (&*literal, parts) {
-                parts.patterns.push(*span);
-            }
+        ExpressionKind::Literal(Literal::Pattern(pattern)) => {
+            children.push(Pending::Pattern(pattern));
         }
+        ExpressionKind::Literal(_) => {}
         ExpressionKind::Send(send) => {
             let Send {
                 receiver, message, ..
@@ -839,6 +1025,159 @@ fn describe_expression<'tree>(
     comments
 }
 
+/// A pattern's children, in source order: its nested patterns and its
+/// tuples.
+fn describe_pattern<'tree>(
+    pattern: &'tree mut Pattern,
+    children: &mut Vec<Pending<'tree>>,
+) -> &'tree mut Vec<AttachedComment> {
+    let Pattern { body, comments, .. } = pattern;
+    match body {
+        PatternBody::Literal(PatternLiteral::Tuple(tuple)) => {
+            children.push(Pending::Expression(tuple));
+        }
+        PatternBody::Wildcard(_) | PatternBody::Literal(_) => {}
+        PatternBody::Keywords(keywords) => {
+            for keyword in keywords {
+                match &mut keyword.value {
+                    Some(PatternValue::Literal(PatternLiteral::Tuple(tuple))) => {
+                        children.push(Pending::Expression(tuple));
+                    }
+                    Some(PatternValue::Nested(nested)) => children.push(Pending::Pattern(nested)),
+                    Some(
+                        PatternValue::Wildcard(_)
+                        | PatternValue::Binding(_)
+                        | PatternValue::Literal(_),
+                    )
+                    | None => {}
+                }
+            }
+        }
+    }
+    comments
+}
+
+/// A pattern's last child, the one [`describe_pattern`] appends last.
+fn last_pattern_child(pattern: &Pattern) -> Option<Node<'_>> {
+    fn child(value: &PatternValue) -> Option<Node<'_>> {
+        match value {
+            PatternValue::Literal(PatternLiteral::Tuple(tuple)) => Some(Node::Expression(tuple)),
+            PatternValue::Nested(nested) => Some(Node::Pattern(nested)),
+            _ => None,
+        }
+    }
+    match &pattern.body {
+        PatternBody::Literal(PatternLiteral::Tuple(tuple)) => Some(Node::Expression(tuple)),
+        PatternBody::Wildcard(_) | PatternBody::Literal(_) => None,
+        PatternBody::Keywords(keywords) => keywords
+            .iter()
+            .rev()
+            .find_map(|keyword| keyword.value.as_ref().and_then(child)),
+    }
+}
+
+/// A type expression's children, in source order.
+fn describe_type<'tree>(
+    expression: &'tree mut TypeExpression,
+    children: &mut Vec<Pending<'tree>>,
+) -> &'tree mut Vec<AttachedComment> {
+    let TypeExpression { kind, comments, .. } = expression;
+    match kind {
+        TypeExpressionKind::Primary(primary) => push_arguments(&mut primary.arguments, children),
+        TypeExpressionKind::Term { factor, operators } => {
+            children.push(Pending::Type(factor));
+            for operator in operators {
+                push_arguments(&mut operator.arguments, children);
+            }
+        }
+        TypeExpressionKind::Combined { operands, .. } => {
+            children.extend(operands.iter_mut().map(Pending::Type));
+        }
+        TypeExpressionKind::Block {
+            parameters, result, ..
+        } => {
+            children.extend(parameters.iter_mut().map(Pending::Type));
+            if let Some(result) = result {
+                children.push(Pending::Type(result));
+            }
+        }
+        TypeExpressionKind::Tuple(elements) => {
+            children.extend(elements.iter_mut().map(Pending::Type))
+        }
+        TypeExpressionKind::Parenthesized(inner) => children.push(Pending::Type(inner)),
+    }
+    comments
+}
+
+/// The type expressions of `arguments`, each a child.
+fn push_arguments<'tree>(
+    arguments: &'tree mut Option<TypeArguments>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(arguments) = arguments {
+        children.extend(arguments.arguments.iter_mut().map(Pending::Type));
+    }
+}
+
+fn push_annotation<'tree>(
+    annotation: &'tree mut Option<TypeAnnotation>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(annotation) = annotation {
+        children.push(Pending::Type(&mut annotation.expression));
+    }
+}
+
+/// A message pattern's children: a generic keyword's type arguments, then
+/// each parameter's type.
+fn push_pattern<'tree>(pattern: &'tree mut MessagePattern, children: &mut Vec<Pending<'tree>>) {
+    match pattern {
+        MessagePattern::Unary { .. } => {}
+        MessagePattern::Binary { parameter, .. } => {
+            push_annotation(&mut parameter.type_annotation, children);
+        }
+        MessagePattern::Keyword {
+            parts,
+            type_arguments,
+        } => {
+            push_arguments(type_arguments, children);
+            for part in parts {
+                push_annotation(&mut part.parameter.type_annotation, children);
+            }
+        }
+    }
+}
+
+/// The bounds of a class's type parameters.
+fn push_type_parameters<'tree>(
+    parameters: &'tree mut Option<TypeParameters>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(parameters) = parameters {
+        children.extend(
+            parameters
+                .parameters
+                .iter_mut()
+                .filter_map(|parameter| parameter.bound.as_mut().map(Pending::Type)),
+        );
+    }
+}
+
+/// The bounds of a where clause's entries.
+fn push_where_clause<'tree>(
+    clause: &'tree mut Option<WhereClause>,
+    children: &mut Vec<Pending<'tree>>,
+) {
+    if let Some(clause) = clause {
+        children.extend(
+            clause
+                .entries
+                .iter_mut()
+                .filter_map(|entry| entry.bound.as_mut().map(Pending::Type)),
+        );
+    }
+}
+
 /// What [`measure`] needs of a commentable node, recorded by the prepass in
 /// the order of the entries.
 #[derive(Clone, Copy)]
@@ -849,8 +1188,8 @@ struct Record {
     parent: usize,
 }
 
-/// Records every commentable node, and the empty parts and the pattern
-/// literals. The extents depend on the empty parts, which are known only
+/// Records every commentable node, and the empty parts and the patterns'
+/// tuples. The extents depend on the empty parts, which are known only
 /// once the walk is over; the records keep what measuring an extent needs
 /// of each node until then.
 fn prepass(module: &mut Module, parts: &mut Parts<'_>, work: &mut usize) -> Vec<Record> {
@@ -1061,15 +1400,6 @@ fn extent_of(
         }
     }
     extent
-}
-
-/// Whether `span` lies inside one of `patterns` (sorted by start): such a
-/// comment is part of the literal's text and attached nowhere.
-fn inside_a_pattern(patterns: &[Span], span: Span) -> bool {
-    let before = patterns.partition_point(|pattern| pattern.start <= span.start);
-    before
-        .checked_sub(1)
-        .is_some_and(|index| span.end <= patterns[index].end)
 }
 
 /// What the descent reads.
@@ -1395,24 +1725,47 @@ struct Tokens {
 
 impl Tokens {
     /// The parser's `tokens` without the end of input and without those
-    /// `dropped` (sorted by start) holds.
-    fn kept(tokens: &[Token], dropped: &[Span]) -> Tokens {
+    /// `changes` drops, each run of tokens a joined selector of `changes`
+    /// spans one binary selector, as the printer writes it.
+    fn kept(tokens: &[Token], changes: &Changes) -> Tokens {
         let mut kept = Tokens {
             starts: Vec::with_capacity(tokens.len()),
             ends: Vec::with_capacity(tokens.len()),
             kinds: Vec::with_capacity(tokens.len()),
         };
+        let mut joined_until = 0;
         for token in tokens {
-            if token.kind == TokenKind::EndOfInput
-                || dropped
-                    .binary_search_by_key(&token.span.start, |span| span.start)
-                    .is_ok()
+            // The dropped spans lie apart, sorted by start: the last that
+            // starts at the token or before it is the one that may hold it.
+            let dropped_before = changes
+                .dropped
+                .partition_point(|span| span.start <= token.span.start);
+            let is_dropped = dropped_before
+                .checked_sub(1)
+                .is_some_and(|index| token.span.end <= changes.dropped[index].end);
+            if token.kind == TokenKind::EndOfInput || token.span.start < joined_until || is_dropped
             {
                 continue;
             }
-            kept.starts.push(token.span.start);
-            kept.ends.push(token.span.end);
-            kept.kinds.push(token.kind);
+            let joined = changes
+                .joined
+                .binary_search_by_key(&token.span.start, |span| span.start)
+                .ok()
+                .map(|index| changes.joined[index])
+                .filter(|span| span.end > token.span.end);
+            match joined {
+                Some(span) => {
+                    joined_until = span.end;
+                    kept.starts.push(span.start);
+                    kept.ends.push(span.end);
+                    kept.kinds.push(TokenKind::BinarySelector);
+                }
+                None => {
+                    kept.starts.push(token.span.start);
+                    kept.ends.push(token.span.end);
+                    kept.kinds.push(token.kind);
+                }
+            }
         }
         kept
     }
@@ -1473,6 +1826,25 @@ fn widen_annotation(known: &mut Option<Span>, annotation: &Option<TypeAnnotation
     }
 }
 
+fn widen_arguments(known: &mut Option<Span>, arguments: &Option<TypeArguments>) {
+    if let Some(arguments) = arguments {
+        widen(known, arguments.span);
+    }
+}
+
+/// A generic keyword's name, which stands before the type arguments that
+/// are the message's first children: the extent of a keyword message
+/// otherwise starts at the token before its first child.
+fn widen_generic_keyword(known: &mut Option<Span>, message: &MessageSend) {
+    if let (Selector::Keyword(_), Some(_), Some(first)) = (
+        &message.selector,
+        &message.type_arguments,
+        message.selector_spans.first(),
+    ) {
+        widen(known, *first);
+    }
+}
+
 fn widen_delimiters(known: &mut Option<Span>, delimiters: Option<Delimiters>) {
     if let Some(delimiters) = delimiters {
         widen(known, delimiters.open);
@@ -1489,8 +1861,8 @@ fn literal_span(literal: &Literal) -> Span {
         | Literal::String { span, .. }
         | Literal::Symbol { span, .. }
         | Literal::Boolean { span, .. }
-        | Literal::Nil { span }
-        | Literal::Pattern { span, .. } => *span,
+        | Literal::Nil { span } => *span,
+        Literal::Pattern(pattern) => pattern.span,
     }
 }
 
@@ -1658,6 +2030,118 @@ mod tests {
         }
     }
 
+    /// A selector that begins with `||` and goes on, which the lexer reads
+    /// as several tokens and the printer writes as one, is one token to
+    /// the attachment wherever it stands: a send, a cascade, a superclass
+    /// clause, a binary pattern, a factory's and a where clause's message
+    /// form. The parser records each for the clean path, as the prepass
+    /// collects it, and both attach as the reference does.
+    // spec: syntax.double-bar-selector
+    #[test]
+    fn a_joined_selector_is_one_token_to_every_path() {
+        let source = indoc::indoc! {"
+            class A ||| (* f *) x = S
+              (* s *)
+              ||| 1 (
+              || a = x
+                (* h *)
+                ||> 2. ||
+            ) (
+              public ||| (* d *)
+              other = (
+                self foo;
+                  (* c *)
+                  ||= other.
+                ^other
+                  (* e *)
+                  ||| 1
+              )
+
+              public m: x ^<R> where { R:: (* w *) ||| message of (arg 1) } = (
+                ^x
+              )
+            )
+        "};
+        let (mut module, tokens, comments, exclusions) = unattached(source);
+        let mut parts = Parts::new(&tokens, &comments);
+        let mut work = 0;
+        prepass(&mut module, &mut parts, &mut work);
+        let expected = parts.sorted();
+        let actual = Parts::from_exclusions(&tokens, &comments, &exclusions).sorted();
+        assert!(actual == expected, "exclusions differ");
+        let joined: Vec<&str> = actual.joined.iter().map(|span| span.text(source)).collect();
+        assert_eq!(joined, ["|||", "|||", "||>", "|||", "||=", "|||", "|||"]);
+        let kept = Tokens::kept(&tokens, &actual);
+        assert_eq!(
+            kept.len(),
+            tokens.len() - 1 - joined.len(),
+            "each joined selector of two tokens kept as one"
+        );
+        attaches_cleanly_as_the_reference(source, "joined selectors");
+        attaches_as_the_reference(source, "joined selectors");
+    }
+
+    /// A `||` where the grammar expects a `|` is the two bars the printer
+    /// writes, to every path: the parser splits it, and the attachment
+    /// counts the parser's tokens. An empty section's delimiters drop
+    /// every bar they span, a simultaneous one's written `| |` both of
+    /// its, and a comment between two bars keeps the section and stands
+    /// among its bars.
+    // spec: syntax.vertical-bar
+    // spec: syntax.slot-section
+    #[test]
+    fn a_split_double_bar_is_two_tokens_to_every_path() {
+        let source = indoc::indoc! {"
+            class A = ( (* h *) | | | | x. ) (
+              m = ( (* a *) | | ^[:x || (* t *) t | t] )
+              n = ( | (* b *) | | | ^[:x ||| x] )
+              o = ( || a = 1. | (* c *) | ^a )
+            )
+        "};
+        let (mut module, tokens, comments, exclusions) = unattached(source);
+        let mut parts = Parts::new(&tokens, &comments);
+        let mut work = 0;
+        prepass(&mut module, &mut parts, &mut work);
+        let expected = parts.sorted();
+        let actual = Parts::from_exclusions(&tokens, &comments, &exclusions).sorted();
+        assert!(actual == expected, "exclusions differ");
+        let dropped: Vec<&str> = actual
+            .dropped
+            .iter()
+            .map(|span| span.text(source))
+            .collect();
+        // The header's empty simultaneous section, `m`'s empty sequential
+        // one and the second half of `[:x ||| x]`'s `||` with its `|`, an
+        // empty sequential one; `n`'s holds a comment.
+        assert_eq!(dropped, ["| |", "| |", "|", "|", "|", "|"]);
+        let kept = Tokens::kept(&tokens, &actual);
+        let bars = |tokens: &[TokenKind]| {
+            tokens
+                .iter()
+                .filter(|kind| matches!(kind, TokenKind::Bar | TokenKind::DoubleBar))
+                .count()
+        };
+        let lexed: Vec<TokenKind> = crate::lex(source)
+            .expect("lex")
+            .iter()
+            .map(|token| token.kind)
+            .collect();
+        assert!(
+            tokens
+                .iter()
+                .all(|token| token.kind != TokenKind::DoubleBar),
+            "every `||` split"
+        );
+        assert_eq!(bars(&lexed), 17);
+        assert_eq!(
+            bars(&kept.kinds),
+            20 - 8,
+            "each `||` two bars, the empty parts' gone"
+        );
+        attaches_cleanly_as_the_reference(source, "split bars");
+        attaches_as_the_reference(source, "split bars");
+    }
+
     /// A body's extent runs from its first child to its last, whichever
     /// of its temporaries and statements they are.
     #[test]
@@ -1737,6 +2221,8 @@ mod tests {
                 Node::Expression(expression) => std::ptr::from_ref(expression).cast(),
                 Node::Message(message) => std::ptr::from_ref(message).cast(),
                 Node::Block(block) => std::ptr::from_ref(block).cast(),
+                Node::Type(expression) => std::ptr::from_ref(expression).cast(),
+                Node::Pattern(pattern) => std::ptr::from_ref(pattern).cast(),
             })
         }
         for path in every_source() {
@@ -1754,17 +2240,21 @@ mod tests {
         }
     }
 
-    /// A pattern literal's tuple holds expressions, and with them pattern
-    /// literals and blocks: all of it is the outer literal's text, so none
-    /// of it is recorded, and a comment in it stays in the text.
+    /// A pattern's tuple holds expressions, and with them pattern literals
+    /// and blocks, each a node a comment in it is attached to, the empty
+    /// parts inside it dropped as anywhere: the parser records what the
+    /// prepass collects, and the clean path attaches as the reference.
     #[test]
-    fn nothing_inside_a_pattern_literal_is_recorded() {
+    fn a_comment_in_a_pattern_s_tuple_is_attached_as_anywhere() {
         for body in [
             "^<{ <a: 1>. (* c *) 2 }>",
             "^<{ <a: 1> (* c *) }>",
             "^<a: { <b: 1>. (* c *) 2 }>",
+            "^<a: { <b: { (* c *) 1 }>. 2 } (* d *)>",
+            "^<a: (* c *) { 1 } (* d *) b: (* e *) <c: _ (* f *)>>",
             "^(<{ [ | | ] }> (* c *))",
             "^(<{ [ || ] }> (* c *))",
+            "^<{ [ | (* c *) | ] }>",
         ] {
             let source = format!("class A = () ( m = ( {body} ) )");
             let (mut module, tokens, comments, exclusions) = unattached(&source);
@@ -1776,15 +2266,6 @@ mod tests {
             assert!(actual == expected, "{source}: exclusions differ");
             attaches_cleanly_as_the_reference(&source, &source);
         }
-    }
-
-    /// A pattern literal inside another is part of the outer one's text:
-    /// only the outer one is recorded, as the prepass records only it.
-    #[test]
-    fn a_nested_pattern_is_recorded_once() {
-        let source = "class A = () ( m = ( ^<at: <x: 1>> ) )";
-        let (_, _, _, exclusions) = unattached(source);
-        assert_eq!(exclusions.patterns.len(), 1);
     }
 
     /// The module `source` parses to, attached by `attach_comments` and by
@@ -1852,7 +2333,7 @@ mod tests {
         let mut work = 0;
         let mut parts = Parts::new(tokens, comments);
         let records = prepass(module, &mut parts, &mut work);
-        let kept = Tokens::kept(tokens, &parts.sorted().0);
+        let kept = Tokens::kept(tokens, &parts.sorted());
         measure(&records, &kept, &mut work)
             .iter()
             .map(|entry| entry.extent())
@@ -1898,7 +2379,7 @@ mod tests {
             let mut work = 0;
             let mut parts = Parts::new(&tokens, &comments);
             let records = prepass(&mut module, &mut parts, &mut work);
-            let kept = Tokens::kept(&tokens, &parts.sorted().0);
+            let kept = Tokens::kept(&tokens, &parts.sorted());
             let entries = measure(&records, &kept, &mut work);
             let mut stack = vec![(Pending::Module(&mut module), 0)];
             while let Some((node, index)) = stack.pop() {

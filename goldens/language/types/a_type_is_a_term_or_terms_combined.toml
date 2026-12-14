@@ -1,0 +1,5 @@
+rules = ["syntax.type"]
+stdout = '''
+term
+12
+'''

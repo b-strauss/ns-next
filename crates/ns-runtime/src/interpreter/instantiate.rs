@@ -2400,7 +2400,7 @@ pub(crate) fn method_name(pattern: &ast::MessagePattern) -> String {
     match pattern {
         ast::MessagePattern::Unary { selector, .. } => selector.name.clone(),
         ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}:", part.keyword.name))
             .collect(),
@@ -2417,7 +2417,7 @@ pub(crate) fn pattern_parameter_count(pattern: &ast::MessagePattern) -> usize {
     match pattern {
         ast::MessagePattern::Unary { .. } => 0,
         ast::MessagePattern::Binary { .. } => 1,
-        ast::MessagePattern::Keyword { parts } => parts.len(),
+        ast::MessagePattern::Keyword { parts, .. } => parts.len(),
     }
 }
 

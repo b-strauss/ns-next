@@ -13004,6 +13004,27 @@ mod evaluation {
     }
 
     ns_runtime::for_each_lowering! {
+        /// An expression in a frame of a module headed `NewspeakNext` is
+        /// read in that module's dialect, which reads it as Newspeak3 does.
+        // spec: syntax.dialect
+        fn an_evaluation_in_a_newspeak_next_module_reads_a_local(lowering) {
+            let source = indoc::formatdoc! {"
+                NewspeakNext
+                {EVALUATING}
+            "};
+            let (label, answer) = stopped_at(
+                &source,
+                lowering,
+                "Evaluating",
+                "self sink: count.",
+                |remote| value_label(remote, 0, "| more ::= 1. | count + more"),
+            );
+            assert_eq!(label, "42");
+            assert_eq!(answer, 41);
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
         /// An assignment in an expression writes the stopped frame's
         /// local, which the program then reads.
         fn an_evaluation_writes_a_local_the_program_then_sees(lowering) {

@@ -554,7 +554,7 @@ pub(crate) fn selector_of(pattern: &ns_syntax::ast::MessagePattern) -> String {
     match pattern {
         ns_syntax::ast::MessagePattern::Unary { selector, .. } => selector.name.clone(),
         ns_syntax::ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
-        ns_syntax::ast::MessagePattern::Keyword { parts } => parts
+        ns_syntax::ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}:", part.keyword.name))
             .collect(),

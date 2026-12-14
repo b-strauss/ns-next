@@ -23,7 +23,8 @@ use crate::debugger::metadata::{
     SendEntry, StatementEntry, TakenBlock, VariableEntry, VariablePlace, VectorHolder,
     declared_variables,
 };
-use crate::interpreter::literals::{IntegerLiteral, parse_float_literal, parse_integer_literal};
+use crate::interpreter::literals::{IntegerLiteral, integer_literal};
+use crate::number_literal::{NumberLiteral, read_number_literal};
 use crate::types::Binding;
 
 /// One entry of the compile-time scope stack. The resolver counts every
@@ -4423,25 +4424,30 @@ pub(crate) fn selector_of(message: &ast::MessageSend) -> crate::Symbol {
 
 pub(super) fn lower_literal(literal: &ast::Literal) -> BytecodeLiteral {
     match literal {
-        // Parsed once, here. The parser admits only integer literals that
+        // Read once, here, by the one reader `dump-syntax` shares
+        // (`number_literal`). The parser admits only number literals that
         // denote a value (§5.1.1 bounds none; `check_radix_number` refuses a
         // radix or digit that denotes nothing), so a refusal is a compiler
         // invariant, not a program error.
-        ast::Literal::Integer { text, .. } => match parse_integer_literal(text) {
-            Ok(IntegerLiteral::Small(integer)) => BytecodeLiteral::SmallInteger(integer),
-            Ok(IntegerLiteral::Large(integer)) => BytecodeLiteral::LargeInteger(integer),
-            Err(message) => {
-                panic!("the parser admitted an integer literal that denotes nothing: {message}")
+        ast::Literal::Integer { text, .. } | ast::Literal::Float { text, .. } => {
+            match read_number_literal(text) {
+                Ok(NumberLiteral::Integer(value)) => match integer_literal(value) {
+                    IntegerLiteral::Small(integer) => BytecodeLiteral::SmallInteger(integer),
+                    IntegerLiteral::Large(integer) => BytecodeLiteral::LargeInteger(integer),
+                },
+                Ok(NumberLiteral::Float(value)) => BytecodeLiteral::Float(value),
+                Err(message) => {
+                    panic!("the parser admitted a number literal that denotes nothing: {message}")
+                }
             }
-        },
-        ast::Literal::Float { text, .. } => BytecodeLiteral::Float(parse_float_literal(text)),
+        }
         ast::Literal::String { value, .. } => BytecodeLiteral::String(value.clone()),
         ast::Literal::Symbol { value, .. } => BytecodeLiteral::Symbol(crate::Symbol::intern(value)),
         ast::Literal::Boolean { value, .. } => BytecodeLiteral::Boolean(*value),
         ast::Literal::Nil { .. } => BytecodeLiteral::Nil,
         // Pattern matching is not built: the literal raises the error that
         // names the gap when it is evaluated (`semantics.gap.pattern`).
-        ast::Literal::Pattern { .. } => BytecodeLiteral::Unbuilt(Unbuilt::PatternLiteral),
+        ast::Literal::Pattern(_) => BytecodeLiteral::Unbuilt(Unbuilt::PatternLiteral),
     }
 }
 
@@ -4526,7 +4532,7 @@ mod tests {
         let argument_count = match &method.pattern {
             ast::MessagePattern::Unary { .. } => 0,
             ast::MessagePattern::Binary { .. } => 1,
-            ast::MessagePattern::Keyword { parts } => parts.len(),
+            ast::MessagePattern::Keyword { parts, .. } => parts.len(),
         };
         lowerer_for(
             CodeKind::Method,

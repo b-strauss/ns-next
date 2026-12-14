@@ -20623,8 +20623,10 @@ mod tests {
         verify_remembered_set_if_debug(&heap);
     }
 
-    /// Task 1's chain, all young: while the first key is held by nothing,
-    /// the whole chain is mourned; once it is rooted, every value survives.
+    /// A chain of ephemerons, each keyed by the one before's value
+    /// (`scavenge_a_chain_of_ephemerons`), all young: while the first key
+    /// is held by nothing, the whole chain is mourned; once it is rooted,
+    /// every value survives.
     /// The array holds the chain last link first, so the Cheney scan lists
     /// every ephemeron but the first before its key is copied, and the
     /// fixpoint reaches link after link.

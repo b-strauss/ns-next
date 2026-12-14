@@ -1,10 +1,10 @@
 ---
 source: crates/ns-syntax/tests/parse_snapshot.rs
-assertion_line: 13
 expression: module
 ---
 Module {
     language_id: None,
+    dialect: Newspeak3,
     category: None,
     root_class: ClassDeclaration {
         access: None,
@@ -39,6 +39,7 @@ Module {
                         },
                     },
                 ],
+                type_arguments: None,
             },
         ),
         factory_return_type: None,
@@ -64,7 +65,7 @@ Module {
                         Expression {
                             kind: Send(
                                 Send {
-                                    receiver: Expression {
+                                    start: Expression {
                                         kind: Identifier(
                                             Identifier {
                                                 name: "platform",
@@ -83,29 +84,33 @@ Module {
                                             end: 75,
                                         },
                                     },
-                                    message: MessageSend {
-                                        selector: Unary(
-                                            "Transcript",
-                                        ),
-                                        arguments: [],
-                                        eventual: false,
-                                        type_arguments: None,
-                                        comments: [],
-                                        selector_spans: [
-                                            Span {
-                                                start: 76,
+                                    links: [
+                                        SendLink {
+                                            message: MessageSend {
+                                                selector: Unary(
+                                                    "Transcript",
+                                                ),
+                                                arguments: [],
+                                                eventual: false,
+                                                type_arguments: None,
+                                                comments: [],
+                                                selector_spans: [
+                                                    Span {
+                                                        start: 76,
+                                                        end: 86,
+                                                    },
+                                                ],
+                                                span: Span {
+                                                    start: 67,
+                                                    end: 86,
+                                                },
+                                            },
+                                            span: Span {
+                                                start: 67,
                                                 end: 86,
                                             },
-                                        ],
-                                        span: Span {
-                                            start: 67,
-                                            end: 86,
                                         },
-                                    },
-                                    span: Span {
-                                        start: 67,
-                                        end: 86,
-                                    },
+                                    ],
                                 },
                             ),
                             parentheses: [],
@@ -157,6 +162,7 @@ Module {
                                     },
                                 },
                             ],
+                            type_arguments: None,
                         },
                         return_type: None,
                         where_clause: None,
@@ -169,7 +175,7 @@ Module {
                                         Expression {
                                             kind: Send(
                                                 Send {
-                                                    receiver: Expression {
+                                                    start: Expression {
                                                         kind: Identifier(
                                                             Identifier {
                                                                 name: "Transcript",
@@ -188,50 +194,54 @@ Module {
                                                             end: 130,
                                                         },
                                                     },
-                                                    message: MessageSend {
-                                                        selector: Keyword(
-                                                            "show:",
-                                                        ),
-                                                        arguments: [
-                                                            Expression {
-                                                                kind: Literal(
-                                                                    String {
-                                                                        value: "Hello, World!",
-                                                                        text: "'Hello, World!'",
+                                                    links: [
+                                                        SendLink {
+                                                            message: MessageSend {
+                                                                selector: Keyword(
+                                                                    "show:",
+                                                                ),
+                                                                arguments: [
+                                                                    Expression {
+                                                                        kind: Literal(
+                                                                            String {
+                                                                                value: "Hello, World!",
+                                                                                text: "'Hello, World!'",
+                                                                                span: Span {
+                                                                                    start: 137,
+                                                                                    end: 152,
+                                                                                },
+                                                                            },
+                                                                        ),
+                                                                        parentheses: [],
+                                                                        type_arguments: None,
+                                                                        synthesized: false,
+                                                                        comments: [],
                                                                         span: Span {
                                                                             start: 137,
                                                                             end: 152,
                                                                         },
                                                                     },
-                                                                ),
-                                                                parentheses: [],
+                                                                ],
+                                                                eventual: false,
                                                                 type_arguments: None,
-                                                                synthesized: false,
                                                                 comments: [],
+                                                                selector_spans: [
+                                                                    Span {
+                                                                        start: 131,
+                                                                        end: 136,
+                                                                    },
+                                                                ],
                                                                 span: Span {
-                                                                    start: 137,
+                                                                    start: 120,
                                                                     end: 152,
                                                                 },
                                                             },
-                                                        ],
-                                                        eventual: false,
-                                                        type_arguments: None,
-                                                        comments: [],
-                                                        selector_spans: [
-                                                            Span {
-                                                                start: 131,
-                                                                end: 136,
+                                                            span: Span {
+                                                                start: 120,
+                                                                end: 152,
                                                             },
-                                                        ],
-                                                        span: Span {
-                                                            start: 120,
-                                                            end: 152,
                                                         },
-                                                    },
-                                                    span: Span {
-                                                        start: 120,
-                                                        end: 152,
-                                                    },
+                                                    ],
                                                 },
                                             ),
                                             parentheses: [],

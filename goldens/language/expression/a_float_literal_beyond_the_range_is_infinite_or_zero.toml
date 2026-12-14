@@ -1,0 +1,10 @@
+rules = ["semantics.literal.float.range", "semantics.literal.float"]
+stdout = '''
+Infinity
+-Infinity
+1.7976931348623157e+308
+Infinity
+0.0
+-0.0
+0.0
+'''

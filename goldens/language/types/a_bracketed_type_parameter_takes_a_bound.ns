@@ -1,0 +1,16 @@
+/// A class's type parameters in the canonical grammar's form are written
+/// right after its name, each optionally bounded by `<:` and a type; a unary
+/// selector's type parameters are names only.
+class ABracketedTypeParameterTakesABound = Object new () (
+  class Sorted[E <: Comparable, K] = Object new () (
+    public first[R] ^<R> = (
+      ^1.
+    )
+  )
+
+  public main: platform args: arguments = (
+    platform transcript
+        show: Sorted new first printString;
+        newLine.
+  )
+)

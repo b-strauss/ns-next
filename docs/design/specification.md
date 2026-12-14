@@ -98,8 +98,16 @@ Each decided with the user on 2026-11-23.
    in the text as a gap, as Bracha marks what is *Unimplemented*; what was
    never discussed stays a marked gap and nothing is invented for it. For
    the formats the current state is the contract.
-4. **Prose in fixed forms.** The grammar is a PEG over tokens, with a
-   lexical grammar beneath it; the semantics are named abstract
+4. **Prose in fixed forms.** The grammar is a declarative grammar over
+   tokens with the PEG that reads it beside it, both printed from the
+   formal model into each rule's generated region of the grammar chapter
+   ([formal-model.md](formal-model.md), "The book"), with a lexical
+   grammar beneath them, a PEG over characters printed from the formal
+   model's data into each lexical rule's generated region, each
+   production proved equal to the relation the model's lexer is proved
+   against (formal-model.md, decision 45), `→` throughout the book a
+   production read declaratively and `←` one read as a PEG
+   (formal-model.md, decision 43); the semantics are named abstract
    operations in numbered steps, as ECMA-262 writes them; each instruction
    has a page in the frame of the JVM specification's chapter 6 --
    operands, encoding, the registers read and written, outer reach, jump
@@ -484,17 +492,26 @@ there are no actors: an asynchronous send signals the gap.
 
 - Whether an executable oracle checks the specification later: decided
   with the user on 2026-12-08 for a mechanized model in Lean 4, the
-  grammar first (issue 417, below); its design -- the Lean grammar the
+  grammar first ([issue
+  417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+  closed with it); its design -- the Lean grammar the
   book's one source, its blocks generated from it -- is
-  [formal-model.md](formal-model.md)'s, and the project, `formal-model/`,
-  has its first batch built, the lexical structure modelled and proved
-  and `ns-syntax`'s lexer held to it, its gate `cargo xtask gates
-  lean`; the grammar is the second batch.
+  [formal-model.md](formal-model.md)'s, and the project,
+  `formal-model/`, has the grammar built, its first layer: the lexical
+  structure and the grammar modelled, a lexer and a reference parser
+  proved to compute exactly them, `ns-syntax`'s lexer and parser held
+  to them by the differential runs of its gate, `cargo xtask gates
+  lean`, and the book's grammar and lexical blocks printed from it,
+  which the gate checks current. The first layer still leaves open the
+  proof that every production is reachable and productive and the
+  printer's round trip, issues 423 and 424; the semantics are the later
+  layers, issues 425 and 426 (below).
 
-Open: [issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
-the grammar's PEG stands in `text` blocks no test holds to the parser;
-[issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-the grammar and the semantics are checked by no formal model;
+Open: [issue
+425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md),
+the static semantics are checked by no formal model; [issue
+426](../issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md),
+the dynamic semantics have no executable reference interpreter;
 [issue 5](../issues/0005-libtest-mimic-trial-cannot-name-rule-of-book.md),
 a `libtest-mimic` trial cannot name a rule of the book;
 [issue 7](../issues/0007-book-has-no-chapter-on-core-library.md), the

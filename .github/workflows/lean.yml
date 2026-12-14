@@ -1,12 +1,19 @@
 # Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
 # gates") on Linux: the proofs built and every constant of the model held
 # to Lean's standard axioms (`docs/design/formal-model.md`, "The project
-# and its gate", "Trust"), the compiled lexer over long inputs, and the
-# lexer's differential run over every source and over generated texts
-# ("The differential run"), over which the plugin's lexer is compared
-# with `ns-syntax`'s too. A pull request runs it when it changes the
+# and its gate", "Trust"), the book's grammar blocks held to what the
+# model prints ("The book"), the compiled lexer and parser over long
+# inputs, the lexer's differential run over every source and over
+# generated texts ("The differential run"), and the grammar's over every
+# source, its fixtures and generated programs, over which generated
+# texts and programs the plugin's lexer is compared with `ns-syntax`'s
+# too. A pull request runs it when it changes the
 # model, what the model is held to -- the book, the parser, the token
-# dump the differential run reads and the sources it compares -- the
+# and syntax dumps the differential runs read, the runtime's reader of
+# number literals and its arithmetic, whose values the syntax dump
+# writes, the sources they compare
+# and the analyzer's recorded syntax fixtures `syntax-round-trip` reads
+# -- the
 # plugin's lexer and its comparison, or the tasks that run the
 # gate and read the model's references to the book (xtask/); every push
 # to master runs it, so that a change that reached master another way is
@@ -26,6 +33,11 @@ on:
       - "crates/ns-syntax/**"
       - "crates/ns-analyzer/src/token_dump.rs"
       - "crates/ns-analyzer/src/commands/dump_tokens.rs"
+      - "crates/ns-analyzer/src/syntax_dump.rs"
+      - "crates/ns-analyzer/src/commands/dump_syntax.rs"
+      - "crates/ns-runtime/src/number_literal.rs"
+      - "crates/ns-runtime/src/arbitrary_integer/**"
+      - "crates/ns-analyzer/tests/fixtures/syntax/**"
       - "crates/ns-runtime/core-library/**"
       - "corpus/**"
       - "goldens/**"
@@ -61,17 +73,16 @@ jobs:
   lean:
     name: formal model
     runs-on: ubuntu-latest
-    # The gate's proofs built 8 s cold on the development machine
-    # (2026-12-10: Lake's directory deleted, the dependencies cloned, the
-    # model and the trust check built and run) before the generated texts'
-    # proofs joined them, which take about a minute more; the generated
-    # texts, written and compared with the model, take about 100 s there,
-    # on 24 threads, and the plugin's comparison over them about 20 s more,
-    # several minutes each on a runner's 4. The job's length is otherwise its
-    # other steps -- installing the toolchains and building xtask, and with
-    # it the runtime, from the shared cache. The first run took 14 minutes;
-    # the timeout is about three times that.
-    timeout-minutes: 42
+    # On the development machine, on 24 threads (2026-12-14), the model
+    # builds from a clean library in about 134 s, the generated texts,
+    # written and compared with the model, take about 100 s, the
+    # generated programs about 90 s and the plugin's comparison over both
+    # about 25 s; a runner has 4 threads. The job's length is otherwise
+    # its other steps -- installing the toolchains and building xtask,
+    # and with it the runtime, from the shared cache. The run measured on
+    # the batch's pull request, with a cold Lake directory, took 21.5
+    # minutes; the timeout is three times that, rounded.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v7
 

@@ -1355,9 +1355,29 @@ literal's row of the literal table, and a float literal outside the
 `SmallFloat64` range its boxed `Float` through `Mutator::new_float`
 likewise ([memory.md](memory.md), "The literal table"). A radix
 or digit that denotes nothing is a parse error, and a fraction or exponent makes
-a float, so `parse_integer_literal` (`interpreter/literals.rs`) refusing a
-literal the parser accepted is a compiler invariant, and `lower_literal` panics
-on it.
+a float. Every number literal is read by one function,
+`number_literal::read_number_literal`, which `ns-next-analyzer dump-syntax`
+calls too, so that the formal model's differential run compares the value a
+program runs with: an integer is its digits in its radix, and a float is rounded
+once from its exact value to the nearest binary64 number, a tie to even, by
+arbitrary-precision division (`r[semantics.literal.float]`,
+`r[semantics.literal.float.tie]`, `r[semantics.literal.float.range]`,
+`r[semantics.literal.radix]`). Reading a radix float digit by digit in `f64`
+rounded more than once, `16r3e-1` coming out `0.30000000000000004`; a decimal
+float's value is the one Rust's correctly rounded parse answers, which a test
+holds it to. It lives in `ns-runtime`, beside the `ArbitraryInteger` it divides
+with, which `ns-analyzer` already depends on; `ns-syntax`, below both, has no
+arbitrary-precision arithmetic and keeps a number's text. A literal's digits
+are read by halves, the high half's value multiplied by the radix to the low
+half's length (`arbitrary_integer/conversion.rs`'s `from_radix_digits`), so
+that a literal of a mebibyte of digits, valid Newspeak, is read in time near a
+multiplication's -- a fold multiplying the whole value at every digit took
+0.63 s on one and 1.5 s on one of radix 36, a release build, against 0.05 s
+now -- and the dump writes an integer in hexadecimal, from its bits, where
+decimal by repeated division took 9.6 s; `xtask`'s long inputs time four such
+literals ([formal-model.md](formal-model.md), "The project and its gate"). Its
+refusing a literal the parser accepted is a compiler invariant, and
+`lower_literal` panics on it.
 
 ## Limits
 

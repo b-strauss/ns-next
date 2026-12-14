@@ -146,7 +146,9 @@ def Atom.pieceAt (atom : Atom) (position : Nat) (joined : Bool) : Piece :=
 /-! ## The catalogue
 
 Every kind of token the book names, every punctuation token, the
-reserved words and the words with tokens of their own, whitespace of
+reserved words and the words with tokens of their own, the words the
+grammar reads by their text and the language ids of both dialects,
+which the generated programs print (`Grammar/Generate.lean`), whitespace of
 each of the book's five characters, and comments; the near ties the
 book decides -- `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||`
 and `|`, `#||` as one symbol, `"""`, `'it''s'`, `(*)*)` -- and
@@ -162,6 +164,12 @@ def wordAtoms : List Atom :=
     tokenAtom .identifier "lazy" .word, tokenAtom .identifier "r" .word,
     tokenAtom .identifier "e" .word, tokenAtom .identifier "rFF" .word,
     tokenAtom .identifier "e1" .word, tokenAtom .identifier "classy" .word,
+    tokenAtom .identifier "outer" .word, tokenAtom .identifier "true" .word,
+    tokenAtom .identifier "false" .word, tokenAtom .identifier "where" .word,
+    tokenAtom .identifier "arg" .word, tokenAtom .identifier "of" .word,
+    tokenAtom .identifier "message" .word, tokenAtom .identifier "receiverType" .word,
+    tokenAtom .identifier "returnType" .word, tokenAtom .identifier "Newspeak3" .word,
+    tokenAtom .identifier "NewspeakNext" .word,
     tokenAtom .classWord "class" .word, tokenAtom .publicWord "public" .word,
     tokenAtom .protectedWord "protected" .word, tokenAtom .privateWord "private" .word,
     tokenAtom .symbol "#a" .word, tokenAtom .symbol "#class" .word,
@@ -184,7 +192,8 @@ def selectorAtoms : List Atom :=
     tokenAtom .binarySelector "," .selector, tokenAtom .binarySelector "@" .selector,
     tokenAtom .binarySelector "~~" .selector, tokenAtom .binarySelector "\\" .selector,
     tokenAtom .binarySelector "&" .selector, tokenAtom .binarySelector "%" .selector,
-    tokenAtom .binarySelector "?!" .selector, tokenAtom .binarySelector "|>" .selector,
+    tokenAtom .binarySelector "?!" .selector, tokenAtom .binarySelector "?" .selector,
+    tokenAtom .binarySelector "|>" .selector,
     tokenAtom .symbol "#+" .selector, tokenAtom .symbol "#->" .selector,
     tokenAtom .symbol "#//" .selector, tokenAtom .symbol "#|" .selector,
     tokenAtom .symbol "#=" .selector, tokenAtom .symbol "#||" .selector,
@@ -252,15 +261,17 @@ def catalogue : List Atom :=
   wordAtoms ++ keywordAtoms ++ selectorAtoms ++ punctuationAtoms ++ numberAtoms ++ stringAtoms ++
     whitespaceAtoms ++ commentAtoms
 
+set_option maxRecDepth 4096 in
 /-- The catalogue's size, which `docs/design/formal-model.md` states
 ("The differential run"): an atom added or removed fails this line, so
 that the document is corrected with it. -/
-theorem catalogue_length : catalogue.length = 125 := rfl
+theorem catalogue_length : catalogue.length = 137 := rfl
 
 /-- The first characters of the catalogue's atoms, each once: whatever
 follows an atom in a sequence begins with one of them. -/
 def firstCharacters : List Char :=
-  ['a', 'z', '_', 's', 'n', 'l', 'r', 'e', 'c', 'p', '#', 'x', 'v', '-', '+', '<', '=', '/',
+  ['a', 'z', '_', 's', 'n', 'l', 'r', 'e', 'c', 'p', 'o', 't', 'f', 'w', 'm', 'N', '#', 'x', 'v',
+    '-', '+', '<', '=', '/',
     '*', ',', '@', '~', '\\', '&', '%', '?', '|', '(', ')', '[', ']', '{', '}', '^', '.', ';',
     ':', '>', '0', '1', '2', '3', '\'', '"', ' ', '\n', '\t', '\r', '\x0c']
 
@@ -342,6 +353,7 @@ open Plausible
 of atoms to meet, short enough that a mutation lands near a near tie. -/
 def maximumAtoms : Nat := 40
 
+set_option maxRecDepth 4096 in
 /-- Atoms drawn from the catalogue, each carrying its membership, so
 that every sequence the generator yields is one `lex_print_arranged`
 speaks of. -/

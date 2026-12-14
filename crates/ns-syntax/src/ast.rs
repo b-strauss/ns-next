@@ -1,14 +1,18 @@
-//! Abstract syntax tree for a Newspeak3 compilation unit.
+//! Abstract syntax tree for a compilation unit of either dialect,
+//! Newspeak3 or NewspeakNext (`Dialect`).
 
 use crate::comment::CommentKind;
 use crate::span::Span;
-use crate::token::TokenKind;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
     /// The language id that opens the module, e.g. `Newspeak3`; `None` when
     /// the source leaves it out.
     pub language_id: Option<Identifier>,
+    /// The dialect the language id selects (`r[syntax.language-id]`):
+    /// Newspeak3 for no id and for an id the parser refused, which only an
+    /// editor's recovered module carries.
+    pub dialect: Dialect,
     /// The category string before the root class; `None` when the source
     /// leaves it out.
     pub category: Option<Category>,
@@ -17,6 +21,32 @@ pub struct Module {
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,
     pub span: Span,
+}
+
+/// The dialect a module is written in, which its language id selects
+/// (`r[syntax.language-id]`, `r[syntax.dialect]`). Both derive the same
+/// trees until a production says otherwise; the parser carries the dialect
+/// to where such a production will branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dialect {
+    /// Bracha's Newspeak3, selected by `Newspeak3` and by a module without
+    /// a language id.
+    #[default]
+    Newspeak3,
+    /// ns-next's own dialect, selected by `NewspeakNext`.
+    NewspeakNext,
+}
+
+impl Dialect {
+    /// The dialect the language id `id` names; `None` for an id the
+    /// grammar refuses (`r[syntax.language-id.unknown]`).
+    pub fn of_language_id(id: &str) -> Option<Dialect> {
+        match id {
+            "Newspeak3" => Some(Dialect::Newspeak3),
+            "NewspeakNext" => Some(Dialect::NewspeakNext),
+            _ => None,
+        }
+    }
 }
 
 /// The module's category string (§8.1's `classCategory`).
@@ -40,14 +70,13 @@ pub enum AccessModifier {
 pub struct ClassDeclaration {
     pub access: Option<AccessModifier>,
     pub name: Identifier,
-    /// The type parameters after the name, `<[K, V]>`, `[E]` or both, as
-    /// written: one annotation may hold two bracket groups.
-    pub type_parameters: Option<TypeAnnotation>,
+    /// The type parameters after the name, `<[K, V]>` or `[E <: Bound]`.
+    pub type_parameters: Option<TypeParameters>,
     pub factory: Option<MessagePattern>, // absent form: `class C = Super (...)`
     /// The factory's `^<Type>`, the caret left out.
     pub factory_return_type: Option<TypeAnnotation>,
     /// The factory's `where { ... }` clause.
-    pub factory_where_clause: Option<TypeAnnotation>,
+    pub factory_where_clause: Option<WhereClause>,
     pub superclass: Option<SuperclassClause>,
     /// The `<:` clauses of a mixin application (§6.2), in written order; empty
     /// for a declaration with no `<:` at all. Each has the same shape as
@@ -184,7 +213,7 @@ pub struct SuperclassClause {
     pub prefix: Option<SuperclassPrefix>,
     pub receiver: Identifier, // the unaryMsg receiver identifier
     /// Type arguments written right after the receiver, `Collection[E]`.
-    pub receiver_type_arguments: Option<TypeAnnotation>,
+    pub receiver_type_arguments: Option<TypeArguments>,
     pub messages: Vec<MessageSend>, // trailing `message?` (0 or more sends)
     /// The comments attached to the clause, in source order (the rule is
     /// `attach.rs`'s).
@@ -244,7 +273,7 @@ pub struct MethodDeclaration {
     /// The `^<Type>` after the pattern, the caret left out.
     pub return_type: Option<TypeAnnotation>,
     /// The `where { ... }` clause after the pattern.
-    pub where_clause: Option<TypeAnnotation>,
+    pub where_clause: Option<WhereClause>,
     pub body: CodeBody,
     /// The body's `( )`.
     pub body_delimiters: Option<Delimiters>,
@@ -258,10 +287,9 @@ pub struct MethodDeclaration {
 pub enum MessagePattern {
     Unary {
         selector: Identifier,
-        /// What follows the selector: the type parameters, `List[E]`, and a
-        /// `<Type>` after them, in one annotation as written, which may
-        /// therefore hold two bracket groups.
-        type_parameters: Option<TypeAnnotation>,
+        /// The selector's type parameters, `echo[R]`: names only, in the
+        /// bracketed form.
+        type_parameters: Option<TypeParameters>,
     },
     Binary {
         selector: Identifier,
@@ -269,6 +297,8 @@ pub enum MessagePattern {
     },
     Keyword {
         parts: Vec<KeywordPart>,
+        /// The type arguments of a generic first keyword, `pick[T]: x`.
+        type_arguments: Option<TypeArguments>,
     },
 }
 
@@ -344,9 +374,9 @@ pub struct Expression {
     pub kind: ExpressionKind,
     /// The parentheses around the shape, innermost first.
     pub parentheses: Vec<Parenthesis>,
-    /// Value-site type arguments written right after the shape, before any
-    /// `)` around it: `Box[Integer]`.
-    pub type_arguments: Option<TypeAnnotation>,
+    /// Type arguments written right after a name, `self`, `super`, `outer`
+    /// or `true`, `false` and `nil`: `Box[Integer]`.
+    pub type_arguments: Option<TypeArguments>,
     /// The parser made this node up; nothing in the source spells it (the
     /// implicit receiver of a send).
     pub synthesized: bool,
@@ -374,28 +404,193 @@ impl Expression {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parenthesis {
     pub delimiters: Delimiters,
-    /// Type arguments written right after this `)`, `(Box)[Integer]`.
-    pub type_arguments: Option<TypeAnnotation>,
 }
 
-/// A type annotation, kept as the tokens written: the specification gives
-/// no type grammar and the annotations document only (§4.3, "optional type
-/// annotation syntax based on the Strongtalk type system"). Nothing after
-/// the parser reads one: the resolver and the compiler ignore every annotation.
+/// A type, `<…>`, after a slot's, a temporary's or a parameter's name, or
+/// a return type's `^` (`r[syntax.type]`). Like every annotation it has no
+/// meaning (`r[syntax.type-annotation]`): the resolver and the compiler
+/// ignore it. Its `<` and `>` are own tokens of the node it annotates, so
+/// a comment around an annotation attaches as it does around a name; the
+/// type expression inside is a node of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeAnnotation {
-    /// Every token from the opening `<`, `[` or `where` through the closer
-    /// that ends it, in order; a recovered annotation without its closer
-    /// ends at the last token taken.
-    pub tokens: Vec<TypeToken>,
+    pub expression: TypeExpression,
+    /// The `<` and the `>`, which may be the first character of a binary
+    /// selector the parser split (`r[syntax.closing-angle]`); `close` is
+    /// `None` when recovery found none.
+    pub delimiters: Delimiters,
+    pub span: Span,
+}
+
+/// A type expression of the canonical type grammar (`r[syntax.type]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeExpression {
+    pub kind: TypeExpressionKind,
+    /// The comments attached to the type expression, in source order (the
+    /// rule is `attach.rs`'s).
+    pub comments: Vec<AttachedComment>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct TypeToken {
-    /// The lexer's kind of the token.
-    pub kind: TokenKind,
-    pub text: String,
+pub enum TypeExpressionKind {
+    /// `typePrimary`: a name and its type arguments, `Map[K, V]`.
+    Primary(TypePrimary),
+    /// `typeTerm` with at least one primary after its factor, each applied
+    /// to what stands before it: `JS Array[String]`.
+    Term {
+        factor: Box<TypeExpression>,
+        operators: Vec<TypePrimary>,
+    },
+    /// `typeExpr` with at least one operator: `A | B ; C`, which the
+    /// grammar groups to the right, `A | (B ; C)`. Kept as the list of its
+    /// operands, one more than its operators, so that a union of any length
+    /// is no deeper than one node.
+    Combined {
+        operands: Vec<TypeExpression>,
+        operators: Vec<TypeOperator>,
+    },
+    /// `blockType`: `[:A :B | R]`, `[R]`, `[]`. Each parameter is a type
+    /// term.
+    Block {
+        parameters: Vec<TypeExpression>,
+        /// One for each parameter: whether its `:` is the end of the
+        /// keyword that spells the previous parameter's last name,
+        /// `[:Class:Symbol]` (`r[syntax.type]`), rather than a token of
+        /// its own.
+        colons_in_keywords: Vec<bool>,
+        result: Option<Box<TypeExpression>>,
+    },
+    /// `tupleType`: `{A. B}`, `{}`.
+    Tuple(Vec<TypeExpression>),
+    /// `"(" typeExpr ")"`.
+    Parenthesized(Box<TypeExpression>),
+}
+
+/// `typePrimary`: a name -- a reserved word among them (`<Integer | nil>`)
+/// -- and optional type arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypePrimary {
+    pub name: Identifier,
+    pub arguments: Option<TypeArguments>,
+}
+
+/// The operator of a combined type expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeOperator {
+    /// `|`
+    Bar,
+    /// `;`
+    Semicolon,
+    /// `/`
+    Slash,
+}
+
+impl TypeOperator {
+    /// The operator as written.
+    pub fn text(self) -> &'static str {
+        match self {
+            TypeOperator::Bar => "|",
+            TypeOperator::Semicolon => ";",
+            TypeOperator::Slash => "/",
+        }
+    }
+}
+
+/// `typeArguments`: `[`, type expressions separated by `,`, and `]`, after
+/// a name, a unary selector or a generic keyword's name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeArguments {
+    pub arguments: Vec<TypeExpression>,
+    /// From the `[` through the `]`.
+    pub span: Span,
+}
+
+/// A class's or a unary selector's type parameters
+/// (`r[syntax.type-parameters]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeParameters {
+    pub form: TypeParameterForm,
+    pub parameters: Vec<TypeParameter>,
+    /// From the first `<` or `[` through the last `]` or `>`.
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeParameterForm {
+    /// The canonical grammar's `[E <: Bound, …]`, and a selector's `[R]`.
+    Bracketed,
+    /// Bracha §6's `<[K, V]>`, names only.
+    Angled,
+}
+
+/// A type parameter's name and its bound after `<:`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeParameter {
+    pub name: Identifier,
+    pub bound: Option<TypeExpression>,
+}
+
+/// `where { … }` after a message pattern and its return type
+/// (`r[syntax.where-clause]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhereClause {
+    pub entries: Vec<WhereEntry>,
+    /// From `where` through the `}`.
+    pub span: Span,
+}
+
+/// A where clause's entry: a name, an optional bound and an inference
+/// expression after the `::`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhereEntry {
+    pub name: Identifier,
+    pub bound: Option<TypeExpression>,
+    /// The `::` was written as part of a setter keyword, `R:: receiverType`
+    /// or `E <: B:: arg 1`, touching the name before it -- the entry's own
+    /// or the bound's last primary's -- rather than as two `:` tokens.
+    pub setter_keyword: bool,
+    pub inference: InferenceExpression,
+    pub span: Span,
+}
+
+/// A where clause's inference expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InferenceExpression {
+    /// `selector message of (inference)`.
+    Message {
+        selector: Selector,
+        /// One span per selector token: a unary selector, a binary
+        /// operator, or each keyword with its colon.
+        selector_spans: Vec<Span>,
+        argument: Box<InferenceExpression>,
+        span: Span,
+    },
+    /// `arg n`, optionally `of (inference)`.
+    Argument {
+        /// The number as written.
+        index: String,
+        argument: Option<Box<InferenceExpression>>,
+        span: Span,
+    },
+    /// `receiverType`.
+    ReceiverType { span: Span },
+    /// `returnType of (inference)`.
+    ReturnType {
+        argument: Box<InferenceExpression>,
+        span: Span,
+    },
+}
+
+impl InferenceExpression {
+    pub fn span(&self) -> Span {
+        match self {
+            InferenceExpression::Message { span, .. }
+            | InferenceExpression::Argument { span, .. }
+            | InferenceExpression::ReceiverType { span }
+            | InferenceExpression::ReturnType { span, .. } => *span,
+        }
+    }
 }
 
 /// A comment, kept in the AST at the node it belongs to.
@@ -480,9 +675,9 @@ impl ExpressionKind {
                 | Literal::String { span, .. }
                 | Literal::Symbol { span, .. }
                 | Literal::Boolean { span, .. }
-                | Literal::Nil { span }
-                | Literal::Pattern { span, .. },
+                | Literal::Nil { span },
             ) => *span,
+            ExpressionKind::Literal(Literal::Pattern(pattern)) => pattern.span,
             ExpressionKind::Send(send) => send.span,
             ExpressionKind::Cascade(cascade) => cascade.span,
             ExpressionKind::Assign { span, .. } => *span,
@@ -492,7 +687,6 @@ impl ExpressionKind {
     }
 }
 
-#[derive(Debug, PartialEq)]
 pub struct Send {
     pub receiver: Expression,
     pub message: MessageSend,
@@ -547,6 +741,149 @@ impl Clone for Send {
     }
 }
 
+/// Two chains of messages are compared link by link, for the reason a
+/// chain is dropped so (see the `Drop` impl): each link's message and
+/// span, the expression around each inner link -- its parentheses, type
+/// arguments, whether it is synthesized, its comments and span -- and the
+/// receivers the chains start from. Each struct is destructured whole,
+/// with no `..`, so that a field added to it fails to compile here rather
+/// than being left out of the comparison.
+impl PartialEq for Send {
+    fn eq(&self, other: &Send) -> bool {
+        let (links, start) = self.receiver_chain();
+        let (other_links, other_start) = other.receiver_chain();
+        links.len() == other_links.len()
+            && links.iter().zip(&other_links).all(|(link, other_link)| {
+                // The receiver is the next link, or the chain's start.
+                let Send {
+                    receiver: _,
+                    message,
+                    span,
+                } = *link;
+                let Send {
+                    receiver: _,
+                    message: other_message,
+                    span: other_span,
+                } = *other_link;
+                message == other_message && span == other_span
+            })
+            // Every link but the innermost has a send as its receiver,
+            // whose envelope is compared here and its kind as the next link.
+            && links[..links.len() - 1]
+                .iter()
+                .zip(&other_links)
+                .all(|(outer, other_outer)| {
+                    let Expression {
+                        kind: _,
+                        parentheses,
+                        type_arguments,
+                        synthesized,
+                        comments,
+                        span,
+                    } = &outer.receiver;
+                    let Expression {
+                        kind: _,
+                        parentheses: other_parentheses,
+                        type_arguments: other_type_arguments,
+                        synthesized: other_synthesized,
+                        comments: other_comments,
+                        span: other_span,
+                    } = &other_outer.receiver;
+                    parentheses == other_parentheses
+                        && type_arguments == other_type_arguments
+                        && synthesized == other_synthesized
+                        && comments == other_comments
+                        && span == other_span
+                })
+            && start == other_start
+    }
+}
+
+/// A chain of messages is formatted link by link, for the reason it is
+/// dropped so (see the `Drop` impl): the receiver the chain starts from,
+/// then each link from the innermost out, its message and span and, for
+/// every link but the innermost, the expression around the link before
+/// it -- its parentheses, type arguments, whether it is synthesized, its
+/// comments and span -- as its `receiver`. Each struct is destructured
+/// whole, with no `..`, so that a field added to it fails to compile here
+/// rather than being left out of the output.
+impl std::fmt::Debug for Send {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (links, start) = self.receiver_chain();
+        formatter
+            .debug_struct("Send")
+            .field("start", start)
+            .field("links", &ChainLinks(&links))
+            .finish()
+    }
+}
+
+/// A chain's links, outermost first as `Send::receiver_chain` answers
+/// them, formatted innermost first.
+struct ChainLinks<'a, 'chain>(&'a [&'chain Send]);
+
+impl std::fmt::Debug for ChainLinks<'_, '_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ChainLinks(links) = *self;
+        let mut list = formatter.debug_list();
+        for index in (0..links.len()).rev() {
+            // The receiver of every link but the innermost is the
+            // expression around the link inside it, the next in the list.
+            let receiver = (index + 1 < links.len()).then(|| &links[index].receiver);
+            list.entry(&ChainLink {
+                link: links[index],
+                receiver,
+            });
+        }
+        list.finish()
+    }
+}
+
+/// One link of a chain, with the expression around the link inside it.
+struct ChainLink<'a> {
+    link: &'a Send,
+    receiver: Option<&'a Expression>,
+}
+
+impl std::fmt::Debug for ChainLink<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Send {
+            receiver: _,
+            message,
+            span,
+        } = self.link;
+        let mut link = formatter.debug_struct("SendLink");
+        if let Some(receiver) = self.receiver {
+            link.field("receiver", &Envelope(receiver));
+        }
+        link.field("message", message).field("span", span).finish()
+    }
+}
+
+/// The expression around an inner link, its kind the link itself.
+struct Envelope<'a>(&'a Expression);
+
+impl std::fmt::Debug for Envelope<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Expression {
+            kind: _,
+            parentheses,
+            type_arguments,
+            synthesized,
+            comments,
+            span,
+        } = self.0;
+        formatter
+            .debug_struct("Expression")
+            .field("parentheses", parentheses)
+            .field("type_arguments", type_arguments)
+            .field("synthesized", synthesized)
+            .field("comments", comments)
+            .field("span", span)
+            .finish()
+    }
+}
+
 impl Send {
     /// The send's receiver and message, taken out of it: a send owns its
     /// drop, so its fields cannot be moved out of it by a pattern.
@@ -592,8 +929,9 @@ pub struct MessageSend {
     /// Sent with `<-:` (§5.6). The runtime evaluates its receiver and
     /// arguments and then signals that it builds no actors.
     pub eventual: bool,
-    /// Type arguments written right after a unary selector, `foo bar[E]`.
-    pub type_arguments: Option<TypeAnnotation>,
+    /// Type arguments written right after a unary selector, `foo bar[E]`,
+    /// or a generic first keyword's, `self make[Integer]: 3`.
+    pub type_arguments: Option<TypeArguments>,
     /// The comments attached to the message, in source order (the rule is
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,
@@ -663,11 +1001,99 @@ pub enum Literal {
     Nil {
         span: Span,
     },
-    /// §5.1.9's pattern literal, `<...>`, kept as its source text
-    Pattern {
+    /// §5.1.9's pattern literal, `<...>` (`r[syntax.pattern]`).
+    Pattern(Box<Pattern>),
+}
+
+/// A pattern literal, `<`, a pattern and `>` (`r[syntax.pattern]`). What
+/// it evaluates to is the semantics' to say; the runtime does not build
+/// it yet. Its `<`, `>`, keywords, `_`, literals, `?` and names are its own
+/// tokens; a nested pattern and a tuple are its children.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub body: PatternBody,
+    /// The `<` and the `>`, which may be the first character of a binary
+    /// selector the parser split (`r[syntax.closing-angle]`); `close` is
+    /// `None` when recovery found none.
+    pub delimiters: Delimiters,
+    /// The comments attached to the pattern, in source order (the rule is
+    /// `attach.rs`'s).
+    pub comments: Vec<AttachedComment>,
+    pub span: Span,
+}
+
+/// What stands between a pattern's angles.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternBody {
+    /// `_`, at its span.
+    Wildcard(Span),
+    Literal(PatternLiteral),
+    /// One or more keywords, each with an optional value; none only in a
+    /// pattern the parser refused.
+    Keywords(Vec<PatternKeyword>),
+}
+
+/// A keyword of a keyword pattern and its value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternKeyword {
+    /// The keyword with its colon, `x:`.
+    pub keyword: Identifier,
+    /// Left out before `>` and before the next keyword, `<x: y: 1>`.
+    pub value: Option<PatternValue>,
+}
+
+/// A keyword's value in a pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternValue {
+    /// `_`, at its span.
+    Wildcard(Span),
+    Literal(PatternLiteral),
+    /// `?` and a name, which whitespace may separate.
+    Binding(Identifier),
+    Nested(Box<Pattern>),
+}
+
+/// A pattern's literal (`patternLiteral`): a number, a string or a symbol,
+/// each as the literal it is elsewhere, its spelling kept, or a tuple.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternLiteral {
+    Integer {
         text: String,
         span: Span,
     },
+    Float {
+        text: String,
+        span: Span,
+    },
+    /// `value` is unescaped; `text` is as written.
+    String {
+        value: String,
+        text: String,
+        span: Span,
+    },
+    /// `value` is without the `#` and the quotes; `text` is as written.
+    Symbol {
+        value: String,
+        text: String,
+        span: Span,
+    },
+    /// A tuple, an `ExpressionKind::DynamicArray`, attached and printed as
+    /// every tuple is.
+    Tuple(Box<Expression>),
+}
+
+impl PatternLiteral {
+    /// A number's, a string's or a symbol's spelling as written; `None`
+    /// for a tuple.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            PatternLiteral::Integer { text, .. }
+            | PatternLiteral::Float { text, .. }
+            | PatternLiteral::String { text, .. }
+            | PatternLiteral::Symbol { text, .. } => Some(text),
+            PatternLiteral::Tuple(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -728,5 +1154,111 @@ mod tests {
             .expect("spawn the dropping thread")
             .join()
             .expect("the chain drops on a small stack");
+    }
+
+    /// A chain of messages is formatted link by link, so that `{:?}` of
+    /// an expression whose chain is 100,000 messages long runs on a small
+    /// stack, and every link is shown (`r[syntax.precedence]`).
+    // spec: syntax.precedence
+    #[test]
+    fn a_long_chain_of_sends_formats_on_a_small_stack() {
+        const LINKS: u32 = 100_000;
+        const STACK_BYTES: usize = 256 * 1024;
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn(|| {
+                let chain = chain_of(LINKS);
+                let text = format!("{chain:?}");
+                assert_eq!(text.matches("SendLink").count(), LINKS as usize);
+                assert_eq!(text.matches("Unary(\"link\")").count(), LINKS as usize);
+                assert_eq!(text.matches("Nil").count(), 1);
+                let pretty = format!("{chain:#?}");
+                assert_eq!(pretty.matches("SendLink").count(), LINKS as usize);
+            })
+            .expect("spawn the formatting thread")
+            .join()
+            .expect("the chain formats on a small stack");
+    }
+
+    /// A chain of `links` unary sends of `link` to `nil`, built in a loop.
+    fn chain_of(links: u32) -> Expression {
+        let mut chain = Expression::bare(
+            ExpressionKind::Literal(Literal::Nil {
+                span: Span::new(0, 0),
+            }),
+            Span::new(0, 0),
+        );
+        for link in 0..links {
+            let span = Span::new(0, link);
+            let send = ExpressionKind::Send(Box::new(Send {
+                receiver: chain,
+                message: MessageSend {
+                    selector: Selector::Unary("link".to_string()),
+                    arguments: Vec::new(),
+                    eventual: false,
+                    type_arguments: None,
+                    comments: Vec::new(),
+                    selector_spans: Vec::new(),
+                    span,
+                },
+                span,
+            }));
+            chain = Expression::bare(send, span);
+        }
+        chain
+    }
+
+    /// The innermost send of `chain`, reached in a loop.
+    fn innermost(chain: &mut Expression) -> &mut Send {
+        let ExpressionKind::Send(send) = &mut chain.kind else {
+            panic!("a chain is a send");
+        };
+        let mut send: &mut Send = send;
+        while matches!(send.receiver.kind, ExpressionKind::Send(_)) {
+            let ExpressionKind::Send(inner) = &mut send.receiver.kind else {
+                unreachable!("the receiver is a send");
+            };
+            send = inner;
+        }
+        send
+    }
+
+    /// Two chains of 100,000 sends compare on a small stack, link by link
+    /// as they drop, and a difference in the innermost link, in the
+    /// receiver the chain starts from or in the parentheses around an
+    /// inner link is seen: an editor's module is compared with `parse`'s
+    /// whatever the length of its chains (`r[syntax.precedence]`).
+    // spec: syntax.precedence
+    #[test]
+    fn two_long_chains_of_sends_compare_on_a_small_stack() {
+        const LINKS: u32 = 100_000;
+        const STACK_BYTES: usize = 256 * 1024;
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn(|| {
+                let chain = chain_of(LINKS);
+                let mut other = chain_of(LINKS);
+                assert!(chain == other);
+                innermost(&mut other).message.selector = Selector::Unary("other".to_string());
+                assert!(chain != other);
+                let mut other = chain_of(LINKS);
+                innermost(&mut other).receiver.synthesized = true;
+                assert!(chain != other);
+                let mut other = chain_of(LINKS);
+                let ExpressionKind::Send(outer) = &mut other.kind else {
+                    panic!("a chain is a send");
+                };
+                outer.receiver.parentheses.push(Parenthesis {
+                    delimiters: Delimiters {
+                        open: Span::new(0, 1),
+                        close: Some(Span::new(1, 2)),
+                    },
+                });
+                assert!(chain != other);
+                assert!(chain_of(LINKS) != chain_of(LINKS - 1));
+            })
+            .expect("spawn the comparing thread")
+            .join()
+            .expect("the chains compare on a small stack");
     }
 }

@@ -11,13 +11,21 @@ other construct Bracha requires that ns-next does not build yet.
 
 **Bracha §8.1:** `compilationUnit → languageId toplevelClass`, the
 language id required.
-**This book:** the language id and the class category are both optional
-and have no meaning
-([`syntax.language-id`](../language/grammar.md#r-syntax.language-id)).
-**Why:** nothing reads the id -- Bracha's canonical parser discards it
-(`NewspeakParsing.ns`, `compilationUnit`'s `wrapper: [:lid :u :e | u]`) --
-and every module of the repository leaves it out. Decided with the user on
-2026-11-23 (`docs/design/frontend.md`, "The module header").
+**This book:** the language id and the class category are both
+optional; the id, where it is written, selects the dialect -- `Newspeak3`
+or none Newspeak3, `NewspeakNext` NewspeakNext -- and any other id is
+refused, while the category has no meaning
+([`syntax.language-id`](../language/grammar.md#r-syntax.language-id),
+[`syntax.language-id.unknown`](../language/grammar.md#r-syntax.language-id.unknown),
+[`syntax.dialect`](../language/grammar.md#r-syntax.dialect)).
+**Why:** Bracha's canonical parser discards the id
+(`NewspeakParsing.ns`, `compilationUnit`'s `wrapper: [:lid :u :e | u]`),
+and the modules ns-next writes leave it out, so a module without one is
+read as the language they are all written in; where it is
+written, it does what §8.1 says it is for, and an id no dialect answers
+to is refused rather than guessed. Decided with the user on 2026-11-23
+(`docs/design/frontend.md`, "The module header") and, for the dialects,
+on 2026-12-11 (`docs/design/formal-model.md`, decisions 33 and 34).
 
 ## `///` begins a line comment
 
@@ -81,6 +89,25 @@ refused ([`syntax.whitespace-free`](../language/grammar.md#r-syntax.whitespace-f
 with the user on 2026-09-27 and adopted on 2026-11-23
 (`docs/design/frontend.md`, "Words that are not reserved").
 
+## A simultaneous section's bars may stand apart
+
+**Bracha §4.2, §6.3.2:** `simSlotDecls → doublevbar slotDefs doublevbar`,
+`doublevbar → "||"`, two characters with nothing between them, so read
+over characters `( | | a = 1. | | ^a )` is an empty sequential section
+followed by statements, and refused.
+**This book:** the grammar is written over the token `|`, a `||` where
+one is expected is two of them, and a simultaneous section opens and
+closes with two `|` however written, `||` or `| |`
+([`syntax.vertical-bar`](../language/grammar.md#r-syntax.vertical-bar),
+[`syntax.slot-section`](../language/grammar.md#r-syntax.slot-section)).
+**Why:** the user decided on 2026-12-11 that the book reads vertical
+bars as Bracha's canonical grammar does, which has no `||` token: its
+`vbar` is one character with whitespace allowed before it, and
+`simSlotDecls` is `vbar , vbar , slotDefs , vbar , vbar`
+(`NewspeakGrammar.ns`), so that every bar of the book, a block's
+parameters' end among them, is read one way
+(`docs/design/formal-model.md`, decision 28).
+
 ## `outer N` alone is an expression
 
 **Bracha §5.9:** an outer send is `outer`, an identifier and a message
@@ -94,12 +121,116 @@ own that answers `self`. Decided with the user on 2026-09-27 and adopted
 on 2026-11-23 (`docs/design/dispatch.md`, "Shapes the resolver must
 recognize").
 
+## A superclass clause's message is never asynchronous
+
+**Bracha §5.4.2, §5.6, §6.1, §6.3:** a superclass clause sends the
+superclass a message clause, which has no `<-:`; Bracha's canonical
+grammar accepts a `<-:` before it (`NewspeakGrammar.ns`), and his
+compilers drop the token.
+**This book:** as the specification writes it: no `<-:` begins a
+superclass clause's or a mixin application's message, and
+`class A = S <-: new ( ) ( )` is refused
+([`syntax.inheritance-clause`](../language/grammar.md#r-syntax.inheritance-clause),
+[`syntax.eventual-send`](../language/grammar.md#r-syntax.eventual-send)).
+**Why:** the clause's message selects the superclass's factory, whose
+initializer runs on the new object at once, which an eventual send
+cannot do, and a token the compiler drops makes the text read as a
+program it is not. Decided with the user on 2026-12-14
+(`docs/design/formal-model.md`, decision 42).
+
+## The grammar is declarative, the parsing expression grammar beside it
+
+**Bracha §4.2:** "Here is the lexical grammar for Newspeak. It is a PEG
+(Parser Expression Grammar) with no distinction between scanning and
+parsing", and his productions, the specification's and his canonical
+grammar's (`NewspeakGrammar.ns`), are read as one: where an ordered
+choice, a predicate or a greedy part decides, the order decides what a
+text is.
+**This book:** the grammar over tokens is read as a context-free grammar
+reads its productions, each point where the parsing expression
+grammar's order, a predicate or a greedy part decides what a module is
+stated outright, as a predicate of the alternative it decides -- a
+condition on the tokens that follow -- or as a condition on the derived
+tree, its productions written `→`; the parsing expression grammar,
+written `←`, stands
+beside it, accepting exactly the modules the grammar derives, with the
+one tree the grammar derives, and naming the rule a refusal is refused
+under ([`syntax.peg`](../language/grammar.md#r-syntax.peg)).
+**Why:** a parsing expression grammar is unambiguous by construction,
+so whether it reads what is meant cannot be seen from it; the grammar
+states what a module is, and the formal model of ns-next's grammar
+proves the parsing expression grammar sound and complete for it, so the
+language stays Bracha's. Decided with the user on 2026-12-08 and
+2026-12-09 (`docs/design/formal-model.md`, "The model", "The book",
+decision 9).
+
+## A class declaration's second reading is a condition
+
+**Bracha §6:** `classDeclaration` is two alternatives, one with the
+primary factory's message pattern and one with `empty` in its place,
+and Bracha's canonical grammar, a parsing expression grammar, tries the
+one with a message pattern first and the other only where it fails
+(`NewspeakGrammar.ns`, `classDecl`, whose comment says why
+`messagePattern opt` would not do).
+**This book:** the same two alternatives, the condition stated outright:
+the one without a message pattern derives a declaration only where the
+one with a message pattern derives none from any prefix of the same
+tokens, so `class Pair = other = Object new () ()` has the factory `=`,
+`class A = p = S foo bar () ()` the superclass `p` sent `=`, and
+`class A = p = (S) () ()` is refused, as Bracha's grammar refuses it
+([`syntax.class-declaration`](../language/grammar.md#r-syntax.class-declaration)).
+**Why:** the book's grammar is a declarative one, the formal model
+proving that the parsing expression grammar recognizes the same texts;
+an ordered choice that matters is then a condition the declarative
+grammar states, and the language stays Bracha's. Decided with the user
+on 2026-12-11 (`docs/design/formal-model.md`, "When they disagree",
+decision 25; "The book", decision 9).
+
+## A class's type parameters take two forms
+
+**Bracha §6:** `typeParameterDecl → langleBracket lbracket identifier
+(comma identifier)* rbracket rangleBracket`, as in `class Map <[K, V]>
+new: capacity <Integer>`.
+**This book:** that form and the form of Bracha's canonical grammar,
+`[`, type parameters each with an optional bound after `<:`, and `]`,
+as in `class List[E <: Object]`; a class takes one of them at most
+([`syntax.type-parameters`](../language/grammar.md#r-syntax.type-parameters)).
+**Why:** the specification writes the first form, so the canonical
+grammar does not displace it, and the canonical grammar
+(`NewspeakGrammar.ns`, `TypedNS3Grammar`, `typeParameterDecl`), whose
+type productions this book takes where the specification has none,
+writes the second; both are Bracha's. Decided with the user on
+2026-12-11 (`docs/design/formal-model.md`, "Type annotations follow the
+canonical type grammar", decision 26).
+
+## Every selector stands in a where clause's message form
+
+**Bracha's canonical grammar:** `inferenceExpr = argInferenceExpr |
+receiverTypeInferenceExpr | returnTypeInferenceExpr |
+messageInferenceExpr` (`NewspeakGrammar.ns`, `TypedNS3Grammar`), an
+ordered choice, so in `where { R:: receiverType message of (arg 1) }`
+the bare `receiverType` is taken, the entry then fails at `message`, and
+the clause is refused, though `receiverType` is a unary selector the
+message form takes.
+**This book:** the message form is tried first, so every selector,
+`receiverType` included, stands in it and that clause is accepted
+([`syntax.where-clause`](../language/grammar.md#r-syntax.where-clause)).
+**Why:** the refusal is an artefact of the choice's order, not a rule
+anyone wrote, and a declarative grammar would have to state it as a
+condition of its own. Decided with the user on 2026-12-11
+(`docs/design/formal-model.md`, "Type annotations follow the canonical
+type grammar", decision 32).
+
 ## A non-integral literal is a binary float
 
 **Bracha §5.1.1:** "Non-integral numbers denote an object that obeys the
 protocol of class `FixedPointNumber`", an exact decimal.
 **This book:** `2.5` and `1e3` denote the binary64 `Float` nearest their
 value ([`semantics.literal.float`](../language/semantics.md#r-semantics.literal.float)),
+rounded as IEEE 754 rounds to nearest, a tie to even, a value beyond the
+finite range to an infinity and one below the subnormal range to a zero
+([`semantics.literal.float.tie`](../language/semantics.md#r-semantics.literal.float.tie),
+[`semantics.literal.float.range`](../language/semantics.md#r-semantics.literal.float.range)),
 so `(0.1 + 0.2) = 0.3` answers `false`; an exact decimal is a class of
 its own, `Decimal`, with a literal of its own, `2.50s`, which is a gap
 ([`semantics.gap.decimal`](../language/semantics.md#r-semantics.gap.decimal)).
@@ -185,12 +316,3 @@ only through mirrors. Decided with the user on 2026-11-25
 - **Class declarations as expressions** inside a method or a closure
   (Bracha §6), *Unimplemented* there, are not parsed
   ([`syntax.gap.class-expression`](../language/grammar.md#r-syntax.gap.class-expression)).
-- **A binary selector beginning with `||`** and longer than it (Bracha
-  §4.2, `binSel` and `specialCharacter`), `|||`, `||>` or `||=`, is one
-  selector, and the parser still refuses it: the lexer reads `||` and the
-  rest as tokens of their own
-  ([`lex.binary-selector`](../language/lexical-structure.md#r-lex.binary-selector)),
-  which the parser does not join where it expects a binary selector
-  ([`syntax.gap.double-bar-selector`](../language/grammar.md#r-syntax.gap.double-bar-selector),
-  [`syntax.binary-operator`](../language/grammar.md#r-syntax.binary-operator),
-  [`syntax.message-pattern`](../language/grammar.md#r-syntax.message-pattern)).

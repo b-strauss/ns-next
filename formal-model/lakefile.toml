@@ -5,6 +5,7 @@
 name = "formal-model"
 defaultTargets = [
   "FormalModel", "check-axioms", "lex-file", "lexer-differential", "generate-lexical",
+  "syntax-round-trip", "syntax-differential", "generate-syntax", "generate-grammar",
 ]
 
 [[require]]
@@ -31,6 +32,10 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "check-axioms"
 root = "CheckAxioms"
+# It reads the library's compiled environment when it runs rather than
+# importing it, so that building it compiles none of the model's modules
+# to native code; the library is built first all the same.
+needs = ["FormalModel"]
 supportInterpreter = true
 leanOptions = { warningAsError = true }
 
@@ -56,9 +61,59 @@ leanOptions = { warningAsError = true }
 # run"): `lake exe generate-lexical --random <count> --seed <seed>
 # --exhaustive <length> <out-dir>` writes random sequences of atoms with
 # their near misses and every short text over the reduced alphabet, which
-# the gate compares and of which the plugin's lexer test reads a fixed
-# set. A default target, so that the gate's `lake build` compiles it.
+# the gate compares with `ns-syntax` and the plugin's lexer test compares
+# every one of. A default target, so that the gate's `lake build`
+# compiles it.
 [[lean_exe]]
 name = "generate-lexical"
 root = "Differential.GenerateLexical"
+leanOptions = { warningAsError = true }
+
+# The abstract syntax's JSON on the two sides held to one shape
+# (`docs/design/formal-model.md`, "The abstract syntax as JSON"): `lake
+# exe syntax-round-trip <dump.jsonl>` decodes each line `ns-next-analyzer
+# dump-syntax` prints with the model's `FromJson` and writes it again,
+# byte for byte. A default target, so that the gate's `lake build`
+# compiles it.
+[[lean_exe]]
+name = "syntax-round-trip"
+root = "Differential.SyntaxRoundTrip"
+leanOptions = { warningAsError = true }
+
+# The grammar's differential run (`docs/design/formal-model.md`, "The
+# differential run"): `lake exe syntax-differential <dump.jsonl>` holds
+# `ns-syntax`'s parser, through the lines `ns-next-analyzer dump-syntax`
+# prints, to the compiled reference parser and `abstractOf`, and the
+# editor's recovery to its two properties. A default target, so that the
+# gate's `lake build` compiles it.
+[[lean_exe]]
+name = "syntax-differential"
+root = "Differential.Syntax"
+leanOptions = { warningAsError = true }
+
+# The generated programs (`docs/design/formal-model.md`, "The differential
+# run"): `lake exe generate-syntax --random <count> --seed <seed>
+# --exhaustive <length> <out-dir>` writes random derivations of the
+# grammar, each read back as exactly its tree (`parseText_print`), with
+# their near misses, and every short token sequence over the reduced
+# token alphabet in five frames, which the gate compares and the
+# plugin's lexer test reads. A default target, so that the gate's `lake
+# build` compiles it.
+[[lean_exe]]
+name = "generate-syntax"
+root = "Differential.GenerateSyntax"
+leanOptions = { warningAsError = true }
+
+# The book's grammar blocks (`docs/design/formal-model.md`, "The book"):
+# `lake exe generate-grammar` prints, for every rule of the book with
+# productions, the grammar as `Derives`'s constructors state it and the
+# PEG as `grammarTable` states it, which the gate compares with the
+# book's blocks and `cargo xtask grammar-blocks` writes. It reads the
+# relation's constructors when its module is elaborated, so it imports
+# Lean, whose library it links. A default target, so that the gate's
+# `lake build` compiles it.
+[[lean_exe]]
+name = "generate-grammar"
+root = "Differential.GenerateGrammar"
+supportInterpreter = true
 leanOptions = { warningAsError = true }

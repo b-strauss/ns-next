@@ -935,7 +935,7 @@ fn pattern_parameters(pattern: &ast::MessagePattern) -> Vec<&ast::Identifier> {
     match pattern {
         ast::MessagePattern::Unary { .. } => vec![],
         ast::MessagePattern::Binary { parameter, .. } => vec![&parameter.name],
-        ast::MessagePattern::Keyword { parts } => {
+        ast::MessagePattern::Keyword { parts, .. } => {
             parts.iter().map(|part| &part.parameter.name).collect()
         }
     }
@@ -946,7 +946,7 @@ fn selector_of_pattern(pattern: &ast::MessagePattern) -> String {
     match pattern {
         ast::MessagePattern::Unary { selector, .. }
         | ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| format!("{}:", part.keyword.name))
             .collect(),
@@ -959,7 +959,7 @@ pub(crate) fn pattern_parameter_names(pattern: &ast::MessagePattern) -> Vec<Symb
     match pattern {
         ast::MessagePattern::Unary { .. } => vec![],
         ast::MessagePattern::Binary { parameter, .. } => vec![Symbol::intern(&parameter.name.name)],
-        ast::MessagePattern::Keyword { parts } => parts
+        ast::MessagePattern::Keyword { parts, .. } => parts
             .iter()
             .map(|part| Symbol::intern(&part.parameter.name.name))
             .collect(),

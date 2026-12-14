@@ -15,26 +15,23 @@ pub struct Diagnostic {
     pub severity: Severity,
     /// The identifier of the specification's rule that refuses the text,
     /// `lex.source` and the like, so that a tool comparing a refusal with
-    /// the formal model's names the same rule the book does. Every lexer
-    /// diagnostic names one; a parser diagnostic does not yet.
-    pub rule: Option<&'static str>,
+    /// the formal model's names the same rule the book does. Every
+    /// diagnostic the lexer and the parser emit names one: the label the
+    /// book's grammar throws where it refuses (`r[syntax.peg]`), or the
+    /// rule of the side condition the derived tree breaks
+    /// (`r[syntax.reserved-word]`, `r[syntax.module-class-access]`,
+    /// `r[syntax.language-id.unknown]`).
+    pub rule: &'static str,
 }
 
 impl Diagnostic {
-    pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
+    /// An error the specification's rule `rule` refuses the text under.
+    pub fn refusal(span: Span, message: impl Into<String>, rule: &'static str) -> Diagnostic {
         Diagnostic {
             span,
             message: message.into(),
             severity: Severity::Error,
-            rule: None,
-        }
-    }
-
-    /// An error the specification's rule `rule` refuses the text under.
-    pub fn refusal(span: Span, message: impl Into<String>, rule: &'static str) -> Diagnostic {
-        Diagnostic {
-            rule: Some(rule),
-            ..Diagnostic::error(span, message)
+            rule,
         }
     }
 }
