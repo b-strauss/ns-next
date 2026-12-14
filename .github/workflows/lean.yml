@@ -79,13 +79,10 @@ jobs:
     # generated programs about 90 s and the plugin's comparison over both
     # about 25 s; a runner has 4 threads. The job's length is otherwise
     # its other steps -- installing the toolchains and building xtask,
-    # and with it the runtime, from the shared cache. The runs of the
-    # lexer alone took 11 to 14 minutes; no run of the grammar's gate has
-    # been measured yet, and its length is estimated at 21 to 27 minutes
-    # with a cold Lake directory. The timeout is provisional until the
-    # first measured run of the grammar's gate, and then three times that
-    # run's length.
-    timeout-minutes: 75
+    # and with it the runtime, from the shared cache. The run measured on
+    # the batch's pull request, with a cold Lake directory, took 21.5
+    # minutes; the timeout is three times that, rounded.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v7
 
