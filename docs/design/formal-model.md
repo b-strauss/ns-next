@@ -880,10 +880,11 @@ and a symbol's from `ns-syntax`'s `Literal::String` and
 number's from the runtime's own reader,
 `ns_runtime::number_literal::read_number_literal`, the one function the
 compiler reads every number literal with ([compiler.md](compiler.md)),
-since `ns-syntax` keeps a number's text alone. So the grammar's differential run holds every literal's value
-to the model's, and the syntax fixtures `text-080` to `text-083` pin
-the numbers, strings, symbols and pattern literals whose reading has a
-case of its own. Five places take another shape than the AST's, each
+since `ns-syntax` keeps a number's text alone. So the grammar's
+differential run holds every literal's value to the model's, and the
+syntax fixtures `text-080` to `text-083` pin the numbers, strings,
+symbols and pattern literals whose reading has a case of its own. Five
+places take another shape than the AST's, each
 the book's:
 
 - **A chain of messages is one `send`** with its messages in a list,
@@ -2306,9 +2307,9 @@ variables `NS_NEXT_GENERATED_LEXER_TEXTS` and
 them to the test as system properties, declares the directories' names
 inputs and the run never up to date nor cached, so that every fresh
 draw is compared -- not each text an input, whose fingerprints took
-longer than the comparison and exhausted Gradle's heap: the Kotlin
-lexer meets every text and every program the model met. The texts are written at
-every run and never committed; without the variable, as in the commit
+longer than the comparison and exhausted Gradle's heap: the Kotlin lexer
+meets every text and every program the model met. The texts are written
+at every run and never committed; without the variable, as in the commit
 gate, the test compares the sources and the fixtures alone.
 
 The last run, on 2026-12-14: the sources and the fixtures, 1,137 files,
@@ -2649,16 +2650,16 @@ library `FormalModel` holds the model, and eight executables run it:
 `generate-grammar` (`formal-model/README.md`, "The layout").
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`;
-`lake exe check-axioms` ("Trust"); the book's grammar and lexical blocks held to
-what `lake exe generate-grammar` prints ("The book"); the compiled
-lexer, `lake exe
-lex-file`, over a comment nested 10,000 deep, an identifier of one
-mebibyte and a mebibyte of signed numbers, `-1` again and again, their
-pieces checked, and the differential run over the three, every run
-refused after 60 seconds -- the proofs say nothing of the stack or of
-time, and a lexer that recursed as deep as its input would overflow the
-stack on one of them, a lexer or a projection quadratic in its input
-take hours on one -- then a chain of 100,000 messages, every kind
+`lake exe check-axioms` ("Trust"); the book's grammar and lexical
+blocks held to what `lake exe generate-grammar` prints ("The book"); the
+compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep,
+an identifier of one mebibyte and a mebibyte of signed numbers, `-1`
+again and again, their pieces checked, and the differential run over the
+three, every run refused after 60 seconds -- the proofs say nothing of
+the stack or of time, and a lexer that recursed as deep as its input
+would overflow the stack on one of them, a lexer or a projection
+quadratic in its input take hours on one -- then a chain of 100,000
+messages, every kind
 the nesting limit counts at 128 and 129 levels deep and a mebibyte
 each of four texts of splits, through `dump-syntax` and the grammar's
 differential run, refused after 60 seconds too

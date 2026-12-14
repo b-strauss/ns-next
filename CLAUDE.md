@@ -656,8 +656,9 @@ and `cargo xtask spec` refuses a pointer that names no rule of the book.
 `formal-model/` — the formal model, a Lean 4 project no crate depends on
 (`docs/design/formal-model.md`): the grammar modelled and proved, held
 to `ns-syntax` by differential tests, the book's grammar and lexical
-productions generated from it, built in two batches, the lexer and the grammar, but for two proofs
-its plan named, every production reachable and productive
+productions generated from it, built in two batches, the lexer and the
+grammar, but for two proofs its plan named, every production reachable
+and productive
 (`docs/issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md`)
 and the printer's round trip
 (`docs/issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md`);
@@ -755,11 +756,11 @@ properties, failing on any disagreement; and `lake exe generate-syntax
 programs, each it claims parsed back as exactly its tree
 (`parseText_print`); and `lake exe generate-grammar`
 (`Differential/GenerateGrammar.lean`), which prints the book's grammar
-blocks, for each rule the grammar as `Derives`'s constructors state
-it -- read off the relation by an elaborator as the module is built,
-each premise as its predicate in `Grammar/Lookaheads.lean`, proved to
-hold where the premise does read declaratively and as the PEG reads
-it, a constructor or premise it cannot print failing the build -- and the PEG
+blocks, for each rule the grammar as `Derives`'s constructors state it
+-- read off the relation by an elaborator as the module is built, each
+premise as its predicate in `Grammar/Lookaheads.lean`, proved to hold
+where the premise does read declaratively and as the PEG reads it, a
+constructor or premise it cannot print failing the build -- and the PEG
 as `grammarTable` states it, and the lexical chapter's productions as
 `production` states them (formal-model.md, "The book"). The
 library and the executables build with `warningAsError`, so a `sorry`

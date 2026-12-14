@@ -488,14 +488,14 @@ beyond `propext`, `Classical.choice` and `Quot.sound` -- a `sorry` or a
 `native_decide` among them --, every one whose compiled code an
 `implemented_by` or an `extern` replaces, and every file under
 `FormalModel/` the root does not import ([formal-model.md](formal-model.md), "Trust"),
-then holds the grammar and lexical chapters' generated regions to what `lake exe
-generate-grammar` prints, failing naming each that differs
+then holds the grammar and lexical chapters' generated regions to what
+`lake exe generate-grammar` prints, failing naming each that differs
 (`xtask/src/grammar_blocks.rs`; [formal-model.md](formal-model.md), "The
-book"), and then the compiled lexer, `lake exe lex-file`, over a comment nested
-10,000 deep, an identifier of one mebibyte and a mebibyte of signed
-numbers, its pieces checked and the three compared with `ns-syntax`,
-then a chain of 100,000 messages and every kind the nesting limit
-counts at 128 and 129 levels deep through `dump-syntax` and the
+book"), and then the compiled lexer, `lake exe lex-file`, over a comment
+nested 10,000 deep, an identifier of one mebibyte and a mebibyte of
+signed numbers, its pieces checked and the three compared with
+`ns-syntax`, then a chain of 100,000 messages and every kind the nesting
+limit counts at 128 and 129 levels deep through `dump-syntax` and the
 grammar's differential run, every run refused after 60 seconds
 (`xtask/src/long_inputs.rs`), the lexer's differential run, which
 holds `ns-syntax`'s lexer to the proved one over every source of the

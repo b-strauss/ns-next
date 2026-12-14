@@ -105,9 +105,9 @@ Each decided with the user on 2026-11-23.
    grammar beneath them, a PEG over characters printed from the formal
    model's data into each lexical rule's generated region, each
    production proved equal to the relation the model's lexer is proved
-   against (formal-model.md, decision 45), `→` throughout the book a production read
-   declaratively and `←` one read as a PEG (formal-model.md, decision
-   43); the semantics are named abstract
+   against (formal-model.md, decision 45), `→` throughout the book a
+   production read declaratively and `←` one read as a PEG
+   (formal-model.md, decision 43); the semantics are named abstract
    operations in numbered steps, as ECMA-262 writes them; each instruction
    has a page in the frame of the JVM specification's chapter 6 --
    operands, encoding, the registers read and written, outer reach, jump
@@ -501,11 +501,11 @@ there are no actors: an asynchronous send signals the gap.
   structure and the grammar modelled, a lexer and a reference parser
   proved to compute exactly them, `ns-syntax`'s lexer and parser held
   to them by the differential runs of its gate, `cargo xtask gates
-  lean`, and the book's grammar and lexical blocks printed from it, which the gate
-  checks current. The first layer still leaves open the proof that
-  every production is reachable and productive and the printer's round
-  trip, issues 423 and 424; the semantics are the later layers, issues
-  425 and 426 (below).
+  lean`, and the book's grammar and lexical blocks printed from it,
+  which the gate checks current. The first layer still leaves open the
+  proof that every production is reachable and productive and the
+  printer's round trip, issues 423 and 424; the semantics are the later
+  layers, issues 425 and 426 (below).
 
 Open: [issue
 425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md),
