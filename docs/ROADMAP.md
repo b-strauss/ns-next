@@ -247,8 +247,8 @@ tier's foundation", "Speculation", "Inlining", "Floats in machine code",
 "Numbers", "On-stack replacement into optimized code".
 
 Open, after splitting at a fast path's merge, the eleventh stage, decided
-on 2026-12-08 and the road's next work once the grammar's formal model is
-built ([issue
+on 2026-12-08 and the road's next work now that the grammar's formal
+model is built ([issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md);
 [OPEN-WORK.md](OPEN-WORK.md), "Next"), in the stages' order: the fourth,
 inlined frame objects and the non-local return

@@ -491,16 +491,17 @@ there are no actors: an asynchronous send signals the gap.
   with the user on 2026-12-08 for a mechanized model in Lean 4, the
   grammar first (issue 417, below); its design -- the Lean grammar the
   book's one source, its blocks generated from it -- is
-  [formal-model.md](formal-model.md)'s, and the project, `formal-model/`,
-  has its first batch built, the lexical structure modelled and proved
-  and `ns-syntax`'s lexer held to it, its gate `cargo xtask gates
-  lean`, and of its second, the grammar, the relation, the reference
-  parser proved sound and complete for it, the differential runs and
-  the book's grammar blocks printed from it, which the gate checks
-  current.
+  [formal-model.md](formal-model.md)'s, and the project,
+  `formal-model/`, has the grammar built, its first layer: the lexical
+  structure and the grammar modelled, a lexer and a reference parser
+  proved to compute exactly them, `ns-syntax`'s lexer and parser held
+  to them by the differential runs of its gate, `cargo xtask gates
+  lean`, and the book's grammar blocks printed from it, which the gate
+  checks current; the semantics are the issue's later layers.
 
 Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-the grammar and the semantics are checked by no formal model;
+the semantics, the printer and the runtime's algorithms are checked by
+no formal model;
 [issue 5](../issues/0005-libtest-mimic-trial-cannot-name-rule-of-book.md),
 a `libtest-mimic` trial cannot name a rule of the book;
 [issue 7](../issues/0007-book-has-no-chapter-on-core-library.md), the

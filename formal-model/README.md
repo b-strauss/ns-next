@@ -44,10 +44,7 @@ directory:
 - the generated texts, written by `generate-lexical` -- random ones from
   a seed fresh at every run, which the log prints and the variable
   `NS_NEXT_LEXICAL_SEED` repeats, and every text of up to four
-  characters -- compared the same way, and then by the plugin's
-  `lexerComparisonTest`, which the variable
-  `NS_NEXT_GENERATED_LEXER_TEXTS` points at them
-  (`xtask/src/generated_texts.rs`);
+  characters -- compared the same way (`xtask/src/generated_texts.rs`);
 - the generated programs, written by `generate-syntax` -- random
   derivations of the grammar from a seed fresh at every run, which the
   log prints and the variable `NS_NEXT_SYNTAX_SEED` repeats, each walked
@@ -55,49 +52,102 @@ directory:
   and every sequence of up to three tokens over the reduced token
   alphabet in five frames, a code body read in both dialects and a
   class header and an instance side in a module of each dialect --
-  compared as the grammar's
-  differential run compares the sources, and then by the plugin's
-  `lexerComparisonTest`, which the variable
-  `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` points at them
-  (`xtask/src/generated_programs.rs`).
+  compared as the grammar's differential run compares the sources
+  (`xtask/src/generated_programs.rs`);
+- the plugin's `lexerComparisonTest`, once over the generated texts and
+  the generated programs, which the variables
+  `NS_NEXT_GENERATED_LEXER_TEXTS` and
+  `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` point at.
+
+On the development machine the group takes about four minutes where
+the model is built, three and a half of them the generated inputs, and
+`lake build` about two minutes more from a clean library.
 
 ## The layout
 
 - `FormalModel.lean`, the library's root, imports every module of the
   model.
-- `FormalModel/Lexical/`, the lexical structure: the characters and the
-  tokens, the declarative segmentation (`Segmentation.lean`), its
-  determinism (`Determinism.lean`) and its examples (`Examples.lean`),
-  and the lexer `lex` (`Lexer.lean`), proved to compute the one
-  segmentation (`LexerProofs.lean`).
-- `FormalModel/Grammar/`, the grammar: its alphabet, the lexer's
-  tokens with their spellings, and the two token splits, each proved to
-  cover the token it splits (`Alphabet.lean`); the rules a refusal
-  names, the dialect a language id selects, and the abstract syntax
-  with its JSON (`Syntax.lean`); a derivation tree's abstract syntax,
-  `abstractOf`, layout changing nothing it says (`Abstract.lean`); and
-  each premise's predicate as the book writes it, proved to hold where
-  the premise does both read as the grammar reads it (`Reads`) and
-  evaluated as the PEG (`Lookaheads.lean`).
-- `CheckAxioms.lean`, the trust check.
-- `FormalModel/Lexical/Projection.lean`, the projection of the model's
-  pieces onto `ns-syntax`'s tokens, proved to hide no token, and
-  `lexReading`, `lex` with the pieces before a refusal kept.
+- `FormalModel/Lexical/`, the lexical structure: the character classes
+  (`Characters.lean`); the tokens with their adjacency bit and the pieces
+  of a text (`Token.lean`); the declarative segmentation
+  (`Segmentation.lean`), its determinism (`Determinism.lean`) and its
+  examples, the near ties and the refusals (`Examples.lean`); the lexer
+  `lex` (`Lexer.lean`), proved to compute the one segmentation
+  (`LexerProofs.lean`); the projection of the model's pieces onto
+  `ns-syntax`'s tokens, proved to hide no token, and `lexReading`, `lex`
+  with the pieces before a refusal kept (`Projection.lean`); and the
+  generated texts: a catalogue of atoms -- a token, whitespace or a
+  comment, each spelled -- and what may follow each, `arrange`, which
+  separates atoms that may not touch, the random sequences drawn with
+  Plausible, their near misses, and the reduced alphabet the exhaustive
+  texts are spelled in (`Generate.lean`), each atom read as itself
+  before whatever may follow it (`GenerateSteps.lean`), and every
+  arranged sequence read back as its pieces (`lex_print_arranged`,
+  `GenerateProofs.lean`).
+- `FormalModel/Grammar/`, the grammar, in the order the root imports it:
+  - the alphabet, the lexer's tokens with their spellings, and the two
+    token splits, each proved to cover the token it splits
+    (`Alphabet.lean`); the rules a refusal names, the dialect a language
+    id selects, and the abstract syntax with its JSON (`Syntax.lean`);
+  - the grammar as a declarative relation, `Derives`, one constructor
+    an alternative, each PEG point a premise of the alternative it
+    decides (`Derivation.lean`); the side conditions on a derived tree
+    and a valid module, `Valid` (`Conditions.lean`); and the texts the
+    book decides by its PEG points and its splits, each a named theorem
+    (`Examples.lean`);
+  - the book's PEG as data with labeled failures and its interpreter,
+    `evaluate` (`Peg.lean`), memoized (`PegMemo.lean`); the book's
+    table, `grammarTable` (`PegTable.lean`); its admissibility, a
+    ranking the kernel checks, and the reference parser `parse` and
+    `parseModule` (`Admissible.lean`); and the relation's examples run
+    through the parser (`PegExamples.lean`);
+  - the reference parser's theorems: the weight the interpreter carries
+    (`Weight.lean`); a derivation reading its frontier (`Levels.lean`);
+    the levels of readings agreeing above the input's weight
+    (`Stability.lean`); every derivation bracket-balanced
+    (`Brackets.lean`); the PEG's big-step meaning, proved deterministic
+    (`Semantics.lean`), which the frame loop computes (`FrameLoop.lean`);
+    its successes deriving (`Soundness.lean`); completeness reduced to
+    obligations at the PEG's choice points (`Completeness.lean`),
+    discharged over the shapes a token takes (`Shapes.lean`), the
+    relation's first tokens and follows (`FirstFollow.lean`), where an
+    expression fails, reads nothing or throws by its first token
+    (`Starts.lean`), the lockstep clause (`Lockstep.lean`) and the check
+    of every site (`SiteCheck.lean`), their literal tables recomputed
+    (`Tables.lean`), and at the PEG points (`Points.lean`); each
+    premise's predicate as the book writes it, proved to hold where the
+    premise does both read as the grammar reads it (`Reads`) and
+    evaluated as the PEG (`Lookaheads.lean`); completeness's hypotheses
+    on the examples, imported by no proof
+    (`CompletenessExamples.lean`); an expression without a labeled
+    choice answering one level deeper (`Deeper.lean`); the class-side
+    lemma (`ClassSide.lean`); the negative premises answered by one
+    induction on the input's weight, giving `parse_sound` and
+    `parse_complete` (`Exclusion.lean`); the grammar unambiguous
+    (`valid_unique`), the labels changing no derivation
+    (`labels_change_no_derivation`) and the refusals sound
+    (`parse_refusal_sound`) (`Unambiguity.lean`); and the lexer
+    composed with the grammar, `parseText` and `parseCodeBodyText`
+    (`parseText_spec`, `Composition.lean`);
+  - a derivation tree's abstract syntax, `abstractOf`, layout changing
+    nothing it says (`Abstract.lean`), and every valid tree having one
+    (`AbstractTotal.lean`);
+  - the generated programs: a depth-bounded walk over the PEG's table of
+    the dialect a program's header selects, drawn with Plausible, its
+    tokens spelled by the lexical catalogue's atoms, the check a draft
+    must pass to be written (`ClaimedProgram`), the near misses, and the
+    reduced token alphabet the exhaustive sequences are spelled in
+    (`Generate.lean`), and every written program parsed back as exactly
+    its tree (`parseText_print`, `GenerateProofs.lean`).
+- `CheckAxioms.lean`, `lake exe check-axioms`: the trust check.
+- `LexFile.lean`, `lake exe lex-file <path>`: the lexer compiled, which
+  prints the pieces of a file one a line -- `token <kind> <start>
+  <stop> joined|alone`, `whitespace <start> <stop>`, `comment <start>
+  <stop> metadata|plain` -- or `refused <rule> <position>`, every offset
+  a UTF-8 byte offset.
 - `Differential/Lexer.lean`, `lake exe lexer-differential <dump.jsonl>`:
   the differential run, which compares `ns-next-analyzer dump-tokens`'
   documents with the compiled `lex` and fails on any disagreement.
-- `Differential/SyntaxRoundTrip.lean`, `lake exe syntax-round-trip
-  <dump.jsonl>`: decodes each line `ns-next-analyzer dump-syntax`
-  prints with the model's strict `FromJson`, writes it again with
-  `ToJson` and fails on any byte that differs.
-- `FormalModel/Lexical/Generate.lean`, the generated texts: a catalogue
-  of atoms -- a token, whitespace or a comment, each spelled -- and
-  what may follow each, `arrange`, which separates atoms that may not
-  touch, the random sequences drawn with Plausible, their near misses,
-  and the reduced alphabet the exhaustive texts are spelled in;
-  `GenerateSteps.lean`, each atom read as itself before whatever may
-  follow it, and `GenerateProofs.lean`, every arranged sequence read
-  back as its pieces (`lex_print_arranged`).
 - `Differential/GenerateLexical.lean`, `lake exe generate-lexical
   --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
   random texts and their near misses into `random/`, every text of each
@@ -105,20 +155,23 @@ directory:
   file of its exact bytes. The `lean` gate writes them into
   `target/formal-model/generated/` at every run and compares them with
   `ns-syntax` and with the plugin's lexer; none is committed.
+- `Differential/SyntaxRoundTrip.lean`, `lake exe syntax-round-trip
+  <dump.jsonl>`: decodes each line `ns-next-analyzer dump-syntax`
+  prints with the model's strict `FromJson`, writes it again with
+  `ToJson` and fails on any byte that differs.
 - `Differential/Syntax.lean`, `lake exe syntax-differential
   <dump.jsonl>`: the grammar's differential run, which parses each file
   the dump names with `parseText`, or a code body with
   `parseCodeBodyText`, compares its abstract syntax or its refusal's
   rule with `ns-syntax`'s and the editor's recovery with decision 16,
   and fails on any disagreement.
-- `FormalModel/Grammar/Generate.lean`, the generated programs: a
-  depth-bounded walk over the PEG's table of the dialect a program's
-  header selects, drawn with Plausible, its
-  tokens spelled by the lexical catalogue's atoms, the check a draft
-  must pass to be written (`ClaimedProgram`), the near misses, and the
-  reduced token alphabet the exhaustive sequences are spelled in;
-  `GenerateProofs.lean`, every written program parsed back as exactly
-  its tree (`parseText_print`).
+- `Differential/GenerateSyntax.lean`, `lake exe generate-syntax
+  --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
+  random programs and their near misses into `random/`, every framed
+  sequence of each length up to `<length>` into `exhaustive/`. The
+  `lean` gate writes them into
+  `target/formal-model/generated-programs/` at every run and compares
+  them with `ns-syntax` and with the plugin's lexer; none is committed.
 - `Differential/GenerateGrammar.lean`, `lake exe generate-grammar`: the
   book's grammar blocks, for each rule of the grammar chapter with
   productions the grammar as the constructors of `Derives` state it --
@@ -128,28 +181,16 @@ directory:
   differently once for each. It imports Lean for the elaborator and links
   its library, so it runs through `lake exe`, which puts that library on
   its path.
-- `Differential/GenerateSyntax.lean`, `lake exe generate-syntax
-  --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
-  random programs and their near misses into `random/`, every framed
-  sequence of each length up to `<length>` into `exhaustive/`. The
-  `lean` gate writes them into
-  `target/formal-model/generated-programs/` at every run and compares
-  them with `ns-syntax` and with the plugin's lexer; none is committed.
-- `fixtures/syntax/`, texts the grammar's differential run compares
-  beside the repository's modules: a refusal under every rule a text
-  can break, the headers and their dialects, the ordered choices, the
-  split `>`, the `-` beside a number, and code bodies under
-  `code-bodies/<dialect>/`; its `README.md` says what each pins.
 - `fixtures/lexical/`, texts the differential run compares beside the
   repository's modules: the near ties the book decides, every lexical
   refusal and characters no module holds, byte for byte
   (`.gitattributes`), formatted by no one; its `README.md` says what
   each pins.
-- `LexFile.lean`, `lake exe lex-file <path>`: the lexer compiled, which
-  prints the pieces of a file one a line -- `token <kind> <start>
-  <stop> joined|alone`, `whitespace <start> <stop>`, `comment <start>
-  <stop> metadata|plain` -- or `refused <rule> <position>`, every offset
-  a UTF-8 byte offset.
+- `fixtures/syntax/`, texts the grammar's differential run compares
+  beside the repository's modules: a refusal under every rule a text
+  can break, the headers and their dialects, the ordered choices, the
+  split `>`, the `-` beside a number, and code bodies under
+  `code-bodies/<dialect>/`; its `README.md` says what each pins.
 
 ## References to the book
 

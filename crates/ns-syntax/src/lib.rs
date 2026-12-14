@@ -1,6 +1,7 @@
 #![warn(clippy::all)]
 
-//! Lexer, AST, and parser for the Newspeak3 textual syntax.
+//! Lexer, AST, and parser for Newspeak's textual syntax, in each dialect a
+//! module's language id selects (`ast::Dialect`).
 
 pub mod ast;
 mod attach;

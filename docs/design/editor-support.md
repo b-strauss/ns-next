@@ -2281,8 +2281,10 @@ The server's own tests are described under its section, above ("Testing").
   the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`,
   and over the texts no source has: the formal model's lexical fixtures
   (`formal-model/fixtures/lexical/`), and, when the formal model's gate
-  runs it, the texts `generate-lexical` wrote for that run, named by
-  `NS_NEXT_GENERATED_LEXER_TEXTS` and compared in parallel batches
+  runs it, the texts `generate-lexical` and the programs
+  `generate-syntax` wrote for that run, named by
+  `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`
+  and compared in parallel batches
   (`formal-model.md`, "The differential run"): kind and span of every
   token must agree, the tokens of a refused text included; kind, span and metadata bit of every comment, the
   Kotlin side's `NewspeakDocComments.isMetadataText` held to
@@ -2292,8 +2294,9 @@ The server's own tests are described under its section, above ("Testing").
   command line under Windows' length limit.
   It is a test task of its own, `lexerComparisonTest`, which `check`
   depends on beside `test`: its inputs are those `.ns` files -- and,
-  when the variable names the generated texts, their directory's name,
-  the run then never up to date nor cached, since each draw is new --
+  when the variables name the generated texts and programs, their
+  directories' names, the run then never up to date nor cached, since
+  each draw is new --
   not a
   golden's `.toml`, which the comparison does not read -- and what
   `dump-tokens` answers derive from, `ns-syntax`'s sources, the analyzer's

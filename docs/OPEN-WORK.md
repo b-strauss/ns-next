@@ -8,43 +8,26 @@ piece of work.
 
 ## Next
 
-**The grammar checked by a formal model, its second batch: the grammar**
-(decided with the user on 2026-12-08 and 2026-12-09; [issue
+**The formal model's later layers** (decided with the user on 2026-12-08;
+[issue
 417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
-[formal-model.md](design/formal-model.md)). The first batch, the lexer,
-is built (2026-12-10): the book's lexical structure in Lean 4 as a
-declarative segmentation, a lexer proved to compute its one solution,
-and `ns-syntax`'s lexer and the plugin's held to it over every source
-and generated texts by `cargo xtask gates lean`. The second builds on
-it, as `formal-model.md` decides: the grammar of
-`docs/spec/language/grammar.md` over the model's tokens with their
-adjacency bit, its side conditions by kind -- a radix number's range
-and digits (`syntax.literal.number`) among them, which the lexer leaves
-to it -- and the nesting limit and the gaps as conditions; the PEG as
-data, a reference parser proved sound and strongly complete for the
-grammar, and the theorem composing it with the lexer; the derivation
-tree and the abstract syntax; the canonical type grammar, the sources
-checked against it first, and structured pattern literals, in the model
-and in `ns-syntax`; `ns-syntax`'s parser diagnostics naming their
-rules; `ns-next-analyzer dump-syntax` and the grammar's differential
-tests over the sources and generated programs; and the book's grammar
-blocks generated from the model. Built so far: the grammar as a
-declarative relation with its side conditions, the PEG as data, and
-the reference parser proved sound and strongly complete for it, the
-grammar unambiguous, its labels safe, its refusals sound, and the
-theorem composing it with the lexer (`formal-model.md`, "The reference
-parser's theorems"), and the grammar's differential tests over the
-sources and generated programs (`formal-model.md`, "The differential
-run"), and the book's grammar blocks printed from the model and checked
-current by the gate, which closed [issue
-4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md)
-(`formal-model.md`, "The book").
-The questions known before it began -- a class header's two readings
-and the type annotations against the canonical type grammar -- were
-decided with the user on 2026-12-11 (`formal-model.md`, decisions 25 to
-28). It needs a plan of its own. NewspeakNext's own syntax, which a
-later batch builds, is an open design question ([issue
-421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)).
+[formal-model.md](design/formal-model.md)). The first layer, the grammar,
+is built in Lean 4 in two batches (2026-12-10 and 2026-12-14): the book's
+lexical structure and grammar as a declarative segmentation and a
+declarative relation with side conditions, a lexer and a reference
+parser of the book's PEG proved to compute exactly them, the grammar
+unambiguous, the book's grammar blocks generated from the model, and
+`ns-syntax`'s lexer and parser held to the model over every source,
+fixtures and generated texts and programs by `cargo xtask gates lean`.
+What follows are the issue's later layers, each on the one before: the
+static semantics -- name resolution through the lexical nesting, `outer`
+and `self`, access control, mixin clauses and slot declarations, with
+the resolver tested against it --, then the dynamic semantics as an
+executable reference interpreter, algorithms of the runtime, and a
+checker of the optional types. The next layer needs its design questions
+decided with the user and a plan of its own. NewspeakNext's own syntax,
+which a later batch of the grammar builds, is an open design question
+([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)).
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue

@@ -4,9 +4,10 @@
 # and its gate", "Trust"), the book's grammar blocks held to what the
 # model prints ("The book"), the compiled lexer and parser over long
 # inputs, the lexer's differential run over every source and over
-# generated texts ("The differential run"), over which the plugin's
-# lexer is compared with `ns-syntax`'s too, and the grammar's over every
-# source and its fixtures. A pull request runs it when it changes the
+# generated texts ("The differential run"), and the grammar's over every
+# source, its fixtures and generated programs, over which generated
+# texts and programs the plugin's lexer is compared with `ns-syntax`'s
+# too. A pull request runs it when it changes the
 # model, what the model is held to -- the book, the parser, the token
 # and syntax dumps the differential runs read and the sources they
 # compare -- the
@@ -66,16 +67,15 @@ jobs:
   lean:
     name: formal model
     runs-on: ubuntu-latest
-    # The gate's proofs built 8 s cold on the development machine
-    # (2026-12-10: Lake's directory deleted, the dependencies cloned, the
-    # model and the trust check built and run) before the generated texts'
-    # proofs joined them, which take about a minute more; the generated
-    # texts, written and compared with the model, take about 100 s there,
-    # on 24 threads, and the plugin's comparison over them about 20 s more,
-    # several minutes each on a runner's 4. The job's length is otherwise its
-    # other steps -- installing the toolchains and building xtask, and with
-    # it the runtime, from the shared cache. The first run took 14 minutes;
-    # the timeout is about three times that.
+    # On the development machine, on 24 threads (2026-12-14), the model
+    # builds from a clean library in about 134 s, the generated texts,
+    # written and compared with the model, take about 100 s, the
+    # generated programs about 90 s and the plugin's comparison over both
+    # about 25 s; a runner has 4 threads. The job's length is otherwise
+    # its other steps -- installing the toolchains and building xtask,
+    # and with it the runtime, from the shared cache. The first run, of
+    # the lexer alone, took 14 minutes; the timeout is about three times
+    # that.
     timeout-minutes: 42
     steps:
       - uses: actions/checkout@v7

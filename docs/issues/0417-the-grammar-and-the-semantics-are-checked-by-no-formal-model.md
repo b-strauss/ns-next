@@ -1,5 +1,5 @@
 ---
-title: "The grammar and the semantics are checked by no formal model"
+title: "The semantics, the printer and the runtime's algorithms are checked by no formal model"
 kind: enhancement
 areas: [syntax, tooling]
 priority: P2
@@ -11,14 +11,16 @@ related: [4, 75, 277, 416, 420, 421]
 
 ### Motivation
 
-What ns-next guarantees is checked by examples: the goldens under both
-lowerings, the corpus, the lexer comparison with the plugin, the
-formatting gate, the verifiers, the replay and the stress modes. They
-show that the programs the repository has behave; they say nothing of
-the programs it does not have (`solving-at-the-cause`). The specification
-book states the grammar in EBNF and the semantics in prose, so neither
-can be checked mechanically, and an ambiguity in either, or a gap against
-Bracha's specification, is found only when a program meets it.
+What ns-next guarantees beyond its grammar is checked by examples: the
+goldens under both lowerings, the corpus, the formatting gate, the
+verifiers, the replay and the stress modes. They show that the programs
+the repository has behave; they say nothing of the programs it does not
+have (`solving-at-the-cause`). The grammar is modelled and proved in
+Lean and `ns-syntax` held to it (below), but the specification book
+states the semantics in prose, so they cannot be checked mechanically,
+and an ambiguity in them, or a gap against Bracha's specification, is
+found only when a program meets it; neither the printer's round trip
+nor any algorithm of the runtime is proved.
 
 A model in Lean 4 can be proved, and run. The direction decided with the
 user is verification-guided development: an algorithm or a rule is
@@ -101,9 +103,10 @@ the book's one source, its blocks generated from it -- are decided in
 [formal-model.md](../design/formal-model.md), with the user on
 2026-12-08 and 2026-12-09.
 
-The first layer is built in batches. The first, the lexer, is built
-(2026-12-10, branch `feature/lean-grammar`; formal-model.md, "The
-lexical model", "The differential run"):
+The first layer and the reference parser of item 2 are built, in two
+batches on the branch `feature/lean-grammar`. The first, the lexer
+(2026-12-10; formal-model.md, "The lexical model", "The differential
+run"):
 
 - the project with Lean's core, Batteries and Plausible pinned, its
   executables `check-axioms`, `lex-file`, `lexer-differential` and
@@ -111,8 +114,7 @@ lexical model", "The differential run"):
 - the book's lexical structure as a declarative segmentation, proved
   deterministic (`Segments.unique`), and a lexer `lex`, proved to
   compute its one solution (`lex_sound`, `lex_complete`,
-  `segmentation_exists_unique`), 1,598 theorems on Lean's standard
-  axioms only;
+  `segmentation_exists_unique`), on Lean's standard axioms only;
 - every lexer diagnostic of `ns-syntax` naming its rule, and
   `dump-tokens` writing the tokens' bytes and the refusals;
 - the comparison of `ns-syntax`'s lexer with the model, through a
@@ -129,11 +131,57 @@ lexical model", "The differential run"):
   `||` a binary selector wherever the grammar expects one, so that the
   book now reads `#||` as a symbol (2026-12-10).
 
-The second batch, the grammar, is next: the grammar over the model's
-tokens with its side conditions, the PEG as data and the reference
-parser of item 2, the abstract syntax, `dump-syntax` and the grammar's
-differential tests, and the book's grammar blocks generated, which
-closed issue 4 (2026-12-14).
+The second, the grammar (2026-12-14; formal-model.md, "The grammar as
+a declarative relation", "The reference parser's theorems", "The
+differential run", "The book"):
+
+- the grammar over the model's tokens as a declarative relation,
+  `Derives`, with its side conditions on the derived tree and a valid
+  module, `Valid`, the PEG points stated as premises of the
+  alternatives they decide; the book's PEG as data with labeled
+  failures, `grammarTable`, proved admissible, and its interpreter, the
+  reference parser `parse`;
+- the reference parser proved sound and strongly complete for the
+  relation (`parse_sound`, `parse_complete`), the grammar unambiguous
+  (`valid_unique`), the labels changing no derivation
+  (`labels_change_no_derivation`), its refusals sound
+  (`parse_refusal_sound`), and the lexer composed with it
+  (`parseText_spec`) -- item 1's unambiguity through a deterministic
+  parser proved complete, and item 2's reference parser;
+- the abstract syntax of a derivation tree (`abstractOf`), layout
+  changing nothing it says (`abstractOf_layout_free`) and every valid
+  tree having one (`abstractOf_of_valid`), and `ns-next-analyzer
+  dump-syntax`, `ns-syntax`'s AST as the same abstract syntax in JSON,
+  which the model reads back byte for byte;
+- in `ns-syntax`: type annotations by the canonical type grammar, the
+  class header's two readings, pattern literals kept structured, the
+  closing `>` and the `||` split where the grammar expects them, a
+  binary selector beginning with `||`, the dialect the language id
+  selects, and every parser diagnostic naming the rule of the book that
+  refuses its text;
+- the grammar's differential run, `ns-syntax`'s parser held to the
+  reference parser -- the abstract syntax on acceptance, the rule on
+  refusal -- and `parse_for_editor` to its two properties, over every
+  source, fixtures of every refusal, the ordered choices and the
+  dialects, the long inputs, among them a chain of 100,000 messages,
+  and generated programs: random derivations of the grammar proved to
+  read back as themselves (`parseText_print`), as long as issue 277's
+  chains among them, their near misses, and every sequence of up to
+  three tokens over a reduced alphabet; it found the departures of
+  `ns-syntax` from the book's grammar, fixed in the parser, and one
+  language question, decided with the user: a superclass clause's
+  message carries no `<-:` (formal-model.md, decision 42);
+- the book's grammar blocks printed from the relation's constructors
+  and the PEG's table by `generate-grammar`, each premise as a
+  predicate proved to read the same declaratively and as the PEG
+  (formal-model.md, decision 43), and checked current by the gate,
+  which closed issue 4.
+
+The model is 13,044 constants, 6,489 of them theorems, on Lean's
+standard axioms only (2026-12-14). Of items 1 and 2, not built: the
+proof that every production is reachable and productive, and the
+printer's round trip. NewspeakNext's own productions are
+[issue 421](0421-newspeaknext-has-no-syntax-of-its-own.md)'s.
 
 ### Prior art
 

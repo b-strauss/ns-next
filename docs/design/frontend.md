@@ -3,13 +3,16 @@
 > **Status:** built.
 > **Code:** `crates/ns-syntax/` — lexer, tokens, AST (`ast.rs`, lossless
 > except for layout), recursive-descent and Pratt parser, `Span`,
-> diagnostics; the comment attachment (`attach.rs`, held to the test-only
+> diagnostics, each naming the rule of the book that refuses its text
+> (`Diagnostic::rule`); the dialect a language id selects (`ast::Dialect`);
+> types by the canonical type grammar (`parser/types.rs`); the comment
+> attachment (`attach.rs`, held to the test-only
 > reference in `attach/reference.rs`) and the comparison
 > without positions (`positions.rs`); for an editor, `parse_for_editor`
 > (`lib.rs`), the recovery with its work budget (`parser/declaration.rs`,
 > `parser/mod.rs`), the AST's `Delimiters`, and `Send`'s link-by-link drop,
-> clone and `receiver_chain` (`ast.rs`); for code compiled outside any
-> module -- the debugger's evaluated expression -- `parse_code_body`
+> clone, equality, `Debug` and `receiver_chain` (`ast.rs`); for code
+> compiled outside any module -- the debugger's evaluated expression -- `parse_code_body`
 > (`lib.rs`), a code body that is the whole input; the recovery's tests in
 > `tests/recovery.rs`, the attachment's in `tests/attachment.rs`; the
 > corpus benchmark in `benches/corpus.rs`. The
@@ -181,7 +184,9 @@ The productions, and what the parser does with each:
   `r[syntax.inheritance-clause]`): a prefix (`outer N`, `self` or `super`),
   the receiver, and at most one message -- unary, binary or keyword, whose
   arguments may be any binary or unary expressions. `Object new foo` is
-  refused.
+  refused, and so is a `<-:` before the message, which a message clause
+  does not have (formal-model.md, decision 42); a mixin application's
+  clause reads the same.
 - §6.2's mixin application (`r[syntax.mixin-application]`) follows an
   explicit superclass clause: `mixinAppSuffix → (mixinOperator
   inheritanceClause)+ (dot | classBody)`, so `class C = S ms <: M1 m1 <: M2
@@ -925,8 +930,10 @@ benchmark framework, and runs in the release profile.
 
 ## Errors
 
-Lexer and parser collect `Diagnostic { span, message, severity }` and report all
-of them. Malformed input is never a panic.
+Lexer and parser collect `Diagnostic { span, message, severity, rule }` and
+report all of them. Malformed input is never a panic. Every diagnostic names
+the rule of the book that refuses its text, and `parse` and `parse_code_body`
+answer them in the formal model's reference parser's order ("Recovery").
 
 ## Recovery
 

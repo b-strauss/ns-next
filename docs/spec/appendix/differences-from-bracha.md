@@ -179,7 +179,7 @@ tokens, so `class Pair = other = Object new () ()` has the factory `=`,
 `class A = p = S foo bar () ()` the superclass `p` sent `=`, and
 `class A = p = (S) () ()` is refused, as Bracha's grammar refuses it
 ([`syntax.class-declaration`](../language/grammar.md#r-syntax.class-declaration)).
-**Why:** the book's grammar is to be a declarative one, the formal model
+**Why:** the book's grammar is a declarative one, the formal model
 proving that the parsing expression grammar recognizes the same texts;
 an ordered choice that matters is then a condition the declarative
 grammar states, and the language stays Bracha's. Decided with the user

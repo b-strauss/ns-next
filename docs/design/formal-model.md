@@ -12,16 +12,16 @@ the static and the dynamic semantics, algorithms of the runtime and a
 type checker are its later layers.
 
 The design below was decided with the user on 2026-12-08 and
-2026-12-09, one question at a time; each section names the decision's
-reasons and the options it was chosen over. It is built in batches.
-The first, the lexer, is built: the Lean project `formal-model/` and
-its gate, the lexical structure as a declarative segmentation, a lexer
-proved to compute its one solution, and the comparison of
-`ns-syntax`'s lexer and the plugin's with it over every source of the
-repository and over generated texts ("The lexical model", "The
-differential run"). The second, the grammar, is under way
-([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)):
-the book states the decided grammar, and `ns-syntax` reads it -- type
+2026-12-09, one question at a time, and the questions building the
+grammar raised from 2026-12-11 to 2026-12-14 likewise; each section
+names the decision's reasons and the options it was chosen over. The
+first layer is built, in two batches. The first, the lexer: the Lean
+project `formal-model/` and its gate, the lexical structure as a
+declarative segmentation, a lexer proved to compute its one solution,
+and the comparison of `ns-syntax`'s lexer and the plugin's with it over
+every source of the repository and over generated texts ("The lexical
+model", "The differential run"). The second, the grammar: the book
+states the decided grammar, and `ns-syntax` reads it -- type
 annotations by the canonical type grammar, the class header's two
 readings, pattern literals kept structured, vertical bars read as
 Bracha's, a `||` split where a `|` is expected, a binary selector that
@@ -39,7 +39,14 @@ invariant (`Weight.lean`), a derivation's reading of its frontier
 (`FrameLoop.lean`), the meaning's successes proved to derive, what
 `parse` accepts placed where the question of the first alternative is
 answered at what its run reaches, and so `Valid` there
-(`Soundness.lean`), every derivation bracket-balanced (`Brackets.lean`),
+(`Soundness.lean`), completeness reduced to obligations at the PEG's
+choice points (`Completeness.lean`) and those obligations discharged --
+by the first token over the shapes the grammar tells tokens apart by
+(`Shapes.lean`, `FirstFollow.lean`, `Starts.lean`, `SiteCheck.lean`,
+their literal tables recomputed in `Tables.lean`), by the lockstep
+clause where the first token does not settle them (`Lockstep.lean`),
+and at the PEG points from their constructors' premises
+(`Points.lean`) --, every derivation bracket-balanced (`Brackets.lean`),
 an expression without a labeled choice answering one level deeper what
 it answers, or the nesting limit's throw (`Deeper.lean`), the class-side
 lemma, which excludes a class declaration's reading through its first
@@ -58,13 +65,21 @@ syntax of a derivation tree, `abstractOf`, layout changing nothing it
 says (`abstractOf_layout_free`, `Abstract.lean`) and every valid tree
 having one (`abstractOf_of_valid`, `AbstractTotal.lean`), and
 `dump-syntax`, whose JSON the model reads back byte for byte ("The
-abstract syntax of a derivation tree"); and the grammar's differential
+abstract syntax of a derivation tree"); the grammar's differential
 run, `ns-syntax`'s parser and its editor's recovery held to the
 reference parser over every source and over fixtures of every refusal,
-and over generated programs ("The differential run"); and the book's
-grammar blocks, printed from the relation's constructors and the PEG's
-table by `generate-grammar` ("The book"). NewspeakNext's own
-productions are a later batch's (decision 33).
+and over generated programs proved to read back as themselves
+(`parseText_print`, `Generate.lean`, `GenerateProofs.lean`) ("The
+differential run"); and the book's grammar blocks, printed from the
+relation's constructors and the PEG's table by `generate-grammar`, each
+premise as a predicate proved to read the same declaratively and as
+the PEG (`Lookaheads.lean`), and checked current by the gate ("The
+book"). `formal-model/README.md`, "The layout", says what each module
+holds. NewspeakNext's own productions are a later batch's (decision
+33; [issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
+and the later layers -- the static and the dynamic semantics, the
+runtime's algorithms and a type checker -- are not built
+([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)).
 
 ## Why
 
@@ -264,9 +279,10 @@ grammar of today; `NewspeakNext`, a dialect of its own
 shared, and a code body the debugger evaluates takes the dialect of the
 module its frame stands in. Two decisions with the user on 2026-12-11:
 
-- **Only the switch is built in this batch** (decision 33):
-  NewspeakNext's grammar is Newspeak3's until a later batch gives it
-  productions of its own, and the model, `ns-syntax`, the dumps and the
+- **Only the switch is built** (decision 33): NewspeakNext's grammar
+  is Newspeak3's until a later batch gives it productions of its own
+  ([issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
+  and the model, `ns-syntax`, the dumps and the
   differential tests carry the dialect, so that the later batch adds
   productions without rebuilding them. `ns-syntax` carries it: a module's
   id decides `Module::dialect`, the parser holds it as one field that
@@ -637,7 +653,8 @@ What the first batch decided, beside the design above:
   `2r12` are each one radix number token to the lexer, as the book
   states the radix's range and the digits' values under
   `r[syntax.literal.number]`; `ns-syntax`'s parser refuses them, and
-  the second batch holds that refusal to the model.
+  the grammar's differential run holds that refusal to the model
+  (`Refuses`, `Conditions.lean`).
 - **Every diagnostic names its rule.** `Diagnostic::rule` holds the
   rule's identifier for every diagnostic of `ns-syntax`'s lexer, for
   `source_too_long` and for every diagnostic of its parser -- the label
@@ -2143,31 +2160,32 @@ and `é`. The gate draws 10,000 random texts from a seed fresh at every
 run, which its log prints and `NS_NEXT_LEXICAL_SEED` repeats, writes
 every text of up to four characters -- 621,881 files with the near
 misses, into `target/formal-model/generated/` -- and compares them as it
-compares the sources, the dumps run in parallel, in about 90 seconds on
-the development machine. A generator whose draws fail, or a run that
+compares the sources, the dumps run in parallel, in about 100 seconds
+on the development machine. A generator whose draws fail, or a run that
 writes fewer texts than asked, fails twice over: `generate-lexical`
 exits with status 1 when it wrote fewer random texts, near misses or
 exhaustive texts than its arguments ask, and the gate counts the files
 in each directory it had written, so that a failed seed never leaves the
-exhaustive texts alone to compare. Then the gate runs the plugin's
-`lexerComparisonTest` through its Gradle wrapper over the same
-directory, which the variable `NS_NEXT_GENERATED_LEXER_TEXTS` names to
-the build, which hands it to the test as a system property, declares
-the directory's name an input and the run never up to date nor cached,
-so that every fresh draw is compared -- not each text an input, whose
-fingerprints took longer than the comparison and exhausted Gradle's
-heap: the
-Kotlin lexer meets every text the model met. The texts are written at
+exhaustive texts alone to compare. Once the generated programs are
+compared too (below), the gate runs the plugin's `lexerComparisonTest`
+once through its Gradle wrapper over both directories, which the
+variables `NS_NEXT_GENERATED_LEXER_TEXTS` and
+`NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, which hands
+them to the test as system properties, declares the directories' names
+inputs and the run never up to date nor cached, so that every fresh
+draw is compared -- not each text an input, whose fingerprints took
+longer than the comparison and exhausted Gradle's heap: the Kotlin
+lexer meets every text and every program the model met. The texts are written at
 every run and never committed; without the variable, as in the commit
 gate, the test compares the sources and the fixtures alone.
 
-The last run, on 2026-12-11: the sources and the fixtures, 1,125 files,
-846,688 tokens, 24,120 comments and 38 refusals; the generated texts,
-621,881 files, 2,093,995 tokens, 165,740 comments and 256,599 refusals,
+The last run, on 2026-12-14: the sources and the fixtures, 1,135 files,
+848,115 tokens, 24,168 comments and 38 refusals; the generated texts,
+621,881 files, 2,133,977 tokens, 151,894 comments and 255,980 refusals,
 the counts of the random ones varying with the seed; no disagreement.
-The generated texts took about two minutes on the development machine:
-their writing 64 seconds, the model's comparison 35 and the plugin's
-about 20, of which the test itself took 11.
+The generated texts took 100 seconds on the development machine, their
+writing 65 and the model's comparison 35, and the plugin's test 11
+seconds of its run over the texts and the programs.
 
 The grammar's comparison is built over the sources and fixtures of its
 own (decision 20). `cargo xtask gates lean` runs `ns-next-analyzer
@@ -2235,8 +2253,8 @@ The last run, on 2026-12-14: the sources and the fixtures, 1,062
 files, 1,010 accepted and 52 refused, the round trip over the same
 1,062 lines; the long inputs, 19 files, 10 accepted and 9 refused, in
 about two seconds; no disagreement. The run over the sources and the
-fixtures took about ten seconds on the development machine, most of it
-the dumps.
+fixtures took about seven seconds on the development machine, most of
+it the dumps.
 
 Beside the sources and the fixtures the parsers are compared over
 generated programs (decision 8; `formal-model/FormalModel/Grammar/Generate.lean`,
@@ -2295,20 +2313,23 @@ with the near misses and the 304,400 framed sequences into
 committed, and compares 415,280, the code bodies once in each dialect; `generate-syntax` exits with status 1 and the gate fails
 where fewer were written than asked, as for the texts. They are
 compared as the sources are, by `dump-syntax` and
-`syntax-differential`, and then by the plugin's `lexerComparisonTest`,
-to which `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
-`NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
+`syntax-differential`, and then, with the texts, by the plugin's
+`lexerComparisonTest`, to which `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`
+names their directory as `NS_NEXT_GENERATED_LEXER_TEXTS` names the
+texts'.
 
-The last run, on 2026-12-14: 10,000 programs from 14,144 drafts, 3,353
-headed by `Newspeak3`, 3,396 by `NewspeakNext` and 3,251 by none, and
-40,000 near misses, the 304,400 sequences, 415,280 compared, 34,935
-accepted and 380,345 refused, the counts varying with the seed; no
-disagreement. The programs took about two minutes on the development
-machine: their writing 45 seconds, the model's comparison 45 and the
-plugin's 27. The runs before it found the defects of
-`ns-syntax` the book's grammar named -- a refusal under another rule
-than the one its PEG meets first, a text accepted the grammar derives
-nothing from -- and one language question, decision 42.
+The last run, on 2026-12-14: 10,000 programs from 14,256 drafts, 3,308
+headed by `Newspeak3`, 3,363 by `NewspeakNext` and 3,329 by none, and
+40,000 near misses, the 304,400 sequences, 415,280 compared, 34,990
+accepted and 380,290 refused, the counts varying with the seed; no
+disagreement. The programs took about 90 seconds on the development
+machine, their writing 47 and the model's comparison 45; the plugin's
+one run over the texts and the programs took 26 seconds, its test 20 of
+them, 11 over the texts and 8 over the programs. The runs before it
+found the defects of `ns-syntax` the book's grammar named -- a refusal
+under another rule than the one its PEG meets first, a text accepted
+the grammar derives nothing from -- and one language question, decision
+42.
 
 The plugin's lexer stays compared with `dump-tokens`, transitively held
 to the model; the generated texts join its inputs in the `lean` gate,
@@ -2489,7 +2510,10 @@ and its fixtures, then the round trip of every line of its dump and of
 the analyzer's recorded line through the model's JSON; and the
 generated texts and programs, compared with the model and then by the
 plugin's `lexerComparisonTest`, which needs a JDK ("The differential
-run").
+run"). On the development machine the group takes about four minutes
+where the model is built, three and a half of them the generated
+inputs, and about two minutes more where `lake build` builds it from a
+clean library.
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
 syntax dump, a source the differential runs compare, the plugin's
@@ -2501,20 +2525,22 @@ touching those paths, any file under `xtask/` or the workflow, and at
 every push to `master`; its timeout of 42 minutes is about three times
 the 14 minutes its first run took.
 
-The model is about 40,800 lines of Lean: 7,650 in the lexical
-model's 11 modules, 32,000 in the grammar's 35 -- a fifth of them
-the alphabet, the abstract syntax, the relation, the PEG table and the
-examples, the rest the reference parser's proofs, the abstract
-syntax's totality and the generated programs -- and the executables'.
-It declares 12,740 constants, 6,319 of them theorems, the equation lemmas and induction
-principles Lean derives among them. On the development machine
-`lake build` from a clean library takes two to two and a half minutes,
+The model is about 42,400 lines of Lean: 7,670 in the lexical
+model's 11 modules, 32,900 in the grammar's 36 -- a fifth of them
+the alphabet, the abstract syntax, the relation, its conditions, the
+PEG table and the examples, the rest the interpreter, the reference
+parser's proofs, the abstract syntax and its totality, the premises'
+predicates and the generated programs -- and 1,830 in the root and the
+executables. It declares 13,044 constants, 6,489 of them theorems, the
+equation lemmas and induction principles Lean derives among them. On
+the development machine `lake build` from a clean library takes two to
+two and a half minutes, 134 seconds on 2026-12-14,
 the length of the chain of imports from `Characters.lean` through the
 lexical model's determinism and the reference parser's proofs to
 `Composition.lean`, each module of which waits for the one before; the
 longest modules off that chain, the lexical model's generated-text
 steps (`GenerateSteps.lean`), the grammar's examples and the abstract
-syntax's totality (`AbstractTotal.lean`, about 60 seconds, most of it
+syntax's totality (`AbstractTotal.lean`, about 55 seconds, most of it
 `Derives.fits`), finish while it runs. A change to one proof module
 rebuilds it and what imports it in seconds, but for
 `AbstractTotal.lean`, and `check-axioms` takes
@@ -2550,4 +2576,7 @@ alike share one body, or one tactic closes them all.
   languages, the later layers' precedents.
 
 Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-the grammar and the semantics are checked by no formal model.
+the semantics, the printer and the runtime's algorithms are checked by
+no formal model; [issue
+421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md),
+NewspeakNext has no syntax of its own.
