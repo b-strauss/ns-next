@@ -1109,12 +1109,12 @@ them, since an editor shows each where it stands.
    the editor's (`ns-analyzer`'s semantic tokens and folds) takes each chain
    from `Send::receiver_chain`. 128,000 unclosed methods, or a valid chain
    of a million messages, parse and are analysed on the server's 8 MiB, and
-   on 1 MiB. `Send`'s `Clone` takes the chain link by link as well, and so
-   do the printer and `Module::without_positions` ([formatting.md](formatting.md)).
-   The compiler, and the AST's derived `PartialEq` and `Debug`, still
-   recurse along a chain
-   ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md),
-   [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md)).
+   on 1 MiB. `Send`'s `Clone`, `PartialEq` and `Debug` take the chain link
+   by link as well, each destructuring every struct whole so that a new
+   field fails to compile there, and so do the printer and
+   `Module::without_positions` ([formatting.md](formatting.md)).
+   The compiler still recurses along a chain
+   ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
 **Left as it is.** An unfinished body whose next line is a valid expression
 is read as that expression: in `first = ( x foo. bar = ( 2 )` followed by

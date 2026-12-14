@@ -687,7 +687,6 @@ impl ExpressionKind {
     }
 }
 
-#[derive(Debug)]
 pub struct Send {
     pub receiver: Expression,
     pub message: MessageSend,
@@ -797,6 +796,91 @@ impl PartialEq for Send {
                         && span == other_span
                 })
             && start == other_start
+    }
+}
+
+/// A chain of messages is formatted link by link, for the reason it is
+/// dropped so (see the `Drop` impl): the receiver the chain starts from,
+/// then each link from the innermost out, its message and span and, for
+/// every link but the innermost, the expression around the link before
+/// it -- its parentheses, type arguments, whether it is synthesized, its
+/// comments and span -- as its `receiver`. Each struct is destructured
+/// whole, with no `..`, so that a field added to it fails to compile here
+/// rather than being left out of the output.
+impl std::fmt::Debug for Send {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (links, start) = self.receiver_chain();
+        formatter
+            .debug_struct("Send")
+            .field("start", start)
+            .field("links", &ChainLinks(&links))
+            .finish()
+    }
+}
+
+/// A chain's links, outermost first as `Send::receiver_chain` answers
+/// them, formatted innermost first.
+struct ChainLinks<'a, 'chain>(&'a [&'chain Send]);
+
+impl std::fmt::Debug for ChainLinks<'_, '_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ChainLinks(links) = *self;
+        let mut list = formatter.debug_list();
+        for index in (0..links.len()).rev() {
+            // The receiver of every link but the innermost is the
+            // expression around the link inside it, the next in the list.
+            let receiver = (index + 1 < links.len()).then(|| &links[index].receiver);
+            list.entry(&ChainLink {
+                link: links[index],
+                receiver,
+            });
+        }
+        list.finish()
+    }
+}
+
+/// One link of a chain, with the expression around the link inside it.
+struct ChainLink<'a> {
+    link: &'a Send,
+    receiver: Option<&'a Expression>,
+}
+
+impl std::fmt::Debug for ChainLink<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Send {
+            receiver: _,
+            message,
+            span,
+        } = self.link;
+        let mut link = formatter.debug_struct("SendLink");
+        if let Some(receiver) = self.receiver {
+            link.field("receiver", &Envelope(receiver));
+        }
+        link.field("message", message).field("span", span).finish()
+    }
+}
+
+/// The expression around an inner link, its kind the link itself.
+struct Envelope<'a>(&'a Expression);
+
+impl std::fmt::Debug for Envelope<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Expression {
+            kind: _,
+            parentheses,
+            type_arguments,
+            synthesized,
+            comments,
+            span,
+        } = self.0;
+        formatter
+            .debug_struct("Expression")
+            .field("parentheses", parentheses)
+            .field("type_arguments", type_arguments)
+            .field("synthesized", synthesized)
+            .field("comments", comments)
+            .field("span", span)
+            .finish()
     }
 }
 
@@ -1070,6 +1154,30 @@ mod tests {
             .expect("spawn the dropping thread")
             .join()
             .expect("the chain drops on a small stack");
+    }
+
+    /// A chain of messages is formatted link by link, so that `{:?}` of
+    /// an expression whose chain is 100,000 messages long runs on a small
+    /// stack, and every link is shown (`r[syntax.precedence]`).
+    // spec: syntax.precedence
+    #[test]
+    fn a_long_chain_of_sends_formats_on_a_small_stack() {
+        const LINKS: u32 = 100_000;
+        const STACK_BYTES: usize = 256 * 1024;
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn(|| {
+                let chain = chain_of(LINKS);
+                let text = format!("{chain:?}");
+                assert_eq!(text.matches("SendLink").count(), LINKS as usize);
+                assert_eq!(text.matches("Unary(\"link\")").count(), LINKS as usize);
+                assert_eq!(text.matches("Nil").count(), 1);
+                let pretty = format!("{chain:#?}");
+                assert_eq!(pretty.matches("SendLink").count(), LINKS as usize);
+            })
+            .expect("spawn the formatting thread")
+            .join()
+            .expect("the chain formats on a small stack");
     }
 
     /// A chain of `links` unary sends of `link` to `nil`, built in a loop.
