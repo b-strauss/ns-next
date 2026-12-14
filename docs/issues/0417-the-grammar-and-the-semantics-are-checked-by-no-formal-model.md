@@ -222,7 +222,9 @@ grammar (2026-12-14) ([formal-model.md](../design/formal-model.md)).
   solution (`lex_sound`, `lex_complete`, `segmentation_exists_unique`);
   `projectToRust`, the model's pieces projected onto `ns-syntax`'s
   tokens, proved to hide no token; `lexReading`'s pieces before a
-  refusal proved a chain of lexemes (`lexReading_refused`).
+  refusal proved a chain of lexemes (`lexReading_refused`); and the
+  lexical chapter's productions as data, each proved equal to the
+  segmentation's relation for its rule (`ProductionsEquivalence.lean`).
 - **The grammar model** (`FormalModel/Grammar/`): the grammar over
   tokens with an adjacency bit as a declarative relation, `Derives`,
   every point where the PEG's order, a predicate or a greedy part
@@ -238,8 +240,14 @@ grammar (2026-12-14) ([formal-model.md](../design/formal-model.md)).
   layout changing nothing it says (`abstractOf_layout_free`) and every
   valid tree having one (`abstractOf_of_valid`); and each premise's
   predicate as the book writes it, proved to read the same
-  declaratively and as the PEG (`PremisePredicate`, `Lookaheads.lean`).
-  13,044 constants, 6,489 of them theorems, every one on `propext`,
+  declaratively and as the PEG (`PremisePredicate`, `Lookaheads.lean`);
+  every literal's value computed from its text, a float's bits proved
+  the nearest binary64 number, a tie to the even significand and the
+  infinity from 2^1024 - 2^970 (`nearestBinary64_isNearest`,
+  `NearestBinary64.lean`), which the dump writes from the runtime's own
+  reader of number literals, read by halves in time near a
+  multiplication's.
+  13,669 constants, 6,824 of them theorems, every one on `propext`,
   `Classical.choice` and `Quot.sound` only, which `lake exe
   check-axioms` holds; a clean `lake build` takes about 134 seconds on
   the development machine.
@@ -250,8 +258,8 @@ grammar (2026-12-14) ([formal-model.md](../design/formal-model.md)).
   lexer's differential run over every source and the lexical fixtures,
   1,135 files, and the grammar's, the abstract syntax on acceptance and
   the rule on refusal and `parse_for_editor` held to its two
-  properties, over every source and the syntax fixtures, 1,062 files,
-  1,010 accepted and 52 refused; the long inputs, among them a chain of
+  properties, over every source and the syntax fixtures, 1,075 files,
+  1,023 accepted and 52 refused; the long inputs, among them a chain of
   100,000 messages and every nesting at 128 and 129 levels, refused
   after 60 seconds; and at every run 621,881 generated texts --
   random sequences of atoms proved to read back as themselves
@@ -266,10 +274,11 @@ grammar (2026-12-14) ([formal-model.md](../design/formal-model.md)).
   with a test, and the language questions below.
 - **The book**: every grammar block of `docs/spec/language/grammar.md`
   is printed by `lake exe generate-grammar` from the relation's
-  constructors and the PEG's table, 33 regions, and the gate fails
-  naming each that differs; `→` reads declaratively and `←` as a PEG
-  throughout the book, and the appendix of differences records the
-  declarative grammar. That closed
+  constructors and the PEG's table, 33 regions, and every production
+  block of `lexical-structure.md` from the model's productions, 11
+  regions, and the gate fails naming each that differs; `→` reads
+  declaratively and `←` as a PEG throughout the book, and the appendix
+  of differences records the declarative grammar. That closed
   [issue 4](0004-grammar-peg-stands-in-text-blocks-no-test.md).
 
 What it leaves open, each an issue of its own:
@@ -325,7 +334,13 @@ syntax,
   grammar accepts it and his compilers drop it -- and decision 43 --
   throughout the book `→` reads declaratively and `←` as a PEG, every
   lookahead predicate given a declarative reading proved to agree with
-  the PEG, so that the normative grammar stands without the PEG.
+  the PEG, so that the normative grammar stands without the PEG; and
+  from the final review, decision 44 -- an empty class side reads as
+  absent in the abstract syntax -- and decision 45 -- the lexical
+  productions are data proved equal to the segmentation, so that the
+  lexical chapter's blocks are printed from what is proved; a float
+  literal rounds once to the nearest binary64 number, a tie to even,
+  as IEEE 754's default rounding.
 - **Where it departs from the proposal**: the reachability and
   productivity of every production was not proved, since neither the
   parser's theorems nor the unambiguity rests on it; and the printer's
