@@ -149,8 +149,10 @@ text is.
 **This book:** the grammar over tokens is read as a context-free grammar
 reads its productions, each point where the parsing expression
 grammar's order, a predicate or a greedy part decides what a module is
-stated outright, as a predicate of the alternative it decides or as a
-condition on the derived tree; the parsing expression grammar stands
+stated outright, as a predicate of the alternative it decides -- a
+condition on the tokens that follow -- or as a condition on the derived
+tree, its productions written `→`; the parsing expression grammar,
+written `←`, stands
 beside it, accepting exactly the modules the grammar derives, with the
 one tree the grammar derives, and naming the rule a refusal is refused
 under ([`syntax.peg`](../language/grammar.md#r-syntax.peg)).

@@ -56,7 +56,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Caret => {
                     let caret = self.bump();
-                    // `statements → "^" expression^syntax.statements ["."]`
+                    // `statements ← "^" expression^syntax.statements ["."]`
                     // (`r[syntax.statements]`).
                     let expression = self
                         .with_expression_rule("syntax.statements", |parser| {
@@ -579,7 +579,7 @@ impl<'a> Parser<'a> {
                 "be a message selector",
                 "syntax.message-pattern",
             );
-            // `unaryPattern → name [selectorTypeParameters] !":" !"<"`
+            // `unaryPattern ← name [selectorTypeParameters] !":" !"<"`
             // (`r[syntax.type-parameters]`): `echo[R] = (...)`.
             let checkpoint = self.checkpoint();
             let mut type_parameters = None;

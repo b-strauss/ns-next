@@ -75,11 +75,13 @@ says so: what the construct would be, and what ns-next does instead. A gap
 is a defect the book records, not a rule it makes.
 
 **Notation.** The grammar is a grammar over tokens with its conditions
-stated outright, and beside it stands the parsing expression grammar
-that reads it -- an optional part taken whenever it matches, of several
-alternatives the first that matches in full -- which accepts exactly
-the modules the grammar derives. Beneath them a lexical grammar over
-characters says what the tokens are. Semantics are written as named
+stated outright, its productions written `→`, and beside it stands the
+parsing expression grammar that reads it, its productions written `←`
+-- an optional part taken whenever it matches, of several alternatives
+the first that matches in full -- which accepts exactly the modules the
+grammar derives. Beneath them a lexical grammar over characters, a
+parsing expression grammar written `←` too, says what the tokens
+are. Semantics are written as named
 abstract operations in numbered steps. Machine-readable tables stand in
 fenced blocks whose info string begins with `spec-table`, and tests hold
 them to the code.

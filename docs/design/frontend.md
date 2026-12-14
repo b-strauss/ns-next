@@ -99,12 +99,18 @@ for what the specification leaves open or gets wrong, and nothing more.
 forms it accepts and those it refuses; the goldens named `spec_4_2_*`,
 `spec_5_*`, `spec_6_*` and `spec_8_1_*` run the accepted ones.
 
-**How the grammar is read** (`r[syntax.peg]`). §4.2 calls it "a PEG (Parser
-Expression Grammar) with no distinction between scanning and parsing", and
-the specification writes `classDeclaration` as two spelled-out alternatives
-precisely because an optional part, once matched, is never retried as
-absent. The parser reads it that way over the lexer's tokens, not over
-characters. Tokens are what a reader sees, and reading characters would
+**How the grammar is read** (`r[syntax.peg]`). §4.2 calls Bracha's
+grammar "a PEG (Parser Expression Grammar) with no distinction between
+scanning and parsing", and the specification writes `classDeclaration`
+as two spelled-out alternatives precisely because an optional part,
+once matched, is never retried as absent. The book states the grammar
+twice over the lexer's tokens, not over characters: as a declarative
+grammar, its productions written `→` and every point where Bracha's
+PEG's order, a predicate or a greedy part decides what a module is
+stated as a condition, which is the normative text, and as the PEG
+that reads it, written `←`, proved in the formal model to accept the
+same modules with the same trees (`formal-model.md`, "The book"). The
+parser is that PEG. Tokens are what a reader sees, and reading characters would
 make spacing matter where nobody means it to; the one place that shows is
 a difference from Bracha the specification's appendix lists ("Words that
 are not reserved"). Where a rule is
@@ -814,11 +820,13 @@ The lexer gives the first four tokens of their own, `Class`, `Public`,
 it, and leaves `lazy` an `Identifier`; `parser::is_name` is the one place
 that says all of them are names.
 
-Where a word could also begin a declaration, the grammar decides, and the
-grammar is a PEG (§4.2, and the specification's own `classDeclaration`
-spells its two alternatives out for exactly this reason): an optional part
-is taken whenever it matches and never retried as absent, and of several
-alternatives the first that matches in full wins. So:
+Where a word could also begin a declaration, the grammar decides, and
+the parser reads it as its PEG does (§4.2, and the specification's own
+`classDeclaration` spells its two alternatives out for exactly this
+reason): an optional part is taken whenever it matches and never
+retried as absent, and of several alternatives the first that matches
+in full wins; the declarative grammar states each such decision as a
+condition (`r[syntax.peg]`). So:
 
 - `slotDef` and `methodDecl` start with `[accessModifier]`, so an access
   modifier's word standing first is the modifier (the cases are

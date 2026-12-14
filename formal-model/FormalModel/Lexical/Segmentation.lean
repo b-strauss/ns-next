@@ -128,7 +128,7 @@ inductive CommentItems (text : String) : Nat → Nat → Prop
       CommentItems text position stop
 
 /-- A block comment from `start` to past its matching `*)`:
-`blockComment → "(*" (blockComment | !("*)" | "(*") any)* "*)"`. -/
+`blockComment ← "(*" (blockComment | !("*)" | "(*") any)* "*)"`. -/
 -- spec: lex.comment.block
 inductive BlockComment (text : String) : Nat → Nat → Prop
   | intro (opens : standsAt text start commentOpening = true)
@@ -164,7 +164,7 @@ inductive CommentUnclosed (text : String) : Nat → Prop
 def lineCommentOpening : List Char := ['/', '/', '/']
 
 /-- A line comment: `///` and every character up to the next line feed
-or carriage return or the end, `lineComment → "///" (!lineBreak any)*`. -/
+or carriage return or the end, `lineComment ← "///" (!lineBreak any)*`. -/
 -- spec: lex.comment.line
 inductive LineComment (text : String) : Nat → Nat → Prop
   | intro (opens : standsAt text start lineCommentOpening = true)
@@ -174,7 +174,7 @@ inductive LineComment (text : String) : Nat → Nat → Prop
 /-- Whether a block comment's text, between `(*` and `*)`, makes it a
 metadata comment: past any whitespace, `:`, a tag of one or more
 characters that are neither whitespace nor `:`, and a second `:`
-(`metadataComment → "(*" whitespace* ":" tag ":" payload "*)"`). The
+(`metadataComment ← "(*" whitespace* ":" tag ":" payload "*)"`). The
 whitespace is `lex.whitespace`'s five characters. -/
 -- spec: lex.comment.metadata
 def isMetadataText (characters : List Char) : Bool :=
@@ -192,7 +192,7 @@ def isMetadataComment (text : String) (start stop : Nat) : Bool :=
 
 /-! ## Names -/
 
-/-- An identifier, `identifier → (letter | "_") (letter | digit | "_")*`,
+/-- An identifier, `identifier ← (letter | "_") (letter | digit | "_")*`,
 its repetition greedy. -/
 -- spec: lex.identifier
 inductive Identifier (text : String) : Nat → Nat → Prop
@@ -207,7 +207,7 @@ keyword: a second `:` or `=`. -/
 def isColonOrEquals (character : Char) : Bool :=
   character == ':' || character == '='
 
-/-- A keyword, `keyword → identifier ":" !(":" | "=")`. -/
+/-- A keyword, `keyword ← identifier ":" !(":" | "=")`. -/
 -- spec: lex.keyword
 inductive Keyword (text : String) : Nat → Nat → Prop
   | intro (name : Identifier text start nameStop)
@@ -215,7 +215,7 @@ inductive Keyword (text : String) : Nat → Nat → Prop
       (alone : characterIs text (nameStop + 1) isColonOrEquals = false) :
       Keyword text start (nameStop + 1)
 
-/-- A setter keyword, `setterKeyword → identifier "::" !"="`. -/
+/-- A setter keyword, `setterKeyword ← identifier "::" !"="`. -/
 -- spec: lex.setter-keyword
 inductive SetterKeyword (text : String) : Nat → Nat → Prop
   | intro (name : Identifier text start nameStop)
@@ -249,7 +249,7 @@ inductive SelectorRest (text : String) : Nat → Nat → Prop
       (rest : SelectorRest text (position + 1) stop) :
       SelectorRest text position stop
 
-/-- A binary selector outside a symbol, `binarySelector → !"||" symbolSelector`:
+/-- A binary selector outside a symbol, `binarySelector ← !"||" symbolSelector`:
 two `|` are the token `||`, which the grammar takes as a binary selector
 or as `doublevbar` by where it stands, and a line comment begins
 wherever `///` stands (`lex.comment.line`), so no binary selector
@@ -265,7 +265,7 @@ inductive BinarySelector (text : String) : Nat → Nat → Prop
       BinarySelector text start stop
 
 /-- A symbol's binary selector, §4.2's `binSel` but for `///`,
-`symbolSelector → !"///" ("-" | specialCharacter) (!"///" specialCharacter)*`:
+`symbolSelector ← !"///" ("-" | specialCharacter) (!"///" specialCharacter)*`:
 no token `||` is read after a `#`, so the selector may begin with `||`
 (`#||`, `#||>`), and it ends before `///` as every binary selector
 does. -/
@@ -340,7 +340,7 @@ def exponentFollows (text : String) (position : Nat) : Bool :=
     (characterIs text (position + 1) isDigit ||
       (characterIs text (position + 1) (· == '-') && characterIs text (position + 2) isDigit))
 
-/-- An optional exponent, `exponent → "e" "-"? digit+`, taken only when
+/-- An optional exponent, `exponent ← "e" "-"? digit+`, taken only when
 it is complete. -/
 -- spec: lex.number
 inductive Exponent (text : String) : Nat → Nat → Prop
@@ -435,7 +435,7 @@ inductive DoubleQuotedUnclosed (text : String) : Nat → Prop
       DoubleQuotedUnclosed text position
 
 /-- A double-quoted string from its opening quote,
-`doubleQuotedString → "\"" any "\"" | "\"" (!"\"" any)* "\""`: the
+`doubleQuotedString ← "\"" any "\"" | "\"" (!"\"" any)* "\""`: the
 one-character form first, whatever the character, `"` included; the
 general form only where the first does not match. -/
 -- spec: lex.string.double-quoted

@@ -6,11 +6,17 @@ character sequences are refused. The grammar (the next chapter) is written
 over these tokens, never over characters, so spacing has no meaning beyond
 separating tokens.
 
-The lexical rules are written as a grammar over characters: `"x"` is the
-character `x`, `"a" - "z"` a range, `|` an alternative, `*`, `+` and `?`
-repetition and option, and `!x` a position where `x` does not follow. As
-everywhere in this book, an optional or repeated part is taken whenever it
-matches, and of alternatives the first that matches wins.
+The lexical rules are written as a parsing expression grammar over
+characters, each production `nonterminal ← …`: `"x"` is the character
+`x`, `"a" - "z"` a range, `|` an alternative, `*`, `+` and `?` repetition
+and option, and `!x` a position where `x` does not follow. An optional or
+repeated part is taken whenever it matches, and of alternatives the
+first that matches wins. Throughout this book a production written `←`
+is read so, as a parsing expression grammar reads it, and one written
+`→` as a context-free grammar reads it, an optional part present or
+absent, a repetition taken any number of times and any alternative: the
+grammar's, beside which its parsing expression grammar is written `←`
+([`syntax.peg`](grammar.md#r-syntax.peg)).
 
 ## Source text
 
@@ -49,7 +55,7 @@ the outer one does. Inside a block comment no other token is recognized,
 source unclosed is refused, `unterminated comment`.
 
 ```text
-blockComment → "(*" (blockComment | !("*)" | "(*") any)* "*)"
+blockComment ← "(*" (blockComment | !("*)" | "(*") any)* "*)"
 ```
 
 r[lex.comment.line]
@@ -61,8 +67,8 @@ selector contains `///` ([`lex.binary-selector`](#r-lex.binary-selector)).
 Bracha's Newspeak has no line comment; see the appendix.
 
 ```text
-lineComment → "///" (!lineBreak any)*
-lineBreak → "\n" | "\r"
+lineComment ← "///" (!lineBreak any)*
+lineBreak ← "\n" | "\r"
 ```
 
 r[lex.comment.metadata]
@@ -77,8 +83,8 @@ tag an identifier, yet writes tags such as `baz-metadata` in its own
 examples; this book takes the examples.
 
 ```text
-metadataComment → "(*" whitespace* ":" tag ":" payload "*)"
-tag → (!(whitespace | ":") any)+
+metadataComment ← "(*" whitespace* ":" tag ":" payload "*)"
+tag ← (!(whitespace | ":") any)+
 ```
 
 ## Names
@@ -88,9 +94,9 @@ An identifier is a letter or an underscore followed by letters, digits
 and underscores, where a letter is one of `a` to `z` and `A` to `Z`.
 
 ```text
-identifier → (letter | "_") (letter | digit | "_")*
-letter → "a" - "z" | "A" - "Z"
-digit → "0" - "9"
+identifier ← (letter | "_") (letter | digit | "_")*
+letter ← "a" - "z" | "A" - "Z"
+digit ← "0" - "9"
 ```
 
 r[lex.keyword]
@@ -105,8 +111,8 @@ is that identifier and the token `::=`
 ([`lex.punctuation`](#r-lex.punctuation)).
 
 ```text
-keyword → identifier ":" !(":" | "=")
-setterKeyword → identifier "::" !"="
+keyword ← identifier ":" !(":" | "=")
+setterKeyword ← identifier "::" !"="
 ```
 
 r[lex.reserved-words]
@@ -168,8 +174,8 @@ may begin with `||`, so `#||`, `#|||` and `#||>` are symbols
 ([`lex.symbol`](#r-lex.symbol)).
 
 ```text
-binarySelector → !"||" symbolSelector
-symbolSelector → !"///" ("-" | specialCharacter) (!"///" specialCharacter)*
+binarySelector ← !"||" symbolSelector
+symbolSelector ← !"///" ("-" | specialCharacter) (!"///" specialCharacter)*
 ```
 
 r[lex.punctuation]
@@ -195,8 +201,8 @@ the number `1` followed by `.` and `foo`, and `2e` is `2` followed by the
 identifier `e`.
 
 ```text
-decimalNumber → "-"? digit+ ("." digit+)? exponent?
-exponent → "e" "-"? digit+
+decimalNumber ← "-"? digit+ ("." digit+)? exponent?
+exponent ← "e" "-"? digit+
 ```
 
 r[lex.number.radix]
@@ -208,8 +214,8 @@ followed by the identifier `r`. A radix number has no leading `-`:
 `-16rFF` is the number `-16` followed by the identifier `rFF`.
 
 ```text
-radixNumber → digit+ "r" "-"? extendedDigit+ ("." extendedDigit+)? exponent?
-extendedDigit → digit | "A" - "Z"
+radixNumber ← digit+ "r" "-"? extendedDigit+ ("." extendedDigit+)? exponent?
+extendedDigit ← digit | "A" - "Z"
 ```
 
 r[lex.number.sign]
@@ -225,7 +231,7 @@ inside it written twice: `'it''s'`. It may span lines. One that reaches
 the end of the source unclosed is refused, `unterminated string literal`.
 
 ```text
-singleQuotedString → "'" ("''" | !"'" any)* "'"
+singleQuotedString ← "'" ("''" | !"'" any)* "'"
 ```
 
 r[lex.string.double-quoted]
@@ -244,7 +250,7 @@ character (Bracha §5.1.4 announces that it does away with them; see the
 appendix).
 
 ```text
-doubleQuotedString → "\"" any "\"" | "\"" (!"\"" any)* "\""
+doubleQuotedString ← "\"" any "\"" | "\"" (!"\"" any)* "\""
 ```
 
 r[lex.symbol]
@@ -268,7 +274,7 @@ refused under [`lex.literal-array-refused`](#r-lex.literal-array-refused),
 not as a `#` that no symbol follows.
 
 ```text
-symbol → "#" (singleQuotedString | keyword+ | identifier | symbolSelector)
+symbol ← "#" (singleQuotedString | keyword+ | identifier | symbolSelector)
 ```
 
 r[lex.literal-array-refused]

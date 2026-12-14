@@ -656,7 +656,7 @@ impl<'a> Parser<'a> {
                 &receiver.kind,
                 ExpressionKind::Identifier(identifier) if identifier.name == "outer"
             );
-            // `unaryMessage → ["<-:"] unarySelector [typeArguments] !":"`: a
+            // `unaryMessage ← ["<-:"] name [typeArguments] !":"`: a
             // name, type arguments and `:` are a generic keyword, the
             // keyword message's (`r[syntax.generic-keyword]`) -- but for the
             // class an outer send names, which `outerSend → "outer"
