@@ -128,7 +128,6 @@ copy.
 | [265](0265-bench-newarg-ns-and-bench-new-ns-are.md) | `bench_newarg.ns` and `bench_new.ns` are slower without primitive methods, and four instantiating sources after mixin application | investigation | interpreter, library | P2 |
 | [266](0266-bench-do-ns-shifts-without-cause-on-code.md) | `bench_do.ns` shifts without a cause on code a change does not execute | investigation | interpreter | P2 |
 | [273](0273-collections-remaining-cost-havlak-6-3-and-deltablue.md) | The collections' remaining cost: Havlak +6.3% and DeltaBlue +4.7% | performance | library | P2 |
-| [278](0278-ast-derived-partialeq-and-debug-recurse-along-chain.md) | The AST's derived `PartialEq` and `Debug` recurse along a chain of messages | bug | syntax | P2 |
 | [281](0281-level-over-shipped-class-side-cannot-be-written.md) | A level over a shipped class side cannot be written into an image | bug | image | P2 |
 | [282](0282-refusal-of-level-over-shipped-class-side-prints.md) | The refusal of a level over a shipped class side prints the mixin as `class side` | bug | image | P2 |
 | [283](0283-plugin-debugger-test-timed-out-once-under-load.md) | A plugin debugger test timed out once under load | bug | plugin, debugger | P2 |

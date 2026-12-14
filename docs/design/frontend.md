@@ -1144,12 +1144,12 @@ there too, with the methods and the diagnostics it gives;
 `parser::declaration`'s unit tests pin the depth guards, and its
 `recovery_work_tests` hold the recovery to its budget, counted in steps per
 token rather than timed; `ast.rs`'s
-`a_long_chain_of_sends_drops_on_a_small_stack` pins the link-by-link drop.
+`a_long_chain_of_sends_drops_on_a_small_stack`,
+`two_long_chains_of_sends_compare_on_a_small_stack` and
+`a_long_chain_of_sends_formats_on_a_small_stack` pin the link-by-link
+drop, comparison and `Debug` output.
 
-Open: [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md),
-the AST's derived `PartialEq` and `Debug` recurse along a chain of
-messages;
-[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
+Open: [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
 editor recovery keeps only the first of more than 128 consecutive
 unclosed methods;
 [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
