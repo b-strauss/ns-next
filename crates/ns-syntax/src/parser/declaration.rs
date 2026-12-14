@@ -298,9 +298,9 @@ impl<'a> Parser<'a> {
             .filter(|start| *start >= end)
             .min()
             .unwrap_or(u32::MAX);
-        let free_closers = self
-            .free_closers
-            .get_or_insert_with(|| FreeClosers::new(&self.tokens));
+        let free_closers = self.free_closers.get_or_insert_with(|| {
+            FreeClosers::new(&self.tokens.iter().copied().collect::<Vec<_>>())
+        });
         let from = free_closers.first_at(end);
         let (inside, steps) = closes_an_opened_block_or_tuple(opened, free_closers, from, stop);
         // One step per parenthesis of the statement's that closes after the

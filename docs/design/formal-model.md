@@ -2256,19 +2256,28 @@ chain of 100,000 messages, 50,000 unary and 50,000 binary, and each
 kind `r[syntax.nesting-limit]` counts -- nested classes, parentheses,
 setter keywords, patterns, the four type factors and inference
 expressions -- at the deepest nesting the limit allows and a level
-deeper. `dump-syntax` must accept the first of each pair and refuse the
-second naming `syntax.nesting-limit`, and the grammar's differential
-run over them, refused after 60 seconds, must find the same verdicts
-and abstract syntax: the compiled reference parser runs its frames in
-one loop, and `abstractOf` reads a chain's messages as siblings
-("The abstract syntax of a derivation tree"), so neither recurses
-along a chain, and `ns-syntax` compares an editor's module with
-`parse`'s link by link as it drops a chain.
+deeper, and a mebibyte each of four texts that split a token again and
+again: statements closing two patterns with one `>>`, methods whose
+annotation's `>` touches their `=`, blocks whose `||` ends their
+parameters and opens their temporaries, and subtractions of a negative
+number ([frontend.md](frontend.md), "Splitting a token").
+`dump-syntax` must accept the first of each pair and the texts of
+splits and refuse the second of each pair naming
+`syntax.nesting-limit`, and the grammar's differential run over them
+must find the same verdicts and abstract syntax, each `dump-syntax`
+process and the run refused after 60 seconds: the compiled reference
+parser runs its frames in one loop, and `abstractOf` reads a chain's
+messages as siblings ("The abstract syntax of a derivation tree"), so
+neither recurses along a chain, `ns-syntax` compares an editor's
+module with `parse`'s link by link as it drops a chain, and a parser
+whose every split shifted the tokens after it, quadratic in the
+splits, fails the limit.
 
 The last run, on 2026-12-14: the sources and the fixtures, 1,062
 files, 1,010 accepted and 52 refused, the round trip over the same
-1,062 lines; the long inputs, 19 files, 10 accepted and 9 refused, in
-about two seconds; no disagreement. The run over the sources and the
+1,062 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
+about 16 seconds, most of it the debug build's dumps of the four
+mebibytes of splits; no disagreement. The run over the sources and the
 fixtures took about seven seconds on the development machine, most of
 it the dumps.
 
@@ -2522,10 +2531,11 @@ pieces checked, and the differential run over the three, every run
 refused after 60 seconds -- the proofs say nothing of the stack or of
 time, and a lexer that recursed as deep as its input would overflow the
 stack on one of them, a lexer or a projection quadratic in its input
-take hours on one -- then a chain of 100,000 messages and every kind
-the nesting limit counts at 128 and 129 levels deep, through
-`dump-syntax` and the grammar's differential run, refused after 60
-seconds too (`xtask/src/long_inputs.rs`); the lexer's differential
+take hours on one -- then a chain of 100,000 messages, every kind
+the nesting limit counts at 128 and 129 levels deep and a mebibyte
+each of four texts of splits, through `dump-syntax` and the grammar's
+differential run, refused after 60 seconds too
+(`xtask/src/long_inputs.rs`); the lexer's differential
 run over the sources and the fixtures; the grammar's, over the sources
 and its fixtures, then the round trip of every line of its dump and of
 the analyzer's recorded line through the model's JSON; and the

@@ -214,8 +214,9 @@ The productions, and what the parser does with each:
   expected is two (`r[syntax.vertical-bar]`), so `| |` delimits a
   simultaneous section as `||` does and `[:x || t | t]` ends the
   parameters and opens the temporaries. `Parser::take_bar` splits the
-  `||` in the token vector, logged for `Parser::restore`, as
-  `Parser::take_closing_angle` splits a closing `>`; a simultaneous
+  `||` in the parser's tokens, logged for `Parser::restore`, as
+  `Parser::take_closing_angle` splits a closing `>` ("Splitting a
+  token"); a simultaneous
   section's `Delimiters` span both bars of each side, whatever stands
   between them, and the attachment counts each bar as the own token the
   printer writes. A simultaneous clause's declarations carry
@@ -282,6 +283,44 @@ The productions, and what the parser does with each:
   wherever it stands outside a string or a comment, ending a binary selector
   before it — ns-next's deviation from §4.2's `binSel` (see "Comments").
 
+### Splitting a token
+
+The parser splits a token where the grammar reads it as several, at
+three places: a binary selector that begins with `>` where a `>`
+closes a type or a pattern (`Parser::take_closing_angle`,
+`r[syntax.closing-angle]`), a `||` where a `|` is expected
+(`Parser::take_bar`, `r[syntax.vertical-bar]`), and a negative number
+where a binary message stands (`Parser::split_negative_number`,
+`r[lex.number.sign]`). Each goes through `Parser::split_current`: the
+token at the cursor becomes its first piece and the rest follow it as
+tokens of their own, so that every index past the split names the
+token the parse reads next, as it would after the lexer had read the
+pieces apart. The split is logged, and `Parser::restore` undoes every
+split made since its checkpoint, newest first, each at the index it was
+made at; `Parser::into_parts` hands the tokens as the parse ended with
+them to the comments' attachment, which counts the pieces as the
+printer writes them.
+
+The tokens are a gap buffer (`parser/tokens.rs`, `Tokens`): those
+before the gap in one vector, those after it in another, last first.
+A split moves the gap to the cursor, then inserts at it; an undone
+split moves it to where the split was made and removes the pieces
+there. Every split is made at the cursor, so the gap travels only as
+far as the cursor went since the last split -- forward over tokens the
+parse read, back over what a restore gave up -- work the parse already
+paid for, and a split itself costs its pieces. Indexing reads either
+vector, so every index means what it would in one vector and the parser
+reads, scans and writes the tokens as it would one. A single vector
+spliced at each split shifted every token after it, which made the
+parser quadratic in the splits: a release build took 4.7 s over 80,000
+statements of `<x: <y: 1>>.`, 23 s over 80,000 methods of `foo: x
+<Integer>= ( )` and 9.5 s over a mebibyte of `x -1.`, where it now
+takes 84, 108 and 112 ms. A test holds the gap's moves to a bound per
+token without timing them
+(`parser::tests::splits_move_tokens_in_proportion_to_the_source`), and
+the `lean` gate's long inputs hold a mebibyte of each kind of split to
+its time limit (`xtask/src/long_inputs.rs`).
+
 ## Lexer
 
 Hand-written, single pass. It handles nested `(* *)` comments and `///` line
@@ -330,10 +369,11 @@ whatever code points it is given and does not depend on it.
   selector: which one a `-` before a digit is depends on where it stands,
   which only the parser knows. The lexer always reads `-` against a digit as a
   negative number, and the parser splits it into `-` and the number where the
-  grammar has a binary message (`Parser::split_negative_number`): `3 -4`,
-  `3-4` and `x -1` subtract, `foo: -4` and `{-4}` hold a negative number,
-  `3 - -4` is seven. An earlier rule decided by the whitespace before the `-`
-  instead, and read the corpus's `sd start -1` as a dangling literal.
+  grammar has a binary message (`Parser::split_negative_number`,
+  "Splitting a token"): `3 -4`, `3-4` and `x -1` subtract, `foo: -4` and
+  `{-4}` hold a negative number, `3 - -4` is seven. An earlier rule decided
+  by the whitespace before the `-` instead, and read the corpus's `sd start
+  -1` as a dangling literal.
 - *Binary selectors.* `-` starts a selector and continues none, since it is
   not a `specialCharacter`: `+-4` is `+` and a negative four, `->` one
   selector. §5.6's asynchronous send token `<-:` is one token of its own,
@@ -637,11 +677,10 @@ What a reader of the source sees beyond the meaning is therefore kept:
   (`setter_keyword`) and an `InferenceExpression`. The parser of the
   types is `parser/types.rs`; it splits a closing `>` touching what
   follows (`Parser::take_closing_angle` in `parser/mod.rs`,
-  `r[syntax.closing-angle]`), one of the two places a token is split --
-  the other a `||` where a `|` is expected (`Parser::take_bar`,
-  `r[syntax.vertical-bar]`) -- and undoes a split when it backtracks past
-  it. Nothing after the parser reads a
-  type: the resolver and the compiler ignore it.
+  `r[syntax.closing-angle]`), one of the three places a token is split
+  ("Splitting a token"), and undoes a split when it backtracks past it.
+  Nothing after the parser reads a type: the resolver and the compiler
+  ignore it.
 - **Pattern literals** are structured (`r[syntax.pattern]`; formal-model.md,
   decision 21): `Literal::Pattern` holds a `Pattern`, its `delimiters`, its
   `comments` and a `PatternBody` -- `_`, a `PatternLiteral` or keywords,

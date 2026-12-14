@@ -24,11 +24,17 @@
 //! parentheses, setter keywords, patterns, the four type factors and
 //! inference expressions -- once at the deepest nesting the limit allows
 //! and once a level deeper, each pair written into
-//! `target/formal-model/syntax/`. `ns-syntax`, through `dump-syntax`, must
-//! accept the first of each pair and refuse the second naming
-//! `syntax.nesting-limit`, and the grammar's differential run, refused
-//! after `TIME_LIMIT`, must find the model's verdicts and abstract syntax
-//! identical.
+//! `target/formal-model/syntax/`, and a mebibyte each of four texts that
+//! split a token again and again (`split_inputs`): statements closing two
+//! patterns with one `>>`, methods whose annotation's `>` touches their
+//! `=`, blocks whose `||` ends their parameters and opens their
+//! temporaries, and subtractions of a negative number. `ns-syntax`,
+//! through `dump-syntax`, must accept the first of each pair and the
+//! split texts and refuse the second of each pair naming
+//! `syntax.nesting-limit`, and the grammar's differential run must find
+//! the model's verdicts and abstract syntax identical, the dump and the
+//! run each refused after `TIME_LIMIT`, so that a parser whose split
+//! shifts every token after it, quadratic in the splits, fails.
 
 use std::path::Path;
 use std::process::Command;
@@ -74,6 +80,12 @@ const CHAIN_SENDS: usize = 100_000;
 
 /// The deepest nesting `r[syntax.nesting-limit]` allows.
 const NESTING_LIMIT: usize = 128;
+
+/// How long each text of splits is: a mebibyte, the long source of the
+/// lexer's inputs. A parser that shifted every later token at each split
+/// took 4.7 s over 80,000 statements of `<x: <y: 1>>.`, a release build,
+/// and 23 s over 80,000 methods of `foo: x <Integer>= ( )`.
+const SPLIT_BYTES: usize = 1 << 20;
 
 /// A kind the nesting limit counts: its name, how many of its levels the
 /// module around it adds, and its text nested a number of times.
@@ -164,7 +176,35 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
             accepted: false,
         });
     }
+    inputs.extend(split_inputs());
     inputs
+}
+
+/// The texts of splits, each about `SPLIT_BYTES` long and accepted: a
+/// statement, a member or a block repeated in a module, each splitting a
+/// token -- a closing `>>` into two `>` (`r[syntax.closing-angle]`), a
+/// `>=` into the `>` that closes a type and the method's `=`, a `||` into
+/// the two bars a block's parameters and temporaries need
+/// (`r[syntax.vertical-bar]`), a negative number into `-` and the number
+/// (`r[lex.number.sign]`).
+pub fn split_inputs() -> Vec<GrammarInput> {
+    let repeated = |piece: &str| piece.repeat(SPLIT_BYTES / piece.len());
+    [
+        ("split-patterns.ns", in_method(&repeated("<x: <y: 1>>. "))),
+        (
+            "split-annotations.ns",
+            format!("class A = () ( {})\n", repeated("foo: x <Integer>= ( ) ")),
+        ),
+        ("split-bars.ns", in_method(&repeated("[:a || t | t]. "))),
+        ("split-negative-numbers.ns", in_method(&repeated("x -1. "))),
+    ]
+    .into_iter()
+    .map(|(name, text)| GrammarInput {
+        name: name.to_string(),
+        text,
+        accepted: true,
+    })
+    .collect()
 }
 
 /// A method whose parameter's type is `type_text`.
@@ -358,8 +398,9 @@ fn check_grammar(root: &Path, formal_model: &Path) -> Result<(), String> {
         }
     }
     println!(
-        "the grammar's {} long inputs, a chain of {CHAIN_SENDS} sends and every nesting at \
-         {NESTING_LIMIT} and {} deep, compared with ns-syntax's in {:.2} s",
+        "the grammar's {} long inputs, a chain of {CHAIN_SENDS} sends, every nesting at \
+         {NESTING_LIMIT} and {} deep and four mebibytes of splits, compared with \
+         ns-syntax's in {:.2} s",
         inputs.len(),
         NESTING_LIMIT + 1,
         elapsed.as_secs_f64()
@@ -371,23 +412,33 @@ fn check_grammar(root: &Path, formal_model: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// The chain sends as many messages as the gate means it to, and each
+    /// The chain sends as many messages as the gate means it to, each
     /// kind the limit counts has its pair, the first accepted and the
-    /// second a level deeper and refused, so that a pair lost or a depth
-    /// mistyped cannot pass unseen.
+    /// second a level deeper and refused, and each text of splits is
+    /// accepted and a mebibyte long, so that a pair lost, a depth mistyped
+    /// or a text of splits too short to time cannot pass unseen.
     #[test]
-    fn the_grammar_s_inputs_are_a_long_chain_and_a_pair_a_kind() {
+    fn the_grammar_s_inputs_are_a_long_chain_a_pair_a_kind_and_the_splits() {
         let inputs = grammar_inputs();
         let chain = &inputs[0].text;
         assert_eq!(
             chain.matches(" foo").count() + chain.matches(" + 1").count(),
             CHAIN_SENDS
         );
-        assert_eq!(inputs.len(), 1 + 2 * 9);
-        for pair in inputs[1..].chunks(2) {
+        assert_eq!(inputs.len(), 1 + 2 * 9 + 4);
+        for pair in inputs[1..19].chunks(2) {
             assert!(pair[0].accepted && !pair[1].accepted);
             assert!(pair[0].name.ends_with("-128.ns") && pair[1].name.ends_with("-129.ns"));
             assert!(pair[1].text.len() > pair[0].text.len());
+        }
+        for split in &inputs[19..] {
+            assert!(split.accepted, "{}", split.name);
+            assert!(
+                split.text.len() >= SPLIT_BYTES - 32,
+                "{}: {} bytes",
+                split.name,
+                split.text.len()
+            );
         }
     }
 

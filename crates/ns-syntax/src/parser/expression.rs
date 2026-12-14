@@ -953,7 +953,7 @@ impl<'a> Parser<'a> {
                 kind: TokenKind::BinarySelector,
                 span: crate::span::Span::new(start, start + 1),
             },
-            vec![crate::token::Token {
+            &[crate::token::Token {
                 kind: TokenKind::Number,
                 span: crate::span::Span::new(start + 1, token.span.end),
             }],

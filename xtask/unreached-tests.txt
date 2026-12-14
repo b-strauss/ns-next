@@ -1873,6 +1873,7 @@ ns-syntax parser::tests::pattern_literal_produces_a_pattern_node
 ns-syntax parser::tests::recovers_from_bad_token
 ns-syntax parser::tests::return_statement_in_body
 ns-syntax parser::tests::setter_keyword_at_head_is_assign
+ns-syntax parser::tests::splits_move_tokens_in_proportion_to_the_source
 ns-syntax parser::tests::string_and_symbol_literals
 ns-syntax parser::tests::the_implicit_receiver_is_marked_synthesized
 ns-syntax parser::tests::the_reserved_words_are_the_specifications
@@ -2297,7 +2298,7 @@ xtask::bin/xtask issues::tests::wrong_output_beside_another_kind_is_refused
 xtask::bin/xtask lexer_differential::tests::the_fixtures_index_names_every_fixture
 xtask::bin/xtask lexer_differential::tests::the_names_are_cut_into_runs_short_enough_for_a_command_line
 xtask::bin/xtask lexer_differential::tests::the_sources_are_found_under_every_directory
-xtask::bin/xtask long_inputs::tests::the_grammar_s_inputs_are_a_long_chain_and_a_pair_a_kind
+xtask::bin/xtask long_inputs::tests::the_grammar_s_inputs_are_a_long_chain_a_pair_a_kind_and_the_splits
 xtask::bin/xtask long_inputs::tests::the_texts_are_long_and_their_pieces_end_at_their_end
 xtask::bin/xtask mcp::tests::a_copy_already_there_stays
 xtask::bin/xtask mcp::tests::a_stale_partial_copy_is_removed_and_a_fresh_one_stays

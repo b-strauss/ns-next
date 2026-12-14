@@ -91,8 +91,9 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
 
 /// The analyzer built, `sources` dumped into `dump`, relative to `root`,
 /// the modules first and then each dialect's code bodies, and
-/// `syntax-differential` built and run over the dump, refused once it has
-/// run for `limit` where one is given; its lines are printed.
+/// `syntax-differential` built and run over the dump, each dump's process
+/// and the runner refused once it has run for `limit` where one is given;
+/// its lines are printed.
 pub fn compare(
     root: &Path,
     formal_model: &Path,
@@ -107,6 +108,7 @@ pub fn compare(
         root,
         &["dump-syntax"],
         &sources.modules,
+        limit,
         &mut buffered,
     )?;
     for (dialect, names) in &sources.code_bodies {
@@ -116,6 +118,7 @@ pub fn compare(
                 root,
                 &["dump-syntax", "--code-body", dialect],
                 names,
+                limit,
                 &mut buffered,
             )?;
         }

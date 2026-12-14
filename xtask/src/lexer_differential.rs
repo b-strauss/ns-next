@@ -151,9 +151,9 @@ pub fn output_within(command: &mut Command, limit: Duration, what: &str) -> Resu
 
 /// The analyzer built, each of `names` dumped into `dump`, both relative
 /// to `root`, and the runner built and run over the dump, in the
-/// repository's root so that the dump's relative names resolve, and
-/// refused once it has run for `limit` where one is given; the runner's
-/// lines are printed.
+/// repository's root so that the dump's relative names resolve, each
+/// dump's process and the runner refused once it has run for `limit`
+/// where one is given; the runner's lines are printed.
 pub fn compare(
     root: &Path,
     formal_model: &Path,
@@ -163,7 +163,14 @@ pub fn compare(
 ) -> Result<(), String> {
     let analyzer = build_analyzer(root)?;
     let mut buffered = create_dump(root, dump)?;
-    dump_in_parallel(&analyzer, root, &["dump-tokens"], names, &mut buffered)?;
+    dump_in_parallel(
+        &analyzer,
+        root,
+        &["dump-tokens"],
+        names,
+        limit,
+        &mut buffered,
+    )?;
     finish_dump(root, dump, buffered)?;
     run_model(root, formal_model, "lexer-differential", dump, limit)
 }
@@ -259,16 +266,20 @@ pub fn run_model(
 
 /// `names` dumped by `ns-next-analyzer` with `arguments` before them
 /// into `file`, in their order, cut into chunks short enough for a
-/// command line and shared among processes (`dump_chunks_in_parallel`).
+/// command line and shared among processes (`dump_chunks_in_parallel`),
+/// each process refused once it has run for `limit` where one is given,
+/// so that a parser or a lexer of `ns-syntax`'s that takes time quadratic
+/// in a long input fails the gate as the model's would.
 pub fn dump_in_parallel(
     analyzer: &Path,
     root: &Path,
     arguments: &[&str],
     names: &[String],
+    limit: Option<Duration>,
     file: &mut impl std::io::Write,
 ) -> Result<(), String> {
     let chunks = chunks_by_length(names, NAME_CHARACTERS_PER_DUMP);
-    dump_chunks_in_parallel(analyzer, root, arguments, &chunks, file)
+    dump_chunks_in_parallel(analyzer, root, arguments, &chunks, limit, file)
 }
 
 /// Every chunk's output of `ns-next-analyzer` with `arguments` before
@@ -285,6 +296,7 @@ fn dump_chunks_in_parallel(
     root: &Path,
     arguments: &[&str],
     chunks: &[&[String]],
+    limit: Option<Duration>,
     file: &mut impl std::io::Write,
 ) -> Result<(), String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -315,22 +327,22 @@ fn dump_chunks_in_parallel(
                     if failed.load(Ordering::Relaxed) {
                         break;
                     }
-                    let outcome = Command::new(analyzer)
-                        .args(arguments)
-                        .args(*chunk)
-                        .current_dir(root)
-                        .output()
-                        .map_err(|error| format!("start {}: {error}", analyzer.display()))
-                        .and_then(|output| {
-                            if output.status.success() {
-                                Ok(output.stdout)
-                            } else {
-                                Err(failure(
-                                    &format!("ns-next-analyzer {}", arguments.join(" ")),
-                                    &output,
-                                ))
-                            }
-                        });
+                    let what = format!("ns-next-analyzer {}", arguments.join(" "));
+                    let mut command = Command::new(analyzer);
+                    command.args(arguments).args(*chunk).current_dir(root);
+                    let output = match limit {
+                        Some(limit) => output_within(&mut command, limit, &what),
+                        None => command
+                            .output()
+                            .map_err(|error| format!("start {}: {error}", analyzer.display())),
+                    };
+                    let outcome = output.and_then(|output| {
+                        if output.status.success() {
+                            Ok(output.stdout)
+                        } else {
+                            Err(failure(&what, &output))
+                        }
+                    });
                     if sender.send((index, outcome)).is_err() {
                         break;
                     }

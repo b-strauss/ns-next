@@ -2,11 +2,13 @@
 
 mod declaration;
 mod expression;
+mod tokens;
 mod types;
 
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::token::{Token, TokenKind};
+use tokens::Tokens;
 
 /// Maximum nesting depth for the recursive parser productions guarded by
 /// [`Parser::enter`] / [`Parser::leave`] (`parse_primary`,
@@ -36,7 +38,9 @@ const RECOVERY_WORK_PER_TOKEN: usize = 256;
 
 pub struct Parser<'a> {
     source: &'a str,
-    tokens: Vec<Token>,
+    /// The tokens as split so far, a gap buffer so that a split costs
+    /// what the parse already paid for ([`Tokens`]).
+    tokens: Tokens,
     position: usize,
     diagnostics: Vec<Diagnostic>,
     /// Current recursion depth across the guarded productions. Incremented by
@@ -156,8 +160,8 @@ pub(crate) struct Checkpoint {
 /// the tokens of the rest of its characters, a `||` into two `|`, or a
 /// negative number into `-` and the number -- recorded so that `restore`
 /// undoes it: the token at `index` was `original`, and the `inserted`
-/// tokens after it are the split's. Every change to the token vector is one, so the splits are
-/// undone newest first and each index is exact.
+/// tokens after it are the split's. Every change to the tokens is one, so
+/// the splits are undone newest first and each index is exact.
 #[derive(Clone, Copy)]
 struct Split {
     index: usize,
@@ -170,7 +174,7 @@ impl<'a> Parser<'a> {
         let recovery_work_left = tokens.len().saturating_mul(RECOVERY_WORK_PER_TOKEN);
         Parser {
             source,
-            tokens,
+            tokens: Tokens::new(tokens),
             position: 0,
             diagnostics: Vec::new(),
             depth: 0,
@@ -533,21 +537,22 @@ impl<'a> Parser<'a> {
             kind: TokenKind::GreaterThan,
             span: crate::span::Span::new(start, start + 1),
         };
-        self.split_current(closing, rest_tokens);
+        self.split_current(closing, &rest_tokens);
         Some(self.bump().span)
     }
 
     /// Replaces the current token by `first` and the `rest` after it,
-    /// recorded so that [`Parser::restore`] undoes it.
-    pub(super) fn split_current(&mut self, first: Token, rest: Vec<Token>) {
+    /// recorded so that [`Parser::restore`] undoes it. The split is made
+    /// at the cursor, where [`Tokens`] makes it cost no more than the
+    /// cursor's way there.
+    pub(super) fn split_current(&mut self, first: Token, rest: &[Token]) {
         let index = self.position;
         self.splits.push(Split {
             index,
             original: self.current(),
             inserted: rest.len(),
         });
-        self.tokens[index] = first;
-        self.tokens.splice(index + 1..index + 1, rest);
+        self.tokens.split(index, first, rest);
     }
 
     /// Whether a `|` stands at the cursor where the grammar expects one:
@@ -582,7 +587,7 @@ impl<'a> Parser<'a> {
                     kind: TokenKind::Bar,
                     span: crate::span::Span::new(start + offset, start + offset + 1),
                 };
-                self.split_current(bar(0), vec![bar(1)]);
+                self.split_current(bar(0), &[bar(1)]);
                 Some(self.bump())
             }
             _ => None,
@@ -717,8 +722,7 @@ impl<'a> Parser<'a> {
                 "a split is undone where it was made"
             );
             self.tokens
-                .drain(split.index + 1..split.index + 1 + split.inserted);
-            self.tokens[split.index] = split.original;
+                .undo_split(split.index, split.original, split.inserted);
         }
     }
 
@@ -738,7 +742,7 @@ impl<'a> Parser<'a> {
     /// tokens, so a reader that prints `-` and `4` apart counts as the
     /// attachment did.
     pub(crate) fn into_parts(self) -> (Vec<Token>, Vec<Diagnostic>) {
-        (self.tokens, self.diagnostics)
+        (self.tokens.into_vec(), self.diagnostics)
     }
 
     // `parse_expression` and the full precedence ladder live in
@@ -958,6 +962,70 @@ mod tests {
         );
         parser.restore(checkpoint);
         assert_eq!(token_texts(&parser), before);
+    }
+
+    /// The most tokens moving the gap of [`Tokens`] may carry per token of
+    /// the source. Each split moves the gap from the last split to the
+    /// cursor, and a restore back past splits moves it back over what the
+    /// parse read, so the gap travels about as far as the cursor does: a
+    /// parse that reads a class declaration both ways reads its first
+    /// reading's splits twice, once to make them and once to undo them.
+    /// The runs of `splits_move_tokens_in_proportion_to_the_source` move
+    /// two tokens a token, the declaration read both ways four; inserted
+    /// into a vector, the splits of 4,000 statements moved about 2,000
+    /// tokens a token of the source.
+    const MOVES_PER_TOKEN_AT_MOST: usize = 8;
+
+    /// How many tokens a parse of `source` moved across the gap per token
+    /// of the source, and whether it parsed without a diagnostic.
+    fn moves_per_token(source: &str) -> (usize, bool) {
+        let tokens = crate::lex(source).expect("lex");
+        let count = tokens.len();
+        let mut parser = Parser::new(source, tokens);
+        let _ = parser.parse_module_for_test();
+        (parser.tokens.moves / count, parser.diagnostics.is_empty())
+    }
+
+    /// A split costs what the parse already paid for, however many there
+    /// are: a run of statements each splitting a closing `>>`, a run of
+    /// methods whose annotation's `>` touches their `=`, a run of blocks
+    /// splitting a `||` and a run of subtractions splitting a negative
+    /// number move a bounded number of tokens per token, and so does a
+    /// class declaration read both ways, whose first reading, the header
+    /// `( … )` of a factory `= p`, splits a long send's tokens and is
+    /// undone at `foo` before the second, the superclass `p` sent `=`,
+    /// splits them again.
+    /// The bound is counted, not timed, so that a loaded machine cannot
+    /// fail the test and a quadratic split cannot pass it.
+    // spec: syntax.closing-angle
+    // spec: syntax.vertical-bar
+    // spec: lex.number.sign
+    #[test]
+    fn splits_move_tokens_in_proportion_to_the_source() {
+        let in_method =
+            |statement: &str| format!("class A = () ( m = ( {} ) )\n", statement.repeat(4_000));
+        let sources = [
+            in_method("<x: <y: 1>>. "),
+            in_method("[:a || t | t]. "),
+            in_method("x -1. "),
+            format!(
+                "class A = () ( {})\n",
+                "foo: x <Integer>= ( ) ".repeat(4_000)
+            ),
+            format!(
+                "class A = () ( class B = p = ({}<x: <y: 1>>) foo () () )\n",
+                "<x: <y: 1>> , ".repeat(4_000)
+            ),
+        ];
+        for source in &sources {
+            let (moves, clean) = moves_per_token(source);
+            let shown: String = source.chars().take(60).collect();
+            assert!(clean, "{shown}: refused");
+            assert!(
+                moves <= MOVES_PER_TOKEN_AT_MOST,
+                "{shown}: {moves} moves per token"
+            );
+        }
     }
 
     // Sibling of `parse_expression` that does NOT assert a clean diagnostics
