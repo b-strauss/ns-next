@@ -651,7 +651,7 @@ and `cargo xtask spec` refuses a pointer that names no rule of the book.
 (`docs/design/formal-model.md`): the grammar modelled and proved, held
 to `ns-syntax` by differential tests, the book's grammar generated from
 it, built in two batches, the lexer and the grammar: the first layer of
-`docs/issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md`,
+`docs/issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md`,
 whose later layers, the semantics first, are next (`docs/OPEN-WORK.md`,
 "Next"). The library
 `FormalModel`, whose root `FormalModel.lean` imports every module of

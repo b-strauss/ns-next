@@ -499,7 +499,7 @@ there are no actors: an asynchronous send signals the gap.
   lean`, and the book's grammar blocks printed from it, which the gate
   checks current; the semantics are the issue's later layers.
 
-Open: [issue 417](../issues/0417-semantics-printer-and-runtime-checked-by-no-formal-model.md),
+Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
 the semantics, the printer and the runtime's algorithms are checked by
 no formal model;
 [issue 5](../issues/0005-libtest-mimic-trial-cannot-name-rule-of-book.md),
