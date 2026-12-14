@@ -408,20 +408,24 @@ elab "translated_premises%" "[" premises:term,* "]" : term => do
   for premise in premises.getElems do
     let value ← elabTerm premise none
     let type ← whnfR (← inferType value)
-    unless type.isApp && type.appArg!.isConst do
-      throwError "{premise} is proved for no bare named premise function, {type}"
+    -- The type is checked first, so that a value of another type is
+    -- refused by its own message rather than by `mkAppM`'s.
+    let dialectPremise := type.isAppOfArity ``DialectPremise 1
+    unless dialectPremise || type.isAppOfArity ``MemberPremise 1 do
+      throwError "{premise} is no `DialectPremise` and no `MemberPremise`, but {type}"
     let function := type.appArg!
+    unless function.isConst do
+      throwError "{premise} is proved for no bare named premise function, {function}"
     let name := mkStrLit (lastComponent function.constName!)
     let expression ← mkAppM ``PremisePredicate.expression
-      #[← mkAppM (if type.isAppOfArity ``DialectPremise 1 then ``DialectPremise.predicate
+      #[← mkAppM (if dialectPremise then ``DialectPremise.predicate
         else ``MemberPremise.predicate) #[value]]
     let translation ←
-      if type.isAppOfArity ``DialectPremise 1 then
+      if dialectPremise then
         pure (mkApp2 (mkConst ``Translation.dialect)
           (← mkAppM ``DialectPremise.selected #[value]) expression)
-      else if type.isAppOfArity ``MemberPremise 1 then
+      else
         pure (mkApp (mkConst ``Translation.members) expression)
-      else throwError "{premise} is no `DialectPremise` and no `MemberPremise`, but {type}"
     entries := entries.push (mkApp4 (mkConst ``Prod.mk [Level.zero, Level.zero])
       (mkConst ``String) (mkConst ``Translation) name translation)
   mkListLit (mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``String)

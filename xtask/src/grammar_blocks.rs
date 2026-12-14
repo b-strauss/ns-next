@@ -31,10 +31,14 @@ const END: &str = "<!-- end generated -->";
 /// The shortest run of backticks or tildes that opens a fenced block.
 const SHORTEST_FENCE: usize = 3;
 
-/// The fence `line` opens or closes, its character and its length, as
-/// CommonMark reads one: at any indentation, three or more backticks or
-/// tildes, a backtick fence's info string holding no backtick -- so that
-/// a line beginning with an inline span of three backticks is no fence.
+/// The fence `line` opens or closes, its character and its length: three
+/// or more backticks or tildes, a backtick fence's info string holding no
+/// backtick, as CommonMark reads one -- so that a line beginning with an
+/// inline span of three backticks is no fence -- but at any indentation,
+/// where CommonMark allows at most three spaces: a line indented further
+/// that begins with a fence is taken for one on purpose, so that the
+/// check refuses more than CommonMark's fences, never fewer. A fence
+/// inside a list item or a block quote is not found.
 fn fence(line: &str) -> Option<(char, usize)> {
     let trimmed = line.trim_start();
     let character = trimmed
@@ -112,11 +116,12 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 
 /// Whether every region of the book, whose line ends are line feeds,
 /// stands under its own rule -- the last `r[...]` line before it names
-/// the region's rule -- and no fenced block, of any fence, indentation
-/// or info string, stands outside a region: the grammar chapter holds
-/// no other block, so a region moved under another rule, or a
-/// production written by hand, would be a grammar block the gate holds
-/// to nothing. The problems are named, each with its line.
+/// the region's rule -- and no fenced block `fence` finds stands outside
+/// a region: the grammar chapter holds no other block, so a region moved
+/// under another rule, or a production written by hand in a fenced
+/// block, would be a grammar block the gate holds to nothing. An
+/// indented code block and a fence inside a list item or a block quote
+/// are not found. The problems are named, each with its line.
 fn placement(text: &str) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut rule: Option<&str> = None;

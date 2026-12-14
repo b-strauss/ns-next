@@ -1810,8 +1810,10 @@ impl<'a> Parser<'a> {
     /// which a lazy slot that goes no further throws its label. It decides
     /// that the side body tries such a member as a method in full and,
     /// where the method does not derive, reports the lazy slot's refusal;
-    /// and, once recovery's work budget is spent, it is one of the member
-    /// starts recovery still finds.
+    /// and it is one of the starts `at_member_start` asks for at every
+    /// member-start check -- a side's end read speculatively, each check
+    /// recovery makes while its work budget lasts -- and one of the two
+    /// recovery still finds once the budget is spent.
     fn at_lazy_slot_prefix(&mut self) -> bool {
         let checkpoint = self.checkpoint();
         let matched = self.lazy_slot_modifiers().is_some() && self.at_name();

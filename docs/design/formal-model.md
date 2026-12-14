@@ -412,9 +412,10 @@ Bracha keeps his `→`, which the grammar chapter's notation says. Every
 predicate in the grammar's `→` productions -- `&messageBegins`, which
 reads `operandBegins` after a binary operator, and each other `!(…)`
 and `&(…)` -- has a declarative reading of its own, a condition on the
-tokens that follow, and the two named predicates have `→` productions, so that the normative text stands
-without the PEG; each premise's predicate is proved to read so and to
-be what the PEG's predicate written alike decides ("The book"). Options
+tokens that follow, and the two named predicates have `→`
+productions, so that the normative text stands without the PEG; each
+premise's predicate is proved to read so and to be what the PEG's
+predicate written alike decides ("The book"). Options
 weighed: the lexical chapter's `→` kept, its notation saying it is read
 the PEG's way, one arrow meaning two readings in two chapters; and the
 predicates read as the PEG reads them, as the book first said, so that
