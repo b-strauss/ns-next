@@ -4,12 +4,20 @@ How the tokens of the lexical structure form a module. The grammar is
 written over tokens, and each rule's productions stand in two blocks:
 first the grammar, each production written `nonterminal → …`, then the
 parsing expression grammar that reads it, each written `nonterminal ←
-…` ([`syntax.peg`](#r-syntax.peg)). A quoted `"x"` is the token spelled
-`x`, a lowercase name is a production, `[x]` is optional, `x*` is any
-number of `x` and `x+` one or more, `!x` derives nothing and holds
-only where `x` does not begin there, `&x` derives nothing and holds only
-where `x` begins there -- the `x` of either read as the parsing
-expression grammar reads it --, `x ~ y` is `x` followed by `y` with
+…` ([`syntax.peg`](#r-syntax.peg)); throughout this book `→` marks a
+production read as a context-free grammar reads it and `←` one read as
+a parsing expression grammar reads it, the lexical structure's among
+them, and a production quoted from Bracha's specification keeps his
+arrow, `→`, though his grammar is a parsing expression grammar. A
+quoted `"x"` is the token spelled `x`, a lowercase name is a production
+or a named predicate, `[x]` is optional, `x*` is any number of `x` and
+`x+` one or more, `!x` derives nothing and holds only where `x` does
+not begin the tokens from there, `&x` derives nothing and holds only
+where it does -- the `x` of either read as the block it stands in reads
+it, so that in the grammar a predicate is a condition on the tokens that
+follow, which needs no parsing expression grammar --, the predicates
+`messageBegins` and `operandBegins` are named and defined once, in both
+blocks ([`syntax.super`](#r-syntax.super)), `x ~ y` is `x` followed by `y` with
 `y`'s first token touching `x`'s last -- no whitespace and no comment
 between them --, `~ y` alone is `y` with its first token touching the
 token before it, so that `x (~ y)*` is `x` followed by any number of
@@ -43,8 +51,10 @@ The grammar, the productions written with `→`, says which modules there
 are, read as a context-free grammar reads its productions: an optional
 part `[x]` present or absent, a repetition `x*` or `x+` taken any number
 of times, any alternative of `a | b`, and a predicate `!x` or `&x`
-holding where the tokens from that point do not, or do, begin as `x`
-reads them. A module is a sequence of tokens that `compilationUnit`
+holding where no beginning of the tokens from that point, or some, is a
+sequence `x` derives, `x` read so too: a condition on the tokens that
+follow, each the same condition the parsing expression grammar's
+predicate written alike asks. A module is a sequence of tokens that `compilationUnit`
 derives, followed by the end of input, whose derived tree breaks none of
 the conditions this chapter states on it -- a reserved word where a name
 stands ([`syntax.reserved-word`](#r-syntax.reserved-word)), the nesting
@@ -1257,7 +1267,7 @@ canonical grammar reads `super` (`NewspeakGrammar.ns`, `primary`,
 canonical grammar reads `super` as a name and the messages after it as
 any primary's: after `super` and its type arguments, a `<-:` or not, and
 then a name, a keyword, or a binary operator with an operand's first
-token after it -- a `||` with the special tokens joined to it
+token after it -- a `||` with every special token joined to it
 ([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)), and a
 number token that begins with `-` the operator `-` and its operand
 ([`syntax.literal.number`](#r-syntax.literal.number)). An operand's
@@ -1271,7 +1281,21 @@ reading stops, under the rule of the place: `super foo : 1` and
 
 <!-- generated: syntax.super -->
 ```text
-messageBegins ← ["<-:"] (name | keyword | (binarySelector | "=" | "<" | ">" | "|") operandBegins | "||" (~ specialToken)* operandBegins)
+messageBegins → ["<-:"] (name | keyword | (binarySelector | "=" | "<" | ">" | "|") operandBegins | "||" (~ specialToken)* !(~ specialToken) operandBegins)
+operandBegins → name
+              | string
+              | decimalNumber
+              | radixNumber
+              | symbol
+              | "("
+              | "["
+              | "{"
+              | "<"
+              | "-" ~ decimalNumber
+```
+
+```text
+messageBegins ← ["<-:"] (name | keyword | (binarySelector | "=" | "<" | ">" | "|") operandBegins | "||" (~ specialToken)* !(~ specialToken) operandBegins)
 operandBegins ← name
               | string
               | decimalNumber

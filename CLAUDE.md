@@ -702,8 +702,10 @@ programs, each it claims parsed back as exactly its tree
 (`parseText_print`); and `lake exe generate-grammar`
 (`Differential/GenerateGrammar.lean`), which prints the book's grammar
 blocks, for each rule the grammar as `Derives`'s constructors state
-it -- read off the relation by an elaborator as the module is built, a
-constructor or premise it cannot print failing the build -- and the PEG
+it -- read off the relation by an elaborator as the module is built,
+each premise as its predicate in `Grammar/Lookaheads.lean`, proved to
+hold where the premise does read declaratively and as the PEG reads
+it, a constructor or premise it cannot print failing the build -- and the PEG
 as `grammarTable` states it (formal-model.md, "The book"). The
 library and the executables build with `warningAsError`, so a `sorry`
 already fails `lake build`. Its

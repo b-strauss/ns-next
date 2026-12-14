@@ -66,16 +66,22 @@ def operandBegins : PegExpression :=
     .token .symbol, .token .leftParenthesis, .token .leftBracket, .token .leftBrace,
     .token .lessThan, .sequence [.selector "-", .touching (.token .decimalNumber)]]
 
-/-- `["<-:"] (name | keyword | operatorBegins)`: where a message begins,
-by its first tokens, a binary operator only with an operand's first
-token after it, a `||` with the special tokens joined to it
-(`r[syntax.super]`). -/
+/-- `["<-:"] (name | keyword | (binarySelector | "=" | "<" | ">" | "|")
+operandBegins | "||" (~ specialToken)* !(~ specialToken) operandBegins)`:
+where a message begins, by its first tokens, a binary operator only with
+an operand's first token after it, a `||` with every special token
+joined to it (`r[syntax.super]`). The `!(~ specialToken)` changes
+nothing the PEG reads, whose repetition takes every joined special
+token; it states that the repetition takes all of them, so that the
+grammar, which reads a repetition as any number of its parts, reads the
+predicate as the PEG does (`r[syntax.peg]`). -/
 def messageBegins : PegExpression :=
   .sequence [.optional (.token .eventualSendOperator),
     .choice [.terminal .name, .token .keyword,
       .sequence [.choice [.token .binarySelector, .token .equals, .token .lessThan,
         .token .greaterThan, .token .bar], operandBegins],
-      .sequence [.token .doubleBar, .star (.touching (.rule .specialToken)), operandBegins]]]
+      .sequence [.token .doubleBar, .star (.touching (.rule .specialToken)),
+        .notFollowedBy (.touching (.rule .specialToken)), operandBegins]]]
 
 /-- The book's PEG in `dialect` (`r[syntax.peg]`), production by
 production. -/

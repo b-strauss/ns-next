@@ -1,5 +1,5 @@
 import Lean
-import FormalModel.Grammar.Admissible
+import FormalModel.Grammar.Lookaheads
 
 /-!
 # `generate-grammar`
@@ -21,14 +21,21 @@ blocks:
 
 A production the two dialects state alike is printed once; one they
 state differently is printed for each dialect, marked with its name.
+The named predicates `messageBegins` and `operandBegins` are defined in
+both blocks, under `r[syntax.super]`.
 
 The constructors are read off the relation itself when this module is
 elaborated (`derives_constructors%`), so that what the book prints is
 what the relation states, and an alternative added, removed or changed
-in `Derivation.lean` changes the book's text at the next run. A premise
-the generator has no notation for fails the elaboration, naming it. The
-`lean` gate compares the regions with the book's and fails naming each
-that differs; `cargo xtask grammar-blocks` writes them
+in `Derivation.lean` changes the book's text at the next run. The
+predicate printed for a premise is the expression proved, in
+`Grammar/Lookaheads.lean`, to ask what the premise's function answers
+in both of the book's readings (`PremisePredicate`), taken by the
+function's name from the predicate's type (`premise_predicates%`); a
+premise whose function has no such predicate, or that stands where the
+generator cannot place it, fails the elaboration, naming the
+constructor. The `lean` gate compares the regions with the book's and
+fails naming each that differs; `cargo xtask grammar-blocks` writes them
 (`xtask/src/grammar_blocks.rs`).
 -/
 
@@ -337,45 +344,114 @@ partial def itemsExpression (items : List Item) : PegExpression :=
 
 end
 
-/-- What a premise asks, as the predicate the book writes for it: the
-expression that begins the tokens it reads exactly where the function
-answers true. -/
-def premiseExpression (dialect : Dialect) (premise : Premise) : Option PegExpression :=
-  let accessModifierClass : PegExpression :=
-    .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name]
-  let languageIdFollows : PegExpression := .choice [.rule .classCategory, accessModifierClass]
+/-- `premise_predicates% [predicate, …]`, a `List (String × PegExpression)`:
+each `PremisePredicate function`'s expression, under the name of the
+function its type names, so that a predicate is listed under the very
+function it is proved for and under no other. -/
+elab "premise_predicates%" "[" predicates:term,* "]" : term => do
+  let mut entries : Array Expr := #[]
+  for predicate in predicates.getElems do
+    let value ← elabTerm predicate none
+    let type ← whnfR (← inferType value)
+    unless type.isAppOfArity ``PremisePredicate 1 do
+      throwError "{predicate} is no `PremisePredicate`, but of the type {type}"
+    let function := type.appArg!
+    let name ← match function.getAppFn.constName? with
+      | some name => pure name
+      | none => throwError "{predicate} is proved for no named function, {function}"
+    let expression := mkApp2 (mkConst ``PremisePredicate.expression) function value
+    entries := entries.push (mkApp4 (mkConst ``Prod.mk [Level.zero, Level.zero])
+      (mkConst ``String) (mkConst ``PegExpression) (mkStrLit (lastComponent name)) expression)
+  mkListLit (mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``String)
+    (mkConst ``PegExpression)) entries.toList
+
+/-- The predicate each premise function is written as, each proved, in
+both of the book's readings, to ask what the function answers
+(`Grammar/Lookaheads.lean`). -/
+def premisePredicates : List (String × PegExpression) :=
+  premise_predicates% [accessModifierPredicate, newspeakNextPredicate,
+    classOrAccessModifierPredicate, inheritancePrefixPredicate, joinedSpecialTokenPredicate,
+    languageIdFollowsPredicate, languageIdBeginsPredicate, classHeadPredicate,
+    messageBeginsPredicate]
+
+/-- The predicate proved for `function`. -/
+def predicateOf (function : String) : Except String PegExpression :=
+  match premisePredicates.find? (·.1 == function) with
+  | some (_, expression) => .ok expression
+  | none => .error s!"no predicate is proved for the premise {function}"
+
+/-- What a premise asks, as the predicate the book writes for it, `&e`
+where it asks the function to hold and `!e` where it asks it not to:
+
+- `selectedDialect` on a module's first token, which selects the
+  dialect, is `&"NewspeakNext"` in NewspeakNext and `!"NewspeakNext"` in
+  Newspeak3 (`selectedDialect_iff`);
+- `membersCommitted` on an instance side's members is
+  `!([accessModifier] "class" name)` before each that is no nested
+  class (`memberCommitted_iff`);
+- every other premise is its function's own predicate.
+
+A premise of another shape fails, naming the constructor. -/
+def premiseExpression (dialect : Dialect) (constructor : Constructor) (premise : Premise) :
+    Except String PegExpression := do
   let asked (expression : PegExpression) : PegExpression :=
     if premise.holds then .followedBy expression else .notFollowedBy expression
-  match premise.function with
-  | "languageIdBegins" => some (asked (.sequence [
-      .choice [.token .classWord, .terminal .accessModifier], .followedBy languageIdFollows]))
-  | "languageIdFollows" => some (asked languageIdFollows)
-  | "beginsWithClassOrAccessModifier" =>
-    some (asked (.choice [.token .classWord, .terminal .accessModifier]))
-  | "beginsWithInheritancePrefix" =>
-    some (asked (.choice [.word "outer", .word "self", .word "super"]))
-  | "beginsWithAccessModifier" => some (asked (.terminal .accessModifier))
-  | "beginsWithJoinedSpecialToken" => some (asked (.touching (.rule .specialToken)))
-  | "beginsWithMessage" => some (asked messageBegins)
-  | "membersCommitted" => some (.notFollowedBy accessModifierClass)
-  | "selectedDialect" =>
-    match dialect with
-    | .newspeakNext => some (.followedBy (.word "NewspeakNext"))
-    | .newspeak3 => some (.notFollowedBy (.word "NewspeakNext"))
-  | _ => none
+  match premise.function, premise.reading with
+  | "selectedDialect", .head =>
+    unless premise.holds do
+      throw s!"{constructor.name}: `selectedDialect` asked for another dialect than its own"
+    let expression ← predicateOf "beginsWithNewspeakNext"
+    return if dialect == .newspeakNext then .followedBy expression else .notFollowedBy expression
+  | "membersCommitted", .children =>
+    unless premise.holds do
+      throw s!"{constructor.name}: `membersCommitted` asked not to hold"
+    return .notFollowedBy (← predicateOf "beginsWithClassHead")
+  | "selectedDialect", _ =>
+    throw s!"{constructor.name}: `selectedDialect` reads other tokens than the first"
+  | "membersCommitted", _ =>
+    throw s!"{constructor.name}: `membersCommitted` reads other than the children"
+  | function, .children =>
+    throw s!"{constructor.name}: the premise {function} reads the children"
+  | function, _ => return asked (← predicateOf function)
 
 /-- `membersCommitted`'s predicate placed where it asks: before every
-member of the instance side's repetition that is no nested class. -/
-def committedMembers (predicate : PegExpression) : List PegExpression → List PegExpression
-  | [.star (.choice alternatives)] =>
-    [.star (.choice (alternatives.map fun alternative =>
+member of the instance side's repetition that is no nested class --
+the one shape `memberCommitted_iff` speaks of, a repetition of a choice
+of a nested class, a lazy slot and a method. -/
+def committedMembers (constructor : Constructor) (predicate : PegExpression) :
+    List PegExpression → Except String (List PegExpression)
+  | [.star (.choice alternatives)] => do
+    let placed ← alternatives.mapM fun alternative =>
       match alternative with
-      | .nonterminal .nestedClass => alternative
-      | other => .sequence (predicate :: partsOf other)))]
-  | parts => parts
+      | .nonterminal .nestedClass => pure alternative
+      | .nonterminal .lazySlot | .nonterminal .method => pure (.sequence [predicate, alternative])
+      | .choice members =>
+        if members.all fun member =>
+            member matches .nonterminal .lazySlot | .nonterminal .method then
+          pure (.sequence [predicate, alternative])
+        else throw s!"{constructor.name}: a member `membersCommitted` does not speak of"
+      | _ => throw s!"{constructor.name}: a member `membersCommitted` does not speak of"
+    return [.star (.choice placed)]
+  | _ => throw s!"{constructor.name}: `membersCommitted` on items that are no repetition \
+      of members"
+
+/-- Whether an item's expression reads exactly one token as it stands:
+a terminal no split applies to, or a choice of such terminals -- where a
+premise on the tokens after the first token stands after it. -/
+def readsOneToken : PegExpression → Bool
+  | .terminal terminal => terminal != .closingAngle && terminal != .expectedBar
+  | .choice alternatives => !alternatives.isEmpty && alternatives.all fun alternative =>
+    match alternative with
+    | .terminal terminal => terminal != .closingAngle && terminal != .expectedBar
+    | _ => false
+  | _ => false
 
 /-- A constructor's alternative in `dialect`, its premises placed where
-they read the tokens, or the name of a premise without a notation. -/
+they read the tokens: one on the input or its first token before the
+alternative, one on the tokens after the first token after the first
+item, which must read exactly that token, one on the rest after the
+alternative, and `membersCommitted` inside the repetition it speaks of.
+A premise that fits none of these fails, naming the constructor. -/
 def alternativeExpression (dialect : Dialect) (constructor : Constructor) :
     Except String PegExpression := do
   let mut parts := partsOf (itemsExpression constructor.items)
@@ -383,13 +459,20 @@ def alternativeExpression (dialect : Dialect) (constructor : Constructor) :
   let mut afterFirst : List PegExpression := []
   let mut after : List PegExpression := []
   for premise in constructor.premises do
-    let some predicate := premiseExpression dialect premise
-      | throw s!"{constructor.name}: no notation for the premise {premise.function}"
+    let predicate ← premiseExpression dialect constructor premise
     match premise.reading with
     | .input | .head => before := before ++ [predicate]
-    | .tail => afterFirst := afterFirst ++ [predicate]
+    | .tail =>
+      match parts with
+      | first :: _ =>
+        unless readsOneToken first do
+          throw s!"{constructor.name}: a premise on the tokens after the first token, whose \
+            first item reads other than one token"
+      | [] => throw s!"{constructor.name}: a premise on the tokens after the first token of \
+          an alternative that reads none"
+      afterFirst := afterFirst ++ [predicate]
     | .rest => after := after ++ [predicate]
-    | .children => parts := committedMembers predicate parts
+    | .children => parts ← committedMembers constructor predicate parts
   let placed := match parts with
     | first :: later => before ++ first :: afterFirst ++ later ++ after
     | [] => before ++ afterFirst ++ after
@@ -409,22 +492,22 @@ def dialectName : Dialect → String
 alternative under the first, after `|` beneath the arrow or, for a
 labeled choice, `/{L}` beneath the first alternative. -/
 def productionLines (left arrow : String) (alternatives : List String) (labeled : Bool) :
-    List String :=
+    Except String (List String) :=
   match alternatives with
-  | [] => [s!"{left} {arrow} empty"]
+  | [] => .error s!"{left} has no alternative"
   | first :: later =>
     let margin := String.ofList (List.replicate (left.length + 1) ' ')
-    s!"{left} {arrow} {first}" :: later.map fun alternative =>
-      if labeled then s!"{margin}  /\{L} {alternative}" else s!"{margin}| {alternative}"
+    .ok (s!"{left} {arrow} {first}" :: later.map fun alternative =>
+      if labeled then s!"{margin}  /\{L} {alternative}" else s!"{margin}| {alternative}")
 
 /-- A production for each dialect, or one where both state it alike. -/
 def perDialect (name arrow : String) (alternatives : Dialect → List String × Bool) :
-    List String :=
+    Except String (List String) :=
   let first := alternatives .newspeak3
   if dialects.all fun dialect => alternatives dialect == first then
     productionLines name arrow first.1 first.2
   else
-    dialects.flatMap fun dialect =>
+    dialects.flatMapM fun dialect =>
       let (listed, labeled) := alternatives dialect
       productionLines s!"{name} ({dialectName dialect})" arrow listed labeled
 
@@ -441,20 +524,24 @@ def relationProduction (nonterminal : Nonterminal) : Except String (List String)
     printed := printed ++ [(dialect, alternatives)]
   let alternativesIn (dialect : Dialect) : List String × Bool :=
     (((printed.find? (·.1 == dialect)).map (·.2)).getD [], false)
-  return perDialect (nonterminalName nonterminal) "→" alternativesIn
+  perDialect (nonterminalName nonterminal) "→" alternativesIn
 
 /-- A nonterminal's production in the PEG, in each dialect. -/
-def pegProduction (nonterminal : Nonterminal) : List String :=
+def pegProduction (nonterminal : Nonterminal) : Except String (List String) :=
   perDialect (nonterminalName nonterminal) "←" fun dialect =>
     let (alternatives, labeled) := (grammarTable dialect nonterminal).alternativesOf
     (alternatives.map (printAs .sequence), labeled)
 
-/-- A named predicate's definition, a choice's alternatives a line
-each, as a production's are, and its own name not used for it. -/
-def namedDefinition (name : String) (expression : PegExpression) : List String :=
+/-- A named predicate's definition with `arrow`, a choice's
+alternatives a line each, as a production's are, and its own name not
+used for it. The grammar and the PEG define it alike: the predicate is
+proved to ask the same in both readings (`messageBegins_reads`,
+`messageBegins_succeeds`, `messageBegins_success`). -/
+def namedDefinition (arrow name : String) (expression : PegExpression) :
+    Except String (List String) :=
   match expression with
-  | .choice alternatives => productionLines name "←" (alternatives.map (printAs .sequence)) false
-  | other => productionLines name "←" [(printExpression other (named := false)).1] false
+  | .choice alternatives => productionLines name arrow (alternatives.map (printAs .sequence)) false
+  | other => productionLines name arrow [(printExpression other (named := false)).1] false
 
 /-! ## The book's blocks -/
 
@@ -513,31 +600,39 @@ left out of the book and none printed twice. -/
 #guard (bookBlocks.flatMap (·.2.2)).mergeSort == (namedExpressions.map (·.1)).mergeSort
 
 /- The constructors number the book's alternatives as the PEG's table
-does: each nonterminal's constructors, in order, number its
-alternatives from 0 without a gap, as many as the table's production
-has in each dialect. -/
-#guard allNonterminals.all fun nonterminal =>
-  let numbers := (derivesConstructors.filter (·.nonterminal == nonterminal)).map (·.alternative)
+does: in each dialect, each nonterminal has a constructor, and the
+constructors that hold in it, in order, number its alternatives from 0
+without a gap, as many as the table's production has in that dialect. -/
+#guard allNonterminals.all fun nonterminal => dialects.all fun dialect =>
+  let numbers := (derivesConstructors.filter fun constructor =>
+    constructor.nonterminal == nonterminal && constructor.dialect.all (· == dialect)).map
+      (·.alternative)
   let distinct := numbers.eraseDups
-  distinct == List.range distinct.length && numbers.mergeSort == numbers &&
-    dialects.all fun dialect =>
-      (grammarTable dialect nonterminal).alternativesOf.1.length == distinct.length
+  !numbers.isEmpty && distinct == List.range distinct.length && numbers.mergeSort == numbers &&
+    (grammarTable dialect nonterminal).alternativesOf.1.length == distinct.length
+
+/- Every premise of every constructor is printed: its function has a
+proved predicate, and it stands where the generator can place it. -/
+#guard (derivesConstructors.all fun constructor =>
+  dialects.all fun dialect => (alternativeExpression dialect constructor).toBool)
 
 /-- A `text` block of `lines`. -/
 def textBlock (lines : List String) : String :=
   "```text\n" ++ "\n".intercalate lines ++ "\n```\n"
 
-/-- One rule's region: its marker, the grammar's block where the rule
-states nonterminals, the PEG's block, and the end marker. -/
+/-- One rule's region: its marker, the grammar's block, the PEG's block
+-- each with the rule's nonterminals' productions and its named
+predicates' definitions -- and the end marker. -/
 def region (rule : String) (nonterminals : List Nonterminal) (named : List String) :
     Except String String := do
-  let relation ← nonterminals.flatMapM relationProduction
-  let definitions := named.flatMap fun name =>
-    match namedExpressions.find? (·.1 == name) with
-    | some (_, expression) => namedDefinition name expression
-    | none => []
-  let peg := nonterminals.flatMap pegProduction ++ definitions
-  let blocks := (if relation.isEmpty then [] else [textBlock relation]) ++ [textBlock peg]
+  let definitions (arrow : String) : Except String (List String) :=
+    named.flatMapM fun name =>
+      match namedExpressions.find? (·.1 == name) with
+      | some (_, expression) => namedDefinition arrow name expression
+      | none => .error s!"{rule}: no named predicate {name}"
+  let relation := (← nonterminals.flatMapM relationProduction) ++ (← definitions "→")
+  let peg := (← nonterminals.flatMapM pegProduction) ++ (← definitions "←")
+  let blocks := [textBlock relation, textBlock peg]
   return s!"<!-- generated: {rule} -->\n" ++ "\n".intercalate blocks ++ "<!-- end generated -->\n"
 
 /-- Every region, in the book's order, a blank line between two. -/

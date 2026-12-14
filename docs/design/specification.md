@@ -102,7 +102,9 @@ Each decided with the user on 2026-11-23.
    tokens with the PEG that reads it beside it, both printed from the
    formal model into each rule's generated region of the grammar chapter
    ([formal-model.md](formal-model.md), "The book"), with a lexical
-   grammar beneath them; the semantics are named abstract
+   grammar beneath them, `→` throughout the book a production read
+   declaratively and `←` one read as a PEG (formal-model.md, decision
+   43); the semantics are named abstract
    operations in numbered steps, as ECMA-262 writes them; each instruction
    has a page in the frame of the JVM specification's chapter 6 --
    operands, encoding, the registers read and written, outer reach, jump

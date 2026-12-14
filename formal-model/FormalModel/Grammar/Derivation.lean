@@ -52,8 +52,8 @@ a number token or a `-` joined to a decimal number (decision 2,
 `r[syntax.literal.number]`), and `objectLiteral`, Bracha §5.1.10's
 production, which, as the book states it, no other production reaches
 (`r[syntax.gap.object-literal]`). The words the book defines in prose --
-`name`, `reservedWord`, `accessModifier`, `unarySelector`,
-`minusSelector` and the tokens -- are terminals (`Terminal`). -/
+`name`, `reservedWord`, `accessModifier`, `minusSelector` and the
+tokens -- are terminals (`Terminal`). -/
 -- spec: syntax.peg
 -- spec: syntax.compilation-unit
 -- spec: syntax.gap.object-literal
@@ -515,9 +515,22 @@ def afterJoinedSpecialTokens : List GrammarToken → List GrammarToken
     else first :: later
   | [] => []
 
-/-- `operandBegins → name | number | string | symbol | "(" | "[" | "{" |
-"<"`: whether a primary's first token begins the tokens, a number's
-sign a `-` with the number joined to it (`r[syntax.super]`). -/
+/-- No special token stands joined after the special tokens joined at
+the tokens' start: they are all of them. -/
+theorem afterJoinedSpecialTokens_ends :
+    ∀ tokens, beginsWithJoinedSpecialToken (afterJoinedSpecialTokens tokens) = false
+  | [] => rfl
+  | first :: later => by
+    unfold afterJoinedSpecialTokens
+    split
+    · exact afterJoinedSpecialTokens_ends later
+    · rename_i notJoined
+      simpa [beginsWithJoinedSpecialToken] using notJoined
+
+/-- `&operandBegins` (`PegTable.lean`'s `operandBegins`): whether a
+primary's first token begins the tokens -- a name, a string, a number,
+a symbol, `(`, `[`, `{` or `<` -- a number's sign a `-` with the number
+joined to it (`r[syntax.super]`). -/
 -- spec: syntax.super
 def beginsWithOperand : List GrammarToken → Bool
   | first :: later =>
@@ -531,7 +544,7 @@ def beginsWithOperand : List GrammarToken → Bool
         | [] => false)
   | [] => false
 
-/-- `(name | keyword | operatorBegins)`: whether a unary, keyword or
+/-- `messageBegins` after its optional `<-:`: whether a unary, keyword or
 binary message's first tokens begin the tokens, a binary operator only
 with an operand's first token after it (`r[syntax.super]`). -/
 -- spec: syntax.super
@@ -543,8 +556,8 @@ def beginsWithMessageAfterOperator : List GrammarToken → Bool
       (first.kind == .doubleBar && beginsWithOperand (afterJoinedSpecialTokens later))
   | [] => false
 
-/-- `messageBegins → ["<-:"] (name | keyword | operatorBegins)`: whether
-a message's first tokens begin the tokens, after a `<-:` or not -- what
+/-- `&messageBegins` (`PegTable.lean`'s `messageBegins`): whether a
+message's first tokens begin the tokens, after a `<-:` or not -- what
 follows `super` (`r[syntax.super]`). -/
 -- spec: syntax.super
 def beginsWithMessage : List GrammarToken → Bool
@@ -773,7 +786,7 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.word "super"] input rest children) :
       Derives dialect .inheritancePrefix input rest (.node .inheritancePrefix 2 children)
-  /-- `message → unarySelector [typeArguments] !":"`, a superclass
+  /-- `message → name [typeArguments]`, a superclass
   clause's unary message, which no `<-:` begins
   (`r[syntax.inheritance-clause]`). -/
   | messageUnary {dialect : Dialect} {input rest : List GrammarToken}
@@ -1235,7 +1248,7 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.rule .binaryOperator] input rest children) :
       Derives dialect .messageSelector input rest (.node .messageSelector 1 children)
-  /-- `messageSelector → unarySelector`. -/
+  /-- `messageSelector → name`. -/
   | messageSelectorUnary {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect [.terminal .name] input rest children) :
@@ -1290,7 +1303,7 @@ inductive Derives :
       (items : DerivesItems dialect
         [.rule .expression, .optional [.token .dot, .rule .statements]] input rest children) :
       Derives dialect .statements input rest (.node .statements 1 children)
-  /-- `statements → !"."`: no statement. -/
+  /-- `statements → empty`: no statement. -/
   | statementsNone {dialect : Dialect} {input : List GrammarToken} :
       Derives dialect .statements input input (.node .statements 2 .nil)
   /-- `expression → setterKeyword* sendExpression`. -/
@@ -1332,7 +1345,7 @@ inductive Derives :
       (items : DerivesItems dialect
         [.rule .keywordMessage, .optional [.rule .cascade]] input rest children) :
       Derives dialect .messages input rest (.node .messages 2 children)
-  /-- `unaryMessage → ["<-:"] unarySelector [typeArguments]`. -/
+  /-- `unaryMessage → ["<-:"] name [typeArguments]`. -/
   | unaryMessage {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect

@@ -34,6 +34,7 @@ import FormalModel.Grammar.Lockstep
 import FormalModel.Grammar.SiteCheck
 import FormalModel.Grammar.Tables
 import FormalModel.Grammar.Points
+import FormalModel.Grammar.Lookaheads
 import FormalModel.Grammar.CompletenessExamples
 import FormalModel.Grammar.Deeper
 import FormalModel.Grammar.ClassSide

@@ -38,33 +38,41 @@ A production and the parser can drift apart unnoticed.
 
 ### Resolution
 
-Every grammar block of `docs/spec/language/grammar.md` is generated
-from the formal model. Each rule with productions holds one region,
-between `<!-- generated: <rule> -->` and `<!-- end generated -->`, of
-two `text` blocks: the declarative grammar, `nonterminal → …`, the
-normative form, and the PEG beside it, `nonterminal ← …` (decision 9).
+Every grammar block of `docs/spec/language/grammar.md` is generated from
+the formal model. Each rule with productions holds one region, between
+`<!-- generated: <rule> -->` and `<!-- end generated -->` under the
+rule's identifier line, of two `text` blocks: the declarative grammar,
+`nonterminal → …`, the normative form, and the PEG beside it,
+`nonterminal ← …` (decision 9).
 `formal-model/Differential/GenerateGrammar.lean`, the executable
 `generate-grammar`, prints them: the grammar from `Derives` itself, an
 elaborator reading each constructor's items, dialect and premises when
-the module is built, each premise written as the predicate the PEG
-writes for it where it reads the tokens, a constructor or premise it
-cannot print failing the build; the PEG from `grammarTable`, labels,
-throws, predicates and the nesting limit's levels included; a
-production the dialects state differently once for each, marked with
-its dialect. Three `#guard`s hold the generator to the model: every
-nonterminal under one rule, every named predicate defined once, the
-constructors numbering the PEG's alternatives. The `lean` gate's step
-`grammar blocks` (`xtask/src/grammar_blocks.rs`) compares the book's
-regions with the printed ones and fails naming each that differs, each
-the book has that the model does not print and each it lacks; `cargo
-xtask grammar-blocks` writes them, and `cargo xtask spec` builds the
-book from the committed text without Lean. The book's notation,
-`r[syntax.peg]` and `r[syntax.dialect]` were rewritten for the two
-forms, and the appendix of differences records the declarative grammar
-as a departure from Bracha's PEG. The generated blocks name every
-nonterminal, the number's and the object literal's among them, which
-no block showed before. Built on the branch feature/lean-grammar,
-batch 2 of [issue
+the module is built, each premise written where it reads the tokens as
+its predicate in `formal-model/FormalModel/Grammar/Lookaheads.lean`,
+proved to hold exactly where the premise does both read declaratively,
+as a condition on the tokens that follow, and evaluated as the PEG
+(decision 43), a constructor or premise it cannot print failing the
+build; the PEG from `grammarTable`, labels, throws, predicates and the
+nesting limit's levels included; a production the dialects state
+differently once for each, marked with its dialect; the named predicates
+`messageBegins` and `operandBegins` defined in both blocks. Four
+`#guard`s hold the generator to the model: every nonterminal under one
+rule, every named predicate defined once, the constructors numbering the
+PEG's alternatives in each dialect, and every constructor printed in
+each dialect. The `lean` gate's step `grammar blocks`
+(`xtask/src/grammar_blocks.rs`) compares the book's regions with the
+printed ones and fails naming each that differs, each the book has that
+the model does not print and each it lacks; `cargo xtask grammar-blocks`
+writes them, both refusing a region under another rule and a `text`
+block outside every region, and `cargo xtask spec` builds the book from
+the committed text without Lean. The book's notation, `r[syntax.peg]`
+and `r[syntax.dialect]` were rewritten for the two forms, `→` throughout
+the book a production read declaratively and `←` one read as a PEG, the
+lexical chapter's productions included, and the appendix of differences
+records the declarative grammar as a departure from Bracha's PEG. The
+generated blocks name every nonterminal, the number's and the object
+literal's among them, which no block showed before. Built on the branch
+feature/lean-grammar, batch 2 of [issue
 417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
 [formal-model.md](../design/formal-model.md), "The book", describes the
 mechanism.
@@ -78,7 +86,8 @@ reference parser's theorems, so the book, the model and the parser say
 one thing. Reading the relation's constructors off the elaborated
 inductive, rather than writing a table of them beside it, keeps a second
 copy of the grammar from existing at all; the premises' notation is the
-one hand-written part, and an unknown premise fails the build. The
+one hand-written part, each proved to say what its premise says in both
+readings, and an unknown premise fails the build. The
 committed text keeps the book buildable without Lean, as decision 9
 asks, and the gate's check keeps it current. Decided with the user on
 2026-12-08 and 2026-12-09 ([formal-model.md](../design/formal-model.md),

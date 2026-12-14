@@ -1744,8 +1744,11 @@ theorem messageBegins_success {children : List DerivationTree} {rest : Position}
     · obtain ⟨_, _, _, barEvaluated, more⟩ :=
         EvaluatesSequence.cons_success (Evaluates.sequence_success alternativeEvaluated) rfl
       obtain ⟨_, _, _, starEvaluated, more⟩ := EvaluatesSequence.cons_success more rfl
+      obtain ⟨_, _, _, stopEvaluated, more⟩ := EvaluatesSequence.cons_success more rfl
       obtain ⟨_, _, _, operandEvaluated, _⟩ := EvaluatesSequence.cons_success more rfl
       have operand := operandBegins_success operandEvaluated
+      obtain ⟨_, _, stopRest⟩ := Evaluates.notFollowedBy_success stopEvaluated rfl
+      rw [stopRest] at operand
       obtain ⟨token, inputIs, accepted⟩ := Evaluates.terminal_whole (by decide) barEvaluated
       cases starEvaluated with
       | star starred =>

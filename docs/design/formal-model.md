@@ -386,6 +386,24 @@ drop it, which turns a text into a different program than it reads as;
 following the specification keeps one reading. The generated programs
 found the difference: the model accepted what `ns-syntax` refused.
 
+**`→` reads declaratively, `←` as a PEG, and every predicate both
+ways** (decision 43, the user's decision of 2026-12-14,
+`r[syntax.peg]`, `r[syntax.super]`). Throughout the book a production
+written `→` is read as a context-free grammar reads it and one written
+`←` as a PEG reads it: the lexical structure's productions, which are
+read the PEG's way, are written `←`, and a production quoted from
+Bracha keeps his `→`, which the grammar chapter's notation says. Every
+predicate in the grammar's `→` productions -- `&messageBegins`,
+`&operandBegins`, each `!(…)` and `&(…)` -- has a declarative reading
+of its own, a condition on the tokens that follow, and the two named
+predicates have `→` productions, so that the normative text stands
+without the PEG; each premise's predicate is proved to read so and to
+be what the PEG's predicate written alike decides ("The book"). Options
+weighed: the lexical chapter's `→` kept, its notation saying it is read
+the PEG's way, one arrow meaning two readings in two chapters; and the
+predicates read as the PEG reads them, as the book first said, so that
+the normative grammar could not be read without the PEG.
+
 **A refusal names its label** (decision 36, the user's decision of
 2026-12-11). The book's grammar carries labeled failures as Maidl,
 Medeiros, Mascarenhas and Ierusalimschy define them ("Error reporting in
@@ -2347,41 +2365,71 @@ again at every level ([frontend.md](frontend.md), "Grammar").
 
 Lean is the grammar's one source. The book shows both forms, generated
 from it: the declarative grammar with its side conditions as the
-normative text, each production carrying its rule's identifier, and the
-PEG beside it as the procedure proved to recognize the same. Each rule
-of the grammar chapter with productions holds one region, between
-`<!-- generated: <rule> -->` and `<!-- end generated -->`, of two `text`
-blocks: the grammar, each production written `nonterminal → …`, and
-the PEG, each written `nonterminal ← …`, as Ford writes a parsing
-expression grammar -- but `r[syntax.super]`'s, which defines only two
-predicates and holds the one block. The executable `generate-grammar`
+normative text and the PEG beside it as the procedure proved to
+recognize the same. Each rule of the grammar chapter with productions
+holds one region, between `<!-- generated: <rule> -->` and
+`<!-- end generated -->`, under the rule's identifier line, the two
+carrying the rule's identifier, of two `text` blocks: the grammar, each
+production written `nonterminal → …`, and the PEG, each written
+`nonterminal ← …`, as Ford writes a parsing expression grammar
+(decision 43). The executable `generate-grammar`
 (`Differential/GenerateGrammar.lean`) prints every region:
 
 - the grammar from `Derives` itself, read when the module is
   elaborated -- an elaborator walks the relation's constructors and
   takes each one's items, its dialect and its premises, so that what the
   book prints is what the relation states, and a constructor of another
-  shape, or a premise without a notation, fails the build naming it --
-  one alternative a constructor, in the constructors' order, `x x*`
-  written `x+`, each premise as the predicate the PEG writes for it,
-  where it reads the tokens: before the alternative, after its first
-  item or after it, and `membersCommitted` before each member of the
-  instance side's repetition that is no nested class;
+  shape fails the build naming it -- one alternative a constructor, in
+  the constructors' order, `x x*` written `x+`, each premise as its
+  proved predicate (below), where it reads the tokens: one on the input
+  or its first token before the alternative, one on the tokens after the
+  first token after the alternative's first item, which must read
+  exactly one token, one on the rest after it, and `membersCommitted`
+  before each member of the instance side's repetition that is no
+  nested class; a premise that fits none of these fails the build;
 - the PEG from `grammarTable`, its labels, throws and predicates, and the
-  nesting limit's levels as `level(x)` and `opensLevel(x)`; the
-  predicates `messageBegins` and `operandBegins`, which the table writes
-  once, by their names, defined under `r[syntax.super]`;
+  nesting limit's levels as `level(x)` and `opensLevel(x)`;
+- the predicates `messageBegins` and `operandBegins`, which the table
+  writes once, by their names, both defined under `r[syntax.super]`, in
+  the grammar's block with `→` and in the PEG's with `←`;
 - the terminals by the book's names, the two splits of decision 28 as
   `closingAngle` and `expectedBar`, the end of input as `end`, a
   number's sign as the `-` joined to it (decision 2);
 - a production the two dialects state alike once, one they state
   differently for each dialect, marked `compilationUnit (Newspeak3)`.
 
-Three `#guard`s hold the generator to the model as its module is
-elaborated: every nonterminal stands under exactly one rule, every
-named predicate is defined once, and each nonterminal's constructors
-number its alternatives from 0 without a gap, as many as the PEG's
-production has. The conditions on the derived tree -- the reserved
+**Every premise's predicate is proved** (decision 43). A premise is a
+Boolean function of the tokens (`Derivation.lean`); the expression the
+book writes for it is its `PremisePredicate`
+(`Grammar/Lookaheads.lean`), which proves two things of it: read as the
+grammar reads it (`Reads` -- an optional part present or absent, a
+repetition any number of times, any alternative, a nested predicate a
+condition on what follows), it derives a beginning of the tokens
+exactly where the function holds; and evaluated by the PEG's semantics
+(`Evaluates`) in the book's table, it succeeds exactly where the
+function holds. So the grammar's predicate and the PEG's written alike
+ask the same, and the grammar's needs no PEG to be read. The generator
+takes the expressions from a list of these predicates
+(`premise_predicates%`), each under the name of the function its type
+names, so that no expression can stand for another function's premise,
+and a premise whose function has none fails the build. Two premises are
+written through another function's predicate, each by a theorem:
+`selectedDialect` on a module's first token is `&"NewspeakNext"` in
+NewspeakNext and `!"NewspeakNext"` in Newspeak3 (`selectedDialect_iff`),
+and `membersCommitted` is `!([accessModifier] "class" name)` before each
+lazy slot or method, which holds of a member exactly where it holds of
+the tokens it is derived from (`memberCommitted_iff`). `messageBegins`
+reads `"||" (~ specialToken)* !(~ specialToken) operandBegins`: the
+`!(~ specialToken)` changes nothing the PEG reads, whose repetition
+takes every joined special token, and states, for the grammar's reading
+of a repetition as any number of its parts, that it takes all of them.
+
+Four `#guard`s hold the generator to the model as its module is
+elaborated: every nonterminal stands under exactly one rule; every
+named predicate is defined once; in each dialect each nonterminal has a
+constructor, and those that hold in it number its alternatives from 0
+without a gap, as many as the PEG's production has there; and every
+constructor is printed, its premises placed, in each dialect. The conditions on the derived tree -- the reserved
 words, the nesting limit's depth, the class declaration's and the slot
 section's placement (decision 39), the module class's access modifier,
 the number's radix -- are no constructor's premises, and the book's
@@ -2389,7 +2437,10 @@ prose states them under their rules. The generated blocks are checked
 in and the `lean` gate checks them current, failing naming each region
 that differs, so that `cargo xtask spec` and mdBook build the book
 without Lean; `cargo xtask grammar-blocks` writes them
-(`xtask/src/grammar_blocks.rs`). This closed issue 4. Each lexical
+(`xtask/src/grammar_blocks.rs`). Both refuse a region that stands under
+another rule's identifier line and a `text` block outside every region,
+so that no grammar block of the chapter goes unchecked. This closed
+issue 4. Each lexical
 rule lists the model's declarations that state it, by their `-- spec:`
 lines, beside its tests. The normative
 form departs from Bracha's, whose grammar is a PEG, and the content does

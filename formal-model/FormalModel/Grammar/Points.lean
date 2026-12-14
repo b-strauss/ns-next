@@ -1594,7 +1594,8 @@ abbrev singleOperator : PegExpression :=
 /-- `messageBegins` after its optional `<-:`. -/
 abbrev messageAfterOperator : PegExpression :=
   .choice [.terminal .name, .token .keyword, .sequence [singleOperator, operandBegins],
-    .sequence [.token .doubleBar, .star (.touching (.rule .specialToken)), operandBegins]]
+    .sequence [.token .doubleBar, .star (.touching (.rule .specialToken)),
+      .notFollowedBy (.touching (.rule .specialToken)), operandBegins]]
 
 /-- `messageBegins` after its optional `<-:` succeeds where
 `beginsWithMessageAfterOperator` holds. -/
@@ -1659,8 +1660,14 @@ theorem messageAfterOperator_succeeds {position : Position} {depth : Nat}
           | star starred => rw [EvaluatesStar.joinedSpecialTokens_rest starred rfl rfl, barPlaced]
         obtain ⟨_, _, _, operandEvaluated⟩ := operandBegins_succeeds (dialect := dialect)
           (depth := starDepth) (by rw [starPlaced]; exact operand)
+        have stopped : Evaluates (grammarTable dialect) tokens
+            (.notFollowedBy (.touching (.rule .specialToken))) starRest starDepth
+            (.success [] starRest starDepth) :=
+          Evaluates.notFollowedBy (joinedSpecialToken_fails
+            (by rw [starPlaced]; exact afterJoinedSpecialTokens_ends later))
         exact choice_succeeds (by simp) never
-          (Evaluates.sequence (.cons barRead (.cons starEvaluated (.cons operandEvaluated .nil))))
+          (Evaluates.sequence (.cons barRead (.cons starEvaluated
+            (.cons stopped (.cons operandEvaluated .nil)))))
 
 /-- `messageBegins` succeeds where `beginsWithMessage` holds. -/
 theorem messageBegins_succeeds {position : Position} {depth : Nat}

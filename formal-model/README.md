@@ -75,7 +75,10 @@ directory:
   cover the token it splits (`Alphabet.lean`); the rules a refusal
   names, the dialect a language id selects, and the abstract syntax
   with its JSON (`Syntax.lean`); a derivation tree's abstract syntax,
-  `abstractOf`, layout changing nothing it says (`Abstract.lean`).
+  `abstractOf`, layout changing nothing it says (`Abstract.lean`); and
+  each premise's predicate as the book writes it, proved to hold where
+  the premise does both read as the grammar reads it (`Reads`) and
+  evaluated as the PEG (`Lookaheads.lean`).
 - `CheckAxioms.lean`, the trust check.
 - `FormalModel/Lexical/Projection.lean`, the projection of the model's
   pieces onto `ns-syntax`'s tokens, proved to hide no token, and
@@ -119,7 +122,8 @@ directory:
 - `Differential/GenerateGrammar.lean`, `lake exe generate-grammar`: the
   book's grammar blocks, for each rule of the grammar chapter with
   productions the grammar as the constructors of `Derives` state it --
-  read off the relation by an elaborator when the module is built -- and
+  read off the relation by an elaborator when the module is built, each
+  premise printed as its predicate of `Lookaheads.lean` -- and
   the PEG as `grammarTable` states it, a production the dialects state
   differently once for each. It imports Lean for the elaborator and links
   its library, so it runs through `lake exe`, which puts that library on
