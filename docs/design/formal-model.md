@@ -548,18 +548,18 @@ their run-time construction stays unbuilt
 
 **Limits and gaps in two stages.** The model first states the language
 without the nesting limit and with the object literal's production, as
-the specification and Bracha state them; ns-next's language is that language with the kinds
-`r[syntax.nesting-limit]` names nesting together at most 128 deep, on
-one depth as `ns-syntax`'s one counter has it, so that no parser reading
-them by recursion recurses deeper -- the refusal naming the kind whose
-level exceeds the limit --, depth defined exactly on the derivation tree
-(`nestingDepth`), and without the gaps. The object literal has its
-production, which no other reaches, and its node is a side condition's
-refusal naming its rule, so that building it later drops the condition
-and changes no production (decisions 14 and 22); class expressions and
-chains have no production, since the book says neither where a class
-expression stands nor what a chain's grammar is, and are refused because
-nothing derives them. A source
+the specification and Bracha state them; ns-next's language is that
+language with the kinds `r[syntax.nesting-limit]` names nesting together
+at most 128 deep, on one depth as `ns-syntax`'s one counter has it, so
+that no parser reading them by recursion recurses deeper -- the refusal
+naming the kind whose level exceeds the limit --, depth defined exactly
+on the derivation tree (`nestingDepth`), and without the gaps. The
+object literal has its production, which no other reaches, and its node
+is a side condition's refusal naming its rule, so that building it later
+drops the condition and changes no production (decisions 14 and 22);
+class expressions and chains have no production, since the book says
+neither where a class expression stands nor what a chain's grammar is,
+and are refused because nothing derives them. A source
 past the 4,294,967,295 bytes `u32` offsets hold is refused whole,
 before any token is read: `ns-syntax` refuses it, so the limit is a
 rule of the book (`r[lex.source]`) and of the model
@@ -2295,17 +2295,17 @@ fixtures took about seven seconds on the development machine, most of
 it the dumps.
 
 Beside the sources and the fixtures the parsers are compared over
-generated programs (decision 8; `formal-model/FormalModel/Grammar/Generate.lean`,
-the executable `lake exe generate-syntax --random <count> --seed <seed>
---exhaustive <length> <out-dir>`, `xtask/src/generated_programs.rs`),
-in three families, as the texts are. Random derivations of the
-grammar: a walk over the PEG's table in Plausible's `Gen`, bounded in
-its depth, its types' depth and its tokens -- past a bound each
-nonterminal takes its least costly alternative -- headed by
-`Newspeak3`, `NewspeakNext` or no language id, each a third of the
-time, and walked over the table of the dialect its header selects, so
-that a production one dialect has of its own is drawn in its programs
-and in no other's, its tokens spelled by
+generated programs (decision 8;
+`formal-model/FormalModel/Grammar/Generate.lean`, the executable `lake
+exe generate-syntax --random <count> --seed <seed> --exhaustive <length>
+<out-dir>`, `xtask/src/generated_programs.rs`), in three families, as
+the texts are. Random derivations of the grammar: a walk over the PEG's
+table in Plausible's `Gen`, bounded in its depth, its types' depth and
+its tokens -- past a bound each nonterminal takes its least costly
+alternative -- headed by `Newspeak3`, `NewspeakNext` or no language id,
+each a third of the time, and walked over the table of the dialect its
+header selects, so that a production one dialect has of its own is drawn
+in its programs and in no other's, its tokens spelled by
 the lexical catalogue's atoms and separated by spaces, line breaks, a
 tab and comments, `arrange` putting a space where two would touch; the
 first two programs hold a unary and a binary chain of 20,000 messages,
@@ -2348,13 +2348,13 @@ files. The gate draws 10,000 programs from a seed fresh at every run,
 which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
 with the near misses and the 304,400 framed sequences into
 `target/formal-model/generated-programs/`, 354,400 files, never
-committed, and compares 415,280, the code bodies once in each dialect; `generate-syntax` exits with status 1 and the gate fails
-where fewer were written than asked, as for the texts. They are
-compared as the sources are, by `dump-syntax` and
-`syntax-differential`, and then, with the texts, by the plugin's
-`lexerComparisonTest`, to which `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`
-names their directory as `NS_NEXT_GENERATED_LEXER_TEXTS` names the
-texts'.
+committed, and compares 415,280, the code bodies once in each dialect;
+`generate-syntax` exits with status 1 and the gate fails where fewer
+were written than asked, as for the texts. They are compared as the
+sources are, by `dump-syntax` and `syntax-differential`, and then, with
+the texts, by the plugin's `lexerComparisonTest`, to which
+`NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
+`NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
 The last run, on 2026-12-14: 10,000 programs from 14,256 drafts, 3,308
 headed by `Newspeak3`, 3,363 by `NewspeakNext` and 3,329 by none, and
@@ -2399,26 +2399,26 @@ Bracha's grammar reads them, `superclassClause` holding at most one
 message as a production there. A reading fails only where it does not
 derive: a reserved word where a name stands is refused after the
 choice (decision 4), so `class A = p = nil () ()` and `class A = p =
-(S) (self = (1)) ()` keep the factory `= p` and are refused. Where the alternative with a message pattern matches, it is
-kept, whatever follows the declaration: `class A = p = (S) () ()` is
-the factory `= p` and the header `(S)` followed by a `()` that nothing
-may begin, and is refused, as Bracha's grammar refuses it. The
-declarative grammar states it as a condition on the reading without a
-message pattern: no declaration with one is derived from any prefix of
-the tokens from the declaration's `class` on. The book's
-`[messagePattern]`, which as a PEG never retried without it and so
-contradicted its own prose, becomes the two alternatives. Refusing the
-three left a deviation from §6 for their rarity, and refusing every
-declaration both readings derive refused `class Pair = other = Object
-new () ()`, which §6 allows. The user confirmed on 2026-12-11 that the
-commit is kept as Bracha's PEG has it, over a declarative reading of
-the whole declaration, which accepts `class A = p = (S) () ()`, and
-over a bounded rule that commits to the message pattern wherever its
-header reaches a class body, which refuses `class A = p = (S) foo ()
-()`. `ns-syntax` tries the reading with a message pattern
-speculatively and keeps the reading each declaration takes by its
-position, so that a nest of such declarations is not read both ways
-again at every level ([frontend.md](frontend.md), "Grammar").
+(S) (self = (1)) ()` keep the factory `= p` and are refused. Where the
+alternative with a message pattern matches, it is kept, whatever follows
+the declaration: `class A = p = (S) () ()` is the factory `= p` and the
+header `(S)` followed by a `()` that nothing may begin, and is refused,
+as Bracha's grammar refuses it. The declarative grammar states it as a
+condition on the reading without a message pattern: no declaration with
+one is derived from any prefix of the tokens from the declaration's
+`class` on. The book's `[messagePattern]`, which as a PEG never retried
+without it and so contradicted its own prose, becomes the two
+alternatives. Refusing the three left a deviation from §6 for their
+rarity, and refusing every declaration both readings derive refused
+`class Pair = other = Object new () ()`, which §6 allows. The user
+confirmed on 2026-12-11 that the commit is kept as Bracha's PEG has it,
+over a declarative reading of the whole declaration, which accepts
+`class A = p = (S) () ()`, and over a bounded rule that commits to the
+message pattern wherever its header reaches a class body, which refuses
+`class A = p = (S) foo () ()`. `ns-syntax` tries the reading with a
+message pattern speculatively and keeps the reading each declaration
+takes by its position, so that a nest of such declarations is not read
+both ways again at every level ([frontend.md](frontend.md), "Grammar").
 
 ## The book
 
@@ -2501,31 +2501,29 @@ elaborated: every nonterminal stands under exactly one rule; every
 named predicate is defined once; in each dialect each nonterminal has a
 constructor, and those that hold in it number its alternatives from 0
 without a gap, as many as the PEG's production has there; and every
-constructor is printed, its premises placed, in each dialect. The conditions on the derived tree -- the reserved
-words, the nesting limit's depth, the class declaration's and the slot
-section's placement (decision 39), the module class's access modifier,
-the number's radix -- are no constructor's premises, and the book's
-prose states them under their rules. The generated blocks are checked
-in and the `lean` gate checks them current, failing naming each region
-that differs, so that `cargo xtask spec` and mdBook build the book
-without Lean; `cargo xtask grammar-blocks` writes them
-(`xtask/src/grammar_blocks.rs`). Both refuse a region that stands under
-another rule's identifier line and a code block outside every region --
-every block mdBook reads, fenced, indented or inside a list item, a
-block quote, a definition or a footnote, read by `pulldown-cmark` at
-exactly the version and with the options mdBook 0.5.4 renders the book
-with, a dependency of xtask alone (decided with the user on
-2026-12-14) -- so that no grammar block of the chapter goes
-unchecked. This closed
-issue 4. Each lexical
-rule lists the model's declarations that state it, by their `-- spec:`
-lines, beside its tests. The normative
-form departs from Bracha's, whose grammar is a PEG, and the content does
-not, which the proof secures; that is an entry in the appendix of
-differences (decision 9). The book stays mdBook; Verso, Lean's
-documentation system, is not used -- its precompiled libraries did not
-link on Windows when the specification's tooling was chosen, and one
-book is enough (decision 24; [specification.md](specification.md),
+constructor is printed, its premises placed, in each dialect. The
+conditions on the derived tree -- the reserved words, the nesting
+limit's depth, the class declaration's and the slot section's placement
+(decision 39), the module class's access modifier, the number's radix --
+are no constructor's premises, and the book's prose states them under
+their rules. The generated blocks are checked in and the `lean` gate
+checks them current, failing naming each region that differs, so that
+`cargo xtask spec` and mdBook build the book without Lean; `cargo xtask
+grammar-blocks` writes them (`xtask/src/grammar_blocks.rs`). Both refuse
+a region that stands under another rule's identifier line and a code
+block outside every region -- every block mdBook reads, fenced, indented
+or inside a list item, a block quote, a definition or a footnote, read
+by `pulldown-cmark` at exactly the version and with the options mdBook
+0.5.4 renders the book with, a dependency of xtask alone (decided with
+the user on 2026-12-14) -- so that no grammar block of the chapter goes
+unchecked. This closed issue 4. Each lexical rule lists the model's
+declarations that state it, by their `-- spec:` lines, beside its tests.
+The normative form departs from Bracha's, whose grammar is a PEG, and
+the content does not, which the proof secures; that is an entry in the
+appendix of differences (decision 9). The book stays mdBook; Verso,
+Lean's documentation system, is not used -- its precompiled libraries
+did not link on Windows when the specification's tooling was chosen,
+and one book is enough (decision 24; [specification.md](specification.md),
 decision 5).
 
 ## The project and its gate

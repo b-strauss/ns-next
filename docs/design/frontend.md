@@ -12,10 +12,10 @@
 > (`lib.rs`), the recovery with its work budget (`parser/declaration.rs`,
 > `parser/mod.rs`), the AST's `Delimiters`, and `Send`'s link-by-link drop,
 > clone, equality, `Debug` and `receiver_chain` (`ast.rs`); for code
-> compiled outside any module -- the debugger's evaluated expression -- `parse_code_body`
-> (`lib.rs`), a code body that is the whole input; the recovery's tests in
-> `tests/recovery.rs`, the attachment's in `tests/attachment.rs`; the
-> corpus benchmark in `benches/corpus.rs`. The
+> compiled outside any module -- the debugger's evaluated expression --
+> `parse_code_body` (`lib.rs`), a code body that is the whole input; the
+> recovery's tests in `tests/recovery.rs`, the attachment's in
+> `tests/attachment.rs`; the corpus benchmark in `benches/corpus.rs`. The
 > printer that writes a module back as source is
 > [formatting.md](formatting.md)'s.
 
@@ -149,10 +149,10 @@ The productions, and what the parser does with each:
 - `compilationUnit → languageId toplevelClass`, `toplevelClass →
   classCategory classDeclaration`, `classCategory → [string]` (§8.1,
   `r[syntax.compilation-unit]`): the language id is optional too, selects
-  the dialect and is refused when unknown ("The module header"), and the module's class derives an access modifier, as
-  every `classDecl → accessModifier opt , …` does, which is refused after
-  as a condition on the tree (`r[syntax.module-class-access]`): only a
-  nested class takes one.
+  the dialect and is refused when unknown ("The module header"), and the
+  module's class derives an access modifier, as every `classDecl →
+  accessModifier opt , …` does, which is refused after as a condition on the
+  tree (`r[syntax.module-class-access]`): only a nested class takes one.
 - `classDeclaration` (§6, `r[syntax.class-declaration]`): `class`, a name,
   an optional `typeParameterDecl` (`<[K, V]>`, kept and ignored, "What is
   kept but ignored, and what a reprint drops"), then the factory's
@@ -472,15 +472,15 @@ alone ([formatting.md](formatting.md), rule 21). A comment above a member leads 
 container (`Inner(n)`, after the container's `n`-th own token). The
 anchors count the parser's final tokens, `3 -4` as three, and leave out
 the tokens of an empty slot section, empty temporaries and an empty class
-side, which a reprint drops. The class comment (`ClassDeclaration::class_comment`)
-is the first comment in a class header, before any slot or initializer
-expression, in either form; a `///` after the header's `(` on its line is
-a remark there, not the class comment. `Module::without_positions` erases
-every position -- spans, and a block comment's column, its continuation
-lines moved with it -- and every comment's `Placement`, since where a
-comment stands on its line is layout (anchors stay compared), and reads an
-empty part as absent, so two parses that say the same compare equal however
-they are laid out.
+side, which a reprint drops. The class comment
+(`ClassDeclaration::class_comment`) is the first comment in a class header,
+before any slot or initializer expression, in either form; a `///` after the
+header's `(` on its line is a remark there, not the class comment.
+`Module::without_positions` erases every position -- spans, and a block
+comment's column, its continuation lines moved with it -- and every
+comment's `Placement`, since where a comment stands on its line is layout
+(anchors stay compared), and reads an empty part as absent, so two parses
+that say the same compare equal however they are laid out.
 
 **Metadata.** §4.3's metadata comments, `(*:tag: payload*)`
 (`r[lex.comment.metadata]`, `r[syntax.metadata]`), are comments
@@ -637,12 +637,13 @@ What a reader of the source sees beyond the meaning is therefore kept:
   (`Box[Integer]`, `self[T]`), never after a `)` (`r[syntax.primary]`);
   `synthesized`, set on a node the parser made up, which nothing in the
   source spells (the implicit receiver of a send); its `comments`; and its
-  `span`, widened over the type arguments and the parentheses. Parentheses sit beside the shape, not in a variant of their
-  own, so every match on the shape -- `(outer N) m` in the resolver,
-  `ifTrue: ([…])` inlining, the primitive fast paths -- sees what it sees
-  without them ([dispatch.md](dispatch.md)). `ExpressionKind::span` is the
-  shape's span alone, the key of every side table, so a parenthesised name
-  finds the binding the bare one would.
+  `span`, widened over the type arguments and the parentheses. Parentheses
+  sit beside the shape, not in a variant of their own, so every match on the
+  shape -- `(outer N) m` in the resolver, `ifTrue: ([…])` inlining, the
+  primitive fast paths -- sees what it sees without them
+  ([dispatch.md](dispatch.md)). `ExpressionKind::span` is the shape's span
+  alone, the key of every side table, so a parenthesised name finds the
+  binding the bare one would.
 - **Statements.** A `Statement` is its `kind`, an expression or a `^`
   return, its `comments` and its span, from its first token (the `^` of a
   return) to its last, the separating `.` excluded.
@@ -687,10 +688,11 @@ What a reader of the source sees beyond the meaning is therefore kept:
   each a `PatternKeyword` with an optional `PatternValue`: `_`, a literal,
   a binding (`?` and a name) or a nested pattern. A `PatternLiteral` is
   a number, a string or a symbol, its spelling kept, or a tuple, an
-  ordinary tuple expression ([formatting.md](formatting.md), rule 18). Its closing `>` is taken by `Parser::take_closing_angle`, so
-  `<x: <y: 1>>` closes both patterns with the one token `>>`. The runtime
-  lowers a pattern literal to the error naming the gap ("What is kept but
-  ignored, and what a reprint drops").
+  ordinary tuple expression ([formatting.md](formatting.md), rule 18). Its
+  closing `>` is taken by `Parser::take_closing_angle`, so `<x: <y: 1>>`
+  closes both patterns with the one token `>>`. The runtime lowers a pattern
+  literal to the error naming the gap ("What is kept but ignored, and what a
+  reprint drops").
 - **Members in source order.** See below.
 - **A lazy slot's modifier order.** `lazy public x` and `public lazy x`
   are the same declaration; `SlotDeclaration::access_before_lazy` records
@@ -770,11 +772,12 @@ taken runs on (decided with the user on 2026-11-24,
 decision 4).
 
 A pattern literal (§5.1.9) is parsed into its structure (the AST's
-"Pattern literals" above), and lowers to `Literal::Unbuilt(Unbuilt::PatternLiteral)`, which raises
-`a pattern literal needs pattern matching, which ns-next does not build yet
-(§5.1.9)` when it is evaluated: the section makes `<_>` `Pattern wildcard`
-and `<l>` `Pattern literal: l`, and there is no `Pattern` class for either
-to reach (decision 6 there).
+"Pattern literals" above), and lowers to
+`Literal::Unbuilt(Unbuilt::PatternLiteral)`, which raises `a pattern literal
+needs pattern matching, which ns-next does not build yet (§5.1.9)` when it
+is evaluated: the section makes `<_>` `Pattern wildcard` and `<l>` `Pattern
+literal: l`, and there is no `Pattern` class for either to reach (decision 6
+there).
 
 Open: [issue 141](../issues/0141-pattern-literal-signals-gap-pattern-matching-is-not.md),
 a pattern literal signals the gap, since pattern matching is not built;
@@ -843,10 +846,10 @@ encloses it; an unknown language id is a third, and a number that
 denotes none -- a radix outside 2 to 36, a digit not below the radix --
 the fourth (`r[syntax.literal.number]`), which steers no reading either.
 The other refusals are failures to derive, which do steer: the `but
-not` predicates on terminals; decision 27's type refusals, forms the canonical type grammar does not
-derive; the cascade's and the implicit keyword send's, which neither
-Bracha's `msgCascade` and `sendExpression` nor the book's `messages`
-and `sendExpression` derive; the
+not` predicates on terminals; decision 27's type refusals, forms the
+canonical type grammar does not derive; the cascade's and the implicit
+keyword send's, which neither Bracha's `msgCascade` and `sendExpression` nor
+the book's `messages` and `sendExpression` derive; the
 inheritance clause's one message, a production (decision 25); and the
 nesting limit, where the parser stops deriving, the book's throw at the
 entry of a 129th level, which a choice between two readings counts as a

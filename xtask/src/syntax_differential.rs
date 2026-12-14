@@ -166,8 +166,9 @@ mod tests {
     }
 
     /// The fixtures' index names every fixture, once and in its
-    /// directory's order, and nothing else, so that a fixture added without saying what it pins,
-    /// or a line left for one removed, fails here.
+    /// directory's order, and nothing else, so that a fixture added
+    /// without saying what it pins, or a line left for one removed, fails
+    /// here.
     #[test]
     fn the_fixtures_index_names_every_fixture() {
         let root = repository_root();

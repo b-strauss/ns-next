@@ -94,7 +94,8 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 /// (`mdbook_options`) -- fenced blocks of every fence, indentation and
 /// info string, indented code blocks, and blocks inside a list item, a
 /// block quote, a definition list's definition or a footnote -- so that
-/// what the book renders as a block is what the check finds. The problems are named, each with its line.
+/// what the book renders as a block is what the check finds. The
+/// problems are named, each with its line.
 fn placement(text: &str) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut rule: Option<&str> = None;

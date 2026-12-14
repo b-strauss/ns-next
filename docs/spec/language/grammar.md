@@ -54,15 +54,15 @@ of times, any alternative of `a | b`, and a predicate `!x` or `&x`
 holding where no beginning of the tokens from that point, or some, is a
 sequence `x` derives, `x` read so too: a condition on the tokens that
 follow, each the same condition the parsing expression grammar's
-predicate written alike asks. A module is a sequence of tokens that `compilationUnit`
-derives, followed by the end of input, whose derived tree breaks none of
-the conditions this chapter states on it -- a reserved word where a name
-stands ([`syntax.reserved-word`](#r-syntax.reserved-word)), the nesting
-limit ([`syntax.nesting-limit`](#r-syntax.nesting-limit)), and the
-others its rules name, among them that the class declaration's and the
-slot section's second alternative stand only where their first derives
-nothing within the nesting limit
-([`syntax.class-declaration`](#r-syntax.class-declaration),
+predicate written alike asks. A module is a sequence of tokens that
+`compilationUnit` derives, followed by the end of input, whose derived
+tree breaks none of the conditions this chapter states on it -- a reserved
+word where a name stands
+([`syntax.reserved-word`](#r-syntax.reserved-word)), the nesting limit
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)), and the others its
+rules name, among them that the class declaration's and the slot section's
+second alternative stand only where their first derives nothing within the
+nesting limit ([`syntax.class-declaration`](#r-syntax.class-declaration),
 [`syntax.slot-section`](#r-syntax.slot-section)). Where the
 parsing expression grammar's order, a predicate or a greedy part decides
 what a module is, the grammar states the decision as a predicate of the
@@ -80,11 +80,11 @@ token and succeeds only where `x` does not match at that point, an
 and-predicate `&x` consumes none and succeeds only where `x` matches; a joined
 sequence `x ~ y` is the sequence `x y` that fails where a whitespace or a
 comment stands between the two, and in `x (~ y)*` each `y` is so joined to
-the token before it, the repetition ending at the first that is not. Where a production could be read two
-ways, the production written first is tried in full and the other only
-when it fails. `level(x)` reads `x` one level of the nesting limit
-deeper, and `opensLevel(x)` reads `x` and puts what follows it in its
-production one level deeper
+the token before it, the repetition ending at the first that is not. Where
+a production could be read two ways, the production written first is tried
+in full and the other only when it fails. `level(x)` reads `x` one level
+of the nesting limit deeper, and `opensLevel(x)` reads `x` and puts what
+follows it in its production one level deeper
 ([`syntax.nesting-limit`](#r-syntax.nesting-limit)). A module whose
 tokens the production `compilationUnit` does not derive, followed by the
 end of input, is refused.
@@ -140,18 +140,18 @@ and `| public = 1. |` are the same tokens and are refused alike (Bracha
 §6.3.3 and §6.3.4; see the appendix).
 
 r[syntax.reserved-word]
-A reserved word ([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words))
-may not name a parameter, a block parameter, a slot or a temporary, a
-class, a superclass, an enclosing class after `outer` -- in a superclass
-clause and in an outer send, `outer nil bar` --, a type parameter or a
-method, may not be the target of a setter send (`nil:: 3`), and may not
-stand as a unary message's selector (`3 nil`, `3 printString; self`),
-a superclass clause's among them (`class A = Object self ( ) ( )`).
-The places of a type take one as Bracha's canonical grammar does, as any
-identifier: a type primary's name, `<Integer | nil>`
-([`syntax.type`](#r-syntax.type)), a where clause entry's name,
-`where { nil:: arg 1 }`, and the unary selector of its message form,
-`where { R:: self message of (arg 1) }`
+A reserved word
+([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words)) may
+not name a parameter, a block parameter, a slot or a temporary, a class, a
+superclass, an enclosing class after `outer` -- in a superclass clause and
+in an outer send, `outer nil bar` --, a type parameter or a method, may
+not be the target of a setter send (`nil:: 3`), and may not stand as a
+unary message's selector (`3 nil`, `3 printString; self`), a superclass
+clause's among them (`class A = Object self ( ) ( )`). The places of a
+type take one as Bracha's canonical grammar does, as any identifier: a
+type primary's name, `<Integer | nil>` ([`syntax.type`](#r-syntax.type)),
+a where clause entry's name, `where { nil:: arg 1 }`, and the unary
+selector of its message form, `where { R:: self message of (arg 1) }`
 ([`syntax.where-clause`](#r-syntax.where-clause)); and so does a generic
 keyword's name, which is a keyword's, as a keyword that begins with one
 is, `self nil[Integer]: 3`
@@ -269,10 +269,10 @@ NewspeakNext, until a production says otherwise. Only the compilation
 unit's says otherwise yet, and only to read a module in the dialect its
 language id selects: NewspeakNext's begins with the language id
 `NewspeakNext`, Newspeak3's with none or another, so a module headed
-`NewspeakNext` derives what the same module headed `Newspeak3` derives. The lexical structure
-([Lexical structure](lexical-structure.md)) is the same in both. A
-code body the debugger evaluates at a stop is read in the dialect of the
-module its frame stands in.
+`NewspeakNext` derives what the same module headed `Newspeak3` derives.
+The lexical structure ([Lexical structure](lexical-structure.md)) is the
+same in both. A code body the debugger evaluates at a stop is read in the
+dialect of the module its frame stands in.
 
 r[syntax.module-class-access]
 The module's class takes no access modifier; only a nested class does:
@@ -364,8 +364,9 @@ message is a message clause (Bracha §5.4.2), which no `<-:` begins: the
 clause's message selects the superclass's factory, whose initializer
 runs at once on the new object (§6.3), so `class A = S <-: new ( ) ( )`
 is refused under this rule, and `class A = S <: M <-: new.` under
-[`syntax.mixin-application`](#r-syntax.mixin-application). An argument in parentheses may still
-send asynchronously: `class A = S new: (x <-: value) ( ) ( )`.
+[`syntax.mixin-application`](#r-syntax.mixin-application). An argument in
+parentheses may still send asynchronously: `class A = S new: (x <-: value)
+( ) ( )`.
 
 <!-- generated: syntax.inheritance-clause -->
 ```text
@@ -414,8 +415,8 @@ r[syntax.class-body]
 A class body is a header in parentheses, the instance side in
 parentheses, and optionally `:` and the class side in parentheses. The
 instance side is required, however empty: `class C = () ()`. A header
-without the instance side after it is refused, ``expected the instance side's `( ... )` after the class
-header (§6.3)``.
+without the instance side after it is refused, ``expected the instance
+side's `( ... )` after the class header (§6.3)``.
 
 <!-- generated: syntax.class-body -->
 ```text
@@ -940,34 +941,35 @@ r[syntax.vertical-bar]
 Where the grammar expects the token `|` -- the end of a block's
 parameters ([`syntax.block`](#r-syntax.block)) and a slot section's
 delimiters ([`syntax.slot-section`](#r-syntax.slot-section)), the
-grammar's `expectedBar` -- the token `||` is read as two `|`: the first is the `|` expected, and the
-second the token after it. So `[:x || t | t]` ends the parameters and
-opens the temporaries `| t |`, `[:x ||| x]` ends them and writes the
-empty section `||`, and `||` and `| |` delimit a simultaneous section
-alike, `( | | a = 1. | | ^a )`; `[:x |||| y = 1. || y]` is refused,
-its bars after the parameters' an empty section and a `|` no statement
-begins with, and so is `[:x || x]`, whose second bar opens a section
-never closed. Nowhere else is a `||` split: where a binary selector
-stands it is one ([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)),
-`a || b`. Bracha's canonical grammar has no `||` token: its `vbar` is
-one character, whitespace allowed before it, and `blockParameters`,
-`seqSlotDecls` and `simSlotDecls` are written over it
-(`NewspeakGrammar.ns`, `vbar`, `blockParameters`, `seqSlotDecls`,
-`simSlotDecls`).
+grammar's `expectedBar` -- the token `||` is read as two `|`: the first is
+the `|` expected, and the second the token after it. So `[:x || t | t]`
+ends the parameters and opens the temporaries `| t |`, `[:x ||| x]` ends
+them and writes the empty section `||`, and `||` and `| |` delimit a
+simultaneous section alike, `( | | a = 1. | | ^a )`; `[:x |||| y = 1. ||
+y]` is refused, its bars after the parameters' an empty section and a `|`
+no statement begins with, and so is `[:x || x]`, whose second bar opens a
+section never closed. Nowhere else is a `||` split: where a binary
+selector stands it is one
+([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)), `a || b`.
+Bracha's canonical grammar has no `||` token: its `vbar` is one character,
+whitespace allowed before it, and `blockParameters`, `seqSlotDecls` and
+`simSlotDecls` are written over it (`NewspeakGrammar.ns`, `vbar`,
+`blockParameters`, `seqSlotDecls`, `simSlotDecls`).
 
 ## Metadata
 
 r[syntax.metadata]
-A metadata comment ([`lex.comment.metadata`](lexical-structure.md#r-lex.comment.metadata))
+A metadata comment
+([`lex.comment.metadata`](lexical-structure.md#r-lex.comment.metadata))
 belongs to what it stands next to, nothing but whitespace and comments
 between them (Bracha §4.3): one immediately before an expression belongs
 to that expression, one immediately before a slot or a parameter to that
 slot or parameter, one immediately after a method's or a factory's message
 pattern to that method or factory, and one immediately after a class's
 header to that class. One immediately before a module's class declaration
-belongs to the module's class. Several metadata comments may belong to
-one target. A metadata comment that stands next to none of these belongs
-to nothing.
+belongs to the module's class. Several metadata comments may belong to one
+target. A metadata comment that stands next to none of these belongs to
+nothing.
 
 ## Code bodies and statements
 
@@ -1168,8 +1170,8 @@ A cascade follows a primary and at least one message sent to it; each
 `;` and a unary, binary or keyword message sends that message to the same
 receiver as the message before the first `;`. A cascade after a primary
 alone is refused, ``a cascade follows a message sent to its receiver
-(§5.4.4)``: `self; foo`, `(self foo); bar`, `outer Bank; foo`. A `;` with no message after it
-is refused, ``expected a message after `;` ``.
+(§5.4.4)``: `self; foo`, `(self foo); bar`, `outer Bank; foo`. A `;` with
+no message after it is refused, ``expected a message after `;` ``.
 
 <!-- generated: syntax.cascade -->
 ```text
@@ -1414,9 +1416,9 @@ optional value, `_`, a literal, `?` and a name, or a nested pattern; a
 keyword's value may be left out before `>` and before the next keyword,
 `<x:>`, `<x: y: 1>`.
 `<x: <y: 1>>` closes two patterns with the one token `>>`, read as two
-`>` ([`syntax.closing-angle`](#r-syntax.closing-angle)). A pattern none of these forms is refused,
-``expected `_`, a literal or a keyword in a pattern (§5.1.9)``, and a
-keyword's value none of its forms
+`>` ([`syntax.closing-angle`](#r-syntax.closing-angle)). A pattern none of
+these forms is refused, ``expected `_`, a literal or a keyword in a
+pattern (§5.1.9)``, and a keyword's value none of its forms
 ``expected `_`, a literal, `?name` or a nested pattern (§5.1.9)``. What a
 pattern literal evaluates to is the semantics' to say
 ([Semantics](semantics.md)).

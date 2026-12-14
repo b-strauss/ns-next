@@ -28,8 +28,9 @@ Rust 1.100.0, edition 2024, seven crates:
   module it stands in; a module's language id selects its dialect
   (`ast::Dialect`, `Module::dialect`), Newspeak3 for `Newspeak3` or no
   id and NewspeakNext, whose grammar is Newspeak3's for now, for
-  `NewspeakNext`, and any other id is refused; every diagnostic names the rule of the book that
-  refuses its text (`Diagnostic::rule`), `parse`'s in the formal
+  `NewspeakNext`, and any other id is refused; every diagnostic names
+  the rule of the book that refuses its text (`Diagnostic::rule`),
+  `parse`'s in the formal
   model's reference parser's order, so that the grammar's differential
   run compares refusals by rule (`docs/design/frontend.md`, "Errors");
   the printer (`printer/`: `print_module` writes a module back
@@ -616,7 +617,8 @@ each between `<!-- generated: <rule> -->` and `<!-- end generated -->`)
 as the formal model's `generate-grammar` prints them, which the `lean`
 group checks current, each under its own rule and no code block outside
 one, the blocks read by `pulldown-cmark` at mdBook 0.5.4's version and
-with its options, a dependency of xtask's alone (`grammar_blocks.rs`; formal-model.md, "The book"); and `issues`, which writes the index
+with its options, a dependency of xtask's alone (`grammar_blocks.rs`;
+formal-model.md, "The book"); and `issues`, which writes the index
 of the open issues into `docs/issues/README.md` and with `--check`, the
 commit gate's step, checks the issue files -- every header, every body's
 headings and width, a closed issue's `### Resolution` and `### Rationale`
