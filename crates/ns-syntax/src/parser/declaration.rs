@@ -3912,7 +3912,7 @@ mod specification_tests {
                     .iter()
                     .map(|diagnostic| diagnostic.rule)
                     .collect::<Vec<_>>(),
-                [Some("syntax.module-class-access")],
+                ["syntax.module-class-access"],
                 "{source}"
             );
         }
@@ -3979,7 +3979,7 @@ mod specification_tests {
                     .iter()
                     .map(|diagnostic| diagnostic.rule)
                     .collect::<Vec<_>>(),
-                [Some("syntax.language-id.unknown")],
+                ["syntax.language-id.unknown"],
                 "{source}"
             );
         }

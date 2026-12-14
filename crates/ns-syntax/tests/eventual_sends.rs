@@ -50,5 +50,5 @@ fn an_eventual_keyword_send_to_the_implicit_receiver_cannot_be_cascaded() {
     let Err(diagnostics) = ns_syntax::parse(source) else {
         panic!("a cascade after an implicit-receiver send is refused");
     };
-    assert_eq!(diagnostics[0].rule, Some("syntax.implicit-keyword-send"));
+    assert_eq!(diagnostics[0].rule, "syntax.implicit-keyword-send");
 }

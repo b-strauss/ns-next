@@ -29,7 +29,7 @@ fn assert_refused(source: &str, rule: &str, start: u32) {
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("{source:?}: one diagnostic, not {diagnostics:?}");
     };
-    assert_eq!(diagnostic.rule, Some(rule), "{source:?}");
+    assert_eq!(diagnostic.rule, rule, "{source:?}");
     assert_eq!(diagnostic.span.start, start, "{source:?}");
     assert!(
         lexical_rules().contains(rule),
@@ -93,7 +93,7 @@ fn a_hash_that_no_symbol_follows_is_refused_under_the_symbol_rule() {
 fn a_source_past_four_gibibytes_is_refused_under_the_source_rule() {
     let diagnostic =
         ns_syntax::source_too_long(u32::MAX as usize + 1).expect("one byte too many is refused");
-    assert_eq!(diagnostic.rule, Some("lex.source"));
+    assert_eq!(diagnostic.rule, "lex.source");
     assert_eq!(diagnostic.span.start, 0);
     assert!(ns_syntax::source_too_long(u32::MAX as usize).is_none());
 }

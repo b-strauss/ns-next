@@ -21,7 +21,7 @@ pub struct Diagnostic {
     /// rule of the side condition the derived tree breaks
     /// (`r[syntax.reserved-word]`, `r[syntax.module-class-access]`,
     /// `r[syntax.language-id.unknown]`).
-    pub rule: Option<&'static str>,
+    pub rule: &'static str,
 }
 
 impl Diagnostic {
@@ -31,7 +31,7 @@ impl Diagnostic {
             span,
             message: message.into(),
             severity: Severity::Error,
-            rule: Some(rule),
+            rule,
         }
     }
 }

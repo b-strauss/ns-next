@@ -949,7 +949,7 @@ impl<'a> Parser<'a> {
         let _ = self.parse_type_arguments();
         let refusal = self
             .first_derivation_failure(checkpoint)
-            .filter(|diagnostic| diagnostic.rule == Some(NESTING_LIMIT));
+            .filter(|diagnostic| diagnostic.rule == NESTING_LIMIT);
         self.restore(checkpoint);
         refusal
     }

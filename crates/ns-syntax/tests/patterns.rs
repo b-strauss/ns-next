@@ -72,7 +72,7 @@ fn literal_text(literal: &PatternLiteral) -> String {
 }
 
 /// The rules the refusals of `source` name, with their messages.
-fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+fn refusals(source: &str) -> Vec<(&'static str, String)> {
     match ns_syntax::parse(source) {
         Ok(_) => panic!("{source}: accepted"),
         Err(diagnostics) => diagnostics
@@ -246,7 +246,7 @@ fn a_pattern_none_of_the_forms_is_refused_naming_the_rule() {
         let found = refusals(source);
         assert!(
             found.contains(&(
-                Some("syntax.pattern"),
+                "syntax.pattern",
                 "expected `_`, a literal or a keyword in a pattern (§5.1.9)".to_string()
             )),
             "{source}: {found:?}"
@@ -255,7 +255,7 @@ fn a_pattern_none_of_the_forms_is_refused_naming_the_rule() {
     let found = refusals("class A = () ( m = ( ^<x: foo> ) )");
     assert!(
         found.contains(&(
-            Some("syntax.pattern"),
+            "syntax.pattern",
             "expected `_`, a literal, `?name` or a nested pattern (§5.1.9)".to_string()
         )),
         "{found:?}"
@@ -273,7 +273,7 @@ fn patterns_nest_at_most_as_deep_as_the_limit() {
     let found = refusals(&source);
     assert!(
         found.contains(&(
-            Some("syntax.nesting-limit"),
+            "syntax.nesting-limit",
             "pattern nested too deeply".to_string()
         )),
         "{found:?}"

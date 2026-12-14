@@ -90,13 +90,15 @@ pub fn dump(text: &str, file: &str, reading: Reading) -> String {
     compress(&line)
 }
 
-/// A refusal: the rule the first diagnostic that names one names.
+/// A refusal: the rule its first diagnostic names, the one the reference
+/// parser's refusal names (`r[syntax.peg]`). A refusal without a
+/// diagnostic is a defect of `ns-syntax`, and the dump stops on it rather
+/// than write a rule the comparison could agree with by chance.
 fn refusal_json(diagnostics: &[ns_syntax::Diagnostic]) -> Value {
-    let rule = diagnostics
-        .iter()
-        .find_map(|diagnostic| diagnostic.rule)
-        .unwrap_or("unnamed");
-    json!({ "rule": rule })
+    let Some(first) = diagnostics.first() else {
+        panic!("ns-syntax refused a text without a diagnostic");
+    };
+    json!({ "rule": first.rule })
 }
 
 /// What `ns_syntax::parse_for_editor` answers for `text`, beside what
@@ -257,10 +259,16 @@ fn class_body_json(body: &ClassBody) -> Value {
 }
 
 /// A header's initializer expression, which the AST keeps as a statement.
+/// The book's `initExprs` holds expressions, no return
+/// (`r[syntax.class-header]`), and the abstract syntax has no place for
+/// one: the parser refuses a `^` there, and the dump stops on a return
+/// it meets rather than write its expression alone, which would hide the
+/// `^` from the comparison.
 fn statement_expression_json(statement: &Statement) -> Value {
     match &statement.kind {
-        StatementKind::Expression(expression) | StatementKind::Return(expression) => {
-            expression_json(expression)
+        StatementKind::Expression(expression) => expression_json(expression),
+        StatementKind::Return(_) => {
+            panic!("a class header's initializer expression is a return, which no module derives")
         }
     }
 }

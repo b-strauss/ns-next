@@ -770,9 +770,7 @@ const CONDITION_RULES: [&str; 4] = [
 /// Whether `diagnostic` refuses a condition on the derived tree rather
 /// than failing its derivation.
 pub(crate) fn is_condition(diagnostic: &crate::diagnostic::Diagnostic) -> bool {
-    diagnostic
-        .rule
-        .is_some_and(|rule| CONDITION_RULES.contains(&rule))
+    CONDITION_RULES.contains(&diagnostic.rule)
 }
 
 /// The diagnostics of a source `parse` or `parse_code_body` refuses, in the

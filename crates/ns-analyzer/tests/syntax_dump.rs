@@ -6,7 +6,7 @@ mod common;
 
 use common::ScratchDirectory;
 use indoc::indoc;
-use ns_analyzer::syntax_dump::{Reading, dump, editor_verdict};
+use ns_analyzer::syntax_dump::{Reading, dump, editor_verdict, module_json};
 use ns_syntax::ast::Dialect;
 
 /// A module with a node of every kind the abstract syntax has dumps as the
@@ -61,6 +61,50 @@ fn a_refused_module_dumps_its_rule() {
     assert_eq!(
         dump(source, "Refused.ns", Reading::Module),
         r#"{"editor":"errors","file":"Refused.ns","refusal":{"rule":"syntax.slot-definition"}}"#
+    );
+}
+
+/// A `^` in a class header's initializer expressions is refused, so the
+/// dump never meets one there: the book's `initExprs` holds expressions.
+// spec: syntax.class-header
+#[test]
+fn a_return_among_a_header_s_initializer_expressions_is_refused() {
+    let source = indoc! {"
+        class C = ( ^ 3 ) ()
+    "};
+    assert!(ns_syntax::parse(source).is_err());
+    assert!(dump(source, "Return.ns", Reading::Module).contains(r#""refusal""#));
+}
+
+/// A return among a header's initializer expressions, which no module
+/// derives, stops the dump rather than dump its expression alone, which
+/// would hide the `^` from the comparison.
+// spec: syntax.class-header
+#[test]
+fn a_return_among_a_header_s_initializer_expressions_stops_the_dump() {
+    let source = indoc! {"
+        class C = ( 3 ) ()
+    "};
+    let Ok(mut module) = ns_syntax::parse(source) else {
+        panic!("a header's initializer expression derives");
+    };
+    let initializer = &mut module.root_class.instance_side.initializer_expressions[0];
+    let ns_syntax::ast::StatementKind::Expression(expression) = initializer.kind.clone() else {
+        panic!("the initializer is an expression");
+    };
+    initializer.kind = ns_syntax::ast::StatementKind::Return(expression);
+    let stopped = std::panic::catch_unwind(|| module_json(&module));
+    let Err(payload) = stopped else {
+        panic!("the dump wrote a return as its expression");
+    };
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|message| message.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    assert!(
+        message.contains("a class header's initializer expression is a return"),
+        "{message}"
     );
 }
 

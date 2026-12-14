@@ -43,9 +43,7 @@ fn assert_every_rule_in_the_book(
     rules: &BTreeSet<String>,
 ) {
     for diagnostic in diagnostics {
-        let Some(rule) = diagnostic.rule else {
-            panic!("{source:?}: {:?} names no rule", diagnostic.message);
-        };
+        let rule = diagnostic.rule;
         assert!(
             rules.contains(rule),
             "{source:?}: {rule}, named by {:?}, is no rule of the book",
@@ -65,7 +63,7 @@ fn assert_refused(source: &str, message: &str, rule: &str) {
         first.message.starts_with(message),
         "{source:?}: the first diagnostic says {message:?}, not {diagnostics:?}"
     );
-    assert_eq!(first.rule, Some(rule), "{source:?}: {:?}", first.message);
+    assert_eq!(first.rule, rule, "{source:?}: {:?}", first.message);
     assert_every_rule_in_the_book(source, &diagnostics, book_rules());
 }
 
@@ -78,7 +76,7 @@ fn assert_refused_exactly(source: &str, message: &str, rule: &str) {
     };
     let first = &diagnostics[0];
     assert_eq!(first.message, message, "{source:?}: the first diagnostic");
-    assert_eq!(first.rule, Some(rule), "{source:?}: {:?}", first.message);
+    assert_eq!(first.rule, rule, "{source:?}: {:?}", first.message);
     assert_every_rule_in_the_book(source, &diagnostics, book_rules());
 }
 
@@ -96,7 +94,7 @@ fn assert_refused_later(source: &str, message: &str, rule: &str) {
     else {
         panic!("{source:?}: a later diagnostic says {message:?}, not {diagnostics:?}");
     };
-    assert_eq!(diagnostic.rule, Some(rule), "{source:?}: {message:?}");
+    assert_eq!(diagnostic.rule, rule, "{source:?}: {message:?}");
     assert_every_rule_in_the_book(source, &diagnostics, book_rules());
 }
 
@@ -166,7 +164,7 @@ fn a_failure_to_derive_comes_before_a_condition_on_the_tree() {
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.rule != Some("syntax.reserved-word")),
+            .all(|diagnostic| diagnostic.rule != "syntax.reserved-word"),
         "{source:?}: a condition of a module that does not derive: {diagnostics:?}"
     );
     assert_refused(
@@ -782,11 +780,7 @@ fn statements_are_refused_under_their_rule() {
     let Err(diagnostics) = ns_syntax::parse_code_body("+ 3", Dialect::Newspeak3) else {
         panic!("a binary selector begins no statement");
     };
-    assert_eq!(
-        diagnostics[0].rule,
-        Some("syntax.code-body"),
-        "{diagnostics:?}"
-    );
+    assert_eq!(diagnostics[0].rule, "syntax.code-body", "{diagnostics:?}");
     let Err(diagnostics) = ns_syntax::parse_code_body("count ) foo", Dialect::Newspeak3) else {
         panic!("a closing parenthesis ends no code body standing alone");
     };
@@ -796,7 +790,7 @@ fn statements_are_refused_under_their_rule() {
             .starts_with("expected the end of the code"),
         "{diagnostics:?}"
     );
-    assert_eq!(diagnostics[0].rule, Some("syntax.code-body"));
+    assert_eq!(diagnostics[0].rule, "syntax.code-body");
 }
 
 // spec: syntax.super

@@ -108,7 +108,7 @@ fn an_unknown_language_id_is_refused() {
                 .iter()
                 .map(|diagnostic| diagnostic.rule)
                 .collect::<Vec<_>>(),
-            [Some("syntax.language-id.unknown")],
+            ["syntax.language-id.unknown"],
             "{source}"
         );
         assert!(diagnostics[0].message.contains(id), "{source}");
@@ -129,7 +129,7 @@ fn an_editor_reads_a_module_with_an_unknown_id_as_newspeak3() {
             .iter()
             .map(|diagnostic| diagnostic.rule)
             .collect::<Vec<_>>(),
-        [Some("syntax.language-id.unknown")]
+        ["syntax.language-id.unknown"]
     );
 }
 

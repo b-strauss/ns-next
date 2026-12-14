@@ -23,7 +23,7 @@ fn refusals(source: &str) -> Vec<&'static str> {
         Ok(_) => panic!("{source}: accepted"),
         Err(diagnostics) => diagnostics
             .iter()
-            .filter_map(|diagnostic| diagnostic.rule)
+            .map(|diagnostic| diagnostic.rule)
             .collect(),
     }
 }
