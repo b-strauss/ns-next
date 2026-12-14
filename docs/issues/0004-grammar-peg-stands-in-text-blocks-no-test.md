@@ -80,12 +80,13 @@ characters, each proved equal to the segmentation's relation for its
 rule, which the lexer is proved against
 (`ProductionsEquivalence.lean`), and `generate-grammar` prints one
 region for each lexical rule with productions, which the same step
-checks, the chapter's table of special characters, a `spec-table`
-block `ns-syntax`'s tests hold to the lexer, the one block outside a
-region.
-The metadata comment's production was restated over the comment's
-text, `metadataText`, so that it says what the model decides. Built
-on the branch feature/lean-grammar, batch 2 of [issue
+checks; the chapter's three tables, `reserved-words`,
+`words-with-tokens` and `special-characters`, which `ns-syntax`'s tests
+read and hold to the lexer and the parser, are the only blocks outside
+a region, and the step refuses a table of any other name. The
+metadata comment's production was restated over the comment's text,
+`metadataText`, so that it says what the model decides. Built on the
+branch feature/lean-grammar, batch 2 of [issue
 417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
 [formal-model.md](../design/formal-model.md), "The book", describes the
 mechanism.

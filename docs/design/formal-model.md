@@ -2613,17 +2613,20 @@ are no constructor's premises, and the book's prose states them under
 their rules. The generated blocks are checked in and the `lean` gate
 checks them current, failing naming each region that differs, so that
 `cargo xtask spec` and mdBook build the book without Lean; `cargo xtask
-grammar-blocks` writes them, in both chapters (`xtask/src/grammar_blocks.rs`). Both refuse,
-in either chapter, a region that stands under another rule's
-identifier line and a code block outside every region -- every block
-mdBook reads, fenced, indented or inside a list item, a block quote, a
-definition or a footnote, read by `pulldown-cmark` at exactly the
-version and with the options mdBook 0.5.4 renders the book with, a
-dependency of xtask alone (decided with the user on 2026-12-14) --
-but a `spec-table` block, the lexical chapter's table of special
-characters, which `ns-syntax`'s tests hold to the lexer, so that no
-block of productions goes unchecked. This closed issue 4. Each lexical rule lists the model's
-declarations that state it, by their `-- spec:` lines, beside its tests.
+grammar-blocks` writes them, in both chapters
+(`xtask/src/grammar_blocks.rs`). Both refuse, in either chapter, a
+region that stands under another rule's identifier line and a code
+block outside every region -- every block mdBook reads, fenced,
+indented or inside a list item, a block quote, a definition or a
+footnote, read by `pulldown-cmark` at exactly the version and with the
+options mdBook 0.5.4 renders the book with, a dependency of xtask alone
+(decided with the user on 2026-12-14) -- but the lexical chapter's
+three tables, `spec-table reserved-words`, `spec-table
+words-with-tokens` and `spec-table special-characters`, which
+`ns-syntax`'s tests read and hold to the lexer and the parser, and no
+other name, so that no block of productions goes unchecked. This
+closed issue 4. Each lexical rule lists the model's declarations that
+state it, by their `-- spec:` lines, beside its tests.
 The normative form departs from Bracha's, whose grammar is a PEG, and
 the content does not, which the proof secures; that is an entry in the
 appendix of differences (decision 9). The book stays mdBook; Verso,
