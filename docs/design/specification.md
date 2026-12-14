@@ -489,7 +489,9 @@ there are no actors: an asynchronous send signals the gap.
 
 - Whether an executable oracle checks the specification later: decided
   with the user on 2026-12-08 for a mechanized model in Lean 4, the
-  grammar first (issue 417, below); its design -- the Lean grammar the
+  grammar first ([issue
+  417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+  closed with it); its design -- the Lean grammar the
   book's one source, its blocks generated from it -- is
   [formal-model.md](formal-model.md)'s, and the project,
   `formal-model/`, has the grammar built, its first layer: the lexical
@@ -497,11 +499,14 @@ there are no actors: an asynchronous send signals the gap.
   proved to compute exactly them, `ns-syntax`'s lexer and parser held
   to them by the differential runs of its gate, `cargo xtask gates
   lean`, and the book's grammar blocks printed from it, which the gate
-  checks current; the semantics are the issue's later layers.
+  checks current; the semantics are the later layers, issues 425 and
+  426 (below).
 
-Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-the semantics, the printer and the runtime's algorithms are checked by
-no formal model;
+Open: [issue
+425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md),
+the static semantics are checked by no formal model; [issue
+426](../issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md),
+the dynamic semantics have no executable reference interpreter;
 [issue 5](../issues/0005-libtest-mimic-trial-cannot-name-rule-of-book.md),
 a `libtest-mimic` trial cannot name a rule of the book;
 [issue 7](../issues/0007-book-has-no-chapter-on-core-library.md), the

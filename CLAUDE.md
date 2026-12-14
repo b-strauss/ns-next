@@ -650,10 +650,15 @@ and `cargo xtask spec` refuses a pointer that names no rule of the book.
 `formal-model/` — the formal model, a Lean 4 project no crate depends on
 (`docs/design/formal-model.md`): the grammar modelled and proved, held
 to `ns-syntax` by differential tests, the book's grammar generated from
-it, built in two batches, the lexer and the grammar: the first layer of
-`docs/issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md`,
-whose later layers, the semantics first, are next (`docs/OPEN-WORK.md`,
-"Next"). The library
+it, built in two batches, the lexer and the grammar, but for two proofs
+its plan named, every production reachable and productive
+(`docs/issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md`)
+and the printer's round trip
+(`docs/issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md`);
+its later layers -- the static semantics, the dynamic semantics, the
+runtime's algorithms and a type checker, issues 425 to 428 -- follow
+NewspeakNext's own syntax (issue 421), splitting at a fast path's merge
+and hot swap (`docs/OPEN-WORK.md`, "Next"). The library
 `FormalModel`, whose root `FormalModel.lean` imports every module of
 the model, holds the lexical structure under `FormalModel/Lexical/`
 (formal-model.md, "The lexical model"): the book's lexical rules as a
@@ -689,8 +694,11 @@ failures as data, `grammarTable` (`PegTable.lean`), its interpreter
 (`Peg.lean`) and the reference parser `parse`, the table proved
 admissible (`Admissible.lean`; "The reference parser"); the reference
 parser proved sound and strongly complete for the relation
-(`parse_sound`, `parse_complete`, `Exclusion.lean`, on the modules from
-`Weight.lean` to `ClassSide.lean`), the grammar unambiguous
+(`parse_sound`, `parse_complete`, `Exclusion.lean`, on `Weight`,
+`Levels`, `Stability`, `Brackets`, `Semantics`, `FrameLoop`,
+`Soundness`, `Completeness`, `Shapes`, `FirstFollow`, `Starts`,
+`Lockstep`, `SiteCheck`, `Points`, `Deeper` and `ClassSide`), the
+grammar unambiguous
 (`valid_unique`), the labels changing no derivation
 (`labels_change_no_derivation`), its refusals sound
 (`parse_refusal_sound`, `Unambiguity.lean`), and the lexer composed

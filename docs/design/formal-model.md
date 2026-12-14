@@ -6,16 +6,19 @@ grammar, a parser of the book's PEG proved to accept exactly what that
 grammar derives, with exactly the tree it derives, and differential tests
 that hold `ns-syntax` to the model on every program the repository has
 and on programs the model generates. The model is the grammar's one
-source: the book's grammar blocks are generated from it. This is the
-first layer of [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
-the static and the dynamic semantics, algorithms of the runtime and a
-type checker are its later layers.
+source: the book's grammar blocks are generated from it. It is the
+first layer of the formal model
+([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+closed with it); the static and the dynamic semantics, algorithms of the
+runtime and a type checker are its later layers, each an issue of its
+own (below).
 
 The design below was decided with the user on 2026-12-08 and
 2026-12-09, one question at a time, and the questions building the
 grammar raised from 2026-12-11 to 2026-12-14 likewise; each section
 names the decision's reasons and the options it was chosen over. The
-first layer is built, in two batches. The first, the lexer: the Lean
+first layer is built, in two batches, but for two of the proofs its
+proposal named, listed below. The first, the lexer: the Lean
 project `formal-model/` and its gate, the lexical structure as a
 declarative segmentation, a lexer proved to compute its one solution,
 and the comparison of `ns-syntax`'s lexer and the plugin's with it over
@@ -75,11 +78,21 @@ relation's constructors and the PEG's table by `generate-grammar`, each
 premise as a predicate proved to read the same declaratively and as
 the PEG (`Lookaheads.lean`), and checked current by the gate ("The
 book"). `formal-model/README.md`, "The layout", says what each module
-holds. NewspeakNext's own productions are a later batch's (decision
-33; [issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
-and the later layers -- the static and the dynamic semantics, the
-runtime's algorithms and a type checker -- are not built
-([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)).
+holds. Not built: the proof that every production is reachable and
+productive ([issue
+423](../issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md)),
+the printer's round trip ([issue
+424](../issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md)),
+NewspeakNext's own productions, a later batch's (decision 33; [issue
+421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)), and the
+later layers: the static semantics ([issue
+425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
+the dynamic semantics as a reference interpreter ([issue
+426](../issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md)),
+the runtime's algorithms ([issue
+427](../issues/0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md))
+and a checker of the optional types ([issue
+428](../issues/0428-no-checker-of-the-optional-types-is-proved-sound.md)).
 
 ## Why
 
@@ -1150,9 +1163,11 @@ unchanged.
 ## The reference parser
 
 The PEG is data: a table of expressions, interpreted by one generic
-function, to be proved equal to the recognition relation. Because the
-grammar is data, the book's blocks are to be generated from it and the
-enumeration of short programs to run over it. Packrat memoization is
+function, proved to compute the PEG's meaning and, as the reference
+parser, sound and strongly complete for the relation ("The reference
+parser's theorems"). Because the grammar is data, the book's blocks are
+generated from it ("The book") and the short programs enumerated over
+it ("The differential run"). Packrat memoization is
 proved equal to the plain interpreter and is its compiled code
 (decision 18; "Memoization", below).
 
@@ -2580,8 +2595,18 @@ alike share one body, or one tactic closes them all.
 - JSCert, KJS, λJS and λπ: mechanized semantics of dynamically typed
   languages, the later layers' precedents.
 
-Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-the semantics, the printer and the runtime's algorithms are checked by
-no formal model; [issue
+Open: [issue
 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md),
-NewspeakNext has no syntax of its own.
+NewspeakNext has no syntax of its own; [issue
+423](../issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md),
+not every grammar production is proved reachable and productive; [issue
+424](../issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md),
+the printer's round trip is proved by no formal model; [issue
+425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md),
+the static semantics are checked by no formal model; [issue
+426](../issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md),
+the dynamic semantics have no executable reference interpreter; [issue
+427](../issues/0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md),
+the runtime's algorithms are proved by no formal model; [issue
+428](../issues/0428-no-checker-of-the-optional-types-is-proved-sound.md),
+no checker of the optional types is proved sound.

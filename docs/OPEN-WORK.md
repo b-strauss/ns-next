@@ -8,26 +8,18 @@ piece of work.
 
 ## Next
 
-**The formal model's later layers** (decided with the user on 2026-12-08;
-[issue
-417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
-[formal-model.md](design/formal-model.md)). The first layer, the grammar,
-is built in Lean 4 in two batches (2026-12-10 and 2026-12-14): the book's
-lexical structure and grammar as a declarative segmentation and a
-declarative relation with side conditions, a lexer and a reference
-parser of the book's PEG proved to compute exactly them, the grammar
-unambiguous, the book's grammar blocks generated from the model, and
-`ns-syntax`'s lexer and parser held to the model over every source,
-fixtures and generated texts and programs by `cargo xtask gates lean`.
-What follows are the issue's later layers, each on the one before: the
-static semantics -- name resolution through the lexical nesting, `outer`
-and `self`, access control, mixin clauses and slot declarations, with
-the resolver tested against it --, then the dynamic semantics as an
-executable reference interpreter, algorithms of the runtime, and a
-checker of the optional types. The next layer needs its design questions
-decided with the user and a plan of its own. NewspeakNext's own syntax,
-which a later batch of the grammar builds, is an open design question
-([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)).
+**NewspeakNext's own syntax** (the user's decision of 2026-12-14, after
+the formal model's grammar layer; [issue
+421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md);
+[formal-model.md](design/formal-model.md), decision 33). The language id
+already selects the dialect -- `Newspeak3` or none, or `NewspeakNext`,
+whose grammar is for now Newspeak3's -- and the formal model,
+`ns-syntax`, the dumps and the differential runs carry it, so that
+NewspeakNext's own productions are added without rebuilding them. Which
+syntax that is, is a design question: the issue records the special
+rules the grammar layer had to build where Newspeak3's syntax is
+ambiguous. It needs its decisions taken with the user and a plan of its
+own.
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
@@ -96,6 +88,31 @@ agent and the plugin, and `ns-next mcp` lets an agent debug a program, several
 numbered sessions served at once, and read a traced session's trace file through
 four tools of its own (2026-11-22; "The MCP server", decisions 18 and 19). It
 needs its questions decided and a plan of its own.
+
+**The formal model's later layers** (decided with the user on
+2026-12-08; [formal-model.md](design/formal-model.md)). The first layer,
+the grammar, is built in Lean 4 in two batches (2026-12-10 and
+2026-12-14; [issue
+417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+closed): the book's lexical structure and grammar, a lexer and a
+reference parser of the book's PEG proved to compute exactly them, the
+book's grammar blocks generated from the model, and `ns-syntax` held to
+it by `cargo xtask gates lean`. Of that layer the proof that every
+production is reachable and productive ([issue
+423](issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md))
+and the printer's round trip ([issue
+424](issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md))
+are not built. The later layers follow, each on the one before: the
+static semantics ([issue
+425](issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
+the dynamic semantics as an executable reference interpreter ([issue
+426](issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md)),
+algorithms of the runtime ([issue
+427](issues/0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md))
+and a checker of the optional types proved sound ([issue
+428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md)).
+Each needs its design questions decided with the user and a plan of its
+own.
 
 **Road step 9, an optimizing JIT with type feedback, inlining and
 deoptimization**, Strongtalk's and HotSpot's class: hot code recompiled along

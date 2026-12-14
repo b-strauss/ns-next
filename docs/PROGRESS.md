@@ -9910,7 +9910,7 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for
-  splitting, the next work (issue 75); untagged `SmallInteger` chains
+  splitting at a fast path's merge (issue 75); untagged `SmallInteger` chains
   (issue 415).
 
 ## The formal model's first batch: the lexer (2026-12-10)
@@ -9974,8 +9974,9 @@ designed with the user on 2026-12-08 and 2026-12-09
   in the plugin's lexer. Its fourth finding, `#||`, a symbol in both lexers
   that the book refused, was decided with the user for Bracha's
   `binSel`, so that the book now reads `#||` as a symbol (above).
-- **Left open**: the second batch, the grammar
-  ([OPEN-WORK.md](OPEN-WORK.md), "Next"), which took up [issue
+- **Left open**: the second batch, the grammar, built since ("The
+  formal model's second batch: the grammar", below), which took up
+  [issue
   420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md),
   a binary selector beginning with `||` and longer than it.
 
@@ -9984,7 +9985,7 @@ designed with the user on 2026-12-08 and 2026-12-09
 Plan: [lean-grammar](superpowers/plans/2026-12-11-1608-lean-grammar.md).
 Branch `feature/lean-grammar`. The second batch of the first layer of
 [issue 417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
-which the first layer completes ([formal-model.md](design/formal-model.md)).
+which closed with it ([formal-model.md](design/formal-model.md)).
 
 - **The language** (with the user, 2026-12-11 to 2026-12-14;
   formal-model.md, decisions 25 to 43): a class declaration reads as
@@ -10037,8 +10038,20 @@ which the first layer completes ([formal-model.md](design/formal-model.md)).
 - **The book**: every grammar block printed from the model by
   `generate-grammar` and checked current by the `lean` gate, which
   closed [issue 4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md).
-- **Left open**: the later layers of issue 417, the semantics first
-  ([OPEN-WORK.md](OPEN-WORK.md), "Next"); NewspeakNext's own syntax
-  ([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md));
+- **Left open**: NewspeakNext's own syntax, the next work
+  ([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md);
+  [OPEN-WORK.md](OPEN-WORK.md), "Next"); of the grammar layer, the
+  proof that every production is reachable and productive
+  ([issue 423](issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md))
+  and the printer's round trip
+  ([issue 424](issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md));
+  the later layers, the static semantics
+  ([issue 425](issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
+  the dynamic semantics
+  ([issue 426](issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md)),
+  the runtime's algorithms
+  ([issue 427](issues/0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md))
+  and a checker of the optional types
+  ([issue 428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md));
   the formatter's spacing in types and where clauses
   ([issue 422](issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md)).
