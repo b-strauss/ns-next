@@ -745,15 +745,28 @@ impl Clone for Send {
 /// Two chains of messages are compared link by link, for the reason a
 /// chain is dropped so (see the `Drop` impl): each link's message and
 /// span, the expression around each inner link -- its parentheses, type
-/// arguments, comments and span -- and the receivers the chains start
-/// from.
+/// arguments, whether it is synthesized, its comments and span -- and the
+/// receivers the chains start from. Each struct is destructured whole,
+/// with no `..`, so that a field added to it fails to compile here rather
+/// than being left out of the comparison.
 impl PartialEq for Send {
     fn eq(&self, other: &Send) -> bool {
         let (links, start) = self.receiver_chain();
         let (other_links, other_start) = other.receiver_chain();
         links.len() == other_links.len()
             && links.iter().zip(&other_links).all(|(link, other_link)| {
-                link.message == other_link.message && link.span == other_link.span
+                // The receiver is the next link, or the chain's start.
+                let Send {
+                    receiver: _,
+                    message,
+                    span,
+                } = *link;
+                let Send {
+                    receiver: _,
+                    message: other_message,
+                    span: other_span,
+                } = *other_link;
+                message == other_message && span == other_span
             })
             // Every link but the innermost has a send as its receiver,
             // whose envelope is compared here and its kind as the next link.
@@ -761,12 +774,27 @@ impl PartialEq for Send {
                 .iter()
                 .zip(&other_links)
                 .all(|(outer, other_outer)| {
-                    let (envelope, other_envelope) = (&outer.receiver, &other_outer.receiver);
-                    envelope.parentheses == other_envelope.parentheses
-                        && envelope.type_arguments == other_envelope.type_arguments
-                        && envelope.synthesized == other_envelope.synthesized
-                        && envelope.comments == other_envelope.comments
-                        && envelope.span == other_envelope.span
+                    let Expression {
+                        kind: _,
+                        parentheses,
+                        type_arguments,
+                        synthesized,
+                        comments,
+                        span,
+                    } = &outer.receiver;
+                    let Expression {
+                        kind: _,
+                        parentheses: other_parentheses,
+                        type_arguments: other_type_arguments,
+                        synthesized: other_synthesized,
+                        comments: other_comments,
+                        span: other_span,
+                    } = &other_outer.receiver;
+                    parentheses == other_parentheses
+                        && type_arguments == other_type_arguments
+                        && synthesized == other_synthesized
+                        && comments == other_comments
+                        && span == other_span
                 })
             && start == other_start
     }
