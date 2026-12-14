@@ -1781,9 +1781,12 @@ impl<'a> Parser<'a> {
     /// access modifier is taken whenever it stands there and never retried
     /// as the name, so `lazy public = 1.` matches nothing. It states §6.3.3
     /// as a production, deciding by derivation alone as the other choice
-    /// points do (`Parser::first_derivation_failure_since`); where it fails,
-    /// the side body's fallback reads the member as a lazy slot all the
-    /// same, so both give one outcome.
+    /// points do (`Parser::first_derivation_failure_since`). Where it fails
+    /// past the modifiers and a name (`at_lazy_slot_prefix`), the side body
+    /// tries the member as a method in full and keeps it only where it
+    /// derives, reading it as a lazy slot otherwise, so that the lazy
+    /// slot's refusal stands, as the labeled choice `lazySlot /{L} method`
+    /// decides.
     fn at_lazy_slot(&mut self) -> bool {
         let checkpoint = self.checkpoint();
         let matched = self.lazy_slot_modifiers().is_some()
@@ -1803,9 +1806,12 @@ impl<'a> Parser<'a> {
         matched
     }
 
-    /// Whether the cursor sits at a lazy slot's modifiers and a name, which
-    /// is how a declaration that means to be one starts. It only decides how
-    /// a declaration no alternative matches is reported.
+    /// Whether the cursor sits at a lazy slot's modifiers and a name, past
+    /// which a lazy slot that goes no further throws its label. It decides
+    /// that the side body tries such a member as a method in full and,
+    /// where the method does not derive, reports the lazy slot's refusal;
+    /// and, once recovery's work budget is spent, it is one of the member
+    /// starts recovery still finds.
     fn at_lazy_slot_prefix(&mut self) -> bool {
         let checkpoint = self.checkpoint();
         let matched = self.lazy_slot_modifiers().is_some() && self.at_name();

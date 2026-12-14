@@ -515,6 +515,11 @@ fn a_class_side_and_an_instance_side_are_refused_under_their_rules() {
         "syntax.instance-side",
     );
     assert_refused(
+        "class A = () ( lazy public = 1. )",
+        "expected a method, nested class, or lazy slot declaration",
+        "syntax.instance-side",
+    );
+    assert_refused(
         "class A = () () : ( . )",
         "no `.` stands between a class side's methods (§6.3)",
         "syntax.class-side",

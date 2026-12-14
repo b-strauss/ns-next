@@ -557,8 +557,11 @@ slot only if all of that matches: `lazy lazy = 1.` is a lazy slot named
 `lazy = ( ^1 )` and `private lazy = ( ^1 )` are methods named `lazy`, and
 `lazy public = 1.` is refused. A lazy slot and a method are a labeled
 choice ([`syntax.peg`](#r-syntax.peg)): `lazy a 1.` is refused under the
-lazy slot's label, while `lazy 3 = 4.`, in which no lazy slot gets past
-its modifiers, is no member at all, the instance side's closer met.
+lazy slot's label, while `lazy public = 1.` and `lazy 3 = 4.`, in which
+no lazy slot reaches a name and no method gets past the selector `lazy`,
+are no member at all: the instance side ends before them, and the `)`
+it expects there refuses them under
+[`syntax.instance-side`](#r-syntax.instance-side).
 
 <!-- generated: syntax.lazy-slot -->
 ```text
