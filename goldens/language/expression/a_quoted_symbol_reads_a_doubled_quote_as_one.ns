@@ -1,0 +1,19 @@
+/// A quoted symbol's text is its string literal's, a doubled quote
+/// standing for one: `#'it''s'` is the symbol of the four characters
+/// `it's`, one object wherever it is written.
+class QuotedSymbols = () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: #'it''s' printString;
+        newLine.
+    transcript
+        show: #'it''s' size printString;
+        newLine.
+    transcript
+        show: (#'it''s' == #'it''s') printString;
+        newLine.
+  )
+)

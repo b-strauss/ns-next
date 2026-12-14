@@ -364,6 +364,17 @@ bytes, is the one canonical NaN, the quiet positive NaN with no payload,
 so the bytes a typed array stores for a NaN never depend on what computed
 it.
 
+r[semantics.literal.radix]
+A radix number with a fraction or an exponent denotes the `Float`
+nearest the value of its digits read in its radix -- those after its
+point the radix's negative powers, `16r1.8` being one and eight
+sixteenths -- signed by its `-` and times ten to its exponent, which is
+a power of ten whatever the radix, as the radix itself is always
+written in base ten: `16r1.8` is `1.5`, `2r1e3` is `1000.0`. Bracha
+§5.1.1 states an integer's value alone; this is the reading of his
+parser, which computes the fraction's digits in the radix and scales by
+`10 ** exponent`.
+
 r[semantics.number.exact]
 Arithmetic on integers and fractions is exact: dividing two integers that
 do not divide answers a `Fraction` in lowest terms. Numbers of different
@@ -388,7 +399,9 @@ identical, and a string cannot be changed.
 r[semantics.literal.symbol]
 A symbol literal, `#name`, `#at:put:`, `#+` or `#'any text'`, denotes the
 `Symbol` of that text. A symbol is a string, and two equal symbols are
-one object (Bracha §5.1.6).
+one object (Bracha §5.1.6). A quoted symbol's text is the value of its
+string literal, a doubled quote standing for one: `#'it''s'` is the
+symbol `it's`, since §5.1.6 makes the `s` of `#s` a string literal.
 
 r[semantics.literal.boolean-and-nil]
 `true` and `false` denote the unique instances of `True` and `False`, and
