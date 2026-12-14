@@ -13,7 +13,7 @@
 //! block stands outside a region, the blocks read by `pulldown-cmark` as
 //! mdBook reads the book; `cargo xtask grammar-blocks` writes them.
 
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::path::Path;
 use std::process::Command;
 
@@ -89,11 +89,12 @@ fn located(text: &str) -> Result<Vec<(Region, std::ops::Range<usize>)>, String> 
 /// the region's rule -- and no code block stands outside a region: the
 /// grammar chapter holds no other block, so a region moved under another
 /// rule, or a production written by hand in a block, would be a grammar
-/// block the gate holds to nothing. The code blocks are those CommonMark
-/// reads, as mdBook's parser reads them -- fenced blocks of every fence,
-/// indentation and info string, indented code blocks, and blocks inside a
-/// list item or a block quote -- so that what the book renders as a block
-/// is what the check finds. The problems are named, each with its line.
+/// block the gate holds to nothing. The code blocks are those mdBook
+/// 0.5.4 reads, its parser at its version with its options
+/// (`mdbook_options`) -- fenced blocks of every fence, indentation and
+/// info string, indented code blocks, and blocks inside a list item, a
+/// block quote, a definition list's definition or a footnote -- so that
+/// what the book renders as a block is what the check finds. The problems are named, each with its line.
 fn placement(text: &str) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut rule: Option<&str> = None;
@@ -127,7 +128,7 @@ fn placement(text: &str) -> Result<(), String> {
         }
         offset += line.len();
     }
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new_ext(text, mdbook_options()).into_offset_iter() {
         if let Event::Start(Tag::CodeBlock(_)) = event
             && !regions.iter().any(|region| region.contains(&range.start))
         {
@@ -142,6 +143,24 @@ fn placement(text: &str) -> Result<(), String> {
     } else {
         Err(problems.join("; "))
     }
+}
+
+/// The options mdBook 0.5.4 parses the book with: those
+/// `mdbook-markdown` 0.5.4's `new_cmark_parser` (`src/lib.rs`) always
+/// inserts, and those its `MarkdownOptions` turns on by default -- smart
+/// punctuation, definition lists and admonitions, the last
+/// `ENABLE_GFM` -- which `docs/spec/book.toml` leaves on. A block a
+/// definition list's or a footnote's body opens is one only under these,
+/// so a parser without them would miss a block the book renders.
+fn mdbook_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_SMART_PUNCTUATION
+        | Options::ENABLE_DEFINITION_LIST
+        | Options::ENABLE_GFM
 }
 
 /// The regions of `text`, in order.
@@ -382,10 +401,10 @@ mod tests {
         assert!(refused.contains("no rule"), "{refused}");
     }
 
-    /// Every shape of code block CommonMark reads opens a block the check
+    /// Every shape of code block mdBook reads opens a block the check
     /// refuses outside a region: each fence, at any indentation it allows
     /// and with any info string, an indented code block, and a fence
-    /// inside a list item or a block quote.
+    /// inside a list item, a block quote, a definition or a footnote.
     #[test]
     fn every_code_block_outside_a_region_is_refused() {
         let fences = [
@@ -420,6 +439,14 @@ mod tests {
             (
                 "a fence in a block quote",
                 "r[syntax.b]\n> ```text\n> b → c\n> ```\n",
+            ),
+            (
+                "an indented code block in a definition",
+                "r[syntax.b]\nterm\n:     b → c\n",
+            ),
+            (
+                "a fence in a footnote",
+                "r[syntax.b]\n[^1]: ```text\n    b → c\n    ```\n",
             ),
         ];
         for (shape, written) in containers {
