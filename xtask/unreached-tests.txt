@@ -1588,6 +1588,7 @@ ns-runtime::shipped_source_files the_fingerprint_is_sixteen_hexadecimal_digits_a
 ns-runtime::test_allocator every_integration_test_file_declares_the_allocator_module
 ns-runtime::value_conditions an_unknown_root_superclass_is_a_resolve_error_of_the_root_rule
 ns-syntax ast::tests::a_long_chain_of_sends_drops_on_a_small_stack
+ns-syntax ast::tests::a_long_chain_of_sends_formats_on_a_small_stack
 ns-syntax ast::tests::literals_compare_by_value
 ns-syntax ast::tests::two_long_chains_of_sends_compare_on_a_small_stack
 ns-syntax attach::reference::tests::the_reference_attaches_every_comment_once_to_a_tree_of_disjoint_extents
@@ -2236,7 +2237,13 @@ xtask::bin/xtask codegen::tests::a_wide_load_over_narrow_stores_is_counted
 xtask::bin/xtask codegen::tests::every_budget_names_a_function_once
 xtask::bin/xtask codegen::tests::every_narrow_write_to_the_stack_is_a_store
 xtask::bin/xtask codegen::tests::the_listing_gives_each_function_its_size
+xtask::bin/xtask generated_programs::tests::the_code_bodies_are_read_in_each_dialect
 xtask::bin/xtask generated_programs::tests::the_expected_files_count_programs_near_misses_and_framed_sequences
+xtask::bin/xtask grammar_blocks::tests::a_malformed_region_is_refused
+xtask::bin/xtask grammar_blocks::tests::a_region_is_its_lines_between_the_markers
+xtask::bin/xtask grammar_blocks::tests::a_region_on_one_side_only_is_refused
+xtask::bin/xtask grammar_blocks::tests::a_stale_region_is_named_and_replaced_with_the_rest_kept
+xtask::bin/xtask grammar_blocks::tests::the_book_has_well_formed_regions
 xtask::bin/xtask issues::tests::a_closed_date_before_the_opened_one_is_refused
 xtask::bin/xtask issues::tests::a_closed_issue_ends_with_its_resolution_and_rationale
 xtask::bin/xtask issues::tests::a_closed_issue_without_resolution_is_refused
