@@ -333,13 +333,19 @@ fn type_arguments_follow_every_name_a_slot_name_reads() {
 }
 
 // spec: syntax.primary
+// spec: syntax.method
 #[test]
 fn type_arguments_follow_only_a_name() {
+    // No production takes a `[` after a primary that is no name: the
+    // method's closer is where the book's grammar meets it, as for any
+    // token no statement can go on with.
     refused_by(
         "class A = () ( m = ( ^(Box)[Integer] new ) )",
-        "syntax.primary",
+        "syntax.method",
     );
-    refused_by("class A = () ( m = ( ^3[E] ) )", "syntax.primary");
+    refused_by("class A = () ( m = ( ^3[E] ) )", "syntax.method");
+    refused_by("class A = () ( m = ( ^'a'[E] ) )", "syntax.method");
+    refused_by("class A = () ( m = ( ^#a[E] ) )", "syntax.method");
 }
 
 // spec: syntax.where-clause

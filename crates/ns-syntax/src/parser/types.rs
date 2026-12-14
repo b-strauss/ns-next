@@ -886,6 +886,22 @@ impl<'a> Parser<'a> {
         matched
     }
 
+    /// Whether a name and type arguments that do not derive stand at the
+    /// cursor: a generic keyword's, whose `[` commits it, so that their
+    /// failure is their label's refusal (`r[syntax.type]`). Nothing is
+    /// consumed.
+    pub(super) fn at_throwing_type_arguments(&mut self) -> bool {
+        if !(self.at_name() && self.peek2() == TokenKind::LeftBracket) {
+            return false;
+        }
+        let checkpoint = self.checkpoint();
+        self.bump();
+        let throws = self.parse_type_arguments().is_none()
+            || self.first_derivation_failure_since(checkpoint).is_some();
+        self.restore(checkpoint);
+        throws
+    }
+
     /// The nesting limit's refusal a generic keyword's type arguments
     /// throw at the cursor, if they throw it: the cursor at a name and a
     /// `[`, the type arguments read and given up, nothing consumed. A

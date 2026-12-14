@@ -534,6 +534,7 @@ impl<'a> Parser<'a> {
             }));
             receiver.synthesized = true;
             let expression = self.parse_keyword_messages(receiver);
+            self.refuse_setter_after_receiver();
             if self.at_kind(TokenKind::Semicolon) {
                 self.push_refusal(
                     self.current().span,
@@ -591,23 +592,13 @@ impl<'a> Parser<'a> {
     }
 
     /// A primary, which takes its own type arguments when it is a name
-    /// (`parse_primary_inner`). Type arguments after any other primary --
-    /// a literal, a tuple, a block, a parenthesized expression -- are
-    /// refused (`r[syntax.primary]`) and skipped.
+    /// (`parse_primary_inner`). No other primary -- a literal, a tuple, a
+    /// block, a parenthesized expression -- takes them
+    /// (`r[syntax.primary]`): a `[` after one is left to what encloses the
+    /// expression, which refuses it under its own rule, where the book's
+    /// grammar meets it.
     fn parse_primary_operand(&mut self) -> Expression {
-        let primary = self.parse_primary();
-        if self.at_kind(TokenKind::LeftBracket) {
-            let start = self.current().span;
-            let _ = self.take_type_arguments();
-            self.push_refusal(
-                start.merge(self.previous_span()),
-                "type arguments follow only a name, `self`, `super`, `outer`, `true`, `false`, \
-                 `nil` or a unary selector, not a literal, a tuple, a block or an expression in \
-                 parentheses",
-                "syntax.primary",
-            );
-        }
-        primary
+        self.parse_primary()
     }
 
     /// `expression` with the type arguments at the cursor, if any, its
@@ -657,15 +648,6 @@ impl<'a> Parser<'a> {
             if !self.at_name() {
                 return receiver;
             }
-            // `unaryMessage → ["<-:"] unarySelector [typeArguments] !":"`: a
-            // name, type arguments and `:` are a generic keyword, the
-            // keyword message's (`r[syntax.generic-keyword]`).
-            if self.at_generic_keyword() {
-                self.restore(before);
-                return receiver;
-            }
-            let selector_token = self.bump();
-            let selector_name = self.text(selector_token).to_string();
             // The name after `outer` is the enclosing class's
             // (`r[syntax.outer.send]`), though the tree sends it to
             // `outer` as a unary message: the refusal names that place.
@@ -673,6 +655,18 @@ impl<'a> Parser<'a> {
                 &receiver.kind,
                 ExpressionKind::Identifier(identifier) if identifier.name == "outer"
             );
+            // `unaryMessage → ["<-:"] unarySelector [typeArguments] !":"`: a
+            // name, type arguments and `:` are a generic keyword, the
+            // keyword message's (`r[syntax.generic-keyword]`) -- but for the
+            // class an outer send names, which `outerSend → "outer"
+            // [typeArguments] name [typeArguments]` takes whatever follows
+            // it, so that `outer A[T]: x` sends nothing to `outer`.
+            if !names_enclosing_class && self.at_generic_keyword() {
+                self.restore(before);
+                return receiver;
+            }
+            let selector_token = self.bump();
+            let selector_name = self.text(selector_token).to_string();
             let role = if names_enclosing_class {
                 "name an enclosing class after `outer`"
             } else {
@@ -741,7 +735,9 @@ impl<'a> Parser<'a> {
     /// `keywordMsg → (keyword binaryExpression)+` sent to `receiver`.
     fn parse_keyword_messages(&mut self, receiver: Expression) -> Expression {
         let eventual = self.eat_eventual_send_operator("syntax.eventual-send", |parser| {
-            parser.at_kind(TokenKind::Keyword) || parser.at_generic_keyword()
+            parser.at_kind(TokenKind::Keyword)
+                || parser.at_generic_keyword()
+                || parser.at_throwing_type_arguments()
         });
         let start = expression_span(&receiver);
         let (selector, selector_spans, arguments, type_arguments, end) =
@@ -782,7 +778,9 @@ impl<'a> Parser<'a> {
         let mut arguments = Vec::new();
         let mut type_arguments = None;
         let mut end = start;
-        if !self.at_kind(TokenKind::Keyword) && self.at_generic_keyword() {
+        if !self.at_kind(TokenKind::Keyword)
+            && (self.at_generic_keyword() || self.at_throwing_type_arguments())
+        {
             let (keyword, generic_arguments) = self.parse_generic_keyword();
             type_arguments = generic_arguments;
             selector_spans.push(keyword.span);
@@ -908,9 +906,14 @@ impl<'a> Parser<'a> {
             return true;
         }
         if self.at_kind(TokenKind::EventualSendOperator) {
+            // `keywordMessage → genericKeywordMessage | …`, whose
+            // `genericKeyword → name typeArguments ":"` commits at the `[`:
+            // type arguments that do not derive throw their label
+            // (`r[syntax.type]`), so that `<-: a [` is refused there, as `a
+            // [` is, rather than read as no message at all.
             let checkpoint = self.checkpoint();
             self.bump();
-            let generic = self.at_generic_keyword();
+            let generic = self.at_generic_keyword() || self.at_throwing_type_arguments();
             self.restore(checkpoint);
             return generic;
         }

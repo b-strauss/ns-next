@@ -967,6 +967,52 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
     );
 }
 
+/// Each text a generated program found refused under another rule than
+/// the book's grammar's, or accepted where it derives nothing: the
+/// refusal is the label the PEG meets first.
+// spec: syntax.expression
+// spec: syntax.generic-keyword
+// spec: syntax.type
+// spec: syntax.outer.send
+// spec: syntax.message-pattern
+// spec: syntax.mixin-application
+// spec: syntax.method
+#[test]
+fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
+    // `!setterKeyword^syntax.expression` follows an implicit receiver's
+    // keyword message as it follows any other.
+    assert_refused(
+        &in_method("a: 1 x:: 2"),
+        "a setter send `name:: value` stands only at the start of an expression (§5.4.3)",
+        "syntax.expression",
+    );
+    // A generic keyword's `[` commits it after a `<-:` too: type arguments
+    // that do not derive throw `syntax.type`.
+    assert_refused(&in_method("<-: a ["), "expected a type", "syntax.type");
+    assert_refused(&in_method("x <-: a [ ]"), "expected a type", "syntax.type");
+    // The class an outer send names is no generic keyword: `outer A[T]: 1`
+    // derives no statement.
+    assert_refused(
+        &in_method("outer A[T]: 1"),
+        "expected `.` between statements",
+        "syntax.method",
+    );
+    // A unary pattern's `!"<"` throws at the `<`, before the type after it
+    // is read.
+    assert_refused_exactly(
+        "class A = () ( m < )",
+        "a unary pattern's selector takes no type: a return type is written `^<Type>`",
+        "syntax.message-pattern",
+    );
+    // A mixin application's second message is met by its own label,
+    // `("." | classBody)^syntax.mixin-application`.
+    assert_refused(
+        "class A = Object <: B foo bar ()",
+        "a superclass clause sends at most one message to the class it names (§6.1)",
+        "syntax.mixin-application",
+    );
+}
+
 /// A module of most of the grammar's productions, every prefix and every
 /// text with one token left out of which is refused or accepted with every
 /// diagnostic naming a rule of the book -- `parse`'s and `parse_for_editor`'s,

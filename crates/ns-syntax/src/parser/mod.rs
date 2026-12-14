@@ -674,6 +674,19 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Drop the diagnostics pushed since a [`Parser::checkpoint`], the
+    /// cursor left where it is: what a skip read refuses nothing.
+    pub(crate) fn drop_diagnostics_since(&mut self, checkpoint: Checkpoint) {
+        self.diagnostics.truncate(checkpoint.diagnostics);
+        while self
+            .plain_failures
+            .last()
+            .is_some_and(|index| *index >= checkpoint.diagnostics)
+        {
+            self.plain_failures.pop();
+        }
+    }
+
     /// Rewind to a [`Parser::checkpoint`]: restore the cursor and drop any
     /// diagnostics pushed since (so speculative errors are discarded), and
     /// any exclusion recorded since, which names a part the tree will not
@@ -1512,13 +1525,12 @@ mod tests {
         };
         let arguments = send.receiver.type_arguments.as_ref().expect("[Integer]");
         assert_eq!(arguments.span.text(source), "[Integer]");
-        let (_, diagnostics) = parse_with_diagnostics("(Box)[Integer] new");
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.rule == Some("syntax.primary")),
-            "{diagnostics:?}"
-        );
+        // No production takes a `[` after a parenthesis: the expression
+        // ends before it, and the statement's closer refuses it there.
+        let source = "(Box)[Integer] new";
+        let (expression, _) = parse_with_diagnostics(source);
+        assert!(expression.type_arguments.is_none());
+        assert_eq!(expression.span.text(source), "(Box)");
     }
 
     // spec: syntax.eventual-send

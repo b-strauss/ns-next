@@ -595,8 +595,13 @@ impl<'a> Parser<'a> {
                 self.push_refusal(refusal.span, &refusal.message, super::types::NESTING_LIMIT);
                 self.skip_to_structural();
             } else if self.at_kind(TokenKind::LessThan) {
+                // `!"<"^syntax.message-pattern` throws at the `<`, before
+                // anything after it is read: the refusal comes first, and
+                // the type, skipped, refuses nothing of its own.
                 let start = self.current().span;
+                let skipped = self.checkpoint();
                 let _ = self.take_type();
+                self.drop_diagnostics_since(skipped);
                 self.push_refusal(
                     start.merge(self.previous_span()),
                     "a unary pattern's selector takes no type: a return type is written \
@@ -1154,7 +1159,8 @@ impl<'a> Parser<'a> {
         } else if !self.at_superclass_clause_start() {
             FactoryHead::FailsWithoutLabel
         } else {
-            let _ = self.parse_superclass_clause("syntax.class-declaration");
+            let _ = self
+                .parse_superclass_clause("syntax.class-declaration", "syntax.inheritance-clause");
             if self.first_derivation_failure_since(checkpoint).is_none()
                 && (self.at_kind(TokenKind::LeftParenthesis)
                     || self.at_kind(TokenKind::MixinOperator))
@@ -1197,7 +1203,7 @@ impl<'a> Parser<'a> {
         let superclass = if self.at_kind(TokenKind::LeftParenthesis) {
             None
         } else {
-            self.parse_superclass_clause("syntax.class-declaration")
+            self.parse_superclass_clause("syntax.class-declaration", "syntax.inheritance-clause")
         };
         // §6.2's mixin application, `class C = S someMessage <: M otherMessage`:
         //
@@ -1218,7 +1224,12 @@ impl<'a> Parser<'a> {
         let mut applies_mixin = false;
         while self.eat(TokenKind::MixinOperator) {
             applies_mixin = true;
-            mixin_applications.extend(self.parse_superclass_clause("syntax.mixin-application"));
+            mixin_applications.extend(
+                self.parse_superclass_clause(
+                    "syntax.mixin-application",
+                    "syntax.mixin-application",
+                ),
+            );
         }
         // `(dot | classBody)`: a mixin application may end at a `.` instead of
         // carrying a body. It then declares no slots, no methods, no nested
@@ -1347,9 +1358,14 @@ impl<'a> Parser<'a> {
     /// `receiver_rule` is the label a missing receiver meets where no
     /// prefix stands: the class declaration's after its `=`, the mixin
     /// application's after a `<:`; after a prefix it is the clause's own.
+    /// `end_rule` is the label met where a second message follows the
+    /// clause: the class declaration's clause's after which a class body
+    /// or the mixin applications are expected, a mixin application's after
+    /// which a `.` or a class body is.
     pub(crate) fn parse_superclass_clause(
         &mut self,
         receiver_rule: &'static str,
+        end_rule: &'static str,
     ) -> Option<SuperclassClause> {
         let start = self.current().span;
         let prefix = match self.peek() {
@@ -1385,7 +1401,7 @@ impl<'a> Parser<'a> {
         // `Collection[E] new` — type arguments on the superclass receiver.
         let receiver_type_arguments = self.take_type_arguments();
         let mut messages = Vec::new();
-        self.parse_trailing_sends(&mut messages);
+        self.parse_trailing_sends(&mut messages, end_rule);
         let end = messages.last().map_or_else(
             || {
                 super::expression::through_arguments(
@@ -1409,7 +1425,7 @@ impl<'a> Parser<'a> {
     /// unarySelector [message]`, `message → keywordMsg | unarySelector |
     /// binaryMsg`): at most one message to the class the receiver names, whose
     /// arguments may be any binary or unary expressions.
-    fn parse_trailing_sends(&mut self, out: &mut Vec<MessageSend>) {
+    fn parse_trailing_sends(&mut self, out: &mut Vec<MessageSend>, end_rule: &'static str) {
         if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
             let start = self.current().span;
             let (selector, selector_spans, arguments, type_arguments, end) =
@@ -1463,7 +1479,7 @@ impl<'a> Parser<'a> {
             self.push_refusal(
                 self.current().span,
                 "a superclass clause sends at most one message to the class it names (§6.1)",
-                "syntax.inheritance-clause",
+                end_rule,
             );
         }
     }
