@@ -29,13 +29,21 @@ since neither the parser's theorems nor the unambiguity rests on it.
 ### Proposal
 
 For each dialect and each nonterminal of the relation, a theorem that
-it is reachable -- it stands in a valid module's tree -- and productive
--- some token sequence derives it -- stated over `Derives` and `Valid`
-so that a production the book adds later fails the build until it is
-reachable and productive too. The generated programs' cost table
-(`Grammar/Generate.lean`, `unreachableCost`) already computes a least
-cost for every nonterminal over the PEG's table, which is a witness of
-productivity for the PEG, not yet a proof for the relation.
+it is productive -- some token sequence derives it -- and, for each but
+`objectLiteral`, that it is reachable -- it stands in a valid module's
+tree --, stated over `Derives` and `Valid` so that a production the
+book adds later fails the build until it is reachable and productive
+too. `objectLiteral` is unreachable by decision 14
+([formal-model.md](../design/formal-model.md), "The gaps are
+refused"): no production of the book reaches Bracha §5.1.10's object
+literal, and `WellFormed` refuses its node
+(`WellFormed.no_object_literal`), so no valid tree holds it; the
+theorem exempts it by name, and its unreachability is the theorem
+`WellFormed.no_object_literal` already states. The generated programs'
+cost table (`Grammar/Generate.lean`, `unreachableCost`) already
+computes a least cost for every nonterminal over the PEG's table,
+which is a witness of productivity for the PEG, not yet a proof for the
+relation.
 
 ### Where
 
