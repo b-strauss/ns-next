@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-11
 origin: "Design discussion on the formal model's second batch, 2026-12-11 and 2026-12-12, branch feature/lean-grammar"
-related: [134, 139, 417, 429]
+related: [134, 139, 417, 429, 430]
 ---
 
 ### The question
@@ -158,20 +158,56 @@ slot section from a binary method `|` by one token; the user's
 objection to the proposals so far is that methods beside the factory's
 parameters in one pair of braces look as if they could read them.
 
-**Open, proposed and not decided:** the message an interpolation sends
-(`asString` on `Object`, which the core library does not have);
-where `_` may stand among digits (between two digits, as Java and Rust
-have it); the grammar refusing a reserved word where a name stands,
-since no reading is chosen any more; a parenthesized superclass
-receiver, which §6.1 announces; the word before an object literal;
-and how the printer writes both dialects from one tree and converts a
-module from Newspeak3.
+**Decided with the user on 2026-12-15, the smaller questions:**
+
+- **Interpolation sends `asString`.** `Object` gains `asString`,
+  answering `printString`, as Squeak and Pharo have it; `String`,
+  `Symbol`, the numbers and the Booleans answer their own already, so a
+  string interpolates as its text, not as its literal with quotes. The
+  compiler may build an interpolation with one `StringBuilder`, its
+  receiver a literal of a fixed class, no program seeing a difference.
+- **`_` among digits:** exactly one, between two digits, the extended
+  digits of a radix number counting as digits, as JavaScript has it:
+  `1_000`, `0xFF_FF`, `1e1_0`, `1_000.50s2`; `1__0`, `0x_FF` and `1_.5`
+  are refused, and a `_` that ends a number is not its own, so `1_foo`
+  stays the send `_foo` in both dialects.
+- **A reserved word where a name stands** is refused by the tree, as in
+  Newspeak3 (`r[syntax.reserved-word]`): one mechanism, one rule and one
+  message for both dialects, which stay side by side.
+- **A parenthesized superclass receiver** is NewspeakNext's, as §6.1
+  announces for the braced syntax: `class Widget extends (platform ui)
+  Panel { … }`. It is the one deliberate exception to the same semantics
+  below: such a class has no Newspeak3 form, and its run-time part --
+  when and in which scope the receiver is evaluated, and the complete
+  install evaluating a changed clause again -- is [issue
+  430](0430-a-superclass-clause-cannot-take-a-parenthesized-receiver.md).
+- **The word before an object literal** is `object`, contextual, decided
+  by two tokens at an expression's start, as Kotlin's object expression
+  and Grace's object constructor have it: `object { … }`, `object extends
+  Panel new: x with Draggable { … }` (issue 134).
+- **The converter** goes both ways, Newspeak3 to NewspeakNext and back,
+  refusing with its rule and place what has no form in the other
+  dialect; a round trip through both is the printer's check. It is
+  `ns-next-analyzer fmt --to NewspeakNext` or `--to Newspeak3`, `--check`
+  with it, `fmt` staying the one command that writes, and an action of
+  the plugin through the language server. A Newspeak3 string goes over
+  readably, its value kept: unchanged where it can be; a doubled quote
+  through the other quote where that is absent, else `\'`; a string
+  with a backslash raw, `r'…'`, `r"…"` or `r#"…"#`; a string of several
+  lines `"""`, or `r"""…"""` with a backslash. Back to Newspeak3 an
+  escape becomes its character, and a string holding a code point that
+  is neither visible nor a space, a tab or a line feed -- `\0`, `\r`, a
+  control or format character such as a bidirectional override -- is
+  refused, so that the converter never writes source that reads
+  otherwise than it looks (CVE-2021-42574) or that a checkout's line
+  endings change.
 
 ### What decides it
 
 - Every NewspeakNext program stays a program of the same semantics as
   Newspeak3: only the surface changes, and one module of each dialect
-  can use the other.
+  can use the other. The one exception, decided on 2026-12-15, is the
+  parenthesized superclass receiver §6.1 announces.
 - Both dialects stay: the runtime, the analyzer and the JetBrains plugin
   read Newspeak3 and NewspeakNext alike for good, NewspeakNext a second
   dialect beside Newspeak3 and no migration away from it (the user,

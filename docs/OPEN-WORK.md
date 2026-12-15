@@ -22,8 +22,11 @@ rules the grammar layer had to build where Newspeak3's syntax is
 ambiguous, the decisions taken on 2026-12-14 and 2026-12-15 -- braces,
 `extends` and `with`, the literals, a lexical structure of its own --
 and what is deferred and still open. A map literal is not part of it
-([issue 429](issues/0429-there-is-no-map-literal.md)). It needs its
-remaining decisions and a plan of its own.
+([issue 429](issues/0429-there-is-no-map-literal.md)), nor the run-time
+part of the parenthesized superclass receiver NewspeakNext takes ([issue
+430](issues/0430-a-superclass-clause-cannot-take-a-parenthesized-receiver.md)).
+It needs its remaining decision, the class body's layout, and a plan of
+its own.
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
