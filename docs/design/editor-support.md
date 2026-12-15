@@ -932,7 +932,12 @@ selector: `x -16r1F` is `x - (16 r1F)`. A warning rather than a hint,
 and not among "Apply all hints in this file": a hint's fix keeps what the
 program does, and this one changes a send that fails into the number
 meant. It is found on the lexer's tokens, so a file with other errors
-gets it too.
+gets it too. In a NewspeakNext module the radix and the digits may hold
+the separators `r[lex.next.number.separator]` allows, one `_` between two
+digits, and the fix keeps them, `-1_6rF_F` written `1_6r-F_F`; a
+prefixed number after a sign, `-0x1F`, is NewspeakNext's own spelling of
+a negative number (`r[lex.next.number.prefix]`), one token, and gets no
+warning.
 
 ### Structure
 

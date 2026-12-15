@@ -8,12 +8,20 @@
 //! `16r-1F` where a literal stands, `- 16r1F` where the `-` is a binary
 //! selector, as in `x -16r1F`, which the parser reads as `x - (16 r1F)`.
 //!
+//! In a NewspeakNext module the radix and the digits may hold the
+//! separators `r[lex.next.number.separator]` allows, `-1_6rF_F`, and the
+//! fix keeps them, `1_6r-F_F`; a prefixed number after a sign, `-0x1F`, is
+//! NewspeakNext's own spelling of a negative number
+//! (`r[lex.next.number.prefix]`), one token the editor has nothing to say
+//! about.
+//!
 //! A warning with its fix rather than a hint: a hint's fix keeps what the
 //! program does (`hints/`), and this one changes a send that fails into
 //! the number it was meant to be. Found on the lexer's tokens, so a file
 //! with other errors gets it too.
 
 use ns_syntax::Span;
+use ns_syntax::ast::Dialect;
 use ns_syntax::token::{Token, TokenKind};
 
 use crate::hints::Edit;
@@ -73,8 +81,11 @@ impl RadixSign {
 /// Every `-<radix>r<digits>` in `tokens`, the lexer's tokens of `text`:
 /// a negative integer immediately followed by an identifier that is `r`
 /// and the digits of a valid number in that radix, so that the fix yields
-/// a number the lexer reads.
+/// a number the lexer reads. The tokens are read in the dialect `text`
+/// selects, in which the digits are judged: NewspeakNext's may hold
+/// separators.
 pub fn radix_signs(tokens: &[Token], text: &str) -> Vec<RadixSign> {
+    let separated = ns_syntax::lexer::dialect_of(text) == Dialect::NewspeakNext;
     let text_of = |token: &Token| &text[token.span.start as usize..token.span.end as usize];
     let mut found = Vec::new();
     for (index, pair) in tokens.windows(2).enumerate() {
@@ -91,7 +102,7 @@ pub fn radix_signs(tokens: &[Token], text: &str) -> Vec<RadixSign> {
         let Some(digits) = text_of(identifier).strip_prefix('r') else {
             continue;
         };
-        if !valid_radix_number(radix_text, digits) {
+        if !valid_radix_number(radix_text, digits, separated) {
             continue;
         }
         // Where an operand ends just before, the `-` is a binary selector.
@@ -120,20 +131,31 @@ pub fn radix_signs(tokens: &[Token], text: &str) -> Vec<RadixSign> {
 }
 
 /// Whether `radix` is a radix the lexer takes, 2 to 36, and `digits` one
-/// or more digits and uppercase letters each less than it.
-fn valid_radix_number(radix: &str, digits: &str) -> bool {
-    if radix.is_empty() || !radix.bytes().all(|byte| byte.is_ascii_digit()) {
+/// or more digits and uppercase letters each less than it; where
+/// `separated`, as in NewspeakNext, each may hold a `_` between two of its
+/// digits, one at a time (`r[lex.next.number.separator]`).
+fn valid_radix_number(radix: &str, digits: &str, separated: bool) -> bool {
+    if !separated_run(radix, separated, |digit| digit.is_ascii_digit()) {
         return false;
     }
-    let Ok(radix) = radix.parse::<u32>() else {
+    let Ok(radix) = radix.replace('_', "").parse::<u32>() else {
         return false;
     };
     (2..=36).contains(&radix)
-        && !digits.is_empty()
-        && digits.chars().all(|digit| {
+        && separated_run(digits, separated, |digit| {
             (digit.is_ascii_digit() || digit.is_ascii_uppercase())
                 && digit.to_digit(36).is_some_and(|value| value < radix)
         })
+}
+
+/// Whether `run` is one or more characters `is_digit` holds of, a single
+/// `_` between two of them where `separated`.
+fn separated_run(run: &str, separated: bool, is_digit: impl Fn(char) -> bool) -> bool {
+    if !separated && run.contains('_') {
+        return false;
+    }
+    run.split('_')
+        .all(|part| !part.is_empty() && part.chars().all(&is_digit))
 }
 
 /// Whether a token of `kind` ends an operand, after which a `-` is a
@@ -221,6 +243,57 @@ mod tests {
         let result = fixed(text);
         assert!(result.contains("max: 2r-101."), "{result}");
         assert!(ns_syntax::parse(&result).is_ok());
+    }
+
+    // spec: lex.next.number.separator
+    #[test]
+    fn a_newspeaknext_radix_number_keeps_its_separators() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module = () (
+              public values = (
+                ^{-1_6rFF. -16rF_F}
+              )
+            )
+        "};
+        let signs = signs_of(text);
+        let meant: Vec<&str> = signs.iter().map(|sign| sign.meant.as_str()).collect();
+        assert_eq!(meant, ["1_6r-FF", "16r-F_F"]);
+        let mut result = text.to_string();
+        for sign in signs.iter().rev() {
+            result = apply(&result, &sign.edits);
+        }
+        assert!(result.contains("^{1_6r-FF. 16r-F_F}"), "{result}");
+        assert!(ns_syntax::parse(&result).is_ok());
+        assert!(signs_of(&result).is_empty());
+    }
+
+    // spec: lex.next.number.separator
+    // spec: lex.next.number.prefix
+    #[test]
+    fn a_newspeaknext_negative_prefixed_number_or_misplaced_separator_gets_no_warning() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module = () (
+              public values = (
+                ^{-0x1F. -0b1_0. -16rF__F. -16rF_. -1__6rF}
+              )
+            )
+        "};
+        assert!(signs_of(text).is_empty());
+    }
+
+    // spec: lex.next.number.separator
+    #[test]
+    fn a_newspeak3_radix_number_holds_no_separator() {
+        let text = indoc! {"
+            class Module = () (
+              public values = (
+                ^{-16rF_F}
+              )
+            )
+        "};
+        assert!(signs_of(text).is_empty());
     }
 
     #[test]

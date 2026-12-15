@@ -2157,6 +2157,17 @@ theorem lex_misplaced_separators_refused :
       lex .newspeakNext "a 16rF__F" = .error ⟨.numberSeparator, 2⟩ := by
   decide +kernel
 
+/-- The refusals of `lexer_refusals.rs`: a `_` doubled in an exponent,
+a `-` joined to an identifier before a refused number, and a sign before
+a base prefix's letter and a `_`, each refused at the number's first
+digit, after the identifier and the sign. -/
+-- spec: lex.next.number.separator
+theorem lex_misplaced_separators_after_a_name :
+    lex .newspeakNext "a 1.5e1__0" = .error ⟨.numberSeparator, 2⟩ ∧
+      lex .newspeakNext "a-1__0" = .error ⟨.numberSeparator, 2⟩ ∧
+      lex .newspeakNext "a -0b_1" = .error ⟨.numberSeparator, 3⟩ := by
+  decide +kernel
+
 /-- A refused number's sign is not part of it: the refusal of `-1__0`
 stands at its first digit, and `-16rF__F`, whose radix number no sign
 may begin, is `-`, the number `16` and an identifier

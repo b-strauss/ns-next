@@ -335,3 +335,12 @@ holds this list to the files, one entry a file in their order.
   (`lex.next.number.prefix`).
 - `text-176.ns`, `1_000 0x1F 1__0 0x_FF 1_.5`: in Newspeak3 numbers and
   identifiers, nothing refused (`lex.number`, `lex.identifier`).
+- `text-177.ns`, `NewspeakNext\na 1.5e1__0`: a separator doubled in an
+  exponent, refused at the number's first digit
+  (`lex.next.number.separator`).
+- `text-178.ns`, `NewspeakNext\na-1__0`: a `-` joined to an identifier
+  before a refused number, the refusal at the `1`
+  (`lex.next.number.separator`, `lex.number.sign`).
+- `text-179.ns`, `NewspeakNext\na -0b_1`: a separator after a base
+  prefix's letter behind a sign, refused at the `0`
+  (`lex.next.number.separator`).
