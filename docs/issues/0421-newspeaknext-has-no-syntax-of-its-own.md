@@ -99,6 +99,15 @@ a time, on the branch `feature/newspeaknext-syntax`:
   `where { E satisfies B:: arg 1 }`. Inheriting and satisfying a type
   are different things in Newspeak's structural types, as in Ceylon's
   `extends` and `satisfies`; `<:` stands nowhere in NewspeakNext.
+- **The bars.** NewspeakNext's lexer reads `|` as every other special
+  character, a run of them one token by maximal munch: `||`, `|||`,
+  `||=` and `|>` are one token each, and neither the split of
+  `r[syntax.vertical-bar]` nor the join of
+  `r[syntax.double-bar-selector]` is NewspeakNext's. Where a delimiter
+  `|` is expected only the token `|` stands, so a closure's parameters
+  end apart from its temporaries, `{:x | | t | t}`; a simultaneous
+  section is `|| a = 1. b = 2 ||`, its `||` a token, and `| | a | |` is
+  refused.
 - **Map literals:** none in NewspeakNext; [issue
   429](0429-there-is-no-map-literal.md) holds the question.
 - **The words that begin a declaration** -- `class`, `public`,
@@ -147,8 +156,7 @@ laid out -- three groups as today, `{ | slots | init } { members } : {
 … }`, or one body, which has to tell a statement from a member and a
 slot section from a binary method `|` by one token; the user's
 objection to the proposals so far is that methods beside the factory's
-parameters in one pair of braces look as if they could read them. And
-the slot sections' and block parameters' `|` and `||`.
+parameters in one pair of braces look as if they could read them.
 
 **Open, proposed and not decided:** the message an interpolation sends
 (`asString` on `Object`, which the core library does not have);
@@ -164,6 +172,11 @@ module from Newspeak3.
 - Every NewspeakNext program stays a program of the same semantics as
   Newspeak3: only the surface changes, and one module of each dialect
   can use the other.
+- Both dialects stay: the runtime, the analyzer and the JetBrains plugin
+  read Newspeak3 and NewspeakNext alike for good, NewspeakNext a second
+  dialect beside Newspeak3 and no migration away from it (the user,
+  2026-12-15). Each lexer -- `ns-syntax`'s, the plugin's and the model's
+  -- knows a module's dialect before its first token.
 - The grammar is checked by the formal model like Newspeak3's
   (`formal-model.md`), so it is one the model's PEG can state, the
   model proves unambiguous, and the book generates from.
