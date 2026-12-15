@@ -660,23 +660,23 @@ named by the declarations that state it in a `-- spec:` line, about
   exceptions -- `(` before `(*`, `:` before `:=`, a lone `=`, `<`, `>`
   or `|`, a selector at `///`, a selector outside a symbol at `||`, a
   radix number after a sign -- as premises, a symbol's selector
-  (`SymbolSelector`) Bracha's `binSel` but for `///`; `Lexeme`, a candidate no other at its position outstops
-  (`lex.longest-token`); `LexicalRefusal`, one constructor a lexical
-  refusal; and `Segments dialect text result`, the text read in
-  `dialect` left to right into its pieces ending with the `endOfInput`
-  token, or its first refusal. The relations that choose among the
-  productions -- `Candidate`, `Lexeme`, `LexicalRefusal`,
-  `SegmentsFrom` and `Segments` -- take the dialect, and a production
-  is named by its rule and takes none, so that a rule that differs by
-  dialect is a constructor holding in its dialect alone and touches
-  only its own cases of the proofs (decision 33); no constructor names
-  a dialect yet. `Determinism.lean` proves `Lexeme.deterministic`,
-  `LexicalRefusal.deterministic`, `Lexeme.not_refused`,
-  `Lexeme.advances` and `Segments.unique`; `Examples.lean` states the
-  book's near ties as named theorems of Newspeak3, whose rules they
-  pin -- `a:=`, `x::=`, `16rZZ`, `2r`,
-  `1e`, `1.`, `-16rFF`, `>>`, `|||`, `#||`, `#||///`, `////`, `""""`,
-  `(* (* *)`, `'it''s'`, `#'abc`, `#(` among them.
+  (`SymbolSelector`) Bracha's `binSel` but for `///`; `Lexeme`, a
+  candidate no other at its position outstops (`lex.longest-token`);
+  `LexicalRefusal`, one constructor a lexical refusal; and `Segments
+  dialect text result`, the text read in `dialect` left to right into
+  its pieces ending with the `endOfInput` token, or its first refusal.
+  The relations that choose among the productions -- `Candidate`,
+  `Lexeme`, `LexicalRefusal`, `SegmentsFrom` and `Segments` -- take the
+  dialect, and a production is named by its rule and takes none, so that
+  a rule that differs by dialect is a constructor holding in its dialect
+  alone and touches only its own cases of the proofs (decision 33); no
+  constructor names a dialect yet. `Determinism.lean` proves
+  `Lexeme.deterministic`, `LexicalRefusal.deterministic`,
+  `Lexeme.not_refused`, `Lexeme.advances` and `Segments.unique`;
+  `Examples.lean` states the book's near ties as named theorems of
+  Newspeak3, whose rules they pin -- `a:=`, `x::=`, `16rZZ`, `2r`, `1e`,
+  `1.`, `-16rFF`, `>>`, `|||`, `#||`, `#||///`, `////`, `""""`, `(* (*
+  *)`, `'it''s'`, `#'abc`, `#(` among them.
 - **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex dialect
   text`, one total function, a scanner a production, every call a tail
   call, which terminates by the bytes left to read without fuel, the
@@ -2766,31 +2766,31 @@ every push to `master`; its timeout is 65 minutes, three times the
 21.5-minute run measured on the batch's pull request with a cold Lake
 directory, rounded.
 
-The model is about 47,000 lines of Lean: 10,550 in the lexical model's 15
-modules, 34,200 in the grammar's 37 -- a fifth of them the alphabet, the
-abstract syntax, the relation, its conditions, the PEG table and the
+The model is about 47,000 lines of Lean: 10,550 in the lexical model's
+15 modules, 34,200 in the grammar's 37 -- a fifth of them the alphabet,
+the abstract syntax, the relation, its conditions, the PEG table and the
 examples, the rest the interpreter, the reference parser's proofs, the
 abstract syntax and its totality, the nearest binary64 number, the
 premises' predicates and the generated programs -- 56 in the dialects'
 module and 1,980 in the root and the executables. It declares 13,809
-constants, 6,923 of them theorems, the equation lemmas and induction principles Lean derives
-among them. On the development machine `lake build` from a clean library
-takes two to two and a half minutes, 134 seconds on 2026-12-14,
-the length of the chain of imports from `Characters.lean` through the
-lexical model's determinism and the reference parser's proofs to
-`Composition.lean`, each module of which waits for the one before; the
-longest modules off that chain, the lexical model's generated-text
-steps (`GenerateSteps.lean`), the grammar's examples and the abstract
-syntax's totality (`AbstractTotal.lean`, about 55 seconds, most of it
-`Derives.fits`), finish while it runs. A change to one proof module
-rebuilds it and what imports it in seconds, but for
-`AbstractTotal.lean`, and `check-axioms` takes
-seconds, reading the library's environment and compiling none of its
-modules to native code. A proof by induction over every alternative of
-the relation is one induction over its mutual recursor
+constants, 6,923 of them theorems, the equation lemmas and induction
+principles Lean derives among them. On the development machine `lake
+build` from a clean library takes two to two and a half minutes, 134
+seconds on 2026-12-14, the length of the chain of imports from
+`Characters.lean` through the lexical model's determinism and the
+reference parser's proofs to `Composition.lean`, each module of which
+waits for the one before; the longest modules off that chain, the
+lexical model's generated-text steps (`GenerateSteps.lean`), the
+grammar's examples and the abstract syntax's totality
+(`AbstractTotal.lean`, about 55 seconds, most of it `Derives.fits`),
+finish while it runs. A change to one proof module rebuilds it and what
+imports it in seconds, but for `AbstractTotal.lean`, and `check-axioms`
+takes seconds, reading the library's environment and compiling none of
+its modules to native code. A proof by induction over every alternative
+of the relation is one induction over its mutual recursor
 (`Derives.consumes`, `DerivesItems.profile`), a proof about the
-interpreter one induction over the principle Lean derives for its
-eight functions (`interpreter_weighed`, `interpreter_sound`,
+interpreter one induction over the principle Lean derives for its eight
+functions (`interpreter_weighed`, `interpreter_sound`,
 `interpreterMemo_agrees`), and the arms of a case analysis that end
 alike share one body, or one tactic closes them all.
 
