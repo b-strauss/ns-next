@@ -72,7 +72,7 @@ pub fn dump(text: &str) -> Result<serde_json::Value, String> {
         })
         .collect();
     Ok(serde_json::json!({
-        "dialect": format!("{dialect:?}"),
+        "dialect": crate::syntax_dump::dialect_json(dialect),
         "tokens": entries,
         "comments": comments,
         "diagnostics": diagnostics.len(),

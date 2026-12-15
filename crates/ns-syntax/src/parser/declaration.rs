@@ -901,17 +901,21 @@ impl<'a> Parser<'a> {
         if let Some(identifier) = &language_id {
             // The id is read once the tree has it, a condition on the
             // derived tree: an unknown one is refused and the module read
-            // on, as Newspeak3, for an editor.
-            match Dialect::of_language_id(&identifier.name) {
-                Some(dialect) => self.dialect = dialect,
-                None => self.push_refusal(
+            // on, for an editor. The dialect is not decided here but by the
+            // lexer before the first token (`self.dialect`,
+            // `r[lex.next.dialect]`): on a text the lexer accepts, the id
+            // is that first token and the two agree; only on one it refused
+            // -- a refused character before the id, which leaves no token
+            // -- can the id name another, and the lexer's decision stands.
+            if Dialect::of_language_id(&identifier.name).is_none() {
+                self.push_refusal(
                     identifier.span,
                     &format!(
                         "unknown language id `{}`: a module is written in `Newspeak3` or `NewspeakNext`",
                         identifier.name
                     ),
                     "syntax.language-id.unknown",
-                ),
+                );
             }
         }
         // §8.1's `toplevelClass → classCategory classDeclaration`, with

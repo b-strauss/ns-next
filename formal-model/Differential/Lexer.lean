@@ -8,11 +8,11 @@ import FormalModel.Lexical.Projection
 the proved lexer `lex` (`docs/design/formal-model.md`, "The differential
 run"). It reads the lines `ns-next-analyzer dump-tokens` prints, one JSON
 document a file: the file's name, its dialect, which it does not compare
-while the model's lexer reads every text as Newspeak3, its tokens with their UTF-8 byte
-offsets (`"bytes": [start, end]`, `EndOfInput` left out), its comments
-with their kinds, bytes and metadata bits -- a block of `///` lines one
-comment a line, as the model reads them -- and its refusals, each lexer
-diagnostic's rule and byte offset. It reads the
+while the model's lexer reads every text as Newspeak3, its tokens with
+their UTF-8 byte offsets (`"bytes": [start, end]`, `EndOfInput` left
+out), its comments with their kinds, bytes and metadata bits -- a block
+of `///` lines one comment a line, as the model reads them -- and its
+refusals, each lexer diagnostic's rule and byte offset. It reads the
 named file itself, a name relative to the directory it runs in, reads it
 with `lexReading` -- `lex`, the pieces before a refusal kept
 (`lexReading_result`), those pieces proved to be lexemes read one after

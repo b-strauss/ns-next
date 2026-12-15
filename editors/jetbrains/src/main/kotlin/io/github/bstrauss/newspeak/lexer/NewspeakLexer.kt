@@ -30,12 +30,24 @@ class NewspeakLexer : LexerBase() {
     var dialect = NewspeakDialect.NEWSPEAK3
         private set
 
+    /** The buffer [dialect] was read from, and its length then. */
+    private var dialectBuffer: CharSequence? = null
+    private var dialectBufferLength = -1
+
     override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int) {
         this.buffer = buffer
         // The dialect is the whole buffer's, read from its offset 0 whatever
-        // offset lexing restarts at.
-        bufferEnd = buffer.length
-        dialect = readDialect()
+        // offset lexing restarts at, and read once a buffer: an editor
+        // restarts the lexer at many offsets of one text, and leading
+        // comments are scanned again at none of them. The platform hands
+        // the lexer an immutable snapshot of a document, so a buffer of the
+        // same identity and length is the same text.
+        if (buffer !== dialectBuffer || buffer.length != dialectBufferLength) {
+            bufferEnd = buffer.length
+            dialect = readDialect()
+            dialectBuffer = buffer
+            dialectBufferLength = buffer.length
+        }
         bufferEnd = endOffset
         tokenEnd = startOffset
         advance()

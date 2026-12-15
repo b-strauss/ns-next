@@ -205,7 +205,9 @@ fn optional<T>(value: Option<&T>, encode: impl Fn(&T) -> Value) -> Value {
     value.map_or(Value::Null, encode)
 }
 
-fn dialect_json(dialect: Dialect) -> Value {
+/// A dialect as the language id that selects it, the spelling both dumps
+/// write.
+pub(crate) fn dialect_json(dialect: Dialect) -> Value {
     Value::String(
         match dialect {
             Dialect::Newspeak3 => "Newspeak3",

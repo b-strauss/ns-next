@@ -55,11 +55,13 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     }
     // Lexer-error gate: the parser assumes well-formed string/symbol lexemes,
     // so a token stream that carried lexer errors must not reach it.
-    let lexed = lexer::Lexer::new(source, lexer::dialect_of(source)).run_keeping_comments();
+    let dialect = lexer::dialect_of(source);
+    let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
     if has_error(&lexed.diagnostics) {
         return Err(lexed.diagnostics);
     }
-    let mut parser = parser::Parser::new(source, lexed.tokens).keeping_dropped_failures();
+    let mut parser =
+        parser::Parser::in_dialect(source, lexed.tokens, dialect).keeping_dropped_failures();
     let mut module = parser.parse_module();
     let exclusions = parser.take_exclusions();
     let (tokens, diagnostics) = parser.into_parts();
@@ -131,8 +133,9 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
             diagnostics: vec![diagnostic],
         };
     }
-    let lexed = lexer::Lexer::new(source, lexer::dialect_of(source)).run_keeping_comments();
-    let mut parser = parser::Parser::new(source, lexed.tokens.clone());
+    let dialect = lexer::dialect_of(source);
+    let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
+    let mut parser = parser::Parser::in_dialect(source, lexed.tokens.clone(), dialect);
     let mut module = parser.parse_module();
     let exclusions = parser.take_exclusions();
     let (tokens, parser_diagnostics) = parser.into_parts();

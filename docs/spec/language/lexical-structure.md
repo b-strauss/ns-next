@@ -329,6 +329,12 @@ characters, so that the lexer knows the dialect before it reads the
 tokens the parser decides from: `NewspeakNext class A = () ()` and
 `(* c *) /// d` followed by `NewspeakNext class A = () ()` on the next
 line are NewspeakNext, `Newspeak3 class A = () ()`, `class A = () ()`
-and `'Cat' class A = () ()` Newspeak3. A text that is no module, a code
-body the debugger evaluates, is lexed in the dialect of the module it
-stands in.
+and `'Cat' class A = () ()` Newspeak3. The lexer's decision is the
+module's dialect, the one the grammar reads it in: on a source this
+chapter accepts, the language id is its first token and the two
+decisions are one; on a source it refuses, where a refused character
+before the language id leaves no token, the language id is read and
+checked as ever, and the dialect stays the lexer's, so that
+`é NewspeakNext class A = () ()` is refused and read as Newspeak3. A
+text that is no module, a code body the debugger evaluates, is lexed in
+the dialect of the module it stands in.

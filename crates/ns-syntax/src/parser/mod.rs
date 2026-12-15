@@ -123,9 +123,12 @@ pub struct Parser<'a> {
     /// unset for `parse_for_editor`, which shows the member it recovered.
     keeps_dropped_failure: bool,
     /// The dialect the source is written in (`r[syntax.dialect]`): a
-    /// module's, decided by its language id, or the one a code body
-    /// standing alone is read in. A production NewspeakNext changes will
-    /// branch on it; none does yet.
+    /// module's, which the lexer decided before its first token
+    /// (`lexer::dialect_of`, `r[lex.next.dialect]`), or the one a code body
+    /// standing alone is read in. The parser takes it from its caller and
+    /// never decides it again, so that the lexer's tokens and the parser's
+    /// productions are one dialect's. A production NewspeakNext changes
+    /// will branch on it; none does yet.
     dialect: Dialect,
     /// The rule of the label the book's grammar meets where the
     /// expression being parsed cannot begin (`r[syntax.peg]`): the closer
@@ -206,8 +209,9 @@ impl<'a> Parser<'a> {
         self
     }
 
-    /// The parser over a source written in `dialect`, for a code body
-    /// standing alone; a module's own language id decides its dialect.
+    /// The parser over a source written in `dialect`: for a module the
+    /// dialect its lexer read it in, `lexer::dialect_of`'s, and for a code
+    /// body standing alone the dialect of the module it stands in.
     pub fn in_dialect(source: &'a str, tokens: Vec<Token>, dialect: Dialect) -> Parser<'a> {
         let mut parser = Parser::new(source, tokens);
         parser.dialect = dialect;

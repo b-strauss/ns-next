@@ -67,18 +67,26 @@ identifies its language: `Newspeak3`, or no id, selects Newspeak3, and
 decided by `Dialect::of_language_id`). Any other id is refused, under
 `r[syntax.language-id.unknown]`, a condition on the derived tree:
 `parse_module` reads the id first and refuses it afterwards, and the editor's
-recovered module of such a source is read as Newspeak3. The two dialects
+recovered module of such a source is read as Newspeak3. The dialect itself
+has one owner, the lexer (below): `parse_module` checks the id and leaves
+the dialect as its caller handed it. The two dialects
 derive the same trees until a production of NewspeakNext's own says
 otherwise, and none does yet (`r[syntax.dialect]`): the parser carries the
-dialect as one field, set by the module's id, or for a code body standing
-alone by `parse_code_body`'s caller -- the debugger's evaluation passes the
+dialect as one field, set by `parse` and `parse_for_editor` to the dialect
+the lexer read the module in, or for a code body standing alone by
+`parse_code_body`'s caller -- the debugger's evaluation passes the
 dialect of the module text its frame's metadata is compiled again from
 (`DeclarationChain::dialect`) -- and nothing branches on it yet. The lexer
 decides the same dialect before the module's first token, from the
 characters alone (`lexer::dialect_of`, `r[lex.next.dialect]`): the first
 token after whitespace and comments, the identifier `NewspeakNext`,
 selects NewspeakNext, anything else Newspeak3, so that a lexical rule of
-NewspeakNext's own can hold from the first token on. `Lexer::new` takes
+NewspeakNext's own can hold from the first token on. That decision is the
+module's dialect (`Parser::in_dialect`): on a source the lexer accepts the
+language id is the first token and the two agree, and on one it refuses
+-- a refused character, which leaves no token, before the id -- the id
+is checked and the lexer's decision stands, so that the tokens and the
+productions are always one dialect's. `Lexer::new` takes
 the dialect -- `dialect_of`'s for a whole source, the module's for a
 fragment of one, as the hints' edits, the debugger's call names and the
 parser's split of a closing `>` lex -- and the lexer, too, branches on

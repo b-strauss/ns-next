@@ -910,9 +910,9 @@ mod tests {
         for path in every_source() {
             let source = std::fs::read_to_string(&path).expect("read");
             let name = path.display();
-            let lexed = crate::lexer::Lexer::new(&source, crate::lexer::dialect_of(&source))
-                .run_keeping_comments();
-            let mut parser = crate::parser::Parser::new(&source, lexed.tokens);
+            let dialect = crate::lexer::dialect_of(&source);
+            let lexed = crate::lexer::Lexer::new(&source, dialect).run_keeping_comments();
+            let mut parser = crate::parser::Parser::in_dialect(&source, lexed.tokens, dialect);
             let mut module = parser.parse_module();
             let (tokens, diagnostics) = parser.into_parts();
             assert!(

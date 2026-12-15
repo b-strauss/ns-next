@@ -9,9 +9,11 @@ pub struct Module {
     /// The language id that opens the module, e.g. `Newspeak3`; `None` when
     /// the source leaves it out.
     pub language_id: Option<Identifier>,
-    /// The dialect the language id selects (`r[syntax.language-id]`):
-    /// Newspeak3 for no id and for an id the parser refused, which only an
-    /// editor's recovered module carries.
+    /// The dialect the lexer decided before the module's first token
+    /// (`r[lex.next.dialect]`), which on a source the lexer accepts is the
+    /// one the language id selects (`r[syntax.language-id]`): Newspeak3 for
+    /// no id and for an id the parser refused, which only an editor's
+    /// recovered module carries.
     pub dialect: Dialect,
     /// The category string before the root class; `None` when the source
     /// leaves it out.

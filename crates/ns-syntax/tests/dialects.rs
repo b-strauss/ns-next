@@ -239,6 +239,39 @@ fn the_lexer_and_the_parser_decide_the_same_dialect() {
     }
 }
 
+/// On a text the lexer refuses, a refused character before the language
+/// id leaves no token, so the id the parser reads need not be the first
+/// token after whitespace and comments; the module's dialect is still the
+/// lexer's decision.
+// spec: lex.next.dialect
+// spec: syntax.language-id
+#[test]
+fn a_refused_text_takes_the_lexers_dialect() {
+    for (source, dialect) in [
+        ("é NewspeakNext class A = () ()", Dialect::Newspeak3),
+        ("$NewspeakNext class A = () ()", Dialect::Newspeak3),
+        (":= NewspeakNext class A = () ()", Dialect::Newspeak3),
+        ("#(NewspeakNext class A = () ()", Dialect::Newspeak3),
+        ("(* (* *) NewspeakNext class A = () ()", Dialect::Newspeak3),
+        ("NewspeakNext é class A = () ()", Dialect::NewspeakNext),
+        (
+            "NewspeakNext class A = () () (* unclosed",
+            Dialect::NewspeakNext,
+        ),
+    ] {
+        assert_eq!(dialect_of(source), dialect, "{source:?}");
+        let parse = ns_syntax::parse_for_editor(source);
+        assert!(
+            parse
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule.starts_with("lex.")),
+            "{source:?} is refused by the lexer"
+        );
+        assert_eq!(parse.module.dialect, dialect, "{source:?}");
+    }
+}
+
 // spec: lex.next.dialect
 #[test]
 fn a_text_of_newspeak3_lexemes_lexes_alike_in_both_dialects() {
