@@ -2223,9 +2223,10 @@ model's lexer reads every text as Newspeak3 -- its tokens' kinds and
 and its `"refusals"`, each lexer diagnostic's `rule` and `bytes`; it
 lexes the file itself with `lexReading`, which is `lex` with the pieces
 before a refusal kept (`lexReading_result`) -- what it keeps proved to
-be the book's reading, so that the tokens and comments compared before a refusal are the
-lexemes the rules give, each after the one before it, ending where the
-compared refusal holds (`lexReading_refused`, `lexReading_accepted`)
+be the book's reading, so that the tokens and comments compared before a
+refusal are the lexemes the rules give, each after the one before it,
+ending where the compared refusal holds (`lexReading_refused`,
+`lexReading_accepted`)
 -- and projects the pieces onto `ns-syntax`'s
 tokens with `projectToRust` (`formal-model/FormalModel/Lexical/Projection.lean`):
 whitespace and comments dropped, a `-` that is a number's sign merged
