@@ -31,10 +31,14 @@ The relations that choose among the productions -- the candidates, the
 lexeme, the refusals and the segmentation -- take the dialect the text
 is read in (`Dialect`), since the two dialects' lexical structures differ
 (`docs/design/formal-model.md`, decision 33). A production is named by
-its rule and reads no dialect: a rule that differs by dialect is a
-constructor of the candidates, or of the refusals, that holds in its
-dialect alone. No constructor names a dialect so far, so that both read
-every text alike.
+its rule and reads no dialect: where the dialects differ inside a
+production, it takes what differs as a parameter, as a number's digits
+take whether a `_` may separate them (`separates`), and a rule of one
+dialect alone is a constructor of the candidates, or of the refusals,
+that names its dialect -- NewspeakNext's base prefixes and its refusal
+of a separator no digit takes. A refusal needs the piece before too:
+whether a number is refused depends on whether a radix number may
+follow, which a sign before it decides.
 -/
 
 namespace FormalModel.Lexical
@@ -331,16 +335,58 @@ it is complete. -/
 def fractionFollows (text : String) (isDigitOf : Char → Bool) (position : Nat) : Bool :=
   characterIs text position (· == '.') && characterIs text (position + 1) isDigitOf
 
-/-- An optional fraction, `("." digit+)?`, taken only when it is
+/-- Whether a dialect's numbers take a `_` between two digits: only
+NewspeakNext's do. -/
+-- spec: lex.next.number.separator
+def separates (dialect : Dialect) : Bool :=
+  dialect == .newspeakNext
+
+/-- The rest of a run of digits that `isDigitOf` holds for, from
+`position` to the first character that continues it not: a digit, or,
+where `separated`, a `_` that such a digit follows. -/
+-- spec: lex.number
+-- spec: lex.next.number.separator
+inductive DigitsRest (separated : Bool) (text : String) (isDigitOf : Char → Bool) :
+    Nat → Nat → Prop
+  /-- The run ends where neither a digit nor a separator a digit
+  follows stands. -/
+  | stop (noDigit : characterIs text position isDigitOf = false)
+      (noSeparator : (separated && characterIs text position (· == '_') &&
+        characterIs text (position + 1) isDigitOf) = false) :
+      DigitsRest separated text isDigitOf position position
+  /-- A digit, and the run goes on after it. -/
+  | digit (first : characterAt text position = some character)
+      (holding : isDigitOf character = true)
+      (rest : DigitsRest separated text isDigitOf (position + character.utf8Size) stop) :
+      DigitsRest separated text isDigitOf position stop
+  /-- A separator a digit follows, and the run goes on at that digit. -/
+  | separator (separating : separated = true) (underscore : characterAt text position = some '_')
+      (digitAfter : characterIs text (position + 1) isDigitOf = true)
+      (rest : DigitsRest separated text isDigitOf (position + 1) stop) :
+      DigitsRest separated text isDigitOf position stop
+
+/-- A greedy run of digits that `isDigitOf` holds for, one or more, and,
+where `separated`, a `_` between two of them, one at a time: Newspeak3's
+`digit+`, NewspeakNext's `digit ("_"? digit)*`. -/
+-- spec: lex.number
+-- spec: lex.next.number.separator
+inductive Digits (separated : Bool) (text : String) (isDigitOf : Char → Bool) :
+    Nat → Nat → Prop
+  | intro (first : characterAt text start = some character) (holding : isDigitOf character = true)
+      (rest : DigitsRest separated text isDigitOf (start + character.utf8Size) stop) :
+      Digits separated text isDigitOf start stop
+
+/-- An optional fraction, `("." digits)?`, taken only when it is
 complete. -/
 -- spec: lex.number
 -- spec: lex.number.radix
-inductive Fraction (text : String) (isDigitOf : Char → Bool) : Nat → Nat → Prop
+inductive Fraction (separated : Bool) (text : String) (isDigitOf : Char → Bool) :
+    Nat → Nat → Prop
   | taken (dot : characterAt text position = some '.')
-      (digits : NonemptyRun text isDigitOf (position + 1) stop) :
-      Fraction text isDigitOf position stop
+      (digits : Digits separated text isDigitOf (position + 1) stop) :
+      Fraction separated text isDigitOf position stop
   | absent (incomplete : fractionFollows text isDigitOf position = false) :
-      Fraction text isDigitOf position position
+      Fraction separated text isDigitOf position position
 
 /-- Whether an exponent is complete at `position`: `e`, an optional `-`
 and a digit. A number's exponent is taken only when it is complete. -/
@@ -350,39 +396,82 @@ def exponentFollows (text : String) (position : Nat) : Bool :=
     (characterIs text (position + 1) isDigit ||
       (characterIs text (position + 1) (· == '-') && characterIs text (position + 2) isDigit))
 
-/-- An optional exponent, `exponent ← "e" "-"? digit+`, taken only when
+/-- An optional exponent, `exponent ← "e" "-"? digits`, taken only when
 it is complete. -/
 -- spec: lex.number
-inductive Exponent (text : String) : Nat → Nat → Prop
+inductive Exponent (separated : Bool) (text : String) : Nat → Nat → Prop
   | taken (letter : characterAt text position = some 'e')
       (sign : OptionalMinus text (position + 1) digitsStart)
-      (digits : NonemptyRun text isDigit digitsStart stop) :
-      Exponent text position stop
-  | absent (incomplete : exponentFollows text position = false) : Exponent text position position
+      (digits : Digits separated text isDigit digitsStart stop) :
+      Exponent separated text position stop
+  | absent (incomplete : exponentFollows text position = false) :
+      Exponent separated text position position
 
 /-- A decimal number without its sign,
-`digit+ ("." digit+)? exponent?`. -/
+`digits ("." digits)? exponent?`. -/
 -- spec: lex.number
-inductive DecimalNumber (text : String) : Nat → Nat → Prop
-  | intro (digits : NonemptyRun text isDigit start integerStop)
-      (fraction : Fraction text isDigit integerStop fractionStop)
-      (exponent : Exponent text fractionStop stop) :
-      DecimalNumber text start stop
+inductive DecimalNumber (separated : Bool) (text : String) : Nat → Nat → Prop
+  | intro (digits : Digits separated text isDigit start integerStop)
+      (fraction : Fraction separated text isDigit integerStop fractionStop)
+      (exponent : Exponent separated text fractionStop stop) :
+      DecimalNumber separated text start stop
 
 /-- A radix number,
-`digit+ "r" "-"? extendedDigit+ ("." extendedDigit+)? exponent?`. Its
+`digits "r" "-"? extendedDigits ("." extendedDigits)? exponent?`. Its
 `r` and what follows are taken only when an extended digit follows the
 `r` or its `-`; whether the radix and the digits are valid is the
 grammar's (`syntax.literal.number`), so `16rZZ` is one token. -/
 -- spec: lex.number.radix
-inductive RadixNumber (text : String) : Nat → Nat → Prop
-  | intro (radix : NonemptyRun text isDigit start radixStop)
+inductive RadixNumber (separated : Bool) (text : String) : Nat → Nat → Prop
+  | intro (radix : Digits separated text isDigit start radixStop)
       (letter : characterAt text radixStop = some 'r')
       (sign : OptionalMinus text (radixStop + 1) digitsStart)
-      (digits : NonemptyRun text isExtendedDigit digitsStart integerStop)
-      (fraction : Fraction text isExtendedDigit integerStop fractionStop)
-      (exponent : Exponent text fractionStop stop) :
-      RadixNumber text start stop
+      (digits : Digits separated text isExtendedDigit digitsStart integerStop)
+      (fraction : Fraction separated text isExtendedDigit integerStop fractionStop)
+      (exponent : Exponent separated text fractionStop stop) :
+      RadixNumber separated text start stop
+
+/-- A NewspeakNext integer after a base prefix, `"0" ("x"
+hexadecimalDigits | "o" octalDigits | "b" binaryDigits)`, its digits
+separated as every NewspeakNext number's are; taken only when a digit of
+its base follows the letter, so `0x` is `0` and `x`. -/
+-- spec: lex.next.number.prefix
+inductive PrefixedNumber (text : String) : Nat → Nat → Prop
+  | intro (zero : characterAt text start = some '0')
+      (letter : characterAt text (start + 1) = some base)
+      (prefixes : baseDigits base = some isBaseDigit)
+      (digits : Digits true text isBaseDigit (start + 2) stop) :
+      PrefixedNumber text start stop
+
+/-- A NewspeakNext number's readings at `start`, a decimal number, a
+radix number where no sign is before it (`afterSign`, as
+`Candidate.radixNumber` excludes one) and a number after a base
+prefix, each ending at `stop`. -/
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
+inductive NumberReading (text : String) (afterSign : Bool) (start : Nat) : Nat → Prop
+  | decimal (number : DecimalNumber true text start stop) : NumberReading text afterSign start stop
+  | radix (number : RadixNumber true text start stop) (notAfterSign : afterSign = false) :
+      NumberReading text afterSign start stop
+  | prefixed (number : PrefixedNumber text start stop) : NumberReading text afterSign start stop
+
+/-- Whether a separator no digit takes follows the number from `start`
+to `stop`: `__` or `_.`, or, after the number `0`, a base prefix's
+letter and `_`, as in `0x_FF`. -/
+-- spec: lex.next.number.separator
+def misplacedAfter (text : String) (start stop : Nat) : Bool :=
+  standsAt text stop ['_', '_'] || standsAt text stop ['_', '.'] ||
+    (stop == start + 1 && characterAt text start == some '0' &&
+      (standsAt text stop ['x', '_'] || standsAt text stop ['o', '_'] ||
+        standsAt text stop ['b', '_']))
+
+/-- Whether the numbers at `start` stand as numbers in `dialect`: in
+NewspeakNext no reading of them is followed by a separator no digit
+takes, which refuses them instead; in Newspeak3 always. -/
+-- spec: lex.next.number.separator
+def NumberPlaced (dialect : Dialect) (text : String) (afterSign : Bool) (start : Nat) : Prop :=
+  dialect = .newspeakNext →
+    ∀ stop, NumberReading text afterSign start stop → misplacedAfter text start stop = false
 
 /-! ## Strings -/
 
@@ -527,6 +616,8 @@ they exclude. -/
 -- spec: lex.number
 -- spec: lex.number.radix
 -- spec: lex.number.sign
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
 -- spec: lex.string.single-quoted
 -- spec: lex.string.double-quoted
 -- spec: lex.string.one-character
@@ -572,16 +663,26 @@ inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece
         (.token ⟨kind, start, start + spelling.toList.length, joins previous⟩)
         (start + spelling.toList.length)
   /-- `lex.number`: a decimal number without its sign (`lex.number.sign`:
-  the sign is the `-` before it). -/
-  | decimalNumber (number : DecimalNumber text start stop) :
+  the sign is the `-` before it), its digits separated in NewspeakNext
+  (`lex.next.number.separator`). -/
+  | decimalNumber (number : DecimalNumber (separates dialect) text start stop)
+      (placed : NumberPlaced dialect text (isSignBefore text previous start) start) :
       Candidate dialect text previous start
         (.token ⟨.decimalNumber, start, stop, joins previous⟩) stop
   /-- `lex.number.radix`: a radix number, which never follows a number's
   sign: `-16rFF` is `-`, `16` and `rFF`. -/
-  | radixNumber (number : RadixNumber text start stop)
-      (notAfterSign : isSignBefore text previous start = false) :
+  | radixNumber (number : RadixNumber (separates dialect) text start stop)
+      (notAfterSign : isSignBefore text previous start = false)
+      (placed : NumberPlaced dialect text (isSignBefore text previous start) start) :
       Candidate dialect text previous start
         (.token ⟨.radixNumber, start, stop, joins previous⟩) stop
+  /-- `lex.next.number.prefix`: in NewspeakNext, an integer after a base
+  prefix, a number that takes a sign as a decimal number does, so that
+  its token is a decimal number's. -/
+  | prefixedNumber (next : dialect = .newspeakNext) (number : PrefixedNumber text start stop)
+      (placed : NumberPlaced dialect text (isSignBefore text previous start) start) :
+      Candidate dialect text previous start
+        (.token ⟨.decimalNumber, start, stop, joins previous⟩) stop
   /-- `lex.string.single-quoted`. -/
   | singleQuotedString (quote : characterAt text start = some '\'')
       (rest : SingleQuotedRest text (start + 1) stop) :
@@ -624,8 +725,8 @@ def beginsSomething (character : Char) : Bool :=
     startsBinarySelector character ||
     ['(', ')', '[', ']', '{', '}', '^', '.', ';', ':', '\'', '"', '#'].contains character
 
-/-- The text at a position is refused, the refusal naming its rule and
-its position. -/
+/-- The text at a position after `previous` is refused, the refusal
+naming its rule and its position. -/
 -- spec: lex.source
 -- spec: lex.comment.block
 -- spec: lex.string.single-quoted
@@ -633,46 +734,54 @@ its position. -/
 -- spec: lex.assignment-refused
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
-inductive LexicalRefusal (dialect : Dialect) (text : String) : Nat → Refusal → Prop
+-- spec: lex.next.number.separator
+inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option Piece) :
+    Nat → Refusal → Prop
   /-- `lex.source`: a character that begins no token, no whitespace and
   no comment, ASCII or not. -/
   | unexpectedCharacter (first : characterAt text position = some character)
       (unexpected : beginsSomething character = false) :
-      LexicalRefusal dialect text position ⟨.source, position⟩
+      LexicalRefusal dialect text previous position ⟨.source, position⟩
   /-- `lex.comment.block`: a block comment that reaches the end
   unclosed. -/
   | unterminatedComment (opens : standsAt text position commentOpening = true)
       (unclosed : CommentUnclosed text (position + 2)) :
-      LexicalRefusal dialect text position ⟨.blockComment, position⟩
+      LexicalRefusal dialect text previous position ⟨.blockComment, position⟩
   /-- `lex.string.single-quoted`: a single-quoted string that reaches the
   end unclosed. -/
   | unterminatedSingleQuoted (quote : characterAt text position = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 1)) :
-      LexicalRefusal dialect text position ⟨.singleQuotedString, position⟩
+      LexicalRefusal dialect text previous position ⟨.singleQuotedString, position⟩
   /-- `lex.symbol` and `lex.string.single-quoted`: a `#'` whose string
   reaches the end unclosed is refused as that string is. -/
   | unterminatedSymbolString (hash : characterAt text position = some '#')
       (quote : characterAt text (position + 1) = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 2)) :
-      LexicalRefusal dialect text position ⟨.singleQuotedString, position + 1⟩
+      LexicalRefusal dialect text previous position ⟨.singleQuotedString, position + 1⟩
   /-- `lex.string.double-quoted`: a double-quoted string that reaches the
   end unclosed; the one-character form never does. -/
   | unterminatedDoubleQuoted (quote : characterAt text position = some '"')
       (notOneCharacter : oneCharacterStringAt text position = false)
       (unclosed : DoubleQuotedUnclosed text (position + 1)) :
-      LexicalRefusal dialect text position ⟨.doubleQuotedString, position⟩
+      LexicalRefusal dialect text previous position ⟨.doubleQuotedString, position⟩
   /-- `lex.assignment-refused`: `:=`. -/
   | assignment (stands : standsAt text position [':', '='] = true) :
-      LexicalRefusal dialect text position ⟨.assignment, position⟩
+      LexicalRefusal dialect text previous position ⟨.assignment, position⟩
   /-- `lex.literal-array-refused`: `#(`, which the rule names rather than
   `lex.symbol`'s general refusal. -/
   | literalArray (stands : standsAt text position ['#', '('] = true) :
-      LexicalRefusal dialect text position ⟨.literalArray, position⟩
+      LexicalRefusal dialect text previous position ⟨.literalArray, position⟩
   /-- `lex.symbol`: a `#` that no symbol's form follows, `(` aside. -/
   | symbolExpected (hash : characterAt text position = some '#')
       (noForm : symbolFormBegins text (position + 1) = false)
       (noParenthesis : characterIs text (position + 1) (· == '(') = false) :
-      LexicalRefusal dialect text position ⟨.symbol, position⟩
+      LexicalRefusal dialect text previous position ⟨.symbol, position⟩
+  /-- `lex.next.number.separator`: in NewspeakNext, a number a separator
+  no digit takes follows, refused at its first digit, after its sign. -/
+  | numberSeparator (next : dialect = .newspeakNext)
+      (number : NumberReading text (isSignBefore text previous position) position stop)
+      (misplaced : misplacedAfter text position stop = true) :
+      LexicalRefusal dialect text previous position ⟨.numberSeparator, position⟩
 
 /-! ## The segmentation -/
 
@@ -701,8 +810,9 @@ inductive SegmentsFrom (dialect : Dialect) (text : String) :
   /-- A refusal, under the rule its `LexicalRefusal` names
   (`lex.source`, `lex.comment.block`, `lex.string.single-quoted`,
   `lex.string.double-quoted`, `lex.assignment-refused`,
-  `lex.literal-array-refused` or `lex.symbol`), ends the reading. -/
-  | refuse (refusal : LexicalRefusal dialect text position refused) :
+  `lex.literal-array-refused`, `lex.symbol` or
+  `lex.next.number.separator`), ends the reading. -/
+  | refuse (refusal : LexicalRefusal dialect text previous position refused) :
       SegmentsFrom dialect text position previous (.error refused)
 
 /-- The segmentation of a whole text read in `dialect`: refused at its

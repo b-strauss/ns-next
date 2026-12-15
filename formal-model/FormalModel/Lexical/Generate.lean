@@ -221,6 +221,20 @@ def numberAtoms : List Atom :=
     tokenAtom .radixNumber "36rA.B" .number, tokenAtom .radixNumber "37r1" .number,
     tokenAtom .radixNumber "2r12" .number, tokenAtom .radixNumber "16r1Fe2" .number]
 
+/-- NewspeakNext's numbers, which its texts alone hold
+(`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`): digits
+separated by `_` in every run a number has, and the base prefixes, a
+prefixed number of the decimal number's kind. Newspeak3 reads each as
+several tokens, so they are atoms of NewspeakNext's catalogue alone
+(`catalogueOf`). -/
+def nextNumberAtoms : List Atom :=
+  [tokenAtom .decimalNumber "1_000" .number, tokenAtom .decimalNumber "0_7" .number,
+    tokenAtom .decimalNumber "1_0.0_5" .number, tokenAtom .decimalNumber "2e1_0" .number,
+    tokenAtom .decimalNumber "3_3e-1_1" .number, tokenAtom .radixNumber "1_6r1_F" .number,
+    tokenAtom .radixNumber "2r-1_0.1_1e1_0" .number, tokenAtom .decimalNumber "0x1F" .number,
+    tokenAtom .decimalNumber "0xA_B_C" .number, tokenAtom .decimalNumber "0o1_7" .number,
+    tokenAtom .decimalNumber "0b1_0_1" .number, tokenAtom .decimalNumber "0x0" .number]
+
 /-- Strings, and symbols of a string. -/
 def stringAtoms : List Atom :=
   [tokenAtom .singleQuotedString "''" .singleQuoted,
@@ -266,6 +280,25 @@ set_option maxRecDepth 4096 in
 ("The differential run"): an atom added or removed fails this line, so
 that the document is corrected with it. -/
 theorem catalogue_length : catalogue.length = 137 := rfl
+
+/-- The atoms a generated sequence of `dialect` is drawn from: the
+catalogue, read alike in both dialects, and for NewspeakNext its own
+numbers besides. -/
+def catalogueOf : Dialect → List Atom
+  | .newspeak3 => catalogue
+  | .newspeakNext => catalogue ++ nextNumberAtoms
+
+/-- NewspeakNext's numbers' count, which `docs/design/formal-model.md`
+states beside the catalogue's. -/
+theorem nextNumberAtoms_length : nextNumberAtoms.length = 12 := rfl
+
+/-- The catalogue's atoms are atoms of every dialect's. -/
+theorem catalogue_subset_catalogueOf (dialect : Dialect) :
+    ∀ atom ∈ catalogue, atom ∈ catalogueOf dialect := by
+  intro atom member
+  cases dialect
+  · exact member
+  · exact List.mem_append_left _ member
 
 /-- The first characters of the catalogue's atoms, each once: whatever
 follows an atom in a sequence begins with one of them. -/
@@ -354,14 +387,15 @@ of atoms to meet, short enough that a mutation lands near a near tie. -/
 def maximumAtoms : Nat := 40
 
 set_option maxRecDepth 4096 in
-/-- Atoms drawn from the catalogue, each carrying its membership, so
-that every sequence the generator yields is one `lex_print_arranged`
-speaks of. -/
-def drawAtoms : Gen (List { atom // atom ∈ catalogue }) := do
+/-- Atoms drawn from `dialect`'s catalogue, each carrying its
+membership, so that every sequence the generator yields is one
+`lex_print_arranged` speaks of. -/
+def drawAtoms (dialect : Dialect) : Gen (List { atom // atom ∈ catalogueOf dialect }) := do
   let count ← Gen.chooseNatLt 1 (maximumAtoms + 1) (by decide)
   (List.range count.val).mapM fun _ => do
-    let index ← Gen.chooseNatLt 0 catalogue.length (by decide)
-    return ⟨catalogue[index.val]'index.property.2, List.getElem_mem _⟩
+    let index ← Gen.chooseNatLt 0 (catalogueOf dialect).length
+      (by cases dialect <;> decide)
+    return ⟨(catalogueOf dialect)[index.val]'index.property.2, List.getElem_mem _⟩
 
 /-- The atoms a text of `dialect` begins with, so that the dialect it is
 read in (`r[lex.next.dialect]`) is `dialect`: none for Newspeak3, and for
@@ -377,12 +411,12 @@ set_option maxRecDepth 4096 in
 catalogue, so that a random sequence of either dialect reads back as
 its pieces (`lex_print_arranged`). -/
 theorem dialectHeader_catalogued (dialect : Dialect) :
-    ∀ atom ∈ dialectHeader dialect, atom ∈ catalogue := by
+    ∀ atom ∈ dialectHeader dialect, atom ∈ catalogueOf dialect := by
   cases dialect <;> decide +kernel
 
 /-- A random sequence of `dialect`, its header first, arranged. -/
 def randomSequence (dialect : Dialect) : Gen (List Atom) := do
-  return arrange (dialectHeader dialect ++ (← drawAtoms).map Subtype.val)
+  return arrange (dialectHeader dialect ++ (← drawAtoms dialect).map Subtype.val)
 
 /-! ## Near-miss mutations -/
 
@@ -583,6 +617,13 @@ def reducedAlphabet : List Char :=
     -- and a string (`lex.source`), and an offset that is no character
     -- count inside them.
     'é']
+
+/-- The reduced alphabet of `dialect`'s texts: for NewspeakNext the
+letters of its base prefixes besides (`r[lex.next.number.prefix]`),
+`_` already the separator of `r[lex.next.number.separator]`. -/
+def reducedAlphabetOf : Dialect → List Char
+  | .newspeak3 => reducedAlphabet
+  | .newspeakNext => reducedAlphabet ++ ['x', 'o', 'b']
 
 /-- How many texts of exactly `length` characters an alphabet spells. -/
 def textCount (alphabet : List Char) (length : Nat) : Nat :=

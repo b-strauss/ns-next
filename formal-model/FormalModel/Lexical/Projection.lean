@@ -688,22 +688,23 @@ where the last of them stops. -/
 /-- `pieces` are lexemes read one after another from `position`, the
 first after `previous` and each later one after the piece before it, so
 that each has the joined bit and the reading its rules give it after
-that piece; the last stops at `stop`. -/
+that piece; the last stops at `stop`, and `last` is the piece before
+`stop`: the last of them, or `previous` where there is none. -/
 -- spec: lex.longest-token
 inductive LexemeChain (dialect : Dialect)
-    (text : String) : Nat → Option Piece → List Piece → Nat → Prop
-  | nil : LexemeChain dialect text position previous [] position
+    (text : String) : Nat → Option Piece → List Piece → Nat → Option Piece → Prop
+  | nil : LexemeChain dialect text position previous [] position previous
   | cons (lexeme : Lexeme dialect text previous position piece next)
-      (rest : LexemeChain dialect text next (some piece) pieces stop) :
-      LexemeChain dialect text position previous (piece :: pieces) stop
+      (rest : LexemeChain dialect text next (some piece) pieces stop last) :
+      LexemeChain dialect text position previous (piece :: pieces) stop last
 
 /-- A chain of lexemes and a refusal where it stops are the reading
 `SegmentsFrom` states for that refusal: `readThenRefused` for each
 lexeme, then `refuse`. -/
-theorem LexemeChain.segments {text : String} {position stop : Nat} {previous : Option Piece}
-    {pieces : List Piece} {refused : Refusal}
-    (chain : LexemeChain dialect text position previous pieces stop)
-    (refusal : LexicalRefusal dialect text stop refused) :
+theorem LexemeChain.segments {text : String} {position stop : Nat}
+    {previous last : Option Piece} {pieces : List Piece} {refused : Refusal}
+    (chain : LexemeChain dialect text position previous pieces stop last)
+    (refusal : LexicalRefusal dialect text last stop refused) :
     SegmentsFrom dialect text position previous (.error refused) := by
   induction chain with
   | nil => exact SegmentsFrom.refuse refusal
@@ -713,8 +714,8 @@ theorem LexemeChain.segments {text : String} {position stop : Nat} {previous : O
 /-- A refusal stands at the byte where the refused text begins, but for
 a `#'` whose string is unclosed, which `lex.symbol` refuses as that
 string is, at its quote, one byte on. -/
-theorem LexicalRefusal.position_eq {text : String} {stop : Nat} {refused : Refusal}
-    (refusal : LexicalRefusal dialect text stop refused) :
+theorem LexicalRefusal.position_eq {text : String} {previous : Option Piece} {stop : Nat}
+    {refused : Refusal} (refusal : LexicalRefusal dialect text previous stop refused) :
     refused.position = stop ∨
       (refused.rule = .singleQuotedString ∧ refused.position = stop + 1) := by
   cases refusal <;> simp
@@ -729,10 +730,10 @@ theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirs
       characterAt text token.start = previousFirst) (refused : Refusal)
     (refusedHere :
       (readFrom dialect previous previousFirst rest position read).refused = some refused) :
-    ∃ pieces stop, (readFrom dialect previous previousFirst rest position read).pieces =
+    ∃ pieces stop last, (readFrom dialect previous previousFirst rest position read).pieces =
         read.reverse ++ pieces ∧
-      LexemeChain dialect text position previous pieces stop ∧
-          LexicalRefusal dialect text stop refused := by
+      LexemeChain dialect text position previous pieces stop last ∧
+          LexicalRefusal dialect text last stop refused := by
   induction previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     simp [readFrom] at refusedHere
@@ -754,9 +755,10 @@ theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirs
       rw [readFrom.eq_2]
       split <;> simp_all
     rw [step] at refusedHere ⊢
-    obtain ⟨pieces, stop, kept, chain, refusal⟩ :=
+    obtain ⟨pieces, stop, last, kept, chain, refusal⟩ :=
       inductionHypothesis next firstOfFound refusedHere
-    exact ⟨found.piece :: pieces, stop, by simp [kept], LexemeChain.cons lexeme chain, refusal⟩
+    exact ⟨found.piece :: pieces, stop, last, by simp [kept], LexemeChain.cons lexeme chain,
+      refusal⟩
   | case3 previous previousFirst position read first others none =>
     have step : readFrom dialect previous previousFirst (first :: others) position read =
         ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩ := by
@@ -765,7 +767,7 @@ theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirs
     rw [step] at refusedHere ⊢
     simp only [Option.some.injEq] at refusedHere
     subst refusedHere
-    exact ⟨[], position, by simp, LexemeChain.nil,
+    exact ⟨[], position, previous, by simp, LexemeChain.nil,
       refusalAt_sound located (no_candidate located firstOfPrevious none)⟩
 
 /-- What the differential run compares of a refused text is the book's
@@ -782,8 +784,9 @@ theorem lexReading_refused (dialect : Dialect) (text : String) (refused : Refusa
     (refusedHere : (lexReading dialect text).refused = some refused) :
     (maximumSourceBytes < text.utf8ByteSize ∧ (lexReading dialect text).pieces = [] ∧
         refused = ⟨.source, 0⟩) ∨
-      (∃ stop, LexemeChain dialect text 0 none (lexReading dialect text).pieces stop ∧
-        LexicalRefusal dialect text stop refused ∧ Segments dialect text (.error refused)) := by
+      (∃ stop last, LexemeChain dialect text 0 none (lexReading dialect text).pieces stop last ∧
+        LexicalRefusal dialect text last stop refused ∧
+        Segments dialect text (.error refused)) := by
   unfold lexReading at refusedHere ⊢
   split
   · rename_i long
@@ -791,12 +794,12 @@ theorem lexReading_refused (dialect : Dialect) (text : String) (refused : Refusa
     exact Or.inl ⟨long, rfl, refusedHere.symm⟩
   · rename_i within
     simp only [within, ↓reduceIte] at refusedHere
-    obtain ⟨pieces, stop, kept, chain, refusal⟩ :=
+    obtain ⟨pieces, stop, last, kept, chain, refusal⟩ :=
       readFrom_refused (text := text) none none text.toList 0 [] (by simp [restAt, suffixAt])
         (fun _ same => by cases same) refused refusedHere
     simp only [List.reverse_nil, List.nil_append] at kept
     rw [kept]
-    exact Or.inr ⟨stop, chain, refusal,
+    exact Or.inr ⟨stop, last, chain, refusal,
       Segments.read (Nat.le_of_not_lt within) (chain.segments refusal)⟩
 
 /-- What the differential run compares of an accepted text is its

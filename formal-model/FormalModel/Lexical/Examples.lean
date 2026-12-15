@@ -70,12 +70,13 @@ macro_rules
         characterIs, isEnd, utf8Size_one, utf8Size_two, commentOpening, commentClosing,
         lineCommentOpening, doubledQuote, continuesSelector, fractionFollows, exponentFollows,
         oneCharacterStringAt, isSignBefore, punctuationGivesWay, symbolFormBegins, joins,
-        isPunctuationAlone] at *))
+        isPunctuationAlone, separates] at *))
 
 /-- The productions an inversion takes apart. -/
 def invertible : List Lean.Name :=
   [``Run, ``NonemptyRun, ``Identifier, ``Keyword, ``SetterKeyword, ``Keywords, ``SelectorRest,
-    ``BinarySelector, ``SymbolSelector, ``OptionalMinus, ``Fraction, ``Exponent, ``DecimalNumber, ``RadixNumber,
+    ``BinarySelector, ``SymbolSelector, ``OptionalMinus, ``Digits, ``DigitsRest, ``Fraction,
+    ``Exponent, ``DecimalNumber, ``RadixNumber, ``PrefixedNumber,
     ``SingleQuotedRest, ``DoubleQuotedRest, ``DoubleQuoted, ``CommentItems, ``BlockComment,
     ``LineComment, ``SymbolBody]
 
@@ -134,7 +135,8 @@ syntax "derive" : tactic
 unknown character by reading it, or a production by `derive`. -/
 syntax "close_premise" : tactic
 macro_rules
-  | `(tactic| close_premise) => `(tactic| first | decide | rfl | derive)
+  | `(tactic| close_premise) =>
+    `(tactic| first | decide | rfl | (intro next; cases next; done) | derive)
 macro_rules
   | `(tactic| derive) =>
     `(tactic| first
@@ -152,6 +154,10 @@ macro_rules
       | (apply SymbolSelector.intro <;> close_premise)
       | (apply OptionalMinus.taken <;> close_premise)
       | (apply OptionalMinus.absent <;> close_premise)
+      | (apply Digits.intro <;> close_premise)
+      | (apply DigitsRest.digit <;> close_premise)
+      | (apply DigitsRest.separator <;> close_premise)
+      | (apply DigitsRest.stop <;> close_premise)
       | (apply Fraction.taken <;> close_premise)
       | (apply Fraction.absent <;> close_premise)
       | (apply Exponent.taken <;> close_premise)

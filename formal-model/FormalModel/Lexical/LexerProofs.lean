@@ -436,19 +436,99 @@ theorem optionalMinusEnd_sound (rest : List Char) {position : Nat}
       rintro rfl
       exact notMinus after rfl
 
-theorem fractionEnd_sound (isDigitOf : Char → Bool) (rest : List Char) {position : Nat}
-    (located : restAt text position = some rest) :
-    Fraction text isDigitOf position (fractionEnd isDigitOf rest position).1 := by
+theorem digitsRestEnd_sound (separated : Bool) (isDigitOf : Char → Bool) (rest : List Char)
+    {position : Nat} (located : restAt text position = some rest) :
+    DigitsRest separated text isDigitOf position
+      (digitsRestEnd separated isDigitOf rest position).1 := by
+  induction rest generalizing position with
+  | nil =>
+    refine DigitsRest.stop (by simp [characterIs_of_rest located]) ?_
+    simp [characterIs_of_rest located]
+  | cons character after inductionHypothesis =>
+    simp only [digitsRestEnd]
+    split
+    · rename_i holding
+      exact DigitsRest.digit (by simp [characterAt_of located]) holding
+        (inductionHypothesis (restAt_step located))
+    · rename_i notDigit
+      split
+      · rename_i separating
+        simp only [Bool.and_eq_true, beq_iff_eq] at separating
+        obtain ⟨⟨separates, rfl⟩, digitAfter⟩ := separating
+        have afterAt := restAt_step located
+        have nextAt : restAt text (position + 1) = some after := afterAt
+        exact DigitsRest.separator separates (by simp [characterAt_of located])
+          (by rw [characterIs_of_rest nextAt]; exact digitAfter)
+          (inductionHypothesis afterAt)
+      · rename_i notSeparating
+        refine DigitsRest.stop (by simp [characterIs_of_rest located, notDigit]) ?_
+        by_cases underscore : character = '_'
+        · subst underscore
+          have afterAt := restAt_step located
+          rw [show position + 1 = position + '_'.utf8Size from rfl, characterIs_of_rest afterAt,
+            characterIs_of_rest located]
+          simpa using notSeparating
+        · simp [characterIs_of_rest located, underscore]
+
+theorem digitsEnd_sound {separated : Bool} {isDigitOf : Char → Bool} {rest : List Char}
+    {position : Nat} {scan : Scan} (located : restAt text position = some rest)
+    (scanned : digitsEnd separated isDigitOf rest position = some scan) :
+    Digits separated text isDigitOf position scan.1 := by
+  cases rest with
+  | nil => simp [digitsEnd] at scanned
+  | cons character after =>
+    simp only [digitsEnd] at scanned
+    split at scanned
+    · rename_i holding
+      cases scanned
+      exact Digits.intro (by simp [characterAt_of located]) holding
+        (digitsRestEnd_sound separated isDigitOf after (restAt_step located))
+    · cases scanned
+
+theorem digitsEnd_none {separated : Bool} {isDigitOf : Char → Bool} {rest : List Char}
+    {position : Nat} (located : restAt text position = some rest)
+    (scanned : digitsEnd separated isDigitOf rest position = none) :
+    characterIs text position isDigitOf = false := by
+  rw [characterIs_of_rest located]
+  cases rest with
+  | nil => rfl
+  | cons character after =>
+    simp only [digitsEnd] at scanned
+    split at scanned
+    · cases scanned
+    · simp_all
+
+theorem Digits.holds_first {separated : Bool} {isDigitOf : Char → Bool} {start stop : Nat}
+    (digits : Digits separated text isDigitOf start stop) :
+    characterIs text start isDigitOf = true := by
+  obtain ⟨_, atFirst, holding⟩ := digits.first
+  simp [characterIs_of atFirst, holding]
+
+theorem digitsEnd_complete {separated : Bool} {isDigitOf : Char → Bool} {rest : List Char}
+    {position stop : Nat} (located : restAt text position = some rest)
+    (digits : Digits separated text isDigitOf position stop) :
+    ∃ after, digitsEnd separated isDigitOf rest position = some (stop, after) :=
+  scanned_of digits (fun _ scanned => digitsEnd_sound located scanned)
+    (fun scanned derived => by
+      have holding := derived.holds_first
+      rw [digitsEnd_none located scanned] at holding
+      cases holding)
+    Digits.deterministic
+
+theorem fractionEnd_sound (separated : Bool) (isDigitOf : Char → Bool) (rest : List Char)
+    {position : Nat} (located : restAt text position = some rest) :
+    Fraction separated text isDigitOf position
+      (fractionEnd separated isDigitOf rest position).1 := by
   unfold fractionEnd
   split
   · rename_i after
     split
     · rename_i scan scanned
       exact Fraction.taken (by simp [characterAt_of located])
-        (nonemptyRunEnd_sound (restAt_one located rfl) scanned)
+        (digitsEnd_sound (restAt_one located rfl) scanned)
     · rename_i scanned
       refine Fraction.absent ?_
-      simp [fractionFollows, nonemptyRunEnd_none (restAt_one located rfl) scanned]
+      simp [fractionFollows, digitsEnd_none (restAt_one located rfl) scanned]
   · rename_i notDot
     refine Fraction.absent ?_
     simp only [fractionFollows, Bool.and_eq_false_iff]
@@ -461,9 +541,9 @@ theorem fractionEnd_sound (isDigitOf : Char → Bool) (rest : List Char) {positi
       rintro rfl
       exact notDot after rfl
 
-theorem exponentEnd_sound (rest : List Char) {position : Nat}
+theorem exponentEnd_sound (separated : Bool) (rest : List Char) {position : Nat}
     (located : restAt text position = some rest) :
-    Exponent text position (exponentEnd rest position).1 := by
+    Exponent separated text position (exponentEnd separated rest position).1 := by
   unfold exponentEnd
   split
   · rename_i after
@@ -473,10 +553,10 @@ theorem exponentEnd_sound (rest : List Char) {position : Nat}
     split
     · rename_i scan scanned
       exact Exponent.taken (by simp [characterAt_of located]) sign
-        (nonemptyRunEnd_sound signRest scanned)
+        (digitsEnd_sound signRest scanned)
     · rename_i scanned
       refine Exponent.absent ?_
-      have noDigit := nonemptyRunEnd_none signRest scanned
+      have noDigit := digitsEnd_none signRest scanned
       simp only [exponentFollows, characterIs_of_rest located, characterIs_of_rest afterLetter,
         List.head?_cons, Option.any_some, beq_self_eq_true, Bool.true_and]
       unfold optionalMinusEnd at noDigit
@@ -505,64 +585,69 @@ theorem exponentEnd_sound (rest : List Char) {position : Nat}
       rintro rfl
       exact notLetter after rfl
 
-theorem decimalNumberEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+theorem decimalNumberEnd_sound {separated : Bool} {rest : List Char} {position : Nat} {scan : Scan}
     (located : restAt text position = some rest)
-    (scanned : decimalNumberEnd rest position = some scan) : DecimalNumber text position scan.1 := by
+    (scanned : decimalNumberEnd separated rest position = some scan) :
+    DecimalNumber separated text position scan.1 := by
   unfold decimalNumberEnd at scanned
   split at scanned
   · rename_i integer integerScanned
     cases scanned
-    have integerRest := restAt_advances located (nonemptyRunEnd_advances integerScanned)
-    exact DecimalNumber.intro (nonemptyRunEnd_sound located integerScanned)
-      (fractionEnd_sound isDigit integer.2 integerRest)
-      (exponentEnd_sound _ (restAt_consumes integerRest (fractionEnd_consumes _ _ _)))
+    have integerRest := restAt_advances located (digitsEnd_advances integerScanned)
+    exact DecimalNumber.intro (digitsEnd_sound located integerScanned)
+      (fractionEnd_sound separated isDigit integer.2 integerRest)
+      (exponentEnd_sound separated _ (restAt_consumes integerRest (fractionEnd_consumes _ _ _ _)))
   · cases scanned
 
-theorem decimalNumberEnd_none {rest : List Char} {position stop : Nat}
+theorem decimalNumberEnd_none {separated : Bool} {rest : List Char} {position stop : Nat}
     (located : restAt text position = some rest)
-    (scanned : decimalNumberEnd rest position = none) : ¬ DecimalNumber text position stop := by
+    (scanned : decimalNumberEnd separated rest position = none) :
+    ¬ DecimalNumber separated text position stop := by
   intro number
   cases number with
   | intro digits _ _ =>
-    obtain ⟨after, integerScanned⟩ := nonemptyRunEnd_complete located digits
+    obtain ⟨after, integerScanned⟩ := digitsEnd_complete located digits
     simp [decimalNumberEnd, integerScanned] at scanned
 
-theorem decimalNumberEnd_complete {rest : List Char} {position stop : Nat}
-    (located : restAt text position = some rest) (number : DecimalNumber text position stop) :
-    ∃ after, decimalNumberEnd rest position = some (stop, after) :=
+theorem decimalNumberEnd_complete {separated : Bool} {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (number : DecimalNumber separated text position stop) :
+    ∃ after, decimalNumberEnd separated rest position = some (stop, after) :=
   scanned_of number (fun _ scanned => decimalNumberEnd_sound located scanned)
     (fun scanned derived => decimalNumberEnd_none located scanned derived)
     DecimalNumber.deterministic
 
-theorem radixNumberEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+theorem radixNumberEnd_sound {separated : Bool} {rest : List Char} {position : Nat} {scan : Scan}
     (located : restAt text position = some rest)
-    (scanned : radixNumberEnd rest position = some scan) : RadixNumber text position scan.1 := by
+    (scanned : radixNumberEnd separated rest position = some scan) :
+    RadixNumber separated text position scan.1 := by
   unfold radixNumberEnd at scanned
   split at scanned
   · rename_i radixStop afterLetter radixScanned
     split at scanned
     · rename_i integer integerScanned
       cases scanned
-      have letterAt := restAt_advances located (nonemptyRunEnd_advances radixScanned)
+      have letterAt := restAt_advances located (digitsEnd_advances radixScanned)
       have signAt := restAt_one letterAt rfl
       have digitsAt := restAt_consumes signAt (optionalMinusEnd_consumes afterLetter (radixStop + 1))
-      have integerAt := restAt_advances digitsAt (nonemptyRunEnd_advances integerScanned)
-      exact RadixNumber.intro (nonemptyRunEnd_sound located radixScanned)
+      have integerAt := restAt_advances digitsAt (digitsEnd_advances integerScanned)
+      exact RadixNumber.intro (digitsEnd_sound located radixScanned)
         (by simp [characterAt_of letterAt]) (optionalMinusEnd_sound afterLetter signAt)
-        (nonemptyRunEnd_sound digitsAt integerScanned)
-        (fractionEnd_sound isExtendedDigit integer.2 integerAt)
-        (exponentEnd_sound _ (restAt_consumes integerAt (fractionEnd_consumes _ _ _)))
+        (digitsEnd_sound digitsAt integerScanned)
+        (fractionEnd_sound separated isExtendedDigit integer.2 integerAt)
+        (exponentEnd_sound separated _ (restAt_consumes integerAt (fractionEnd_consumes _ _ _ _)))
     · cases scanned
   · cases scanned
 
-theorem radixNumberEnd_none {rest : List Char} {position stop : Nat}
+theorem radixNumberEnd_none {separated : Bool} {rest : List Char} {position stop : Nat}
     (located : restAt text position = some rest)
-    (scanned : radixNumberEnd rest position = none) : ¬ RadixNumber text position stop := by
+    (scanned : radixNumberEnd separated rest position = none) :
+    ¬ RadixNumber separated text position stop := by
   intro number
   cases number with
   | intro radix letter sign digits _ _ =>
-    obtain ⟨after, radixScanned⟩ := nonemptyRunEnd_complete located radix
-    have letterAt := restAt_advances located (nonemptyRunEnd_advances radixScanned)
+    obtain ⟨after, radixScanned⟩ := digitsEnd_complete located radix
+    have letterAt := restAt_advances located (digitsEnd_advances radixScanned)
     rw [characterAt_of letterAt] at letter
     cases after with
     | nil => cases letter
@@ -573,17 +658,60 @@ theorem radixNumberEnd_none {rest : List Char} {position stop : Nat}
       have sameSign := (optionalMinusEnd_sound afterLetter signAt).deterministic sign
       have digitsAt := restAt_consumes signAt (optionalMinusEnd_consumes afterLetter _)
       rw [sameSign] at digitsAt
-      obtain ⟨_, integerScanned⟩ := nonemptyRunEnd_complete digitsAt digits
+      obtain ⟨_, integerScanned⟩ := digitsEnd_complete digitsAt digits
       simp only [radixNumberEnd, radixScanned] at scanned
       rw [sameSign, integerScanned] at scanned
       cases scanned
 
-theorem radixNumberEnd_complete {rest : List Char} {position stop : Nat}
-    (located : restAt text position = some rest) (number : RadixNumber text position stop) :
-    ∃ after, radixNumberEnd rest position = some (stop, after) :=
+theorem radixNumberEnd_complete {separated : Bool} {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (number : RadixNumber separated text position stop) :
+    ∃ after, radixNumberEnd separated rest position = some (stop, after) :=
   scanned_of number (fun _ scanned => radixNumberEnd_sound located scanned)
     (fun scanned derived => radixNumberEnd_none located scanned derived)
     RadixNumber.deterministic
+
+theorem prefixedNumberEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : prefixedNumberEnd rest position = some scan) :
+    PrefixedNumber text position scan.1 := by
+  unfold prefixedNumberEnd at scanned
+  split at scanned
+  · rename_i letter after
+    split at scanned
+    · rename_i isBaseDigit prefixes
+      have letterAt := restAt_one located rfl
+      have digitsAt : restAt text (position + 2) = some after := by
+        have stepped := restAt_step letterAt
+        rwa [(baseDigits_letter prefixes).2.2.2] at stepped
+      exact PrefixedNumber.intro (by simp [characterAt_of located])
+        (by simp [characterAt_of letterAt]) prefixes (digitsEnd_sound digitsAt scanned)
+    · cases scanned
+  · cases scanned
+
+theorem prefixedNumberEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (number : PrefixedNumber text position stop) :
+    ∃ after, prefixedNumberEnd rest position = some (stop, after) := by
+  cases number with
+  | intro zero letter prefixes digits =>
+    rw [characterAt_of located] at zero
+    cases rest with
+    | nil => cases zero
+    | cons character after =>
+      simp only [List.head?_cons, Option.some.injEq] at zero
+      subst zero
+      have letterRest := restAt_one located rfl
+      rw [characterAt_of letterRest] at letter
+      cases after with
+      | nil => cases letter
+      | cons base others =>
+        simp only [List.head?_cons, Option.some.injEq] at letter
+        subst letter
+        have digitsAt : restAt text (position + 2) = some others := by
+          have stepped := restAt_step letterRest
+          rwa [(baseDigits_letter prefixes).2.2.2] at stepped
+        obtain ⟨after, scanned⟩ := digitsEnd_complete digitsAt digits
+        exact ⟨after, by simp [prefixedNumberEnd, prefixes, scanned]⟩
 
 /-- Two characters that do not begin a list do not prefix it. -/
 theorem pair_not_prefix {first second character : Char} {after : List Char}
@@ -897,6 +1025,138 @@ theorem givesWay_eq {rest : List Char} {position : Nat} (located : restAt text p
     (spelling : String) : givesWay rest spelling = punctuationGivesWay text position spelling := by
   simp [givesWay, punctuationGivesWay, standsAt_of located]
 
+theorem separates_eq_true : separates dialect = true ↔ dialect = .newspeakNext := by
+  cases dialect <;> simp [separates]
+
+theorem separates_newspeakNext : separates .newspeakNext = true := rfl
+
+theorem misplacedRest_eq {rest after : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (stopped : restAt text stop = some after) :
+    misplacedRest rest after position stop = misplacedAfter text position stop := by
+  simp [misplacedRest, misplacedAfter, standsAt_of stopped, characterAt_of located]
+
+/-- A number the lexer reads at `position` is one of the dialect's
+readings there, its piece the token its scanner names. -/
+theorem numberReadings_sound {joined sign : Bool} {rest : List Char} {position : Nat}
+    (located : restAt text position = some rest) {found : Found}
+    (member : found ∈ numberReadings dialect joined sign rest position) :
+    restAt text found.stop = some found.after ∧
+      ((found.piece = .token ⟨.decimalNumber, position, found.stop, joined⟩ ∧
+          DecimalNumber (separates dialect) text position found.stop) ∨
+        (found.piece = .token ⟨.radixNumber, position, found.stop, joined⟩ ∧
+          RadixNumber (separates dialect) text position found.stop ∧ sign = false) ∨
+        (found.piece = .token ⟨.decimalNumber, position, found.stop, joined⟩ ∧
+          dialect = .newspeakNext ∧ PrefixedNumber text position found.stop)) := by
+  simp only [numberReadings, List.mem_append] at member
+  rcases member with (decimal | radix) | prefixed
+  · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp decimal
+    exact ⟨restAt_advances located (decimalNumberEnd_advances scanned),
+      Or.inl ⟨rfl, decimalNumberEnd_sound located scanned⟩⟩
+  · split at radix
+    · cases radix
+    · rename_i noSign
+      obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp radix
+      exact ⟨restAt_advances located (radixNumberEnd_advances scanned),
+        Or.inr (Or.inl ⟨rfl, radixNumberEnd_sound located scanned, by simpa using noSign⟩)⟩
+  · split at prefixed
+    · rename_i next
+      obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp prefixed
+      exact ⟨restAt_advances located (prefixedNumberEnd_advances scanned),
+        Or.inr (Or.inr
+          ⟨rfl, separates_eq_true.mp next, prefixedNumberEnd_sound located scanned⟩)⟩
+    · cases prefixed
+
+/-- In NewspeakNext, the lexer reads every reading of a number. -/
+theorem numberReading_listed {joined sign : Bool} {rest : List Char} {position stop : Nat}
+    (next : dialect = .newspeakNext) (located : restAt text position = some rest)
+    (reading : NumberReading text sign position stop) :
+    ∃ found ∈ numberReadings dialect joined sign rest position, found.stop = stop := by
+  subst next
+  cases reading with
+  | decimal number =>
+    obtain ⟨after, scanned⟩ := decimalNumberEnd_complete located number
+    exact ⟨tokenFound .decimalNumber position joined (stop, after),
+      by simp [numberReadings, separates_newspeakNext, scanned, fromScan], rfl⟩
+  | radix number notAfterSign =>
+    obtain ⟨after, scanned⟩ := radixNumberEnd_complete located number
+    exact ⟨tokenFound .radixNumber position joined (stop, after),
+      by simp [numberReadings, separates_newspeakNext, scanned, fromScan, notAfterSign], rfl⟩
+  | prefixed number =>
+    obtain ⟨after, scanned⟩ := prefixedNumberEnd_complete located number
+    exact ⟨tokenFound .decimalNumber position joined (stop, after),
+      by simp [numberReadings, separates_newspeakNext, scanned, fromScan], rfl⟩
+
+/-- Where the lexer keeps the numbers at `position`, they are placed. -/
+theorem numberPlaced_of_kept {joined : Bool} {previous : Option Piece} {rest : List Char}
+    {position : Nat} (located : restAt text position = some rest)
+    (kept : ¬ (separates dialect &&
+      (numberReadings dialect joined (isSignBefore text previous position) rest position).any
+        fun found => misplacedRest rest found.after position found.stop) = true) :
+    NumberPlaced dialect text (isSignBefore text previous position) position := by
+  intro next stop reading
+  obtain ⟨listed, member, sameStop⟩ :=
+    numberReading_listed (joined := joined) next located reading
+  have stopped := (numberReadings_sound located member).1
+  rw [← sameStop, ← misplacedRest_eq located stopped]
+  rw [Bool.eq_false_iff]
+  intro misplaced
+  apply kept
+  simp only [separates_eq_true.mpr next, Bool.true_and, List.any_eq_true]
+  exact ⟨listed, member, misplaced⟩
+
+/-- Where the numbers at `position` are placed, the lexer keeps them. -/
+theorem numberCandidates_keep {joined : Bool} {previous : Option Piece} {rest : List Char}
+    {position : Nat} (located : restAt text position = some rest)
+    (placed : NumberPlaced dialect text (isSignBefore text previous position) position)
+    {found : Found}
+    (member : found ∈ numberReadings dialect joined (isSignBefore text previous position) rest
+      position) :
+    found ∈
+      numberCandidates dialect joined (isSignBefore text previous position) rest position := by
+  unfold numberCandidates
+  split
+  · rename_i dropped
+    exfalso
+    simp only [Bool.and_eq_true, List.any_eq_true] at dropped
+    obtain ⟨separating, listed, listedMember, misplaced⟩ := dropped
+    obtain ⟨stopped, readings⟩ := numberReadings_sound located listedMember
+    have reading :
+        NumberReading text (isSignBefore text previous position) position listed.stop := by
+      rcases readings with ⟨_, number⟩ | ⟨_, number, noSign⟩ | ⟨_, _, number⟩
+      · rw [separating] at number
+        exact .decimal number
+      · rw [separating] at number
+        exact .radix number noSign
+      · exact .prefixed number
+    have notMisplaced := placed (separates_eq_true.mp separating) _ reading
+    rw [misplacedRest_eq located stopped, notMisplaced] at misplaced
+    cases misplaced
+  · exact member
+
+/-- Every number the lexer lists is a `Candidate`. -/
+theorem numberCandidates_sound {previous : Option Piece} {previousFirst : Option Char}
+    {rest : List Char} {position : Nat} (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst)
+    {found : Found}
+    (member : found ∈ numberCandidates dialect (joins previous)
+      (signBefore previous previousFirst rest position) rest position) :
+    Candidate dialect text previous position found.piece found.stop := by
+  rw [signBefore_eq located firstOfPrevious] at member
+  unfold numberCandidates at member
+  split at member
+  · cases member
+  · rename_i kept
+    have placed := numberPlaced_of_kept located kept
+    rcases (numberReadings_sound located member).2 with
+      ⟨piece, number⟩ | ⟨piece, number, noSign⟩ | ⟨piece, next, number⟩
+    · rw [piece]
+      exact Candidate.decimalNumber number placed
+    · rw [piece]
+      exact Candidate.radixNumber number noSign placed
+    · rw [piece]
+      exact Candidate.prefixedNumber next number placed
+
 /-- Every candidate the lexer lists is a `Candidate`. -/
 theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Char}
     {rest : List Char} {position : Nat} (located : restAt text position = some rest)
@@ -965,16 +1225,7 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
       exact Candidate.punctuation listed (by rw [standsAt_of located]; exact stands.1)
         (by rw [← givesWay_eq located]; exact stands.2)
     · cases made
-  · simp only [numberCandidates, List.mem_append] at number
-    rcases number with decimal | radix
-    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp decimal
-      exact Candidate.decimalNumber (decimalNumberEnd_sound located scanned)
-    · split at radix
-      · cases radix
-      · rename_i noSign
-        obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp radix
-        exact Candidate.radixNumber (radixNumberEnd_sound located scanned)
-          (by rw [← signBefore_eq located firstOfPrevious]; simpa using noSign)
+  · exact numberCandidates_sound located firstOfPrevious number
   · simp only [stringCandidates, List.mem_append] at string
     rcases string with single | double
     · split at single
@@ -1077,7 +1328,7 @@ theorem punctuation_mem (member : found ∈ punctuationCandidates (joins previou
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
-theorem number_mem (member : found ∈ numberCandidates (joins previous)
+theorem number_mem (member : found ∈ numberCandidates dialect (joins previous)
       (signBefore previous previousFirst rest position) rest position) :
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
@@ -1164,19 +1415,26 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
     rw [standsAt_of located] at stands
     rw [← givesWay_eq located] at notGivingWay
     simp [stands, notGivingWay]
-  | decimalNumber number =>
+  | decimalNumber number placed =>
     obtain ⟨after, scanned⟩ := decimalNumberEnd_complete located number
-    exact ⟨_, number_mem (by
-      simp only [numberCandidates, List.mem_append]
-      exact Or.inl (mem_fromScan_of (make := tokenFound .decimalNumber position (joins previous))
-        scanned)), Nat.le_refl stop⟩
-  | radixNumber number notAfterSign =>
+    refine ⟨tokenFound .decimalNumber position (joins previous) (stop, after), number_mem ?_,
+      Nat.le_refl stop⟩
+    rw [signBefore_eq located firstOfPrevious]
+    exact numberCandidates_keep located placed (by simp [numberReadings, scanned, fromScan])
+  | radixNumber number notAfterSign placed =>
     obtain ⟨after, scanned⟩ := radixNumberEnd_complete located number
-    exact ⟨_, number_mem (by
-      simp only [numberCandidates, List.mem_append, signBefore_eq located firstOfPrevious,
-        notAfterSign, Bool.false_eq_true, ite_false]
-      exact Or.inr (mem_fromScan_of (make := tokenFound .radixNumber position (joins previous))
-        scanned)), Nat.le_refl stop⟩
+    refine ⟨tokenFound .radixNumber position (joins previous) (stop, after), number_mem ?_,
+      Nat.le_refl stop⟩
+    rw [signBefore_eq located firstOfPrevious]
+    exact numberCandidates_keep located placed
+      (by simp [numberReadings, scanned, fromScan, notAfterSign])
+  | prefixedNumber next number placed =>
+    obtain ⟨after, scanned⟩ := prefixedNumberEnd_complete located number
+    refine ⟨tokenFound .decimalNumber position (joins previous) (stop, after), number_mem ?_,
+      Nat.le_refl stop⟩
+    rw [signBefore_eq located firstOfPrevious]
+    exact numberCandidates_keep located placed
+      (by simp [numberReadings, scanned, fromScan, separates_eq_true.mpr next])
   | singleQuotedString quote string =>
     obtain ⟨after, rfl⟩ := rest_of_characterAt located quote
     obtain ⟨left, scanned⟩ := singleQuotedRestEnd_complete (restAt_one located rfl) string
@@ -1281,9 +1539,29 @@ theorem single_punctuation {previous : Option Piece} {position : Nat} {spelling 
 theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char}
     {others : List Char} (located : restAt text position = some (first :: others))
     (noCandidate : ∀ piece stop, ¬ Candidate dialect text previous position piece stop) :
-    LexicalRefusal dialect text position (refusalAt dialect (first :: others) position) := by
+    LexicalRefusal dialect text previous position
+      (refusalAt dialect (first :: others) position) := by
   have atFirst : characterAt text position = some first := by simp [characterAt_of located]
   unfold refusalAt
+  split
+  · -- A digit in NewspeakNext: a separator no digit takes follows one of
+    -- its numbers, or they would be placed and the decimal number a
+    -- candidate.
+    rename_i digitHere
+    simp only [Bool.and_eq_true, List.head?_cons, Option.any_some] at digitHere
+    obtain ⟨separating, digit⟩ := digitHere
+    have next := separates_eq_true.mp separating
+    obtain ⟨scan, scanned⟩ : ∃ scan, decimalNumberEnd (separates dialect) (first :: others)
+        position = some scan := by
+      simp [decimalNumberEnd, digitsEnd, digit]
+    by_cases misplacedOne : ∃ stop, NumberReading text (isSignBefore text previous position)
+        position stop ∧ misplacedAfter text position stop = true
+    · obtain ⟨stop, reading, misplaced⟩ := misplacedOne
+      exact LexicalRefusal.numberSeparator next reading misplaced
+    · refine (noCandidate _ _ (Candidate.decimalNumber (decimalNumberEnd_sound located scanned)
+        fun _ stop reading => ?_)).elim
+      rw [Bool.eq_false_iff]
+      exact fun misplaced => misplacedOne ⟨stop, reading, misplaced⟩
   split
   · -- `(*`: the comment reaches the end unclosed.
     rename_i opens
@@ -1375,7 +1653,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     rename_i stands
     exact LexicalRefusal.assignment (by rwa [standsAt_of located])
   · -- Any other character that begins nothing.
-    rename_i notComment notQuote notDoubleQuote notString notArray notHash notAssignment
+    rename_i notNumber notComment notQuote notDoubleQuote notString notArray notHash notAssignment
     refine LexicalRefusal.unexpectedCharacter atFirst ?_
     rw [Bool.eq_false_iff]
     intro begins
@@ -1387,10 +1665,12 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
         (runEnd_sound isWhitespace others (restAt_step located))))
     · exact noCandidate _ _ (Candidate.identifier (Identifier.intro atFirst identifier
         (runEnd_sound isIdentifierPart others (restAt_step located))))
-    · cases scanning : decimalNumberEnd (first :: others) position with
-      | none => simp [decimalNumberEnd, nonemptyRunEnd, digit] at scanning
+    · cases scanning : decimalNumberEnd (separates dialect) (first :: others) position with
+      | none => simp [decimalNumberEnd, digitsEnd, digit] at scanning
       | some scan =>
-        exact noCandidate _ _ (Candidate.decimalNumber (decimalNumberEnd_sound located scanning))
+        refine noCandidate _ _
+          (Candidate.decimalNumber (decimalNumberEnd_sound located scanning) fun next => ?_)
+        simp [separates_eq_true.mpr next, digit] at notNumber
     · have single := utf8Size_of_startsBinarySelector selector
       by_cases comment : lineCommentOpening.isPrefixOf (first :: others) = true
       · rcases others with _ | ⟨second, _ | ⟨third, after⟩⟩
@@ -1834,6 +2114,111 @@ theorem lex_selector_before_a_line_comment :
 theorem lex_words_with_tokens :
     lex .newspeak3 "class lazy" = .ok [.token ⟨.classWord, 0, 5, false⟩, .whitespace 5 6,
       .token ⟨.identifier, 6, 10, false⟩, .token ⟨.endOfInput, 10, 10, true⟩] := by
+  decide +kernel
+
+/-! ### NewspeakNext's numbers
+
+The examples of `crates/ns-syntax/tests/dialects.rs` and
+`lexer_refusals.rs` for `r[lex.next.number.separator]` and
+`r[lex.next.number.prefix]`, computed by `lex` in the kernel; the
+segmentation each states follows by `lex_sound`. -/
+
+/-- In NewspeakNext every digit run of a number may hold a `_` between
+two of its digits: the integer's, the fraction's, the exponent's and a
+radix number's two runs. -/
+-- spec: lex.next.number.separator
+theorem lex_digit_separator_in_every_run :
+    lex .newspeakNext "1_000.000_1 1e1_0 1_6rF_F" = .ok [
+      .token ⟨.decimalNumber, 0, 11, false⟩, .whitespace 11 12,
+      .token ⟨.decimalNumber, 12, 17, false⟩, .whitespace 17 18,
+      .token ⟨.radixNumber, 18, 25, false⟩, .token ⟨.endOfInput, 25, 25, true⟩] := by
+  decide +kernel
+
+/-- A `_` no digit follows ends the number: `1_foo` is `1` and the
+identifier `_foo`, `1_ 1._5` the numbers `1` and `1`, identifiers and a
+dot. -/
+-- spec: lex.next.number.separator
+theorem lex_separator_only_before_a_digit :
+    lex .newspeakNext "1_foo 1_ 1._5" = .ok [
+      .token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 5, true⟩,
+      .whitespace 5 6, .token ⟨.decimalNumber, 6, 7, false⟩,
+      .token ⟨.identifier, 7, 8, true⟩,
+      .whitespace 8 9, .token ⟨.decimalNumber, 9, 10, false⟩, .token ⟨.dot, 10, 11, true⟩,
+      .token ⟨.identifier, 11, 13, true⟩, .token ⟨.endOfInput, 13, 13, true⟩] := by
+  decide +kernel
+
+/-- Two `_` in a row, a `_` before a point and a `_` right after a base
+prefix's letter are refused at the number's first digit. -/
+-- spec: lex.next.number.separator
+theorem lex_misplaced_separators_refused :
+    lex .newspeakNext "1__0" = .error ⟨.numberSeparator, 0⟩ ∧
+      lex .newspeakNext "0x_FF" = .error ⟨.numberSeparator, 0⟩ ∧
+      lex .newspeakNext "1_.5" = .error ⟨.numberSeparator, 0⟩ ∧
+      lex .newspeakNext "a 16rF__F" = .error ⟨.numberSeparator, 2⟩ := by
+  decide +kernel
+
+/-- A refused number's sign is not part of it: the refusal of `-1__0`
+stands at its first digit, and `-16rF__F`, whose radix number no sign
+may begin, is `-`, the number `16` and an identifier
+(`r[lex.number.sign]`). -/
+-- spec: lex.next.number.separator
+-- spec: lex.number.sign
+theorem lex_refused_number_after_its_sign :
+    lex .newspeakNext "-1__0" = .error ⟨.numberSeparator, 1⟩ ∧
+      lex .newspeakNext "-16rF__F" = .ok [.token ⟨.binarySelector, 0, 1, false⟩,
+        .token ⟨.decimalNumber, 1, 3, true⟩, .token ⟨.identifier, 3, 8, true⟩,
+        .token ⟨.endOfInput, 8, 8, true⟩] := by
+  decide +kernel
+
+/-- `0x`, `0o` and `0b` begin an integer of their base, a sign before
+it as before any decimal number. -/
+-- spec: lex.next.number.prefix
+theorem lex_base_prefixes :
+    lex .newspeakNext "0x1F 0o17 0b1010 -0x1F" = .ok [
+      .token ⟨.decimalNumber, 0, 4, false⟩, .whitespace 4 5,
+      .token ⟨.decimalNumber, 5, 9, false⟩, .whitespace 9 10,
+      .token ⟨.decimalNumber, 10, 16, false⟩, .whitespace 16 17,
+      .token ⟨.binarySelector, 17, 18, false⟩, .token ⟨.decimalNumber, 18, 22, true⟩,
+      .token ⟨.endOfInput, 22, 22, true⟩] := by
+  decide +kernel
+
+/-- A prefix is taken only where a digit of its base follows its letter
+and only after a lone `0`, and it takes an integer: `0x` and `0b2` are
+`0` and an identifier, `00x1` the number `00` and an identifier, and
+`0x1F.5 0o78 0x1e2` stop before the point, the `8` and the lowercase
+`e`. -/
+-- spec: lex.next.number.prefix
+theorem lex_base_prefix_takes_an_integer :
+    lex .newspeakNext "0x 0b2 00x1" = .ok [
+      .token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 2, true⟩,
+      .whitespace 2 3,
+      .token ⟨.decimalNumber, 3, 4, false⟩, .token ⟨.identifier, 4, 6, true⟩,
+      .whitespace 6 7,
+      .token ⟨.decimalNumber, 7, 9, false⟩, .token ⟨.identifier, 9, 11, true⟩,
+      .token ⟨.endOfInput, 11, 11, true⟩] ∧
+    lex .newspeakNext "0x1F.5 0o78 0x1e2" = .ok [
+      .token ⟨.decimalNumber, 0, 4, false⟩, .token ⟨.dot, 4, 5, true⟩,
+      .token ⟨.decimalNumber, 5, 6, true⟩, .whitespace 6 7,
+      .token ⟨.decimalNumber, 7, 10, false⟩, .token ⟨.decimalNumber, 10, 11, true⟩,
+      .whitespace 11 12, .token ⟨.decimalNumber, 12, 15, false⟩,
+      .token ⟨.identifier, 15, 17, true⟩, .token ⟨.endOfInput, 17, 17, true⟩] := by
+  decide +kernel
+
+/-- Newspeak3 reads neither: `1_000 0x1F` is a number and an identifier
+twice, and the texts NewspeakNext refuses are no refusal of its. -/
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
+-- spec: lex.next.dialect
+theorem lex_numbers_read_by_each_dialect :
+    lex .newspeak3 "1_000 0x1F" = .ok [
+      .token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 5, true⟩,
+      .whitespace 5 6,
+      .token ⟨.decimalNumber, 6, 7, false⟩, .token ⟨.identifier, 7, 10, true⟩,
+      .token ⟨.endOfInput, 10, 10, true⟩] ∧
+    lex .newspeakNext "1_000 0x1F" = .ok [
+      .token ⟨.decimalNumber, 0, 5, false⟩, .whitespace 5 6,
+      .token ⟨.decimalNumber, 6, 10, false⟩, .token ⟨.endOfInput, 10, 10, true⟩] ∧
+    (lex .newspeak3 "1__0 0x_FF 1_.5").toOption.isSome := by
   decide +kernel
 
 /-- A text longer than a source may be is refused at its start. -/

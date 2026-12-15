@@ -198,10 +198,6 @@ letter or `_`. -/
 def beginsTriviaOrWord (character : Char) : Bool :=
   isWhitespace character || character == '(' || character == '/' || isIdentifierStart character
 
--- No candidate reads the dialect yet; a constructor that holds in one
--- dialect alone is excluded here by its first character, which is
--- none of `beginsTriviaOrWord`'s.
-set_option linter.unusedVariables false in
 /-- At a position whose character begins whitespace, a comment or a
 word, every dialect has the same candidates. -/
 theorem Candidate.inDialect {other : Dialect} {text : String} {previous : Option Piece}
@@ -220,8 +216,12 @@ theorem Candidate.inDialect {other : Dialect} {text : String} {previous : Option
   | binarySelector selector first notPunctuation =>
     exact .binarySelector selector first notPunctuation
   | punctuation listed stands notGivingWay => exact .punctuation listed stands notGivingWay
-  | decimalNumber number => exact .decimalNumber number
-  | radixNumber number notAfterSign => exact .radixNumber number notAfterSign
+  | decimalNumber number _ | radixNumber number _ _ | prefixedNumber _ number _ =>
+    exfalso
+    obtain ⟨_, atFirst, digit⟩ := number.first
+    cases same_character first atFirst
+    simp only [beginsTriviaOrWord] at begins
+    character_classes
   | singleQuotedString quote rest => exact .singleQuotedString quote rest
   | doubleQuotedString string => exact .doubleQuotedString string
   | symbol hash body => exact .symbol hash body
@@ -244,7 +244,8 @@ a character `beginsTriviaOrWord` holds of. -/
 theorem Lexeme.begins_of_trivia_or_identifier {text : String} {previous : Option Piece}
     {start stop : Nat} {piece : Piece}
     (lexeme : Lexeme dialect text previous start piece stop)
-    (kind : piece.isTrivia = true ∨ ∃ token, piece = .token token ∧ token.kind = .identifier) :
+    (kind : piece.isTrivia = true ∨
+      ∃ token, piece = .token token ∧ token.kind = .identifier) :
     ∃ character, characterAt text start = some character ∧
       beginsTriviaOrWord character = true := by
   cases lexeme with
@@ -304,9 +305,9 @@ theorem LeadsWith.head {text : String} {position : Nat} {previous : Option Piece
       exact tokensOf_cons_token
 
 /-- A chain of lexemes whose first token is `token` leads with it. -/
-theorem LeadsWith.of_chain {text : String} {position stop : Nat} {previous : Option Piece}
-    {pieces : List Piece} {token : Token}
-    (chain : LexemeChain dialect text position previous pieces stop)
+theorem LeadsWith.of_chain {text : String} {position stop : Nat}
+    {previous last : Option Piece} {pieces : List Piece} {token : Token}
+    (chain : LexemeChain dialect text position previous pieces stop last)
     (first : (tokensOf pieces).head? = some token) :
     LeadsWith dialect text position previous token := by
   induction chain with
@@ -369,7 +370,7 @@ theorem lexReading_leadsWith {text : String} {token : Token}
       · exact (notEnd empty).elim
   | some refusal =>
     rcases lexReading_refused dialect text refusal refused with
-      ⟨_, empty, _⟩ | ⟨_, chain, _⟩
+      ⟨_, empty, _⟩ | ⟨_, _, chain, _⟩
     · rw [empty] at first
       simp [tokensOf] at first
     · exact LeadsWith.of_chain chain first

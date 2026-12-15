@@ -249,6 +249,18 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   even, an infinity, a negative zero, a subnormal and an exponent of
   twenty digits (`semantics.literal.float`,
   `semantics.literal.float.tie`, `semantics.literal.float.range`).
+- `modules/text-087.ns`, `NewspeakNext class A = () ( m = ( ^{1_000.
+  1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 0o1_7. 2.5e1_0. 1_0.0_5} ) )`:
+  NewspeakNext's numbers valued without their separators and with their
+  base prefixes as radixes, a prefixed number after a sign and after an
+  operand (`lex.next.number.separator`, `lex.next.number.prefix`,
+  `semantics.literal.integer`).
+- `modules/text-088.ns`, `NewspeakNext class A = () ( m = ( ^4_0r1 ) )`:
+  a radix of 40 spelled with a separator, refused as `40r1` is
+  (`syntax.literal.number`).
+- `modules/text-089.ns`, `class A = () ( m = ( ^1_000 + 0x1F ) )`: the
+  same spellings in Newspeak3, numbers followed by unary sends
+  (`lex.number`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -279,3 +291,6 @@ Code bodies, each read whole in the dialect its directory names
   in NewspeakNext (`syntax.code-body`).
 - `code-bodies/NewspeakNext/body-004.ns`, `outer A foo`: an `outer` send
   in NewspeakNext (`syntax.outer.send`).
+- `code-bodies/NewspeakNext/body-005.ns`, `-0x1F + 1_0`: a negative
+  prefixed number and a separated one in a NewspeakNext code body
+  (`lex.next.number.prefix`, `lex.next.number.separator`).

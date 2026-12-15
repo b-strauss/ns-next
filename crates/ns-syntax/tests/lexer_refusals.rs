@@ -98,3 +98,29 @@ fn a_source_past_four_gibibytes_is_refused_under_the_source_rule() {
     assert_eq!(diagnostic.span.start, 0);
     assert!(ns_syntax::source_too_long(u32::MAX as usize).is_none());
 }
+
+/// `source` read in NewspeakNext lexes with one diagnostic, refused under
+/// `rule` at the byte offset `start`, and the book declares `rule`.
+fn assert_refused_in_newspeak_next(source: &str, rule: &str, start: u32) {
+    let (_, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{source:?}: one diagnostic, not {diagnostics:?}");
+    };
+    assert_eq!(diagnostic.rule, rule, "{source:?}");
+    assert_eq!(diagnostic.span.start, start, "{source:?}");
+    assert!(
+        lexical_rules().contains(rule),
+        "{rule} is no rule of the book's lexical structure"
+    );
+}
+
+// spec: lex.next.number.separator
+#[test]
+fn a_misplaced_separator_is_refused_under_its_rule_at_the_numbers_start() {
+    assert_refused_in_newspeak_next("a 1__0", "lex.next.number.separator", 2);
+    assert_refused_in_newspeak_next("a 0x_FF", "lex.next.number.separator", 2);
+    assert_refused_in_newspeak_next("a 1_.5", "lex.next.number.separator", 2);
+    assert_refused_in_newspeak_next("a 1.5e1__0", "lex.next.number.separator", 2);
+    assert_refused_in_newspeak_next("a-1__0", "lex.next.number.separator", 2);
+    assert_refused_in_newspeak_next("a -0b_1", "lex.next.number.separator", 3);
+}

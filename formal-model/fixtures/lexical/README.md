@@ -308,3 +308,30 @@ holds this list to the files, one entry a file in their order.
   lines, indented, ended by a line feed, a carriage return and a line
   feed, and a carriage return, then a `///` after code: one comment a
   line (`lex.comment.line`).
+- `text-166.ns`, `NewspeakNext\n1_000.000_1 1e1_0 1_6rF_F`: separators
+  in a number's integer, fraction, exponent and radix digits, one number
+  each (`lex.next.number.separator`).
+- `text-167.ns`, `NewspeakNext\n1_foo 1_ 1._5`: a `_` no digit follows
+  ends the number (`lex.next.number.separator`).
+- `text-168.ns`, `NewspeakNext\na 1__0`: two separators in a row,
+  refused at the number's first digit (`lex.next.number.separator`).
+- `text-169.ns`, `NewspeakNext\n0x_FF`: a separator after a base
+  prefix's letter, refused (`lex.next.number.separator`).
+- `text-170.ns`, `NewspeakNext\n1_.5`: a separator before a point,
+  refused (`lex.next.number.separator`).
+- `text-171.ns`, `NewspeakNext\n-1__0`: a refused number's sign, the
+  binary selector `-` before the refusal at the `1`
+  (`lex.next.number.separator`, `lex.number.sign`).
+- `text-172.ns`, `NewspeakNext\n-16rF__F`: no radix number after a sign,
+  so `-`, the number `16` and an identifier, nothing refused
+  (`lex.number.sign`).
+- `text-173.ns`, `NewspeakNext\n0x1F 0o17 0b1010 -0x1F`: each base
+  prefix, and one after a sign (`lex.next.number.prefix`).
+- `text-174.ns`, `NewspeakNext\n0x 0b2 0xff 00x1`: a prefix no digit of
+  its base follows, a lowercase hexadecimal digit and a prefix after
+  `00`, each a number and an identifier (`lex.next.number.prefix`).
+- `text-175.ns`, `NewspeakNext\n0x1F.5 0o78 0x1e2`: a prefixed number
+  takes no fraction, no digit beyond its base and no exponent
+  (`lex.next.number.prefix`).
+- `text-176.ns`, `1_000 0x1F 1__0 0x_FF 1_.5`: in Newspeak3 numbers and
+  identifiers, nothing refused (`lex.number`, `lex.identifier`).

@@ -1,6 +1,8 @@
 //! Single-pass lexer for Newspeak source, in the dialect a module's first
 //! token selects (`dialect_of`).
 
+use std::borrow::Cow;
+
 use crate::ast::Dialect;
 use crate::comment::{
     Comment, CommentKind, continues_line_block, first_line_break, first_of_either,
@@ -429,14 +431,44 @@ impl<'a> Lexer<'a> {
     /// when it is complete -- a radix `r` with an extended digit after it, a
     /// fraction's `.` with a digit -- so `16r` is `16` followed by `r`, and
     /// `1.foo` a `1` and a statement's end. Only `decimalNum` has a leading
-    /// `-`, so `-16rFF` is `-16` followed by the name `rFF`.
+    /// `-`, so `-16rFF` is `-16` followed by the name `rFF`. NewspeakNext
+    /// reads two things more: a `_` between two digits of any of the
+    /// number's runs (`r[lex.next.number.separator]`) and an integer
+    /// after the base prefix `0x`, `0o` or `0b`
+    /// (`r[lex.next.number.prefix]`), and refuses a number that a
+    /// misplaced separator follows.
     fn lex_number(&mut self) {
         let start = self.position;
         let negative = self.peek() == Some(b'-');
         if negative {
             self.position += 1;
         }
-        self.eat_digits();
+        let digits_start = self.position;
+        if let Some(is_base_digit) = self.base_prefix() {
+            self.position += 2;
+            self.eat_digits_of(is_base_digit);
+        } else {
+            self.lex_radix_or_decimal_number(negative);
+        }
+        if self.dialect == Dialect::NewspeakNext && self.separator_misplaced(digits_start) {
+            if negative {
+                // The sign is the binary selector it is before any number
+                // (`r[lex.number.sign]`), so that the refusal stands at the
+                // number's first digit, where the next call finds it.
+                self.position = digits_start;
+                self.push(TokenKind::BinarySelector, start, digits_start);
+                return;
+            }
+            self.refuse_misplaced_separator(digits_start);
+            return;
+        }
+        self.push(TokenKind::Number, start, self.position);
+    }
+
+    /// A radix or decimal number's digits, fraction and exponent, the
+    /// cursor at its first digit.
+    fn lex_radix_or_decimal_number(&mut self, negative: bool) {
+        self.eat_digits_of(is_decimal_digit);
         let extended_digit_at = |offset: usize| self.peek_at(offset).is_some_and(is_extended_digit);
         let radix = !negative
             && self.peek() == Some(b'r')
@@ -446,25 +478,74 @@ impl<'a> Lexer<'a> {
             if self.peek() == Some(b'-') {
                 self.position += 1;
             }
-            self.eat_extended_digits();
+            self.eat_digits_of(is_extended_digit);
             if self.peek() == Some(b'.') && self.peek_at(1).is_some_and(is_extended_digit) {
                 self.position += 1;
-                self.eat_extended_digits();
+                self.eat_digits_of(is_extended_digit);
             }
         } else if self.peek() == Some(b'.')
             && self.peek_at(1).is_some_and(|byte| byte.is_ascii_digit())
         {
             self.position += 1;
-            self.eat_digits();
+            self.eat_digits_of(is_decimal_digit);
         }
         if self.peek() == Some(b'e') && self.exponent_follows() {
             self.position += 1;
             if self.peek() == Some(b'-') {
                 self.position += 1;
             }
-            self.eat_digits();
+            self.eat_digits_of(is_decimal_digit);
         }
-        self.push(TokenKind::Number, start, self.position);
+    }
+
+    /// NewspeakNext's base prefix at the cursor -- `0x`, `0o` or `0b` that a
+    /// digit of its base follows -- as its digits' test
+    /// (`r[lex.next.number.prefix]`); none in Newspeak3 and where no digit
+    /// of the base follows, `0x` alone being `0` and `x`.
+    fn base_prefix(&self) -> Option<fn(u8) -> bool> {
+        if self.dialect != Dialect::NewspeakNext || self.peek() != Some(b'0') {
+            return None;
+        }
+        let is_base_digit: fn(u8) -> bool = match self.peek_at(1)? {
+            b'x' => is_hexadecimal_digit,
+            b'o' => is_octal_digit,
+            b'b' => is_binary_digit,
+            _ => return None,
+        };
+        self.peek_at(2)
+            .is_some_and(is_base_digit)
+            .then_some(is_base_digit)
+    }
+
+    /// Whether the number from `digits_start` to the cursor is followed by
+    /// a separator no digit can take (`r[lex.next.number.separator]`): `__`
+    /// or `_.`, or, after the number `0`, a base prefix's letter and `_`.
+    fn separator_misplaced(&self, digits_start: usize) -> bool {
+        let after = |offset: usize| self.peek_at(offset);
+        let doubled_or_before_point =
+            after(0) == Some(b'_') && matches!(after(1), Some(b'_' | b'.'));
+        let after_bare_prefix = self.position == digits_start + 1
+            && self.bytes[digits_start] == b'0'
+            && matches!(after(0), Some(b'x' | b'o' | b'b'))
+            && after(1) == Some(b'_');
+        doubled_or_before_point || after_bare_prefix
+    }
+
+    /// Refuses the number from `digits_start` to the cursor and the
+    /// misplaced separator after it -- a base prefix's letter, then the
+    /// run of `_` -- as one diagnostic, and goes on after them.
+    fn refuse_misplaced_separator(&mut self, digits_start: usize) {
+        if matches!(self.peek(), Some(b'x' | b'o' | b'b')) {
+            self.position += 1;
+        }
+        while self.peek() == Some(b'_') {
+            self.position += 1;
+        }
+        self.diagnostics.push(Diagnostic::refusal(
+            Span::from_offsets(digits_start, self.position),
+            "a `_` in a number stands between two digits, one at a time",
+            "lex.next.number.separator",
+        ));
     }
 
     fn exponent_follows(&self) -> bool {
@@ -476,15 +557,21 @@ impl<'a> Lexer<'a> {
             .is_some_and(|byte| byte.is_ascii_digit())
     }
 
-    fn eat_digits(&mut self) {
-        while matches!(self.peek(), Some(byte) if byte.is_ascii_digit()) {
-            self.position += 1;
-        }
-    }
-
-    fn eat_extended_digits(&mut self) {
-        while self.peek().is_some_and(is_extended_digit) {
-            self.position += 1;
+    /// A run of the digits `is_digit_of` holds of; in NewspeakNext a `_`
+    /// that such a digit follows continues it
+    /// (`r[lex.next.number.separator]`).
+    fn eat_digits_of(&mut self, is_digit_of: fn(u8) -> bool) {
+        loop {
+            match self.peek() {
+                Some(byte) if is_digit_of(byte) => self.position += 1,
+                Some(b'_')
+                    if self.dialect == Dialect::NewspeakNext
+                        && self.peek_at(1).is_some_and(is_digit_of) =>
+                {
+                    self.position += 2;
+                }
+                _ => return,
+            }
         }
     }
 
@@ -614,9 +701,61 @@ fn starts_identifier(byte: u8) -> bool {
     byte == b'_' || byte.is_ascii_alphabetic()
 }
 
+/// A decimal digit (`lex.number`).
+fn is_decimal_digit(byte: u8) -> bool {
+    byte.is_ascii_digit()
+}
+
 /// §4.2's `extendedDigits`: a digit or an uppercase letter.
 fn is_extended_digit(byte: u8) -> bool {
     byte.is_ascii_digit() || byte.is_ascii_uppercase()
+}
+
+/// A digit of a NewspeakNext number after `0x`: a decimal digit or `A` to
+/// `F`, uppercase as a radix number's extended digits are
+/// (`r[lex.next.number.prefix]`).
+fn is_hexadecimal_digit(byte: u8) -> bool {
+    byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte)
+}
+
+/// A digit of a NewspeakNext number after `0o`.
+fn is_octal_digit(byte: u8) -> bool {
+    (b'0'..=b'7').contains(&byte)
+}
+
+/// A digit of a NewspeakNext number after `0b`.
+fn is_binary_digit(byte: u8) -> bool {
+    byte == b'0' || byte == b'1'
+}
+
+/// A number token's text as Newspeak3 spells its value: every `_` left
+/// out and a NewspeakNext base prefix written as its radix, `-0x1F` as
+/// `-16r1F` (`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`),
+/// so that the checks and the reader of a number's value read one
+/// spelling. A Newspeak3 number holds neither and comes back unchanged.
+pub fn number_in_radix_form(text: &str) -> Cow<'_, str> {
+    let (sign, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let radix = match unsigned.as_bytes() {
+        [b'0', b'x', ..] => Some("16r"),
+        [b'0', b'o', ..] => Some("8r"),
+        [b'0', b'b', ..] => Some("2r"),
+        _ => None,
+    };
+    if radix.is_none() && !text.contains('_') {
+        return Cow::Borrowed(text);
+    }
+    let digits = match radix {
+        Some(_) => &unsigned[2..],
+        None => unsigned,
+    };
+    let mut spelled = String::with_capacity(text.len() + 1);
+    spelled.push_str(sign);
+    spelled.push_str(radix.unwrap_or(""));
+    spelled.extend(digits.chars().filter(|character| *character != '_'));
+    Cow::Owned(spelled)
 }
 
 #[cfg(test)]

@@ -281,3 +281,173 @@ fn a_text_of_newspeak3_lexemes_lexes_alike_in_both_dialects() {
         kinds_in(Dialect::NewspeakNext, source)
     );
 }
+
+/// `source` lexed in `dialect`, its diagnostics' rules and starts.
+fn refusals_in(dialect: Dialect, source: &str) -> Vec<(&'static str, u32)> {
+    let (_, diagnostics) = Lexer::new(source, dialect).run();
+    diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.rule, diagnostic.span.start))
+        .collect()
+}
+
+// spec: lex.next.number.separator
+#[test]
+fn a_digit_separator_is_part_of_a_newspeaknext_number() {
+    for source in [
+        "1_000",
+        "16rFF_FF",
+        "0xFF_FF",
+        "1_000.000_1",
+        "1e1_0",
+        "1_6rF_F",
+    ] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(TokenKind::Number, source)],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "1_foo"),
+        [(TokenKind::Number, "1"), (TokenKind::Identifier, "_foo")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "1_ 1._5"),
+        [
+            (TokenKind::Number, "1"),
+            (TokenKind::Identifier, "_"),
+            (TokenKind::Number, "1"),
+            (TokenKind::Dot, "."),
+            (TokenKind::Identifier, "_5"),
+        ]
+    );
+    for (source, start) in [("1__0", 0), ("0x_FF", 0), ("1_.5", 0), ("a 16rF__F", 2)] {
+        assert_eq!(
+            refusals_in(Dialect::NewspeakNext, source),
+            [("lex.next.number.separator", start)],
+            "{source}"
+        );
+    }
+}
+
+/// A refused number's sign is the binary selector it is before any number
+/// (`r[lex.number.sign]`), so that the refusal stands at the number's
+/// first digit; a radix number never follows a sign, so `-16rF__F` is the
+/// number `-16` and a name.
+// spec: lex.next.number.separator
+// spec: lex.number.sign
+#[test]
+fn a_refused_number_leaves_its_sign_a_binary_selector() {
+    let source = "-1__0";
+    let (tokens, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+    assert_eq!(
+        (tokens[0].kind, tokens[0].span.text(source)),
+        (TokenKind::BinarySelector, "-")
+    );
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].rule, "lex.next.number.separator");
+    assert_eq!(diagnostics[0].span.start, 1);
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "-16rF__F"),
+        [(TokenKind::Number, "-16"), (TokenKind::Identifier, "rF__F")]
+    );
+}
+
+// spec: lex.next.number.prefix
+#[test]
+fn a_base_prefix_takes_an_integer() {
+    for source in ["0x1F", "0o17", "0b1010", "-0x1F"] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(TokenKind::Number, source)],
+            "{source}"
+        );
+    }
+    for (source, expected) in [
+        (
+            "0x",
+            [(TokenKind::Number, "0"), (TokenKind::Identifier, "x")],
+        ),
+        (
+            "0b2",
+            [(TokenKind::Number, "0"), (TokenKind::Identifier, "b2")],
+        ),
+        (
+            "0xff",
+            [(TokenKind::Number, "0"), (TokenKind::Identifier, "xff")],
+        ),
+        (
+            "00x1",
+            [(TokenKind::Number, "00"), (TokenKind::Identifier, "x1")],
+        ),
+    ] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            expected,
+            "{source}"
+        );
+    }
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "0x1F.5 0o78 0x1e2"),
+        [
+            (TokenKind::Number, "0x1F"),
+            (TokenKind::Dot, "."),
+            (TokenKind::Number, "5"),
+            (TokenKind::Number, "0o7"),
+            (TokenKind::Number, "8"),
+            (TokenKind::Number, "0x1"),
+            (TokenKind::Identifier, "e2"),
+        ]
+    );
+}
+
+// spec: lex.next.number.separator
+// spec: lex.next.number.prefix
+// spec: lex.next.dialect
+#[test]
+fn numbers_read_by_each_dialect() {
+    assert_eq!(
+        kinds_in(Dialect::Newspeak3, "1_000 0x1F"),
+        [
+            (TokenKind::Number, "1"),
+            (TokenKind::Identifier, "_000"),
+            (TokenKind::Number, "0"),
+            (TokenKind::Identifier, "x1F"),
+        ]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "1_000 0x1F"),
+        [(TokenKind::Number, "1_000"), (TokenKind::Number, "0x1F")]
+    );
+    assert!(refusals_in(Dialect::Newspeak3, "1__0 0x_FF 1_.5").is_empty());
+}
+
+/// A NewspeakNext module whose numbers hold separators and base prefixes
+/// parses, its radix read without its separators
+/// (`r[syntax.literal.number]`).
+// spec: lex.next.number.separator
+// spec: lex.next.number.prefix
+// spec: syntax.literal.number
+#[test]
+fn a_newspeaknext_module_parses_its_numbers() {
+    let source = indoc! {"
+        NewspeakNext
+        class Root = () (
+          public run = (
+            ^ {1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 2.5e1_0}
+          )
+        )
+    "};
+    parsed(source);
+    let refused = ns_syntax::parse(indoc! {"
+        NewspeakNext
+        class Root = () (
+          public run = (
+            ^ 4_0r1
+          )
+        )
+    "})
+    .expect_err("a radix past 36");
+    assert_eq!(refused[0].rule, "syntax.literal.number");
+}

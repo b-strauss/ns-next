@@ -217,8 +217,15 @@ impl<'a> Parser<'a> {
     /// refuses the rest while it parses ("Malformed number: digit exceeds
     /// radix", `NewspeakParsing.ns`), and so does this one; a radix is
     /// between 2 and 36, the most that ten digits and 26 letters can spell.
+    /// NewspeakNext's separators and base prefixes are read out first
+    /// (`lexer::number_in_radix_form`): `1_6rF_F` is checked as `16rFF`
+    /// and `0x1F` as `16r1F`, and a negative one's sign, which only a
+    /// prefixed number has before its radix, is no digit of the radix:
+    /// `-0x1F` is checked as `16r1F`.
     pub(super) fn check_radix_number(&mut self, text: &str, span: crate::span::Span) {
-        let Some((radix_text, rest)) = text.split_once('r') else {
+        let spelled = crate::lexer::number_in_radix_form(text);
+        let unsigned = spelled.strip_prefix('-').unwrap_or(&spelled);
+        let Some((radix_text, rest)) = unsigned.split_once('r') else {
             return;
         };
         let radix = match radix_text.parse::<u32>() {

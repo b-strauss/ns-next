@@ -348,86 +348,136 @@ theorem optionalMinusEnd_consumes (rest : List Char) (position : Nat) :
   · exact (Consumes.refl _ _).step (character := '-')
   · exact Consumes.refl _ _
 
+/-- The rest of a run of digits (`DigitsRest`): a digit, or where
+`separated` a `_` a digit follows, taken one at a time. -/
+def digitsRestEnd (separated : Bool) (isDigitOf : Char → Bool) : List Char → Nat → Scan
+  | [], position => (position, [])
+  | character :: after, position =>
+    if isDigitOf character then
+      digitsRestEnd separated isDigitOf after (position + character.utf8Size)
+    else if separated && character == '_' && after.head?.any isDigitOf then
+      digitsRestEnd separated isDigitOf after (position + character.utf8Size)
+    else (position, character :: after)
+
+theorem digitsRestEnd_consumes (separated : Bool) (isDigitOf : Char → Bool) (rest : List Char)
+    (position : Nat) :
+    Consumes rest position (digitsRestEnd separated isDigitOf rest position).1
+      (digitsRestEnd separated isDigitOf rest position).2 := by
+  induction rest generalizing position with
+  | nil => exact Consumes.refl _ _
+  | cons character after inductionHypothesis =>
+    simp only [digitsRestEnd]
+    split
+    · exact (inductionHypothesis _).step
+    · split
+      · exact (inductionHypothesis _).step
+      · exact Consumes.refl _ _
+
+/-- A run of one or more digits (`Digits`). -/
+def digitsEnd (separated : Bool) (isDigitOf : Char → Bool) : List Char → Nat → Option Scan
+  | character :: after, position =>
+    if isDigitOf character then
+      some (digitsRestEnd separated isDigitOf after (position + character.utf8Size))
+    else none
+  | [], _ => none
+
+theorem digitsEnd_advances {separated : Bool} {isDigitOf : Char → Bool} {rest : List Char}
+    {position : Nat} {scan : Scan}
+    (scanned : digitsEnd separated isDigitOf rest position = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  cases rest with
+  | nil => simp [digitsEnd] at scanned
+  | cons character after =>
+    simp only [digitsEnd] at scanned
+    split at scanned
+    · cases scanned
+      exact Advances.step (digitsRestEnd_consumes _ _ _ _)
+    · cases scanned
+
 /-- An optional fraction, taken only when complete (`Fraction`). -/
-def fractionEnd (isDigitOf : Char → Bool) (rest : List Char) (position : Nat) : Scan :=
+def fractionEnd (separated : Bool) (isDigitOf : Char → Bool) (rest : List Char)
+    (position : Nat) : Scan :=
   match rest with
   | '.' :: after =>
-    match nonemptyRunEnd isDigitOf after (position + 1) with
+    match digitsEnd separated isDigitOf after (position + 1) with
     | some scan => scan
     | none => (position, rest)
   | _ => (position, rest)
 
-theorem fractionEnd_consumes (isDigitOf : Char → Bool) (rest : List Char) (position : Nat) :
-    Consumes rest position (fractionEnd isDigitOf rest position).1
-      (fractionEnd isDigitOf rest position).2 := by
+theorem fractionEnd_consumes (separated : Bool) (isDigitOf : Char → Bool) (rest : List Char)
+    (position : Nat) :
+    Consumes rest position (fractionEnd separated isDigitOf rest position).1
+      (fractionEnd separated isDigitOf rest position).2 := by
   unfold fractionEnd
   split
   · split
     · rename_i scanned
-      exact (nonemptyRunEnd_advances scanned).1.step (character := '.')
+      exact (digitsEnd_advances scanned).1.step (character := '.')
     · exact Consumes.refl _ _
   · exact Consumes.refl _ _
 
 /-- An optional exponent, taken only when complete (`Exponent`). -/
-def exponentEnd (rest : List Char) (position : Nat) : Scan :=
+def exponentEnd (separated : Bool) (rest : List Char) (position : Nat) : Scan :=
   match rest with
   | 'e' :: after =>
-    match nonemptyRunEnd isDigit (optionalMinusEnd after (position + 1)).2
+    match digitsEnd separated isDigit (optionalMinusEnd after (position + 1)).2
         (optionalMinusEnd after (position + 1)).1 with
     | some scan => scan
     | none => (position, rest)
   | _ => (position, rest)
 
-theorem exponentEnd_consumes (rest : List Char) (position : Nat) :
-    Consumes rest position (exponentEnd rest position).1 (exponentEnd rest position).2 := by
+theorem exponentEnd_consumes (separated : Bool) (rest : List Char) (position : Nat) :
+    Consumes rest position (exponentEnd separated rest position).1
+      (exponentEnd separated rest position).2 := by
   unfold exponentEnd
   split
   · rename_i after
     split
     · rename_i scanned
       exact ((optionalMinusEnd_consumes after (position + 1)).trans
-        (nonemptyRunEnd_advances scanned).1).step (character := 'e')
+        (digitsEnd_advances scanned).1).step (character := 'e')
     · exact Consumes.refl _ _
   · exact Consumes.refl _ _
 
 /-- A decimal number (`DecimalNumber`). -/
-def decimalNumberEnd (rest : List Char) (position : Nat) : Option Scan :=
-  match nonemptyRunEnd isDigit rest position with
+def decimalNumberEnd (separated : Bool) (rest : List Char) (position : Nat) : Option Scan :=
+  match digitsEnd separated isDigit rest position with
   | some integer =>
-    some (exponentEnd (fractionEnd isDigit integer.2 integer.1).2
-      (fractionEnd isDigit integer.2 integer.1).1)
+    some (exponentEnd separated (fractionEnd separated isDigit integer.2 integer.1).2
+      (fractionEnd separated isDigit integer.2 integer.1).1)
   | none => none
 
-theorem decimalNumberEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
-    (scanned : decimalNumberEnd rest position = some scan) :
+theorem decimalNumberEnd_advances {separated : Bool} {rest : List Char} {position : Nat}
+    {scan : Scan} (scanned : decimalNumberEnd separated rest position = some scan) :
     Advances rest position scan.1 scan.2 := by
   unfold decimalNumberEnd at scanned
   split at scanned
   · rename_i integer integerScanned
     cases scanned
-    obtain ⟨integerConsumes, longer⟩ := nonemptyRunEnd_advances integerScanned
-    have fraction := fractionEnd_consumes isDigit integer.2 integer.1
-    have exponent := exponentEnd_consumes (fractionEnd isDigit integer.2 integer.1).2
-      (fractionEnd isDigit integer.2 integer.1).1
+    obtain ⟨integerConsumes, longer⟩ := digitsEnd_advances integerScanned
+    have fraction := fractionEnd_consumes separated isDigit integer.2 integer.1
+    have exponent := exponentEnd_consumes separated
+      (fractionEnd separated isDigit integer.2 integer.1).2
+      (fractionEnd separated isDigit integer.2 integer.1).1
     exact ⟨integerConsumes.trans (fraction.trans exponent),
       by have := fraction.monotone; have := exponent.monotone; omega⟩
   · cases scanned
 
 /-- A radix number (`RadixNumber`): its `r` and what follows taken only
 when an extended digit follows the `r` or its `-`. -/
-def radixNumberEnd (rest : List Char) (position : Nat) : Option Scan :=
-  match nonemptyRunEnd isDigit rest position with
+def radixNumberEnd (separated : Bool) (rest : List Char) (position : Nat) : Option Scan :=
+  match digitsEnd separated isDigit rest position with
   | some (radixStop, 'r' :: afterLetter) =>
-    match nonemptyRunEnd isExtendedDigit (optionalMinusEnd afterLetter (radixStop + 1)).2
+    match digitsEnd separated isExtendedDigit (optionalMinusEnd afterLetter (radixStop + 1)).2
         (optionalMinusEnd afterLetter (radixStop + 1)).1 with
     | some integer =>
-      some (exponentEnd (fractionEnd isExtendedDigit integer.2 integer.1).2
-        (fractionEnd isExtendedDigit integer.2 integer.1).1)
+      some (exponentEnd separated (fractionEnd separated isExtendedDigit integer.2 integer.1).2
+        (fractionEnd separated isExtendedDigit integer.2 integer.1).1)
     | none => none
   | _ => none
 
-theorem radixNumberEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
-    (scanned : radixNumberEnd rest position = some scan) :
+theorem radixNumberEnd_advances {separated : Bool} {rest : List Char} {position : Nat}
+    {scan : Scan} (scanned : radixNumberEnd separated rest position = some scan) :
     Advances rest position scan.1 scan.2 := by
   unfold radixNumberEnd at scanned
   split at scanned
@@ -435,21 +485,57 @@ theorem radixNumberEnd_advances {rest : List Char} {position : Nat} {scan : Scan
     split at scanned
     · rename_i integer integerScanned
       cases scanned
-      obtain ⟨radixConsumes, longer⟩ := nonemptyRunEnd_advances radixScanned
+      obtain ⟨radixConsumes, longer⟩ := digitsEnd_advances radixScanned
       have sign := optionalMinusEnd_consumes afterLetter (radixStop + 1)
-      have integerConsumes := (nonemptyRunEnd_advances integerScanned).1
-      have fraction := fractionEnd_consumes isExtendedDigit integer.2 integer.1
-      have exponent := exponentEnd_consumes (fractionEnd isExtendedDigit integer.2 integer.1).2
-        (fractionEnd isExtendedDigit integer.2 integer.1).1
+      have integerConsumes := (digitsEnd_advances integerScanned).1
+      have fraction := fractionEnd_consumes separated isExtendedDigit integer.2 integer.1
+      have exponent := exponentEnd_consumes separated
+        (fractionEnd separated isExtendedDigit integer.2 integer.1).2
+        (fractionEnd separated isExtendedDigit integer.2 integer.1).1
       have letter : Consumes ('r' :: afterLetter) radixStop
-          (exponentEnd (fractionEnd isExtendedDigit integer.2 integer.1).2
-            (fractionEnd isExtendedDigit integer.2 integer.1).1).1
-          (exponentEnd (fractionEnd isExtendedDigit integer.2 integer.1).2
-            (fractionEnd isExtendedDigit integer.2 integer.1).1).2 :=
+          (exponentEnd separated (fractionEnd separated isExtendedDigit integer.2 integer.1).2
+            (fractionEnd separated isExtendedDigit integer.2 integer.1).1).1
+          (exponentEnd separated (fractionEnd separated isExtendedDigit integer.2 integer.1).2
+            (fractionEnd separated isExtendedDigit integer.2 integer.1).1).2 :=
         (sign.trans (integerConsumes.trans (fraction.trans exponent))).step
       exact ⟨radixConsumes.trans letter, by have := letter.monotone; simp at longer; omega⟩
     · cases scanned
   · cases scanned
+
+/-- A NewspeakNext number after a base prefix (`PrefixedNumber`): `0`,
+the letter, and a separated run of the digits its letter takes. -/
+def prefixedNumberEnd (rest : List Char) (position : Nat) : Option Scan :=
+  match rest with
+  | '0' :: letter :: after =>
+    match baseDigits letter with
+    | some isBaseDigit => digitsEnd true isBaseDigit after (position + 2)
+    | none => none
+  | _ => none
+
+theorem prefixedNumberEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
+    (scanned : prefixedNumberEnd rest position = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  unfold prefixedNumberEnd at scanned
+  split at scanned
+  · rename_i letter after
+    split at scanned
+    · rename_i isBaseDigit prefixes
+      have letterSize := (baseDigits_letter prefixes).2.2.2
+      obtain ⟨consumes, _⟩ := digitsEnd_advances scanned
+      have stepped : Consumes (letter :: after) (position + 1) scan.1 scan.2 :=
+        Consumes.step (by rw [letterSize]; exact consumes)
+      exact Advances.step stepped
+    · cases scanned
+  · cases scanned
+
+/-- Whether a separator no digit takes follows a number from `position`
+to `stop`, `after` the characters from `stop` on and `rest` those from
+`position` on (`misplacedAfter`). -/
+def misplacedRest (rest after : List Char) (position stop : Nat) : Bool :=
+  ['_', '_'].isPrefixOf after || ['_', '.'].isPrefixOf after ||
+    (stop == position + 1 && rest.head? == some '0' &&
+      (['x', '_'].isPrefixOf after || ['o', '_'].isPrefixOf after ||
+        ['b', '_'].isPrefixOf after))
 
 /-! ## Strings -/
 
@@ -684,12 +770,30 @@ def punctuationCandidates (joined : Bool) (rest : List Char) (position : Nat) : 
         position + entry.1.toList.length, rest.drop entry.1.toList.length⟩
     else none
 
-/-- A decimal number and a radix number that no sign precedes
-(`Candidate.decimalNumber`, `.radixNumber`). -/
-def numberCandidates (joined sign : Bool) (rest : List Char) (position : Nat) : List Found :=
-  fromScan (decimalNumberEnd rest position) (tokenFound .decimalNumber position joined) ++
-    if sign then []
-    else fromScan (radixNumberEnd rest position) (tokenFound .radixNumber position joined)
+/-- The numbers a dialect reads at `position` (`Candidate.decimalNumber`,
+`.radixNumber`, `.prefixedNumber`): a decimal number, a radix number
+that no sign precedes and, in NewspeakNext, a number after a base
+prefix, each with its digits separated in NewspeakNext. -/
+def numberReadings (dialect : Dialect) (joined sign : Bool) (rest : List Char) (position : Nat) :
+    List Found :=
+  fromScan (decimalNumberEnd (separates dialect) rest position)
+      (tokenFound .decimalNumber position joined) ++
+    (if sign then []
+    else fromScan (radixNumberEnd (separates dialect) rest position)
+      (tokenFound .radixNumber position joined)) ++
+    if separates dialect then
+      fromScan (prefixedNumberEnd rest position) (tokenFound .decimalNumber position joined)
+    else []
+
+/-- The numbers that stand at `position` (`NumberPlaced`): every reading,
+but none in NewspeakNext where a separator no digit takes follows one of
+them, which refuses them instead. -/
+def numberCandidates (dialect : Dialect) (joined sign : Bool) (rest : List Char)
+    (position : Nat) : List Found :=
+  if separates dialect &&
+      (numberReadings dialect joined sign rest position).any fun found =>
+        misplacedRest rest found.after position found.stop then []
+  else numberReadings dialect joined sign rest position
 
 /-- A single-quoted and a double-quoted string
 (`Candidate.singleQuotedString`, `.doubleQuotedString`). -/
@@ -717,10 +821,6 @@ def symbolCandidates (joined : Bool) (rest : List Char) (position : Nat) : List 
       fromScan (symbolSelectorEnd after (position + 1)) (tokenFound .symbol position joined)
   | _ => []
 
--- Both dialects take the same candidates so far, so that the dialect is
--- read by no rule yet; a rule that differs by dialect reads it here, as
--- its constructor of `Candidate` does.
-set_option linter.unusedVariables false in
 /-- Every piece the productions derive at `position` in `dialect`,
 `rest` the characters from there on (`Candidate`); of a symbol's
 keywords, only the longest run. -/
@@ -730,8 +830,8 @@ def candidatesAt (dialect : Dialect) (previous : Option Piece) (previousFirst : 
     lineCommentCandidates rest position ++ wordCandidates (joins previous) rest position ++
     selectorCandidates (joins previous) rest position ++
     punctuationCandidates (joins previous) rest position ++
-    numberCandidates (joins previous) (signBefore previous previousFirst rest position) rest
-      position ++
+    numberCandidates dialect (joins previous) (signBefore previous previousFirst rest position)
+      rest position ++
     stringCandidates (joins previous) rest position ++
     symbolCandidates (joins previous) rest position
 
@@ -749,6 +849,26 @@ theorem fromScan_advances {rest : List Char} {position : Nat} {scanned : Option 
   obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp member
   rw [(makes scan).1, (makes scan).2]
   exact advances scan scanned
+
+/-- Every number the lexer lists consumes at least one character. -/
+theorem numberCandidates_advance {dialect : Dialect} {joined sign : Bool} {rest : List Char}
+    {position : Nat} :
+    ∀ found ∈ numberCandidates dialect joined sign rest position,
+      Advances rest position found.stop found.after := by
+  intro found number
+  unfold numberCandidates at number
+  split at number
+  · cases number
+  · simp only [numberReadings, List.mem_append] at number
+    rcases number with (decimal | radix) | prefixed
+    · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => decimalNumberEnd_advances) _ decimal
+    · split at radix
+      · cases radix
+      · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => radixNumberEnd_advances) _ radix
+    · split at prefixed
+      · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => prefixedNumberEnd_advances) _
+          prefixed
+      · cases prefixed
 
 /-- Every candidate consumes at least one character. -/
 theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
@@ -814,12 +934,7 @@ theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
       refine ⟨⟨spelling.toList, split.symm, ?_⟩, by simp only; omega⟩
       rw [bytesOf_of_ascii spelling.toList ascii]
     · cases made
-  · simp only [numberCandidates, List.mem_append] at number
-    rcases number with decimal | radix
-    · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => decimalNumberEnd_advances) _ decimal
-    · split at radix
-      · cases radix
-      · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => radixNumberEnd_advances) _ radix
+  · exact numberCandidates_advance found number
   · simp only [stringCandidates, List.mem_append] at string
     rcases string with single | double
     · split at single
@@ -926,13 +1041,13 @@ theorem longest_none {candidates : List Found} (none : longest candidates = none
 
 /-! ## The refusal -/
 
--- Both dialects refuse alike so far; a refusal that differs by dialect
--- reads it here, as its constructor of `LexicalRefusal` does.
-set_option linter.unusedVariables false in
 /-- The refusal in `dialect` at a position where no candidate stands, by
-the character that stands there. -/
+the character that stands there: in NewspeakNext a digit, which always
+begins a decimal number, stands without a candidate only where a
+separator no digit takes follows one of its numbers. -/
 def refusalAt (dialect : Dialect) (rest : List Char) (position : Nat) : Refusal :=
-  if commentOpening.isPrefixOf rest then ⟨.blockComment, position⟩
+  if separates dialect && rest.head?.any isDigit then ⟨.numberSeparator, position⟩
+  else if commentOpening.isPrefixOf rest then ⟨.blockComment, position⟩
   else if rest.head? == some '\'' then ⟨.singleQuotedString, position⟩
   else if rest.head? == some '"' then ⟨.doubleQuotedString, position⟩
   else if ['#', '\''].isPrefixOf rest then ⟨.singleQuotedString, position + 1⟩

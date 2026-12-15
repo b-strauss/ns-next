@@ -177,6 +177,7 @@ and every case analysis over the rules is exhaustive. -/
 -- spec: lex.assignment-refused
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
+-- spec: lex.next.number.separator
 inductive RefusalRule where
   /-- `lex.source`: a character outside a comment and a string literal
   that begins no token, no whitespace and no comment; and a text past
@@ -196,6 +197,9 @@ inductive RefusalRule where
   | literalArray
   /-- `lex.symbol`: a `#` that no symbol's form follows. -/
   | symbol
+  /-- `lex.next.number.separator`: in NewspeakNext, a number a `_` no
+  digit takes follows. -/
+  | numberSeparator
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -207,6 +211,7 @@ reports a lexer diagnostic under. -/
 -- spec: lex.assignment-refused
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
+-- spec: lex.next.number.separator
 def RefusalRule.identifier : RefusalRule → String
   | .source => "lex.source"
   | .blockComment => "lex.comment.block"
@@ -215,6 +220,7 @@ def RefusalRule.identifier : RefusalRule → String
   | .assignment => "lex.assignment-refused"
   | .literalArray => "lex.literal-array-refused"
   | .symbol => "lex.symbol"
+  | .numberSeparator => "lex.next.number.separator"
 
 /-- No two rules share an identifier, so a refusal's identifier names
 its rule. -/

@@ -89,7 +89,7 @@ the model is built, three and a half of them the generated inputs, and
   (`ProductionsProofs.lean`), and each proved equal to the
   segmentation's relation for its rule (`ProductionsEquivalence.lean`);
   and the generated texts: a catalogue of atoms -- a token, whitespace or a
-  comment, each spelled -- and what may follow each, `arrange`, which
+  comment, each spelled -- for each dialect, and what may follow each, `arrange`, which
   separates atoms that may not touch, the random sequences drawn with
   Plausible, their near misses, and the reduced alphabet the exhaustive
   texts are spelled in (`Generate.lean`), each atom read as itself
@@ -164,11 +164,13 @@ the model is built, three and a half of them the generated inputs, and
   the differential run, which compares `ns-next-analyzer dump-tokens`'
   documents with the compiled `lex` and fails on any disagreement.
 - `Differential/GenerateLexical.lean`, `lake exe generate-lexical
-  --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
-  random texts and their near misses into `random/`, every text of each
-  length up to `<length>` into `exhaustive/<length>/`, each a `.ns`
-  file of its exact bytes. The `lean` gate writes them into
-  `target/formal-model/generated/` at every run and compares them with
+  [--dialect <dialect>] --random <count> --seed <seed> --exhaustive
+  <length> <out-dir>`: the random texts of the dialect and their near
+  misses into `random/`, every text of each length up to `<length>`
+  over the dialect's reduced alphabet into `exhaustive/<length>/`,
+  each a `.ns` file of its exact bytes. The `lean` gate writes each
+  dialect's into its directory of `target/formal-model/generated/` at
+  every run and compares them with
   `ns-syntax` and with the plugin's lexer; none is committed.
 - `Differential/SyntaxRoundTrip.lean`, `lake exe syntax-round-trip
   <dump.jsonl>`: decodes each line `ns-next-analyzer dump-syntax`

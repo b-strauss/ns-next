@@ -177,19 +177,23 @@ lexical generator proves (`lex_print`). -/
 def GeneratedProgram.tokens (program : GeneratedProgram) : List GrammarToken :=
   tokensOf program.text (reading program.atoms)
 
-/-- What a written program is claimed to be: atoms of the catalogue,
-every two neighbours of which may touch, a text within the lexer's
-bound, and terminals the reference parser accepts with exactly the
-program's tree. -/
+/-- What a written program is claimed to be: atoms of the catalogue of
+the dialect its text is read in (`catalogueOf`), every two neighbours
+of which may touch, a text within the lexer's bound, and terminals the
+reference parser accepts with exactly the program's tree. -/
 def GeneratedProgram.Claimed (program : GeneratedProgram) : Prop :=
-  (∀ atom ∈ program.atoms, atom ∈ catalogue) ∧ chainJoinable program.atoms = true ∧
+  (∀ atom ∈ program.atoms, atom ∈ catalogueOf (dialectOfText program.text)) ∧
+    chainJoinable program.atoms = true ∧
     program.text.utf8ByteSize ≤ maximumSourceBytes ∧
     (parseModule program.tokens).Accepted program.tree
 
 /-- The claim, decided: each part computed, two trees compared by a
 loop. -/
 def claimCheck (program : GeneratedProgram) : Bool :=
-  program.atoms.all (fun atom => decide (atom ∈ catalogue)) && chainJoinable program.atoms &&
+  -- The dialect is decided once: the text is as long as the program.
+  let dialect := dialectOfText program.text
+  program.atoms.all (fun atom => decide (atom ∈ catalogueOf dialect)) &&
+    chainJoinable program.atoms &&
     decide (program.text.utf8ByteSize ≤ maximumSourceBytes) &&
     acceptsTree (parseModule program.tokens) program.tree
 
@@ -235,17 +239,24 @@ def nameAtoms : List Atom :=
 def reservedAtoms : List Atom :=
   reservedWords.flatMap identifierAtom
 
+/-- The numbers of a kind a program of `dialect` may hold: the
+catalogue's, and NewspeakNext's own in a NewspeakNext program
+(`catalogueOf`). -/
+def numberAtomsIn (dialect : Dialect) (kind : TokenKind) : List Atom :=
+  (catalogueOf dialect).filter fun atom => atom.kind == .token kind
+
 /-- The radix numbers whose digits are below their radix
 (`r[syntax.literal.number]`), so that a draw is not refused for its
 number. -/
-def wellFormedRadixAtoms : List Atom :=
-  (atomsOfKind .radixNumber).filter fun atom =>
+def wellFormedRadixAtoms (dialect : Dialect) : List Atom :=
+  (numberAtomsIn dialect .radixNumber).filter fun atom =>
     TokenCondition.isNumberWellFormed ⟨.radixNumber, String.ofList atom.spelling, 0, 0, false⟩
 
-/-- The atoms a terminal may be printed as. -/
-def terminalAtoms : Terminal → List Atom
+/-- The atoms a terminal may be printed as in a program of `dialect`. -/
+def terminalAtoms (dialect : Dialect) : Terminal → List Atom
   | .kind .identifier => nameAtoms
-  | .kind .radixNumber => wellFormedRadixAtoms
+  | .kind .radixNumber => wellFormedRadixAtoms dialect
+  | .kind .decimalNumber => numberAtomsIn dialect .decimalNumber
   | .kind kind => atomsOfKind kind
   | .name => nameAtoms
   | .nameButNotReserved => nameAtoms
@@ -565,7 +576,7 @@ def walk (bounds : Bounds) (fuel : Nat) (place : Place) (expression : PegExpress
     Draw (List DerivationTree) :=
   match expression with
   | .terminal terminal => do
-    match ← (drawElement (terminalAtoms terminal) : Gen _) with
+    match ← (drawElement (terminalAtoms (← get).header.dialect terminal) : Gen _) with
     | some atom => return [.leaf (← drawToken atom)]
     | none =>
       modify fun emission => { emission with failed := true }

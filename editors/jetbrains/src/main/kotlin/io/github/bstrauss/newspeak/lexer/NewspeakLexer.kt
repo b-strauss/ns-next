@@ -266,30 +266,79 @@ class NewspeakLexer : LexerBase() {
         return Types.BINARY_SELECTOR
     }
 
+    /**
+     * `lex_number`: a decimal or radix number and, in NewspeakNext, `_`
+     * between two digits and an integer after a base prefix
+     * (`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`). A
+     * number a misplaced separator follows is refused at its first digit:
+     * its sign, where it has one, is a binary selector of its own, and the
+     * number and the separator a bad character.
+     */
     private fun lexNumber(): IElementType {
+        val start = position
         val negative = peek() == '-'
         if (negative) position += 1
-        eatDigits()
+        val digitsStart = position
+        val isBaseDigit = basePrefix()
+        if (isBaseDigit != null) {
+            position += 2
+            eatDigitsOf(isBaseDigit)
+        } else {
+            lexRadixOrDecimalNumber(negative)
+        }
+        if (dialect == NewspeakDialect.NEWSPEAK_NEXT && separatorMisplaced(digitsStart)) {
+            if (negative) {
+                position = start + 1
+                return Types.BINARY_SELECTOR
+            }
+            if (peek() == 'x' || peek() == 'o' || peek() == 'b') position += 1
+            while (peek() == '_') position += 1
+            return TokenType.BAD_CHARACTER
+        }
+        return Types.NUMBER
+    }
+
+    private fun lexRadixOrDecimalNumber(negative: Boolean) {
+        eatDigitsOf(::isAsciiDigit)
         val radix = !negative && peek() == 'r' &&
             (isExtendedDigit(peek(1)) || (peek(1) == '-' && isExtendedDigit(peek(2))))
         if (radix) {
             position += 1
             if (peek() == '-') position += 1
-            eatExtendedDigits()
+            eatDigitsOf(::isExtendedDigit)
             if (peek() == '.' && isExtendedDigit(peek(1))) {
                 position += 1
-                eatExtendedDigits()
+                eatDigitsOf(::isExtendedDigit)
             }
         } else if (peek() == '.' && peek(1)?.let { next -> isAsciiDigit(next) } == true) {
             position += 1
-            eatDigits()
+            eatDigitsOf(::isAsciiDigit)
         }
         if (peek() == 'e' && exponentFollows()) {
             position += 1
             if (peek() == '-') position += 1
-            eatDigits()
+            eatDigitsOf(::isAsciiDigit)
         }
-        return Types.NUMBER
+    }
+
+    /** `base_prefix`: NewspeakNext's `0x`, `0o` or `0b` that a digit of its base follows, as that digit's test. */
+    private fun basePrefix(): ((Char) -> Boolean)? {
+        if (dialect != NewspeakDialect.NEWSPEAK_NEXT || peek() != '0') return null
+        val isBaseDigit: (Char) -> Boolean = when (peek(1)) {
+            'x' -> ::isHexadecimalDigit
+            'o' -> ::isOctalDigit
+            'b' -> ::isBinaryDigit
+            else -> return null
+        }
+        return if (peek(2)?.let(isBaseDigit) == true) isBaseDigit else null
+    }
+
+    /** `separator_misplaced`: `__` or `_.` after the number, or a prefix's letter and `_` after the number `0`. */
+    private fun separatorMisplaced(digitsStart: Int): Boolean {
+        val doubledOrBeforePoint = peek() == '_' && (peek(1) == '_' || peek(1) == '.')
+        val afterBarePrefix = position == digitsStart + 1 && buffer[digitsStart] == '0' &&
+            (peek() == 'x' || peek() == 'o' || peek() == 'b') && peek(1) == '_'
+        return doubledOrBeforePoint || afterBarePrefix
     }
 
     private fun exponentFollows(): Boolean {
@@ -298,12 +347,20 @@ class NewspeakLexer : LexerBase() {
         return peek(offset)?.let { next -> isAsciiDigit(next) } == true
     }
 
-    private fun eatDigits() {
-        while (peek()?.let { next -> isAsciiDigit(next) } == true) position += 1
-    }
-
-    private fun eatExtendedDigits() {
-        while (isExtendedDigit(peek())) position += 1
+    /** `eat_digits_of`: digits [isDigitOf] holds of, and in NewspeakNext a `_` that such a digit follows. */
+    private fun eatDigitsOf(isDigitOf: (Char) -> Boolean) {
+        while (true) {
+            val character = peek() ?: return
+            if (isDigitOf(character)) {
+                position += 1
+            } else if (character == '_' && dialect == NewspeakDialect.NEWSPEAK_NEXT &&
+                peek(1)?.let(isDigitOf) == true
+            ) {
+                position += 2
+            } else {
+                return
+            }
+        }
     }
 
     /** A single-quoted string, `''` inside it a quote; unterminated, it runs to the end. */
@@ -386,6 +443,15 @@ class NewspeakLexer : LexerBase() {
         /** §4.2's `extendedDigits`: a digit or an uppercase letter. */
         private fun isExtendedDigit(character: Char?) =
             character != null && (isAsciiDigit(character) || character in 'A'..'Z')
+
+        /** A digit after `0x`: a digit or `A` to `F` (`r[lex.next.number.prefix]`). */
+        private fun isHexadecimalDigit(character: Char) = isAsciiDigit(character) || character in 'A'..'F'
+
+        /** A digit after `0o`. */
+        private fun isOctalDigit(character: Char) = character in '0'..'7'
+
+        /** A digit after `0b`. */
+        private fun isBinaryDigit(character: Char) = character == '0' || character == '1'
 
         /** Rust's `u8::is_ascii_whitespace`: no vertical tab, and nothing beyond ASCII. */
         private fun isAsciiWhitespace(character: Char) =

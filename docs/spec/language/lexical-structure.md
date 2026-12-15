@@ -338,3 +338,62 @@ checked as ever, and the dialect stays the lexer's, so that
 `é NewspeakNext class A = () ()` is refused and read as Newspeak3. A
 text that is no module, a code body the debugger evaluates, is lexed in
 the dialect of the module it stands in.
+
+r[lex.next.number.separator]
+In NewspeakNext a `_` may stand between two digits of one number, one
+at a time: in the digits before a decimal number's point and after it,
+in its exponent's, in a radix number's radix and its extended digits,
+and in the digits after a base prefix
+([`lex.next.number.prefix`](#r-lex.next.number.prefix)). `1_000`,
+`16rFF_FF`, `0xFF_FF`, `1_000.000_1` and `1e1_0` are one number each,
+spelling the number its digits spell without the separators, so that
+`1_6rF_F` is `16rFF` wherever its digits are checked
+([`syntax.literal.number`](grammar.md#r-syntax.literal.number)) and
+valued. A `_` that no digit of its run follows ends the number and is
+not its own: `1_foo` is the number `1` and the identifier `_foo`, and
+`1_` the number `1` and the identifier `_`. A number directly followed
+by `__` or by `_.`, and the number `0` directly followed by `x_`, `o_`
+or `b_`, is refused at its first digit, ``a `_` in a number stands
+between two digits, one at a time``: `1__0`, `1_.5`, `1.5e1__0` and
+`0x_FF`. A `-` before a refused number stays the binary selector it is
+before any number ([`lex.number.sign`](#r-lex.number.sign)), so `-1__0`
+is `-` and the refusal at the `1`, and a radix number still never
+follows a sign: `-16rF__F` is the number `-16` and the identifier
+`rF__F`.
+
+<!-- generated: lex.next.number.separator -->
+```text
+nextDecimalNumber ← "-"? digits ("." digits)? nextExponent?
+nextExponent ← "e" "-"? digits
+digits ← digit ("_"? digit)*
+nextRadixNumber ← digits "r" "-"? extendedDigits ("." extendedDigits)? nextExponent?
+extendedDigits ← extendedDigit ("_"? extendedDigit)*
+```
+<!-- end generated -->
+
+r[lex.next.number.prefix]
+In NewspeakNext a number may be an integer after a base prefix: `0x`
+and hexadecimal digits -- digits and the uppercase letters `A` to `F`,
+as a radix number's extended digits are uppercase --, `0o` and octal
+digits, `0` to `7`, or `0b` and binary digits, `0` and `1`. `0x1F`,
+`0o17` and `0b1010` spell what `16r1F`, `8r17` and `2r1010` spell. Such
+a number has no fraction and no exponent, and its prefix is taken only
+when a digit of its base follows it: `0x` is the number `0` followed by
+the identifier `x`, `0b2` is `0` and `b2`, `0xff` is `0` and `xff`, and
+`0x1F.5` is the number `0x1F`, `.` and `5`. Its digits end at the first
+character that is not one of its base's, so that `0o78` is `0o7` and
+`8`. Unlike a radix number it may follow a number's sign: `-0x1F` is
+the negative number `-16r1F`
+([`lex.number.sign`](#r-lex.number.sign)).
+
+<!-- generated: lex.next.number.prefix -->
+```text
+prefixedNumber ← "-"? "0" ("x" hexadecimalDigits | "o" octalDigits | "b" binaryDigits)
+hexadecimalDigits ← hexadecimalDigit ("_"? hexadecimalDigit)*
+hexadecimalDigit ← digit | "A" - "F"
+octalDigits ← octalDigit ("_"? octalDigit)*
+octalDigit ← "0" - "7"
+binaryDigits ← binaryDigit ("_"? binaryDigit)*
+binaryDigit ← "0" | "1"
+```
+<!-- end generated -->

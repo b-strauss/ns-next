@@ -13,7 +13,7 @@ forced steps.
 
 namespace FormalModel.Lexical
 
-variable {dialect : Dialect}
+variable {dialect : Dialect} {separated : Bool}
 
 /-! ## Facts about positions -/
 
@@ -168,6 +168,86 @@ theorem NonemptyRun.longer {text : String} {holds : Char → Bool} {start stop :
     have := Char.utf8Size_pos ‹Char›
     omega
 
+/-- `_` is one byte, so a separator steps where a digit does. -/
+theorem underscore_utf8Size : '_'.utf8Size = 1 := rfl
+
+theorem DigitsRest.deterministic {text : String} {isDigitOf : Char → Bool}
+    {position stop otherStop : Nat}
+    (first : DigitsRest separated text isDigitOf position stop)
+    (second : DigitsRest separated text isDigitOf position otherStop) : stop = otherStop := by
+  induction first generalizing otherStop with
+  | stop noDigit noSeparator =>
+    cases second with
+    | stop => rfl
+    | digit atFirst holding _ => simp [characterIs_of atFirst, holding] at noDigit
+    | separator separating underscore digitAfter _ =>
+      simp [characterIs_of underscore, separating, digitAfter] at noSeparator
+  | digit atFirst holding _ inductionHypothesis =>
+    cases second with
+    | stop noDigit _ => simp [characterIs_of atFirst, holding] at noDigit
+    | digit atSecond _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+    | separator _ underscore _ rest =>
+      cases same_character atFirst underscore
+      exact inductionHypothesis (by rw [underscore_utf8Size]; exact rest)
+  | separator separating underscore digitAfter _ inductionHypothesis =>
+    cases second with
+    | stop _ noSeparator =>
+      simp [characterIs_of underscore, separating, digitAfter] at noSeparator
+    | digit atSecond _ rest =>
+      cases same_character underscore atSecond
+      exact inductionHypothesis (by rw [← underscore_utf8Size]; exact rest)
+    | separator _ _ _ rest => exact inductionHypothesis rest
+
+theorem DigitsRest.monotone {text : String} {isDigitOf : Char → Bool} {position stop : Nat}
+    (rest : DigitsRest separated text isDigitOf position stop) : position ≤ stop := by
+  induction rest with
+  | stop => exact Nat.le_refl _
+  | digit _ _ _ inductionHypothesis => omega
+  | separator _ _ _ _ inductionHypothesis => omega
+
+/-- A run of digits stops where a character stands that is neither a
+digit nor a `_`. -/
+theorem DigitsRest.stops_at {text : String} {isDigitOf : Char → Bool} {position stop : Nat}
+    {character : Char} (rest : DigitsRest separated text isDigitOf position stop)
+    (atPosition : characterAt text position = some character)
+    (notDigit : isDigitOf character = false) (notUnderscore : character ≠ '_') :
+    stop = position := by
+  cases rest with
+  | stop => rfl
+  | digit atFirst holding _ =>
+    cases same_character atPosition atFirst
+    simp [notDigit] at holding
+  | separator _ underscore _ _ =>
+    cases same_character atPosition underscore
+    exact (notUnderscore rfl).elim
+
+theorem Digits.deterministic {text : String} {isDigitOf : Char → Bool}
+    {start stop otherStop : Nat}
+    (first : Digits separated text isDigitOf start stop)
+    (second : Digits separated text isDigitOf start otherStop) : stop = otherStop := by
+  cases first with
+  | intro atFirst _ rest =>
+    cases second with
+    | intro atSecond _ otherRest =>
+      cases same_character atFirst atSecond
+      exact rest.deterministic otherRest
+
+theorem Digits.first {text : String} {isDigitOf : Char → Bool} {start stop : Nat}
+    (digits : Digits separated text isDigitOf start stop) :
+    ∃ character, characterAt text start = some character ∧ isDigitOf character = true := by
+  cases digits with
+  | intro atFirst holding _ => exact ⟨_, atFirst, holding⟩
+
+theorem Digits.longer {text : String} {isDigitOf : Char → Bool} {start stop : Nat}
+    (digits : Digits separated text isDigitOf start stop) : start < stop := by
+  cases digits with
+  | intro _ _ rest =>
+    have := rest.monotone
+    have := Char.utf8Size_pos ‹Char›
+    omega
+
 theorem Identifier.deterministic {text : String} {start stop otherStop : Nat}
     (first : Identifier text start stop) (second : Identifier text start otherStop) :
     stop = otherStop := by
@@ -247,8 +327,8 @@ theorem OptionalMinus.deterministic {text : String} {position stop otherStop : N
 
 theorem Fraction.deterministic {text : String} {isDigitOf : Char → Bool}
     {position stop otherStop : Nat}
-    (first : Fraction text isDigitOf position stop)
-    (second : Fraction text isDigitOf position otherStop) : stop = otherStop := by
+    (first : Fraction separated text isDigitOf position stop)
+    (second : Fraction separated text isDigitOf position otherStop) : stop = otherStop := by
   cases first with
   | taken dot digits =>
     cases second with
@@ -264,7 +344,7 @@ theorem Fraction.deterministic {text : String} {isDigitOf : Char → Bool}
     | absent => rfl
 
 theorem Fraction.monotone {text : String} {isDigitOf : Char → Bool} {position stop : Nat}
-    (fraction : Fraction text isDigitOf position stop) : position ≤ stop := by
+    (fraction : Fraction separated text isDigitOf position stop) : position ≤ stop := by
   cases fraction with
   | taken _ digits => have := digits.longer; omega
   | absent => exact Nat.le_refl _
@@ -272,7 +352,7 @@ theorem Fraction.monotone {text : String} {isDigitOf : Char → Bool} {position 
 theorem Exponent.complete {text : String} {position digitsStart stop : Nat}
     (letter : characterAt text position = some 'e')
     (sign : OptionalMinus text (position + 1) digitsStart)
-    (digits : NonemptyRun text isDigit digitsStart stop) :
+    (digits : Digits separated text isDigit digitsStart stop) :
     exponentFollows text position = true := by
   obtain ⟨_, atDigit, holding⟩ := digits.first
   cases sign with
@@ -282,7 +362,8 @@ theorem Exponent.complete {text : String} {position digitsStart stop : Nat}
   | absent => simp [exponentFollows, characterIs_of letter, characterIs_of atDigit, holding]
 
 theorem Exponent.deterministic {text : String} {position stop otherStop : Nat}
-    (first : Exponent text position stop) (second : Exponent text position otherStop) :
+    (first : Exponent separated text position stop)
+    (second : Exponent separated text position otherStop) :
     stop = otherStop := by
   cases first with
   | taken letter sign digits =>
@@ -297,7 +378,7 @@ theorem Exponent.deterministic {text : String} {position stop otherStop : Nat}
     | absent => rfl
 
 theorem Exponent.monotone {text : String} {position stop : Nat}
-    (exponent : Exponent text position stop) : position ≤ stop := by
+    (exponent : Exponent separated text position stop) : position ≤ stop := by
   cases exponent with
   | taken _ sign digits =>
     have := digits.longer
@@ -305,7 +386,8 @@ theorem Exponent.monotone {text : String} {position stop : Nat}
   | absent => exact Nat.le_refl _
 
 theorem DecimalNumber.deterministic {text : String} {start stop otherStop : Nat}
-    (first : DecimalNumber text start stop) (second : DecimalNumber text start otherStop) :
+    (first : DecimalNumber separated text start stop)
+    (second : DecimalNumber separated text start otherStop) :
     stop = otherStop := by
   cases first with
   | intro digits fraction exponent =>
@@ -316,7 +398,8 @@ theorem DecimalNumber.deterministic {text : String} {start stop otherStop : Nat}
       exact exponent.deterministic otherExponent
 
 theorem RadixNumber.deterministic {text : String} {start stop otherStop : Nat}
-    (first : RadixNumber text start stop) (second : RadixNumber text start otherStop) :
+    (first : RadixNumber separated text start stop)
+    (second : RadixNumber separated text start otherStop) :
     stop = otherStop := by
   cases first with
   | intro radix _ sign digits fraction exponent =>
@@ -332,7 +415,8 @@ theorem RadixNumber.deterministic {text : String} {start stop otherStop : Nat}
 decimal number ends at its digits wherever an `r` follows them, and the
 radix number goes past the `r`. -/
 theorem DecimalNumber.not_radix {text : String} {start stop : Nat}
-    (decimal : DecimalNumber text start stop) (radix : RadixNumber text start stop) : False := by
+    (decimal : DecimalNumber separated text start stop)
+    (radix : RadixNumber separated text start stop) : False := by
   cases decimal with
   | intro digits fraction exponent =>
     cases radix with
@@ -350,16 +434,66 @@ theorem DecimalNumber.not_radix {text : String} {start stop : Nat}
           cases sign <;> omega
 
 theorem DecimalNumber.first {text : String} {start stop : Nat}
-    (number : DecimalNumber text start stop) :
+    (number : DecimalNumber separated text start stop) :
     ∃ character, characterAt text start = some character ∧ isDigit character = true := by
   cases number with
   | intro digits _ _ => exact digits.first
 
 theorem RadixNumber.first {text : String} {start stop : Nat}
-    (number : RadixNumber text start stop) :
+    (number : RadixNumber separated text start stop) :
     ∃ character, characterAt text start = some character ∧ isDigit character = true := by
   cases number with
   | intro radix _ _ _ _ _ => exact radix.first
+
+theorem PrefixedNumber.deterministic {text : String} {start stop otherStop : Nat}
+    (first : PrefixedNumber text start stop) (second : PrefixedNumber text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro _ letter prefixes digits =>
+    cases second with
+    | intro _ otherLetter otherPrefixes otherDigits =>
+      cases same_character letter otherLetter
+      rw [prefixes] at otherPrefixes
+      cases otherPrefixes
+      exact digits.deterministic otherDigits
+
+theorem PrefixedNumber.first {text : String} {start stop : Nat}
+    (number : PrefixedNumber text start stop) :
+    ∃ character, characterAt text start = some character ∧ isDigit character = true := by
+  cases number with
+  | intro zero _ _ _ => exact ⟨'0', zero, rfl⟩
+
+theorem PrefixedNumber.longer {text : String} {start stop : Nat}
+    (number : PrefixedNumber text start stop) : start < stop := by
+  cases number with
+  | intro _ _ _ digits => have := digits.longer; omega
+
+/-- A number after a base prefix is never a radix number: the radix
+number's radix ends at the prefix's letter, which is no `r`. -/
+theorem PrefixedNumber.not_radixNumber {text : String} {start stop otherStop : Nat}
+    (prefixed : PrefixedNumber text start stop)
+    (radix : RadixNumber separated text start otherStop) :
+    False := by
+  cases prefixed with
+  | intro zero letter prefixes _ =>
+    obtain ⟨notDigit, notUnderscore, notR, _⟩ := baseDigits_letter prefixes
+    cases radix with
+    | intro radixDigits radixLetter _ _ _ _ =>
+      cases radixDigits with
+      | intro atFirst _ rest =>
+        cases same_character zero atFirst
+        have stops := rest.stops_at letter notDigit notUnderscore
+        rw [stops] at radixLetter
+        cases same_character letter radixLetter
+        exact notR rfl
+
+theorem NumberReading.first {text : String} {afterSign : Bool} {start stop : Nat}
+    (reading : NumberReading text afterSign start stop) :
+    ∃ character, characterAt text start = some character ∧ isDigit character = true := by
+  cases reading with
+  | decimal number => exact number.first
+  | radix number _ => exact number.first
+  | prefixed number => exact number.first
 
 theorem SingleQuotedRest.deterministic {text : String} {position stop otherStop : Nat}
     (first : SingleQuotedRest text position stop) (second : SingleQuotedRest text position otherStop) :
@@ -672,8 +806,9 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
     punctuation_cases listed <;>
       (try simp only [String.reduceToList, Char.isValue] at *) <;>
       exact ⟨_, standsAt_head stands, by simp [pieceStart, tokenStart]⟩
-  | decimalNumber number => exact number.first
-  | radixNumber number _ => exact number.first
+  | decimalNumber number _ => exact number.first
+  | radixNumber number _ _ => exact number.first
+  | prefixedNumber _ number _ => exact number.first
   | singleQuotedString quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
   | doubleQuotedString string =>
     cases string with
@@ -719,7 +854,8 @@ theorem Keyword.not_setterKeyword {text : String} {start stop otherStop : Nat}
     | intro setterName _ _ => have := name.deterministic setterName; omega
 
 theorem DecimalNumber.not_radixNumber {text : String} {start stop otherStop : Nat}
-    (decimal : DecimalNumber text start stop) (radix : RadixNumber text start otherStop)
+    (decimal : DecimalNumber separated text start stop)
+    (radix : RadixNumber separated text start otherStop)
     (same : stop = otherStop) : False := by
   subst same
   exact decimal.not_radix radix
@@ -822,6 +958,7 @@ theorem Candidate.same_span {text : String} {previous : Option Piece} {start sto
     | exact (Keyword.not_setterKeyword ‹_› ‹_› same.symm).elim
     | exact (DecimalNumber.not_radixNumber ‹_› ‹_› same).elim
     | exact (DecimalNumber.not_radixNumber ‹_› ‹_› same.symm).elim
+    | exact (PrefixedNumber.not_radixNumber ‹_› ‹_›).elim
     | exact (BlockComment.not_lineComment ‹_› ‹_›).elim
     | exact (BlockComment.not_punctuation ‹_› ‹_› ‹_› ‹_›).elim
     | exact (LineComment.not_selector ‹_› ‹_›).elim
@@ -865,9 +1002,11 @@ def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool 
   | .doubleQuotedString => character == '"'
   | .assignment => character == ':'
   | .literalArray | .symbol => character == '#'
+  | .numberSeparator => isDigit character
 
-theorem LexicalRefusal.first_character {text : String} {position : Nat} {refused : Refusal}
-    (refusal : LexicalRefusal dialect text position refused) :
+theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
+    {position : Nat} {refused : Refusal}
+    (refusal : LexicalRefusal dialect text previous position refused) :
     ∃ character, characterAt text position = some character ∧
       refusalStart refused position character = true := by
   cases refusal with
@@ -881,6 +1020,9 @@ theorem LexicalRefusal.first_character {text : String} {position : Nat} {refused
   | assignment stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
   | literalArray stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
   | symbolExpected hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
+  | numberSeparator _ number _ =>
+    obtain ⟨_, atFirst, digit⟩ := number.first
+    exact ⟨_, atFirst, by simp [refusalStart, digit]⟩
 
 theorem symbolString_not_literalArray {text : String} {position : Nat}
     (quote : characterAt text (position + 1) = some '\'')
@@ -916,9 +1058,10 @@ macro_rules
 -- spec: lex.source
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
-theorem LexicalRefusal.deterministic {text : String} {position : Nat} {refused other : Refusal}
-    (first : LexicalRefusal dialect text position refused)
-    (second : LexicalRefusal dialect text position other) :
+theorem LexicalRefusal.deterministic {text : String} {previous : Option Piece} {position : Nat}
+    {refused other : Refusal}
+    (first : LexicalRefusal dialect text previous position refused)
+    (second : LexicalRefusal dialect text previous position other) :
     refused = other := by
   obtain ⟨character, atFirst, firstClass⟩ := first.first_character
   obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character
@@ -1029,7 +1172,7 @@ where no production derives a piece. -/
 theorem Candidate.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
     {piece : Piece} {refused : Refusal}
     (candidate : Candidate dialect text previous start piece stop)
-    (refusal : LexicalRefusal dialect text start refused) : False := by
+    (refusal : LexicalRefusal dialect text previous start refused) : False := by
   obtain ⟨character, atFirst, firstClass⟩ := candidate.first_character
   obtain ⟨otherCharacter, atSecond, secondClass⟩ := refusal.first_character
   cases same_character atFirst atSecond
@@ -1049,11 +1192,12 @@ theorem Candidate.not_refused {text : String} {previous : Option Piece} {start s
     | (have := SymbolBody.form_begins ‹_›; simp_all)
     | (have := same_character atFirst (BlockComment.first ‹_›); refusal_classes)
     | (have := same_character atFirst (LineComment.first ‹_›); refusal_classes)
+    | (simp [‹NumberPlaced _ _ _ _› ‹_› _ ‹NumberReading _ _ _ _›] at *; done)
 
 theorem Lexeme.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
     {piece : Piece} {refused : Refusal}
     (lexeme : Lexeme dialect text previous start piece stop)
-    (refusal : LexicalRefusal dialect text start refused) : False := by
+    (refusal : LexicalRefusal dialect text previous start refused) : False := by
   cases lexeme with
   | longest candidate _ => exact candidate.not_refused refusal
 
@@ -1068,9 +1212,9 @@ theorem Lexeme.not_at_end {text : String} {previous : Option Piece} {position ne
     rw [isEnd_no_character ends] at atFirst
     cases atFirst
 
-theorem LexicalRefusal.not_at_end {text : String} {position : Nat} {refused : Refusal}
-    (ends : isEnd text position = true)
-    (refusal : LexicalRefusal dialect text position refused) : False := by
+theorem LexicalRefusal.not_at_end {text : String} {previous : Option Piece} {position : Nat}
+    {refused : Refusal} (ends : isEnd text position = true)
+    (refusal : LexicalRefusal dialect text previous position refused) : False := by
   obtain ⟨_, atFirst, _⟩ := refusal.first_character
   rw [isEnd_no_character ends] at atFirst
   cases atFirst
@@ -1191,7 +1335,7 @@ theorem SymbolSelector.longer {text : String} {start stop : Nat}
   | intro _ _ _ rest => have := rest.monotone; omega
 
 theorem DecimalNumber.longer {text : String} {start stop : Nat}
-    (number : DecimalNumber text start stop) : start < stop := by
+    (number : DecimalNumber separated text start stop) : start < stop := by
   cases number with
   | intro digits fraction exponent =>
     have := digits.longer
@@ -1200,7 +1344,7 @@ theorem DecimalNumber.longer {text : String} {start stop : Nat}
     omega
 
 theorem RadixNumber.longer {text : String} {start stop : Nat}
-    (number : RadixNumber text start stop) : start < stop := by
+    (number : RadixNumber separated text start stop) : start < stop := by
   cases number with
   | intro radix _ sign digits fraction exponent =>
     have := radix.longer
@@ -1237,8 +1381,9 @@ theorem Candidate.longer {text : String} {previous : Option Piece} {start stop :
   | binarySelector selector _ _ => exact selector.longer
   | punctuation listed _ _ =>
     punctuation_cases listed <;> simp only [String.reduceToList, List.length_cons] <;> omega
-  | decimalNumber number => exact number.longer
-  | radixNumber number _ => exact number.longer
+  | decimalNumber number _ => exact number.longer
+  | radixNumber number _ _ => exact number.longer
+  | prefixedNumber _ number _ => exact number.longer
   | singleQuotedString _ rest => have := rest.longer; omega
   | doubleQuotedString string =>
     cases string with

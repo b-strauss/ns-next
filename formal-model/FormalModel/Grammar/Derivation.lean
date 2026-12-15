@@ -277,14 +277,38 @@ def digitValue (character : Char) : Option Nat :=
 def decimalValue (digits : List Char) : Nat :=
   digits.foldl (fun value digit => value * 10 + (digit.toNat - '0'.toNat)) 0
 
+/-- A number token's spelling as Newspeak3 writes its value: every `_`
+left out and a NewspeakNext base prefix written as its radix, `-0x1F` as
+`-16r1F` (`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`),
+as `ns_syntax::lexer::number_in_radix_form` writes it, so that the check
+and the value of a number read one spelling. A Newspeak3 number holds
+neither and comes back unchanged: only a NewspeakNext number has a `0`
+directly before an `x`, an `o` or a `b`. -/
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
+def numberInRadixForm (text : String) : String :=
+  let (sign, unsigned) : List Char × List Char :=
+    match text.toList with
+    | '-' :: rest => (['-'], rest)
+    | characters => ([], characters)
+  let spelled : List Char :=
+    match unsigned with
+    | '0' :: 'x' :: digits => ['1', '6', 'r'] ++ digits
+    | '0' :: 'o' :: digits => ['8', 'r'] ++ digits
+    | '0' :: 'b' :: digits => ['2', 'r'] ++ digits
+    | other => other
+  String.ofList (sign ++ spelled.filter (· != '_'))
+
 /-- Whether a number token denotes a number (`r[syntax.literal.number]`):
 a decimal number always; a radix number when its radix -- the digits
 before its `r` -- is between 2 and 36 and every digit of its mantissa --
 the letters and digits after the `r` up to its exponent's `e` -- is less
-than the radix: `37r1` and `2r12` denote none. -/
+than the radix: `37r1` and `2r12` denote none. A NewspeakNext number is
+read without its separators, `1_6rF_F` as `16rFF`
+(`numberInRadixForm`). -/
 -- spec: syntax.literal.number
 def radixWellFormed (text : String) : Bool :=
-  match text.toList.span (· != 'r') with
+  match (numberInRadixForm text).toList.span (· != 'r') with
   | (radixDigits, _ :: afterRadix) =>
     let radix := decimalValue radixDigits
     let mantissa := afterRadix.takeWhile (· != 'e')

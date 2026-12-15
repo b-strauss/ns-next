@@ -26,6 +26,9 @@ inductive LexicalName where
   | identifier | letter | digit | keyword | setterKeyword
   | binarySelector | symbolSelector | decimalNumber | exponent
   | radixNumber | extendedDigit | singleQuotedString | doubleQuotedString | symbol
+  | nextDecimalNumber | nextExponent | digits | nextRadixNumber | extendedDigits
+  | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
+  | binaryDigits | binaryDigit
   deriving DecidableEq, Repr
 
 /-- The lexical chapter's parsing expressions over characters: a
@@ -74,7 +77,9 @@ namespace LexicalName
 def all : List LexicalName :=
   [blockComment, lineComment, lineBreak, metadataText, tag, payload, identifier, letter, digit,
     keyword, setterKeyword, binarySelector, symbolSelector, decimalNumber, exponent,
-    radixNumber, extendedDigit, singleQuotedString, doubleQuotedString, symbol]
+    radixNumber, extendedDigit, singleQuotedString, doubleQuotedString, symbol,
+    nextDecimalNumber, nextExponent, digits, nextRadixNumber, extendedDigits, prefixedNumber,
+    hexadecimalDigits, hexadecimalDigit, octalDigits, octalDigit, binaryDigits, binaryDigit]
 
 /-- Every name is among them. -/
 theorem mem_all (name : LexicalName) : name ∈ all := by
@@ -105,6 +110,18 @@ def spelling : LexicalName → String
   | singleQuotedString => "singleQuotedString"
   | doubleQuotedString => "doubleQuotedString"
   | symbol => "symbol"
+  | nextDecimalNumber => "nextDecimalNumber"
+  | nextExponent => "nextExponent"
+  | digits => "digits"
+  | nextRadixNumber => "nextRadixNumber"
+  | extendedDigits => "extendedDigits"
+  | prefixedNumber => "prefixedNumber"
+  | hexadecimalDigits => "hexadecimalDigits"
+  | hexadecimalDigit => "hexadecimalDigit"
+  | octalDigits => "octalDigits"
+  | octalDigit => "octalDigit"
+  | binaryDigits => "binaryDigits"
+  | binaryDigit => "binaryDigit"
 
 /-- The rule of the book whose block prints the production. -/
 def bookRule : LexicalName → String
@@ -119,8 +136,17 @@ def bookRule : LexicalName → String
   | singleQuotedString => "lex.string.single-quoted"
   | doubleQuotedString => "lex.string.one-character"
   | symbol => "lex.symbol"
+  | nextDecimalNumber | nextExponent | digits | nextRadixNumber | extendedDigits =>
+    "lex.next.number.separator"
+  | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
+  | binaryDigits | binaryDigit => "lex.next.number.prefix"
 
 end LexicalName
+
+/-- A run of the digits `digit` reads with a `_` between two of them,
+one at a time, `digit ("_"? digit)*`: NewspeakNext's digits. -/
+def separatedDigits (digit : CharacterExpression) : CharacterExpression :=
+  .sequence [digit, .star (.sequence [.optional (.literal ['_']), digit])]
 
 open LexicalName in
 /-- The lexical chapter's productions. A metadata comment's production
@@ -140,6 +166,8 @@ the comment's extent being `blockComment`'s. -/
 -- spec: lex.string.double-quoted
 -- spec: lex.string.one-character
 -- spec: lex.symbol
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
 def production : LexicalName → CharacterExpression
   | blockComment =>
     .sequence [.literal ['(', '*'],
@@ -191,6 +219,27 @@ def production : LexicalName → CharacterExpression
     .sequence [.literal ['#'],
       .choice [.rule singleQuotedString, .plus (.rule keyword), .rule identifier,
         .rule symbolSelector]]
+  | nextDecimalNumber =>
+    .sequence [.optional (.literal ['-']), .rule digits,
+      .optional (.sequence [.literal ['.'], .rule digits]), .optional (.rule nextExponent)]
+  | nextExponent => .sequence [.literal ['e'], .optional (.literal ['-']), .rule digits]
+  | digits => separatedDigits (.rule digit)
+  | nextRadixNumber =>
+    .sequence [.rule digits, .literal ['r'], .optional (.literal ['-']), .rule extendedDigits,
+      .optional (.sequence [.literal ['.'], .rule extendedDigits]),
+      .optional (.rule nextExponent)]
+  | extendedDigits => separatedDigits (.rule extendedDigit)
+  | prefixedNumber =>
+    .sequence [.optional (.literal ['-']), .literal ['0'],
+      .choice [.sequence [.literal ['x'], .rule hexadecimalDigits],
+        .sequence [.literal ['o'], .rule octalDigits],
+        .sequence [.literal ['b'], .rule binaryDigits]]]
+  | hexadecimalDigits => separatedDigits (.rule hexadecimalDigit)
+  | hexadecimalDigit => .choice [.rule digit, .range 'A' 'F']
+  | octalDigits => separatedDigits (.rule octalDigit)
+  | octalDigit => .range '0' '7'
+  | binaryDigits => separatedDigits (.rule binaryDigit)
+  | binaryDigit => .choice [.literal ['0'], .literal ['1']]
 
 /-! ## Their meaning -/
 

@@ -362,12 +362,17 @@ def signed (negative : Bool) (magnitude : Nat) : Int :=
 digits, a radix number's after its `r`, a `-` in both places negating
 twice, though the lexer writes no such number, and a radix is read in
 base 10 (Bracha §5.1.1). Only an uppercase letter is an extended digit, so the
-first `r` ends the radix and the first `e` begins the exponent. -/
+first `r` ends the radix and the first `e` begins the exponent. A
+NewspeakNext number is read as Newspeak3 writes its value, without its
+separators and with its base prefix as its radix
+(`TokenCondition.numberInRadixForm`). -/
 -- spec: lex.number
 -- spec: lex.number.radix
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
 def numberParts (text : String) : NumberParts :=
   let (leadingMinus, unsigned) : Bool × List Char :=
-    match text.toList with
+    match (TokenCondition.numberInRadixForm text).toList with
     | '-' :: rest => (true, rest)
     | characters => (false, characters)
   let (radix, afterRadix) : Nat × List Char :=

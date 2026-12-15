@@ -3,7 +3,11 @@
 //! random sequences of atoms with their near misses, drawn from a seed
 //! fresh at every run and printed in the log, and every text of up to
 //! four characters over its reduced alphabet into
-//! `target/formal-model/generated/`, and the lexer's differential run
+//! `target/formal-model/generated/newspeak3/`, and the same of
+//! NewspeakNext -- each text after its language id, its catalogue's and
+//! its alphabet's own numbers and letters among them, the exhaustive texts
+//! up to three characters -- into
+//! `target/formal-model/generated/newspeakNext/`, and the lexer's differential run
 //! compares `ns-syntax`'s lexer with the model's over them; then the
 //! generated programs (`generated_programs.rs`) are written and compared
 //! by the grammar's; and the plugin's `lexerComparisonTest` compares the
@@ -20,11 +24,23 @@ use crate::{generated_programs, lexer_differential};
 /// How many random sequences the gate draws, each with its near misses.
 const RANDOM_TEXTS: u64 = 10_000;
 
-/// The longest exhaustive texts the gate writes.
+/// The longest exhaustive texts the gate writes of Newspeak3.
 const EXHAUSTIVE_LENGTH: u64 = 4;
+
+/// The longest exhaustive texts the gate writes of NewspeakNext, whose
+/// alphabet is larger by its base prefixes' letters: three characters
+/// meet every near tie of a separator and a prefix -- `1__`, `0x_`,
+/// `_.`, `0b2` -- in about a twentieth of four's texts.
+const NEXT_EXHAUSTIVE_LENGTH: u64 = 3;
 
 /// Where the gate's texts are written, relative to the repository's root.
 const GENERATED: &str = "target/formal-model/generated";
+
+/// Where the gate's Newspeak3 texts are written.
+const GENERATED_NEWSPEAK3: &str = "target/formal-model/generated/newspeak3";
+
+/// Where the gate's NewspeakNext texts are written.
+const GENERATED_NEWSPEAK_NEXT: &str = "target/formal-model/generated/newspeakNext";
 
 /// The dump of every compared text, relative to the repository's root.
 const DUMP: &str = "target/formal-model/generated-dump.jsonl";
@@ -40,6 +56,11 @@ const NEAR_MISSES_PER_TEXT: u64 = 6;
 /// How many characters the reduced alphabet of the exhaustive texts
 /// holds: `reducedAlphabet` in `Generate.lean`.
 const REDUCED_ALPHABET: u64 = 27;
+
+/// How many characters NewspeakNext's reduced alphabet holds:
+/// `reducedAlphabetOf .newspeakNext`, the base prefixes' `x`, `o` and
+/// `b` besides.
+const NEXT_REDUCED_ALPHABET: u64 = 30;
 
 /// The variable that names the seed of the random texts, so that a run's
 /// failure is repeated by setting it to the seed its log printed.
@@ -72,40 +93,52 @@ fn failure(what: &str, output: &std::process::Output) -> String {
     )
 }
 
-/// A generator's arguments for `random` inputs from `seed` and the
-/// exhaustive inputs up to `length`, written into `directory`.
-fn generator_arguments(random: u64, seed: u64, length: u64, directory: &str) -> Vec<String> {
-    vec![
-        "--random".to_string(),
-        random.to_string(),
-        "--seed".to_string(),
-        seed.to_string(),
-        "--exhaustive".to_string(),
-        length.to_string(),
-        directory.to_string(),
-    ]
+/// A generator's arguments for `random` inputs of `dialect`, where it
+/// names one, from `seed` and the exhaustive inputs up to `length`,
+/// written into `directory`.
+fn generator_arguments(
+    dialect: Option<&str>,
+    random: u64,
+    seed: u64,
+    length: u64,
+    directory: &str,
+) -> Vec<String> {
+    let named = dialect
+        .into_iter()
+        .flat_map(|dialect| ["--dialect".to_string(), dialect.to_string()]);
+    named
+        .chain([
+            "--random".to_string(),
+            random.to_string(),
+            "--seed".to_string(),
+            seed.to_string(),
+            "--exhaustive".to_string(),
+            length.to_string(),
+            directory.to_string(),
+        ])
+        .collect()
 }
 
 /// How many files `generate-lexical` writes for `random` sequences and
-/// the exhaustive texts up to `length`: each sequence with its near
-/// misses, and every text of each length from 0 over the reduced
-/// alphabet.
-fn expected_files(random: u64, length: u64) -> u64 {
+/// the exhaustive texts up to `length` over an alphabet of `alphabet`
+/// characters: each sequence with its near misses, and every text of
+/// each length from 0.
+fn expected_files(random: u64, length: u64, alphabet: u64) -> u64 {
     let exhaustive: u64 = (0..=length)
-        .map(|text_length| {
-            REDUCED_ALPHABET.pow(u32::try_from(text_length).expect("a short length"))
-        })
+        .map(|text_length| alphabet.pow(u32::try_from(text_length).expect("a short length")))
         .sum();
     random * (1 + NEAR_MISSES_PER_TEXT) + exhaustive
 }
 
-/// What one run of a generator writes: the executable and its name, how
+/// What one run of a generator writes: the executable and its name, the
+/// dialect its `--dialect` names where it is given one, how
 /// many random inputs from which seed, the exhaustive length, the
 /// directory relative to the repository's root, and how many files those
 /// arguments ask for.
 pub struct Generation<'run> {
     pub generator: &'run Path,
     pub name: &'run str,
+    pub dialect: Option<&'run str>,
     pub random: u64,
     pub seed: u64,
     pub length: u64,
@@ -121,6 +154,7 @@ pub struct Generation<'run> {
 /// here rather than passing on what it wrote.
 pub fn generate(root: &Path, generation: &Generation) -> Result<(), String> {
     let arguments = generator_arguments(
+        generation.dialect,
         generation.random,
         generation.seed,
         generation.length,
@@ -203,16 +237,36 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     let seed = seed(SEED_VARIABLE)?;
     println!("seed {seed} (repeat with {SEED_VARIABLE}={seed})");
     let started = Instant::now();
+    // A run of an earlier layout leaves no text the comparison would read.
+    let generated = root.join(GENERATED);
+    if generated.exists() {
+        std::fs::remove_dir_all(&generated)
+            .map_err(|error| format!("remove {}: {error}", generated.display()))?;
+    }
     generate(
         root,
         &Generation {
             generator: &generator,
             name: "generate-lexical",
+            dialect: Some("newspeak3"),
             random: RANDOM_TEXTS,
             seed,
             length: EXHAUSTIVE_LENGTH,
-            directory: GENERATED,
-            expected: expected_files(RANDOM_TEXTS, EXHAUSTIVE_LENGTH),
+            directory: GENERATED_NEWSPEAK3,
+            expected: expected_files(RANDOM_TEXTS, EXHAUSTIVE_LENGTH, REDUCED_ALPHABET),
+        },
+    )?;
+    generate(
+        root,
+        &Generation {
+            generator: &generator,
+            name: "generate-lexical",
+            dialect: Some("newspeakNext"),
+            random: RANDOM_TEXTS,
+            seed,
+            length: NEXT_EXHAUSTIVE_LENGTH,
+            directory: GENERATED_NEWSPEAK_NEXT,
+            expected: expected_files(RANDOM_TEXTS, NEXT_EXHAUSTIVE_LENGTH, NEXT_REDUCED_ALPHABET),
         },
     )?;
     println!("generated in {:.1?}", started.elapsed());

@@ -17,7 +17,8 @@ where it is left out:
   `random/<n>-deleted.ns`, `-doubled`, `-swapped`, `-reserved`,
   `-dollar` and `-byte-order-mark`;
 - `exhaustive/<length>/<n>.ns`, every text of each length from 0 to
-  `length` over the reduced alphabet after its dialect's header,
+  `length` over its dialect's reduced alphabet (`reducedAlphabetOf`)
+  after its dialect's header,
   numbered in the alphabet's order.
 
 A number is written with as many digits as the largest of its kind, so
@@ -104,18 +105,19 @@ def writeExhaustive (directory : System.FilePath) (dialect : Dialect) (length : 
   for textLength in List.range (length + 1) do
     let into := directory / "exhaustive" / toString textLength
     IO.FS.createDirAll into
-    let count := textCount reducedAlphabet textLength
+    let count := textCount (reducedAlphabetOf dialect) textLength
     let width := widthFor count
     for index in List.range count do
       writeText (into / s!"{padded width index}.ns")
-        (header ++ exhaustiveText reducedAlphabet textLength index)
+        (header ++ exhaustiveText (reducedAlphabetOf dialect) textLength index)
       written := written + 1
   return written
 
-/-- How many exhaustive texts of up to `length` characters there are. -/
-def exhaustiveCount (length : Nat) : Nat :=
+/-- How many exhaustive texts of `dialect` of up to `length` characters
+there are. -/
+def exhaustiveCount (dialect : Dialect) (length : Nat) : Nat :=
   (List.range (length + 1)).foldl
-    (fun total textLength => total + textCount reducedAlphabet textLength) 0
+    (fun total textLength => total + textCount (reducedAlphabetOf dialect) textLength) 0
 
 end GenerateLexical
 
@@ -128,7 +130,8 @@ def main (arguments : List String) : IO UInt32 := do
       let exhaustive ← writeExhaustive read.directory read.dialect read.exhaustive
       IO.println s!"{texts} random texts and {nearMisses} near misses from seed {read.seed}, \
         {exhaustive} texts up to {read.exhaustive} characters"
-      let asked := (read.random, read.random * mutationsPerText, exhaustiveCount read.exhaustive)
+      let asked :=
+        (read.random, read.random * mutationsPerText, exhaustiveCount read.dialect read.exhaustive)
       if (texts, nearMisses, exhaustive) == asked then
         return 0
       else

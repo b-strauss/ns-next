@@ -51,8 +51,10 @@ set_option linter.unusedSimpArgs false
 scanner unfolded, the character classes decided, the offsets added. -/
 macro "lexer_simp" : tactic => `(tactic| (
   simp [candidatesAt, whitespaceCandidates, blockCommentCandidates, lineCommentCandidates,
-    wordCandidates, selectorCandidates, punctuationCandidates, numberCandidates, stringCandidates,
-    symbolCandidates, nonemptyRunEnd, identifierEnd, runEnd, keywordEnd,
+    wordCandidates, selectorCandidates, punctuationCandidates, numberCandidates, numberReadings,
+    stringCandidates, symbolCandidates, nonemptyRunEnd, digitsEnd, digitsRestEnd,
+    prefixedNumberEnd, baseDigits, misplacedRest, ite_self, separates, isHexadecimalDigit,
+    isOctalDigit, isBinaryDigit, identifierEnd, runEnd, keywordEnd,
     setterKeywordEnd, binarySelectorEnd, symbolSelectorEnd, selectorRestEnd, decimalNumberEnd,
     radixNumberEnd, doubleQuotedEnd, fromScan, longest, tokenFound, wordKindOf, punctuation, isWhitespace,
     isIdentifierStart, isIdentifierPart, isLetter, isDigit, startsBinarySelector,
@@ -181,14 +183,32 @@ theorem catalogue_reads_as_itself : GroupReadsAsItself dialect catalogue :=
     numberAtoms_read_as_themselves |>.append stringAtoms_read_as_themselves |>.append
     whitespaceAtoms_read_as_themselves |>.append commentAtoms_read_as_themselves
 
-/-- Every atom of the catalogue has characters, the first one of
+-- The group's proof computes the lexer over each of its atoms and,
+-- before each, over every first character its boundary allows, so its
+-- work grows with the group, as `numberAtoms_read_as_themselves`'s does.
+set_option maxHeartbeats 1200000 in
+/-- NewspeakNext's numbers read as themselves in NewspeakNext, the
+dialect whose texts hold them. -/
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
+theorem nextNumberAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextNumberAtoms :=
+  ⟨by group_reads_at_end nextNumberAtoms, by group_reads_before nextNumberAtoms⟩
+
+/-- Every atom of `dialect`'s catalogue reads as itself in `dialect`. -/
+theorem catalogueOf_reads_as_itself : GroupReadsAsItself dialect (catalogueOf dialect) := by
+  cases dialect
+  · exact catalogue_reads_as_itself
+  · exact catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves
+
+/-- Every atom of a dialect's catalogue has characters, the first one of
 `firstCharacters`. -/
 theorem catalogue_spellings_begin :
-    ∀ atom ∈ catalogue, ∃ first rest, atom.spelling = first :: rest ∧ first ∈ firstCharacters := by
-  have checked : catalogue.all (fun atom => match atom.spelling with
+    ∀ atom ∈ catalogueOf dialect, ∃ first rest, atom.spelling = first :: rest ∧
+      first ∈ firstCharacters := by
+  have checked : (catalogueOf dialect).all (fun atom => match atom.spelling with
       | first :: _ => firstCharacters.contains first
       | [] => false) = true := by
-    decide +kernel
+    cases dialect <;> decide +kernel
   intro atom member
   have holds := List.all_eq_true.mp checked atom member
   cases spelled : atom.spelling with

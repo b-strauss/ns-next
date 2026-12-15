@@ -122,6 +122,7 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
         &Generation {
             generator: &generator,
             name: "generate-syntax",
+            dialect: None,
             random: RANDOM_PROGRAMS,
             seed,
             length: EXHAUSTIVE_LENGTH,

@@ -295,13 +295,237 @@ theorem optionalMinus_matches {text : String} {position stop : Nat} :
     | taken at_ => exact .optionalTaken (characterLike_spelled.taken (holds := (· == '-')) at_ (by simp))
     | absent noMinus => exact .optionalAbsent (characterLike_spelled.absent noMinus)
 
-/-- A fraction's expression, `"." digit+` over the digits `digitLike`
-reads. -/
-abbrev fractionExpression (digits : CharacterExpression) : CharacterExpression :=
-  .sequence [.literal ['.'], .plus digits]
+/-! ### Runs of digits -/
 
-theorem fraction_fails {text : String} {digits : CharacterExpression} {isDigitOf : Char → Bool}
-    (digitLike : CharacterLike text digits isDigitOf) {position : Nat} :
+/-- `expression` reads a run of digits that `holds`, a `_` between two
+of them where `separated` (`Digits`), and fails where no digit
+begins. -/
+def DigitsLike (separated : Bool) (text : String) (expression : CharacterExpression)
+    (holds : Char → Bool) : Prop :=
+  ∀ position,
+    (∀ stop, Matches text position expression (some stop) ↔
+      Digits separated text holds position stop) ∧
+    (Matches text position expression none ↔ characterIs text position holds = false)
+
+theorem DigitsLike.rule {separated : Bool} {text : String} {name : LexicalName}
+    {holds : Char → Bool} (like : DigitsLike separated text (production name) holds) :
+    DigitsLike separated text (.rule name) holds := fun position =>
+  ⟨fun stop => Matches.rule_iff.trans ((like position).1 stop),
+    Matches.rule_iff.trans (like position).2⟩
+
+theorem digitsRest_false_iff {text : String} {holds : Char → Bool} {position stop : Nat} :
+    DigitsRest false text holds position stop ↔ Run text holds position stop := by
+  constructor
+  · intro rest
+    induction rest with
+    | stop noDigit _ => exact .stop noDigit
+    | digit at_ holding _ inductionHypothesis => exact .step at_ holding inductionHypothesis
+    | separator separating => cases separating
+  · intro run
+    induction run with
+    | stop ends => exact .stop ends (by simp)
+    | step at_ holding _ inductionHypothesis => exact .digit at_ holding inductionHypothesis
+
+/-- Newspeak3's `digit+` reads its digits unseparated. -/
+theorem CharacterLike.plus_digits {text : String} {expression : CharacterExpression}
+    {holds : Char → Bool} (like : CharacterLike text expression holds) :
+    DigitsLike false text (.plus expression) holds := by
+  intro position
+  refine ⟨fun stop => ?_, like.plus_fails⟩
+  rw [like.plus_run]
+  constructor
+  · rintro ⟨at_, holding, rest⟩
+    exact .intro at_ holding (digitsRest_false_iff.2 rest)
+  · rintro ⟨at_, holding, rest⟩
+    exact .intro at_ holding (digitsRest_false_iff.1 rest)
+
+/-- A separated run's repeated item, `"_"? digit`. -/
+abbrev separatedItem (digit : CharacterExpression) : CharacterExpression :=
+  .sequence [.optional (.literal ['_']), digit]
+
+section Separated
+
+variable {text : String} {digit : CharacterExpression} {holds : Char → Bool}
+
+theorem underscore_not_digit (notUnderscore : holds '_' = false) {position : Nat}
+    {character : Char} (at_ : characterAt text position = some character)
+    (holding : holds character = true) : characterIs text position (· == '_') = false := by
+  rw [characterIs_of at_]
+  simp only [beq_eq_false_iff_ne, ne_eq]
+  rintro rfl
+  rw [notUnderscore] at holding
+  cases holding
+
+theorem separatedItem_some (like : CharacterLike text digit holds)
+    (notUnderscore : holds '_' = false) {position stop : Nat} :
+    Matches text position (separatedItem digit) (some stop) ↔
+      (∃ character, characterAt text position = some character ∧ holds character = true ∧
+          stop = position + character.utf8Size) ∨
+        (characterAt text position = some '_' ∧
+          ∃ character, characterAt text (position + 1) = some character ∧
+            holds character = true ∧ stop = position + 1 + character.utf8Size) := by
+  constructor
+  · intro matched
+    obtain ⟨middle, separator, rest⟩ := matched.sequence_cons_some
+    have taken := rest.sequence_single
+    rcases separator.optional_cases with present | ⟨rfl, _⟩
+    · obtain ⟨character, at_, isUnderscore, rfl⟩ := characterLike_spelled.success present
+      simp at isUnderscore
+      subst isUnderscore
+      exact .inr ⟨at_, like.success taken⟩
+    · exact .inl (like.success taken)
+  · rintro (⟨character, at_, holding, rfl⟩ | ⟨underscore, character, at_, holding, rfl⟩)
+    · exact .sequenceStep (.optionalAbsent
+        (characterLike_spelled.absent (underscore_not_digit notUnderscore at_ holding)))
+        (.sequenceStep (like.taken at_ holding) .sequenceEmpty)
+    · exact .sequenceStep
+        (.optionalTaken (characterLike_spelled.taken (holds := (· == '_')) underscore (by simp)))
+        (.sequenceStep (like.taken at_ holding) .sequenceEmpty)
+
+theorem separatedItem_none (like : CharacterLike text digit holds)
+    (notUnderscore : holds '_' = false) {position : Nat} :
+    Matches text position (separatedItem digit) none ↔
+      characterIs text position holds = false ∧
+        (characterIs text position (· == '_') && characterIs text (position + 1) holds) =
+          false := by
+  constructor
+  · intro matched
+    cases matched with
+    | sequenceFails separatorFailed => exact separatorFailed.optional_some.elim
+    | sequenceStep separator rest =>
+      rename_i middle
+      have digitFailed : characterIs text middle holds = false := by
+        cases rest with
+        | sequenceFails failed => exact like.failure failed
+        | sequenceStep _ empty => cases empty.sequence_nil
+      rcases separator.optional_cases with present | ⟨rfl, absent⟩
+      · obtain ⟨character, at_, isUnderscore, rfl⟩ := characterLike_spelled.success present
+        simp at isUnderscore
+        subst isUnderscore
+        have later : characterIs text (position + 1) holds = false := digitFailed
+        simp [characterIs_of at_, notUnderscore, later]
+      · simp [digitFailed, characterLike_spelled.failure absent]
+  · rintro ⟨noDigit, noSeparator⟩
+    cases underscore : characterIs text position (· == '_')
+    · exact .sequenceStep (.optionalAbsent (characterLike_spelled.absent underscore))
+        (.sequenceFails (like.absent noDigit))
+    · cases at_ : characterAt text position with
+      | none => simp [characterIs, at_] at underscore
+      | some character =>
+        rw [characterIs_of at_] at underscore
+        simp at underscore
+        subst underscore
+        have later : characterIs text (position + 1) holds = false := by
+          simpa [characterIs_of at_] using noSeparator
+        exact .sequenceStep
+          (.optionalTaken (characterLike_spelled.taken (holds := (· == '_')) at_ (by simp)))
+          (.sequenceFails (like.absent
+            (show characterIs text (position + '_'.utf8Size) holds = false from later)))
+
+theorem separatedStar_some (like : CharacterLike text digit holds)
+    (notUnderscore : holds '_' = false) {position stop : Nat} :
+    Matches text position (.star (separatedItem digit)) (some stop) ↔
+      DigitsRest true text holds position stop := by
+  constructor
+  · intro matched
+    generalize shape : CharacterExpression.star (separatedItem digit) = written at matched
+    generalize outcome : (some stop : Option Nat) = result at matched
+    induction matched generalizing stop with
+    | starStop failed =>
+      cases shape
+      cases outcome
+      obtain ⟨noDigit, noSeparator⟩ := (separatedItem_none like notUnderscore).1 failed
+      exact .stop noDigit (by simpa using noSeparator)
+    | starStep taken _ _ restIh =>
+      cases shape
+      rcases (separatedItem_some like notUnderscore).1 taken with
+        ⟨character, at_, holding, rfl⟩ | ⟨underscore, character, at_, holding, rfl⟩
+      · exact .digit at_ holding (restIh rfl outcome)
+      · exact .separator rfl underscore (by simp [characterIs_of at_, holding])
+          (.digit at_ holding (restIh rfl outcome))
+    | _ => cases shape
+  · intro rest
+    induction rest with
+    | stop noDigit noSeparator =>
+      exact .starStop
+        ((separatedItem_none like notUnderscore).2 ⟨noDigit, by simpa using noSeparator⟩)
+    | digit at_ holding _ inductionHypothesis =>
+      exact .starStep ((separatedItem_some like notUnderscore).2 (.inl ⟨_, at_, holding, rfl⟩))
+        inductionHypothesis
+    | separator _ underscore digitAfter _ inductionHypothesis =>
+      cases inductionHypothesis with
+      | starStop failed =>
+        have := ((separatedItem_none like notUnderscore).1 failed).1
+        rw [digitAfter] at this
+        cases this
+      | starStep taken rest =>
+        rcases (separatedItem_some like notUnderscore).1 taken with
+          ⟨character, at_, holding, rfl⟩ | ⟨otherUnderscore, _⟩
+        · exact .starStep ((separatedItem_some like notUnderscore).2
+            (.inr ⟨underscore, character, at_, holding, rfl⟩)) rest
+        · simp [characterIs_of otherUnderscore, notUnderscore] at digitAfter
+
+/-- NewspeakNext's `digit ("_"? digit)*` reads its digits separated. -/
+theorem CharacterLike.separated_digits (like : CharacterLike text digit holds)
+    (notUnderscore : holds '_' = false) :
+    DigitsLike true text (separatedDigits digit) holds := by
+  intro position
+  refine ⟨fun stop => ⟨?_, ?_⟩, ⟨?_, ?_⟩⟩
+  · intro matched
+    obtain ⟨middle, first, rest⟩ := matched.sequence_cons_some
+    obtain ⟨character, at_, holding, rfl⟩ := like.success first
+    exact .intro at_ holding ((separatedStar_some like notUnderscore).1 rest.sequence_single)
+  · rintro ⟨at_, holding, rest⟩
+    exact .sequenceStep (like.taken at_ holding)
+      (.sequenceStep ((separatedStar_some like notUnderscore).2 rest) .sequenceEmpty)
+  · intro matched
+    cases matched with
+    | sequenceFails failed => exact like.failure failed
+    | sequenceStep _ rest =>
+      cases rest with
+      | sequenceFails failed => exact failed.star_some.elim
+      | sequenceStep _ empty => cases empty.sequence_nil
+  · intro absent
+    exact .sequenceFails (like.absent absent)
+
+end Separated
+
+theorem characterLike_hexadecimalDigit {text : String} :
+    CharacterLike text (.rule .hexadecimalDigit) isHexadecimalDigit :=
+  (characterLike_rule (name := .hexadecimalDigit)
+    (characterLike_choice_cons characterLike_digit
+      (characterLike_choice_cons characterLike_range characterLike_choice_nil))).congr
+    (fun character => by simp [isHexadecimalDigit, inRange])
+
+theorem characterLike_octalDigit {text : String} :
+    CharacterLike text (.rule .octalDigit) isOctalDigit :=
+  (characterLike_rule (name := .octalDigit) characterLike_range).congr
+    (fun character => by simp [isOctalDigit, inRange])
+
+theorem characterLike_binaryDigit {text : String} :
+    CharacterLike text (.rule .binaryDigit) isBinaryDigit :=
+  (characterLike_rule (name := .binaryDigit)
+    (characterLike_choice_cons characterLike_spelled
+      (characterLike_choice_cons characterLike_spelled characterLike_choice_nil))).congr
+    (fun character => by simp [isBinaryDigit])
+
+theorem digits_like {text : String} : DigitsLike true text (.rule .digits) isDigit :=
+  DigitsLike.rule (characterLike_digit.separated_digits rfl)
+
+theorem extendedDigits_like {text : String} :
+    DigitsLike true text (.rule .extendedDigits) isExtendedDigit :=
+  DigitsLike.rule (characterLike_extendedDigit.separated_digits rfl)
+
+/-! ### Fractions and exponents -/
+
+/-- A fraction's expression, `"." digits` over the digits
+`digitsLike` reads. -/
+abbrev fractionExpression (digits : CharacterExpression) : CharacterExpression :=
+  .sequence [.literal ['.'], digits]
+
+theorem fraction_fails {separated : Bool} {text : String} {digits : CharacterExpression}
+    {isDigitOf : Char → Bool} (digitsLike : DigitsLike separated text digits isDigitOf)
+    {position : Nat} :
     Matches text position (fractionExpression digits) none ↔
       fractionFollows text isDigitOf position = false := by
   constructor
@@ -315,7 +539,7 @@ theorem fraction_fails {text : String} {digits : CharacterExpression} {isDigitOf
       cases rest with
       | sequenceFails noDigit =>
         have noDigit : characterIs text (position + 1) isDigitOf = false :=
-          digitLike.plus_fails.1 noDigit
+          (digitsLike _).2.1 noDigit
         simp [fractionFollows, characterIs_of at_, noDigit]
       | sequenceStep _ empty => cases empty.sequence_nil
   · intro incomplete
@@ -330,13 +554,13 @@ theorem fraction_fails {text : String} {digits : CharacterExpression} {isDigitOf
         have noDigit : characterIs text (position + 1) isDigitOf = false := by
           simpa [fractionFollows, characterIs_of at_] using incomplete
         exact .sequenceStep (characterLike_spelled.taken (holds := (· == '.')) at_ (by simp))
-          (.sequenceFails (digitLike.plus_fails.2 noDigit))
+          (.sequenceFails ((digitsLike _).2.2 noDigit))
 
-theorem fraction_matches {text : String} {digits : CharacterExpression}
-    {isDigitOf : Char → Bool} (digitLike : CharacterLike text digits isDigitOf)
+theorem fraction_matches {separated : Bool} {text : String} {digits : CharacterExpression}
+    {isDigitOf : Char → Bool} (digitsLike : DigitsLike separated text digits isDigitOf)
     {position stop : Nat} :
     Matches text position (.optional (fractionExpression digits)) (some stop) ↔
-      Fraction text isDigitOf position stop := by
+      Fraction separated text isDigitOf position stop := by
   constructor
   · intro matched
     rcases matched.optional_cases with taken | ⟨rfl, failed⟩
@@ -344,21 +568,37 @@ theorem fraction_matches {text : String} {digits : CharacterExpression}
       obtain ⟨character, at_, isDot, rfl⟩ := characterLike_spelled.success dot
       simp at isDot
       subst isDot
-      exact .taken at_ (digitLike.plus_run.1 rest.sequence_single)
-    · exact .absent ((fraction_fails digitLike).1 failed)
+      exact .taken at_ (((digitsLike _).1 _).1 rest.sequence_single)
+    · exact .absent ((fraction_fails digitsLike).1 failed)
   · intro fraction
     cases fraction with
     | taken dot run =>
       exact .optionalTaken (.sequenceStep
         (characterLike_spelled.taken (holds := (· == '.')) dot (by simp))
-        (.sequenceStep (digitLike.plus_run.2 run) .sequenceEmpty))
-    | absent incomplete => exact .optionalAbsent ((fraction_fails digitLike).2 incomplete)
+        (.sequenceStep (((digitsLike _).1 _).2 run) .sequenceEmpty))
+    | absent incomplete => exact .optionalAbsent ((fraction_fails digitsLike).2 incomplete)
 
-theorem exponent_some {text : String} {position stop : Nat} :
-    Matches text position (production .exponent) (some stop) ↔
+theorem minus_not_digit {text : String} {position : Nat}
+    (at_ : characterAt text position = some '-') : characterIs text position isDigit = false := by
+  rw [characterIs_of at_]
+  rfl
+
+section Exponent
+
+variable {separated : Bool} {text : String} {name : LexicalName} {digits : CharacterExpression}
+
+/-- An exponent's production is `"e" "-"? digits` over `digits`:
+Newspeak3's `exponent` and NewspeakNext's `nextExponent`. -/
+def ExponentShape (name : LexicalName) (digits : CharacterExpression) : Prop :=
+  production name = .sequence [.literal ['e'], .optional (.literal ['-']), digits]
+
+theorem exponent_some (shape : ExponentShape name digits)
+    (digitsLike : DigitsLike separated text digits isDigit) {position stop : Nat} :
+    Matches text position (production name) (some stop) ↔
       ∃ digitsStart, characterAt text position = some 'e' ∧
         OptionalMinus text (position + 1) digitsStart ∧
-        NonemptyRun text isDigit digitsStart stop := by
+        Digits separated text isDigit digitsStart stop := by
+  rw [shape]
   constructor
   · intro matched
     obtain ⟨middle, letter, rest⟩ := matched.sequence_cons_some
@@ -367,19 +607,16 @@ theorem exponent_some {text : String} {position stop : Nat} :
     subst isE
     obtain ⟨digitsStart, sign, rest⟩ := rest.sequence_cons_some
     exact ⟨digitsStart, at_, optionalMinus_matches.1 sign,
-      characterLike_digit.plus_run.1 rest.sequence_single⟩
-  · rintro ⟨digitsStart, at_, sign, digits⟩
+      ((digitsLike _).1 _).1 rest.sequence_single⟩
+  · rintro ⟨digitsStart, at_, sign, run⟩
     exact .sequenceStep (characterLike_spelled.taken (holds := (· == 'e')) at_ (by simp))
       (.sequenceStep (optionalMinus_matches.2 sign)
-        (.sequenceStep (characterLike_digit.plus_run.2 digits) .sequenceEmpty))
+        (.sequenceStep (((digitsLike _).1 _).2 run) .sequenceEmpty))
 
-theorem minus_not_digit {text : String} {position : Nat}
-    (at_ : characterAt text position = some '-') : characterIs text position isDigit = false := by
-  rw [characterIs_of at_]
-  rfl
-
-theorem exponent_fails {text : String} {position : Nat} :
-    Matches text position (production .exponent) none ↔ exponentFollows text position = false := by
+theorem exponent_fails (shape : ExponentShape name digits)
+    (digitsLike : DigitsLike separated text digits isDigit) {position : Nat} :
+    Matches text position (production name) none ↔ exponentFollows text position = false := by
+  rw [shape]
   constructor
   · intro matched
     cases matched with
@@ -396,7 +633,7 @@ theorem exponent_fails {text : String} {position : Nat} :
         cases rest with
         | sequenceStep _ empty => cases empty.sequence_nil
         | sequenceFails digitsFailed =>
-          have noDigit := characterLike_digit.plus_fails.1 digitsFailed
+          have noDigit := (digitsLike _).2.1 digitsFailed
           rcases sign.optional_cases with taken | ⟨rfl, failed⟩
           · obtain ⟨minus, minusAt, isMinus, rfl⟩ := characterLike_spelled.success taken
             simp at isMinus
@@ -432,30 +669,134 @@ theorem exponent_fails {text : String} {position : Nat} :
               · exact noLater
             exact .sequenceStep taken (.sequenceStep
               (.optionalTaken (characterLike_spelled.taken (holds := (· == '-')) minus (by simp)))
-              (.sequenceFails (characterLike_digit.plus_fails.2 noLater)))
+              (.sequenceFails ((digitsLike _).2.2 noLater)))
           · exact .sequenceStep taken (.sequenceStep
               (.optionalAbsent (characterLike_spelled.absent
                 (by rw [characterIs_of minus]; simpa using isMinus)))
-              (.sequenceFails (characterLike_digit.plus_fails.2 noDigit)))
+              (.sequenceFails ((digitsLike _).2.2 noDigit)))
         | none =>
           exact .sequenceStep taken (.sequenceStep
             (.optionalAbsent (characterLike_spelled.absent (by simp [characterIs, minus])))
-            (.sequenceFails (characterLike_digit.plus_fails.2 noDigit)))
+            (.sequenceFails ((digitsLike _).2.2 noDigit)))
 
-theorem exponent_matches {text : String} {position stop : Nat} :
-    Matches text position (.optional (.rule .exponent)) (some stop) ↔
-      Exponent text position stop := by
+theorem exponent_matches (shape : ExponentShape name digits)
+    (digitsLike : DigitsLike separated text digits isDigit) {position stop : Nat} :
+    Matches text position (.optional (.rule name)) (some stop) ↔
+      Exponent separated text position stop := by
   constructor
   · intro matched
     rcases matched.optional_cases with taken | ⟨rfl, failed⟩
-    · obtain ⟨digitsStart, at_, sign, digits⟩ := exponent_some.1 (Matches.rule_iff.1 taken)
-      exact .taken at_ sign digits
-    · exact .absent (exponent_fails.1 (Matches.rule_iff.1 failed))
+    · obtain ⟨digitsStart, at_, sign, run⟩ :=
+        (exponent_some shape digitsLike).1 (Matches.rule_iff.1 taken)
+      exact .taken at_ sign run
+    · exact .absent ((exponent_fails shape digitsLike).1 (Matches.rule_iff.1 failed))
   · intro exponent
     cases exponent with
-    | taken letter sign digits =>
-      exact .optionalTaken (.rule (exponent_some.2 ⟨_, letter, sign, digits⟩))
-    | absent incomplete => exact .optionalAbsent (.rule (exponent_fails.2 incomplete))
+    | taken letter sign run =>
+      exact .optionalTaken (.rule ((exponent_some shape digitsLike).2 ⟨_, letter, sign, run⟩))
+    | absent incomplete =>
+      exact .optionalAbsent (.rule ((exponent_fails shape digitsLike).2 incomplete))
+
+end Exponent
+
+/-! ### The numbers -/
+
+section Numbers
+
+variable {separated : Bool} {text : String}
+
+/-- A decimal number's production, `"-"? digits ("." digits)?
+exponent?`, over `digits` and the exponent `exponentName`. -/
+theorem decimalShape_matches {expression digits : CharacterExpression}
+    {exponentName : LexicalName} {exponentDigits : CharacterExpression}
+    (shape : expression = .sequence [.optional (.literal ['-']), digits,
+      .optional (fractionExpression digits), .optional (.rule exponentName)])
+    (digitsLike : DigitsLike separated text digits isDigit)
+    (exponentShape : ExponentShape exponentName exponentDigits)
+    (exponentDigitsLike : DigitsLike separated text exponentDigits isDigit) {start stop : Nat} :
+    Matches text start expression (some stop) ↔
+      ∃ digitsStart, OptionalMinus text start digitsStart ∧
+        DecimalNumber separated text digitsStart stop := by
+  subst shape
+  constructor
+  · intro matched
+    obtain ⟨digitsStart, sign, rest⟩ := matched.sequence_cons_some
+    obtain ⟨integerStop, integer, rest⟩ := rest.sequence_cons_some
+    obtain ⟨fractionStop, fraction, rest⟩ := rest.sequence_cons_some
+    exact ⟨digitsStart, optionalMinus_matches.1 sign,
+      .intro (((digitsLike _).1 _).1 integer) ((fraction_matches digitsLike).1 fraction)
+        ((exponent_matches exponentShape exponentDigitsLike).1 rest.sequence_single)⟩
+  · rintro ⟨digitsStart, sign, integer, fraction, exponent⟩
+    exact .sequenceStep (optionalMinus_matches.2 sign)
+      (.sequenceStep (((digitsLike _).1 _).2 integer)
+        (.sequenceStep ((fraction_matches digitsLike).2 fraction)
+          (.sequenceStep ((exponent_matches exponentShape exponentDigitsLike).2 exponent)
+            .sequenceEmpty)))
+
+/-- A radix number's production, `digits "r" "-"? extendedDigits ("."
+extendedDigits)? exponent?`. -/
+theorem radixShape_matches {expression digits extendedDigits : CharacterExpression}
+    {exponentName : LexicalName} {exponentDigits : CharacterExpression}
+    (shape : expression = .sequence [digits, .literal ['r'], .optional (.literal ['-']),
+      extendedDigits, .optional (fractionExpression extendedDigits),
+      .optional (.rule exponentName)])
+    (digitsLike : DigitsLike separated text digits isDigit)
+    (extendedLike : DigitsLike separated text extendedDigits isExtendedDigit)
+    (exponentShape : ExponentShape exponentName exponentDigits)
+    (exponentDigitsLike : DigitsLike separated text exponentDigits isDigit) {start stop : Nat} :
+    Matches text start expression (some stop) ↔ RadixNumber separated text start stop := by
+  subst shape
+  constructor
+  · intro matched
+    obtain ⟨radixStop, radix, rest⟩ := matched.sequence_cons_some
+    obtain ⟨letterStop, letter, rest⟩ := rest.sequence_cons_some
+    obtain ⟨character, at_, isR, rfl⟩ := characterLike_spelled.success letter
+    simp at isR
+    subst isR
+    obtain ⟨digitsStart, sign, rest⟩ := rest.sequence_cons_some
+    obtain ⟨integerStop, integer, rest⟩ := rest.sequence_cons_some
+    obtain ⟨fractionStop, fraction, rest⟩ := rest.sequence_cons_some
+    exact .intro (((digitsLike _).1 _).1 radix) at_ (optionalMinus_matches.1 sign)
+      (((extendedLike _).1 _).1 integer) ((fraction_matches extendedLike).1 fraction)
+      ((exponent_matches exponentShape exponentDigitsLike).1 rest.sequence_single)
+  · rintro ⟨radix, letter, sign, integer, fraction, exponent⟩
+    exact .sequenceStep (((digitsLike _).1 _).2 radix)
+      (.sequenceStep (characterLike_spelled.taken (holds := (· == 'r')) letter (by simp))
+        (.sequenceStep (optionalMinus_matches.2 sign)
+          (.sequenceStep (((extendedLike _).1 _).2 integer)
+            (.sequenceStep ((fraction_matches extendedLike).2 fraction)
+              (.sequenceStep ((exponent_matches exponentShape exponentDigitsLike).2 exponent)
+                .sequenceEmpty)))))
+
+/-- A base prefix's letter and its digits, `"x" hexadecimalDigits` and
+its neighbours. -/
+theorem baseShape_matches {letter : Char} {digits : CharacterExpression}
+    {isBaseDigit : Char → Bool} (prefixes : baseDigits letter = some isBaseDigit)
+    (like : DigitsLike true text digits isBaseDigit) {position stop : Nat} :
+    Matches text position (.sequence [.literal [letter], digits]) (some stop) ↔
+      characterAt text position = some letter ∧
+        Digits true text isBaseDigit (position + 1) stop := by
+  have size := (baseDigits_letter prefixes).2.2.2
+  constructor
+  · intro matched
+    obtain ⟨middle, first, rest⟩ := matched.sequence_cons_some
+    obtain ⟨character, at_, isLetter, rfl⟩ := characterLike_spelled.success first
+    simp at isLetter
+    subst isLetter
+    rw [size] at rest
+    exact ⟨at_, ((like _).1 _).1 rest.sequence_single⟩
+  · rintro ⟨at_, run⟩
+    have taken := characterLike_spelled.taken (holds := (· == letter)) at_ (by simp)
+    rw [size] at taken
+    exact .sequenceStep taken (.sequenceStep (((like _).1 _).2 run) .sequenceEmpty)
+
+/-- A base whose letter does not stand fails. -/
+theorem baseShape_fails {letter : Char} {digits : CharacterExpression} {position : Nat}
+    (absent : characterIs text position (· == letter) = false) :
+    Matches text position (.sequence [.literal [letter], digits]) none :=
+  .sequenceFails (characterLike_spelled.absent absent)
+
+end Numbers
 
 /-- `decimalNumber ← "-"? digit+ ("." digit+)? exponent?` is a
 `DecimalNumber` after an optional `-`: the segmentation reads that `-`
@@ -465,49 +806,98 @@ as a piece of its own joined to the number (`r[lex.number.sign]`). -/
 theorem decimalNumber_matches {text : String} {start stop : Nat} :
     Matches text start (.rule .decimalNumber) (some stop) ↔
       ∃ digitsStart, OptionalMinus text start digitsStart ∧
-        DecimalNumber text digitsStart stop := by
+        DecimalNumber false text digitsStart stop := by
   rw [Matches.rule_iff]
-  constructor
-  · intro matched
-    obtain ⟨digitsStart, sign, rest⟩ := matched.sequence_cons_some
-    obtain ⟨integerStop, digits, rest⟩ := rest.sequence_cons_some
-    obtain ⟨fractionStop, fraction, rest⟩ := rest.sequence_cons_some
-    exact ⟨digitsStart, optionalMinus_matches.1 sign,
-      .intro (characterLike_digit.plus_run.1 digits) ((fraction_matches characterLike_digit).1 fraction)
-        (exponent_matches.1 rest.sequence_single)⟩
-  · rintro ⟨digitsStart, sign, digits, fraction, exponent⟩
-    exact .sequenceStep (optionalMinus_matches.2 sign)
-      (.sequenceStep (characterLike_digit.plus_run.2 digits)
-        (.sequenceStep ((fraction_matches characterLike_digit).2 fraction)
-          (.sequenceStep (exponent_matches.2 exponent) .sequenceEmpty)))
+  exact decimalShape_matches rfl characterLike_digit.plus_digits (exponentName := .exponent)
+    rfl characterLike_digit.plus_digits
 
 /-- `radixNumber ← digit+ "r" "-"? extendedDigit+ ("." extendedDigit+)? exponent?`
 is `RadixNumber`. -/
 -- spec: lex.number.radix
 theorem radixNumber_matches {text : String} {start stop : Nat} :
-    Matches text start (.rule .radixNumber) (some stop) ↔ RadixNumber text start stop := by
+    Matches text start (.rule .radixNumber) (some stop) ↔ RadixNumber false text start stop := by
   rw [Matches.rule_iff]
+  exact radixShape_matches rfl characterLike_digit.plus_digits
+    characterLike_extendedDigit.plus_digits (exponentName := .exponent) rfl
+    characterLike_digit.plus_digits
+
+/-- `nextDecimalNumber ← "-"? digits ("." digits)? nextExponent?`, with
+`digits ← digit ("_"? digit)*`, is NewspeakNext's `DecimalNumber`, its
+digits separated, after an optional `-`. -/
+-- spec: lex.next.number.separator
+theorem nextDecimalNumber_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .nextDecimalNumber) (some stop) ↔
+      ∃ digitsStart, OptionalMinus text start digitsStart ∧
+        DecimalNumber true text digitsStart stop := by
+  rw [Matches.rule_iff]
+  exact decimalShape_matches rfl digits_like (exponentName := .nextExponent) rfl digits_like
+
+/-- `nextRadixNumber ← digits "r" "-"? extendedDigits ("."
+extendedDigits)? nextExponent?` is NewspeakNext's `RadixNumber`. -/
+-- spec: lex.next.number.separator
+theorem nextRadixNumber_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .nextRadixNumber) (some stop) ↔
+      RadixNumber true text start stop := by
+  rw [Matches.rule_iff]
+  exact radixShape_matches rfl digits_like extendedDigits_like (exponentName := .nextExponent)
+    rfl digits_like
+
+/-- `prefixedNumber ← "-"? "0" ("x" hexadecimalDigits | "o" octalDigits
+| "b" binaryDigits)` is a `PrefixedNumber` after an optional `-`, read
+as a decimal number's sign is (`r[lex.number.sign]`). -/
+-- spec: lex.next.number.prefix
+theorem prefixedNumber_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .prefixedNumber) (some stop) ↔
+      ∃ digitsStart, OptionalMinus text start digitsStart ∧
+        PrefixedNumber text digitsStart stop := by
+  rw [Matches.rule_iff]
+  have hexadecimal : DigitsLike true text (.rule .hexadecimalDigits) isHexadecimalDigit :=
+    DigitsLike.rule (characterLike_hexadecimalDigit.separated_digits rfl)
+  have octal : DigitsLike true text (.rule .octalDigits) isOctalDigit :=
+    DigitsLike.rule (characterLike_octalDigit.separated_digits rfl)
+  have binary : DigitsLike true text (.rule .binaryDigits) isBinaryDigit :=
+    DigitsLike.rule (characterLike_binaryDigit.separated_digits rfl)
   constructor
   · intro matched
-    obtain ⟨radixStop, radix, rest⟩ := matched.sequence_cons_some
-    obtain ⟨letterStop, letter, rest⟩ := rest.sequence_cons_some
-    obtain ⟨character, at_, isR, rfl⟩ := characterLike_spelled.success letter
-    simp at isR
-    subst isR
-    obtain ⟨digitsStart, sign, rest⟩ := rest.sequence_cons_some
-    obtain ⟨integerStop, digits, rest⟩ := rest.sequence_cons_some
-    obtain ⟨fractionStop, fraction, rest⟩ := rest.sequence_cons_some
-    exact .intro (characterLike_digit.plus_run.1 radix) at_ (optionalMinus_matches.1 sign)
-      (characterLike_extendedDigit.plus_run.1 digits)
-      ((fraction_matches characterLike_extendedDigit).1 fraction)
-      (exponent_matches.1 rest.sequence_single)
-  · rintro ⟨radix, letter, sign, digits, fraction, exponent⟩
-    exact .sequenceStep (characterLike_digit.plus_run.2 radix)
-      (.sequenceStep (characterLike_spelled.taken (holds := (· == 'r')) letter (by simp))
-        (.sequenceStep (optionalMinus_matches.2 sign)
-          (.sequenceStep (characterLike_extendedDigit.plus_run.2 digits)
-            (.sequenceStep ((fraction_matches characterLike_extendedDigit).2 fraction)
-              (.sequenceStep (exponent_matches.2 exponent) .sequenceEmpty)))))
+    obtain ⟨digitsStart, sign, rest⟩ := matched.sequence_cons_some
+    obtain ⟨zeroStop, zero, rest⟩ := rest.sequence_cons_some
+    obtain ⟨character, zeroAt, isZero, rfl⟩ := characterLike_spelled.success zero
+    simp at isZero
+    subst isZero
+    have chosen := rest.sequence_single
+    refine ⟨digitsStart, optionalMinus_matches.1 sign, ?_⟩
+    cases chosen with
+    | choiceFirst taken =>
+      obtain ⟨letterAt, run⟩ := (baseShape_matches rfl hexadecimal).1 taken
+      exact .intro zeroAt letterAt rfl run
+    | choiceNext _ chosen =>
+      cases chosen with
+      | choiceFirst taken =>
+        obtain ⟨letterAt, run⟩ := (baseShape_matches rfl octal).1 taken
+        exact .intro zeroAt letterAt rfl run
+      | choiceNext _ chosen =>
+        cases chosen with
+        | choiceFirst taken =>
+          obtain ⟨letterAt, run⟩ := (baseShape_matches rfl binary).1 taken
+          exact .intro zeroAt letterAt rfl run
+        | choiceNext _ chosen => cases chosen.choice_nil
+  · rintro ⟨digitsStart, sign, ⟨zeroAt, letterAt, prefixes, run⟩⟩
+    have zero := characterLike_spelled.taken (holds := (· == '0')) zeroAt (by simp)
+    refine .sequenceStep (optionalMinus_matches.2 sign) (.sequenceStep zero
+      (.sequenceStep ?_ .sequenceEmpty))
+    replace letterAt : characterAt text (digitsStart + '0'.utf8Size) = _ := letterAt
+    unfold baseDigits at prefixes
+    split at prefixes
+    · cases prefixes
+      exact .choiceFirst ((baseShape_matches rfl hexadecimal).2 ⟨letterAt, run⟩)
+    · cases prefixes
+      exact .choiceNext (baseShape_fails (by rw [characterIs_of letterAt]; rfl))
+        (.choiceFirst ((baseShape_matches rfl octal).2 ⟨letterAt, run⟩))
+    · cases prefixes
+      exact .choiceNext (baseShape_fails (by rw [characterIs_of letterAt]; rfl))
+        (.choiceNext (baseShape_fails (by rw [characterIs_of letterAt]; rfl))
+          (.choiceFirst ((baseShape_matches rfl binary).2 ⟨letterAt, run⟩)))
+    · cases prefixes
 
 /-! ## Strings -/
 
