@@ -16,10 +16,14 @@ already selects the dialect -- `Newspeak3` or none, or `NewspeakNext`,
 whose grammar is for now Newspeak3's -- and the formal model,
 `ns-syntax`, the dumps and the differential runs carry it, so that
 NewspeakNext's own productions are added without rebuilding them. Which
-syntax that is, is a design question: the issue records the special
+syntax that is, is a design question, being decided with the user on
+the branch `feature/newspeaknext-syntax`: the issue records the special
 rules the grammar layer had to build where Newspeak3's syntax is
-ambiguous. It needs its decisions taken with the user and a plan of its
-own.
+ambiguous, the decisions taken on 2026-12-14 and 2026-12-15 -- braces,
+`extends` and `with`, the literals, a lexical structure of its own --
+and what is deferred and still open. A map literal is not part of it
+([issue 429](issues/0429-there-is-no-map-literal.md)). It needs its
+remaining decisions and a plan of its own.
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue

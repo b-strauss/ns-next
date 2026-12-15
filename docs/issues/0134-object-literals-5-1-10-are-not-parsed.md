@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-09-28
 origin: "From the specification's gap `syntax.gap.object-literal`; `frontend.md`, \"Possible future extensions\". The OPEN-WORK item covers chains and object literals together; split into two issues. In `docs/OPEN-WORK.md` at the latest since `192716cd` (2026-09-28)."
+related: [421]
 ---
 
 ### What the specification says

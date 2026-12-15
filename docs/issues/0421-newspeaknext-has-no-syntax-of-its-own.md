@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-11
 origin: "Design discussion on the formal model's second batch, 2026-12-11 and 2026-12-12, branch feature/lean-grammar"
-related: [417]
+related: [134, 139, 417, 429]
 ---
 
 ### The question
@@ -63,6 +63,101 @@ Ideas the user raised on 2026-12-11, none decided:
 A goal that would decide among the shapes: no production needs to look
 back over more than one token, so that every error label of the PEG is
 safe without an argument and no labeled choice or memo is needed.
+
+**Decided with the user on 2026-12-14 and 2026-12-15**, one question at
+a time, on the branch `feature/newspeaknext-syntax`:
+
+- **The guideline.** NewspeakNext takes the direction the specification
+  announces -- braces for class and method bodies and for closures
+  (§2.2.3, §6.3), square brackets for tuples (§2.2.3), and a
+  parenthesized receiver in a superclass clause once the bodies are
+  braced (§6.1) -- and, where the specification says nothing, the goal
+  above: one token decides every choice. Bracha's own trees hold no
+  draft of such a syntax; his 2009 slides on Avarice write `class Foo {
+  | x = 0. y = 2 * x. | } …`.
+- **The brackets.** Class and method bodies and the class side in `{}`,
+  a closure `{:x | x}`, a tuple `[1. 2]`, parentheses for expressions
+  alone. `[` directly after a name or a selector opens type arguments,
+  anywhere else a tuple. An object literal (§5.1.10, issue 134) then
+  needs a word of its own before its body, since `{ | a | … }` would
+  otherwise be a closure with temporaries or an object with a slot.
+- **No `=` before a body.** A method is `foo { … }`, `at: i put: v {
+  … }`; the class header has no `=` either. `=` stays where it binds a
+  value: a slot, a lazy slot.
+- **The class header.** `extends` introduces the superclass clause,
+  `with` each mixin application, written before every level, since each
+  level carries a message of its own and `,` is a binary selector:
+  `class A x: a extends S new: a with M1 m: a with M2 n: a { … }`,
+  `class B extends S with M.`.
+- **Type annotations.** `<T>` stays; the closing `>` is a token of its
+  own, so that `<Integer>=`, `<T>|` and `<x: <y: 1>>` are refused and
+  written `<Integer> =`, `<T> |`, `<x: <y: 1> >` -- the split of
+  `r[syntax.closing-angle]` is not NewspeakNext's. A tuple type is
+  `<[A. B]>` and a block type `<{:A | R}>`, as their values are written.
+- **The bound** of a type parameter and a where clause is `satisfies`,
+  a contextual word, not reserved: `[K satisfies Comparable, V]`,
+  `where { E satisfies B:: arg 1 }`. Inheriting and satisfying a type
+  are different things in Newspeak's structural types, as in Ceylon's
+  `extends` and `satisfies`; `<:` stands nowhere in NewspeakNext.
+- **Map literals:** none in NewspeakNext; [issue
+  429](0429-there-is-no-map-literal.md) holds the question.
+- **The words that begin a declaration** -- `class`, `public`,
+  `protected`, `private`, `lazy`, `extends`, `with` -- stay contextual,
+  decided by two tokens at three places: a member's start (`class {` a
+  method, `class Inner` a class), the class header (`extends {` a
+  factory, `extends S` a superclass clause) and the superclass clause
+  (`with M` a mixin, `with {` a unary message). Kernels declare a method
+  `class` (24 in the corpus and Bracha's tree), so none of them may be
+  reserved without a way to declare it. Whether two tokens keep every
+  error label safe is to be checked in the model.
+- **Numbers.** The sign stays as Newspeak3 reads it, `i-1` subtracting
+  (`r[lex.number.sign]`). `_` separates digits, `1_000_000`. A radix
+  number is `16r1F` as today and, for an integer, `0x1F`, `0o17`,
+  `0b1010`, with the sign `-0x1F`. A decimal is `2.50s`, `2.5s2`, as
+  decided for Newspeak3 (issue 139).
+- **NewspeakNext's lexical structure is its own.** `1_000` is the
+  number 1000 in NewspeakNext and `1` sent `_000` in Newspeak3, so the
+  lexer reads the dialect, and the premise of `formal-model.md`'s
+  decision 33, a lexical structure the dialects share, falls.
+- **Strings.** Both `'…'` and `"…"`, alike. A quote inside is written
+  with a backslash, `'it\'s'`; nothing is doubled, and Newspeak3's
+  one-character `"""` is not NewspeakNext's. The escapes are Swift's:
+  `\n \t \r \0 \\ \' \"` and `\u{…}` of one to six hexadecimal digits, a
+  Unicode scalar value; an unknown or invalid escape is refused. An
+  ordinary string ends at its line: a line break in it is refused. A
+  string of several lines is `"""`, a line break, the lines and `"""` on
+  a line of its own, whose indentation is taken from every line, a line
+  indented less refused (Swift's rule), every line break `\n` whatever
+  the file holds, the escapes applying and `\` at a line's end joining it
+  to the next; there is no `'''`. A raw string is Rust's: `r'…'`,
+  `r"…"`, `r#"…"#` with as many `#` as its text needs, `r"""…"""`, in
+  which `\` means nothing. A string interpolates with `\(expression)`,
+  Swift's form, `"x = \(x)"` meaning `'x = ' , x asString` -- not in a
+  raw string, nor in a symbol.
+- **No character literals**, as §5.1.4 announces and ns-next already
+  has: a character is a string of one.
+- **Symbols** stay `#size`, `#at:put:`, `#+`; a quoted symbol is an
+  ordinary one-line string after `#`, `#'a b'` or `#"a b"`, with the
+  escapes and without interpolation.
+- **Pattern literals** stay `<x: 1>` (§5.1.9), nested ones closed
+  `> >`. **`true`, `false` and `nil`** stay.
+
+**Deferred by the user**, to be taken up again: how a class body is
+laid out -- three groups as today, `{ | slots | init } { members } : {
+… }`, or one body, which has to tell a statement from a member and a
+slot section from a binary method `|` by one token; the user's
+objection to the proposals so far is that methods beside the factory's
+parameters in one pair of braces look as if they could read them. And
+the slot sections' and block parameters' `|` and `||`.
+
+**Open, proposed and not decided:** the message an interpolation sends
+(`asString` on `Object`, which the core library does not have);
+where `_` may stand among digits (between two digits, as Java and Rust
+have it); the grammar refusing a reserved word where a name stands,
+since no reading is chosen any more; a parenthesized superclass
+receiver, which §6.1 announces; the word before an object literal;
+and how the printer writes both dialects from one tree and converts a
+module from Newspeak3.
 
 ### What decides it
 
