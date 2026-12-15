@@ -623,36 +623,44 @@ def lineRead (line : List Char) : EscapeState × List Char :=
   | (.escaping, read) => (.escaping, read)
   | _ => line.foldl unescapeStep (.plain, [])
 
-/-- A multi-line string's lines read: each line's escapes, and a line
-feed between two lines but after a line a continuation joins to the
-next (`r[lex.next.string.line-ending]`,
+/-- A multi-line string's line read, a raw one's, `raw`, as it stands,
+with no escape and no continuation (`r[lex.next.string.raw.multi-line]`). -/
+def lineReadIn (raw : Bool) (line : List Char) : EscapeState × List Char :=
+  if raw then (.plain, line.reverse) else lineRead line
+
+/-- A multi-line string's lines read: each line's escapes, but in a raw
+one, `raw`, and a line feed between two lines but after a line a
+continuation joins to the next (`r[lex.next.string.line-ending]`,
 `r[lex.next.string.continuation]`). -/
-def linesValue (indentation : List Char) : List (List Char) → List Char
+def linesValue (raw : Bool) (indentation : List Char) : List (List Char) → List Char
   | [] => []
-  | [line] => (lineRead (unindented indentation line)).2.reverse
+  | [line] => (lineReadIn raw (unindented indentation line)).2.reverse
   | line :: next :: others =>
-    match lineRead (unindented indentation line) with
-    | (.escaping, read) => read.reverse ++ linesValue indentation (next :: others)
-    | (_, read) => read.reverse ++ '\n' :: linesValue indentation (next :: others)
+    match lineReadIn raw (unindented indentation line) with
+    | (.escaping, read) => read.reverse ++ linesValue raw indentation (next :: others)
+    | (_, read) => read.reverse ++ '\n' :: linesValue raw indentation (next :: others)
 
 /-- A NewspeakNext multi-line string's value, over its characters after
 its opening `"""` (`r[lex.next.string.multi-line]`): past its line
-break, the lines before its closing line, each without the closing
-line's indentation and its escapes read, joined by a line feed. On a
-spelling the lexer refused it reads as far as it goes, as `ns-syntax`
+break, the lines before its closing line -- the line `closing`, its
+closing delimiter, ends --, each without the closing line's indentation
+and its escapes read, but in a raw one, `raw`, joined by a line feed. On
+a spelling the lexer refused it reads as far as it goes, as `ns-syntax`
 does for the editor's recovered module. -/
 -- spec: lex.next.string.multi-line
 -- spec: lex.next.string.indentation
 -- spec: lex.next.string.line-ending
 -- spec: lex.next.string.continuation
-def multiLineValue (afterOpening : List Char) : List Char :=
+-- spec: lex.next.string.raw.multi-line
+def multiLineValue (closing : List Char) (raw : Bool) (afterOpening : List Char) :
+    List Char :=
   let content := match afterOpening with
     | '\r' :: '\n' :: rest => rest
     | character :: rest => if isLineBreak character then rest else afterOpening
     | [] => []
   let (lines, indentation) :=
-    if tripleQuote.reverse.isPrefixOf content.reverse then
-      let beforeClosing := (content.reverse.drop 3)
+    if closing.reverse.isPrefixOf content.reverse then
+      let beforeClosing := (content.reverse.drop closing.length)
       let closingLine := beforeClosing.takeWhile (fun character => !isLineBreak character)
       if closingLine.all isIndentation then
         match beforeClosing.dropWhile (fun character => !isLineBreak character) with
@@ -661,7 +669,29 @@ def multiLineValue (afterOpening : List Char) : List Char :=
         | [] => ([], closingLine.reverse)
       else (content, [])
     else (content, [])
-  linesValue indentation (splitLines [] lines)
+  linesValue raw indentation (splitLines [] lines)
+
+/-- A NewspeakNext raw string's value, over its characters past its `r`
+(`r[lex.next.string.raw]`): what stands between its opening quote and
+its closing one that as many `#` follow as its opening has, every `\`
+its own; a multi-line raw string's lines read as an ordinary multi-line
+string's are, without escapes (`r[lex.next.string.raw.multi-line]`). On
+a spelling the lexer refused it reads as far as it goes, as `ns-syntax`
+does for the editor's recovered module. -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
+def rawValue (afterPrefix : List Char) : List Char :=
+  let hashes := afterPrefix.takeWhile (· == '#')
+  let afterHashes := afterPrefix.dropWhile (· == '#')
+  if tripleQuote.isPrefixOf afterHashes then
+    multiLineValue (tripleQuote ++ hashes) true (afterHashes.drop 3)
+  else
+    match afterHashes with
+    | [] => []
+    | quote :: body =>
+      if (quote :: hashes).reverse.isPrefixOf body.reverse then
+        (body.reverse.drop (hashes.length + 1)).reverse
+      else body
 
 /-- The text a string literal holds in `dialect`: what stands between
 its quotes -- in Newspeak3 a single-quoted one's doubled quote standing
@@ -675,7 +705,9 @@ def stringValue (dialect : Dialect) (text : String) : String :=
   match dialect, text.toList with
   | .newspeak3, '"' :: rest => String.ofList rest.dropLast
   | .newspeak3, _ :: rest => String.ofList (undoubled rest.dropLast)
-  | .newspeakNext, '"' :: '"' :: '"' :: rest => String.ofList (multiLineValue rest)
+  | .newspeakNext, '"' :: '"' :: '"' :: rest =>
+    String.ofList (multiLineValue tripleQuote false rest)
+  | .newspeakNext, 'r' :: rest => String.ofList (rawValue rest)
   | .newspeakNext, _ :: rest => String.ofList (unescaped rest.dropLast)
   | _, [] => ""
 
@@ -732,6 +764,30 @@ theorem multi_line_strings_have_their_values :
       stringValue .newspeakNext "\"\"\"\r\n  a \\ \t\r\n    b\\\r\n  c\r\n  \"\"\"" = "a   bc" ∧
       stringValue .newspeakNext "\"\"\"\n  a\\\\ \n  \"\"\"" = "a\\ " ∧
       stringValue .newspeakNext "\"\"\"\n  \" \"\" \\\"\"\" \\u{41}\n  \"\"\"" = "\" \"\" \"\"\" A" := by
+  decide +kernel
+
+/-- A raw string's value is what stands between its delimiters, every
+`\` its own; a multi-line raw string's lines lose the closing line's
+indentation and keep everything else; a spelling the lexer refused, which
+the editor's recovered module holds, is read as far as it goes
+(`literal_values.rs`'s tests of the same names). -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
+-- spec: lex.next.string.indentation
+theorem a_raw_string_is_what_stands_between_its_delimiters :
+    stringValue .newspeakNext "r'C:\\temp'" = "C:\\temp" ∧
+      stringValue .newspeakNext "r\"\\(x)\\n\"" = "\\(x)\\n" ∧
+      stringValue .newspeakNext "r#\"say \"hi\"\"#" = "say \"hi\"" ∧
+      stringValue .newspeakNext "r##\"a\"#b\"##" = "a\"#b" ∧
+      stringValue .newspeakNext "r''" = "" ∧
+      stringValue .newspeakNext "r\"\"\"\r\n  a\\\r\n    \\n\r\n\r\n  b\r\n  \"\"\"" =
+        "a\\\n  \\n\n\nb" ∧
+      stringValue .newspeakNext "r#\"\"\"\n  a \"\"\" b\n  \"\"\"#" = "a \"\"\" b" ∧
+      stringValue .newspeakNext "r'" = "" ∧
+      stringValue .newspeakNext "r'ab" = "ab" ∧
+      stringValue .newspeakNext "r#\"a\n" = "a\n" ∧
+      stringValue .newspeakNext "r#\"\"\"" = "" ∧
+      stringValue .newspeakNext "r\"\"\"\n  a" = "  a" := by
   decide +kernel
 
 /-- A quoted symbol's value is its string's, escapes read

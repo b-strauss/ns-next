@@ -753,6 +753,13 @@ partial def printLexical : CharacterExpression → String × LexicalBinding
   | .optional inner => (printLexicalAs .atom inner ++ "?", .postfix)
   | .notFollowedBy inner => ("!" ++ printLexicalAs .atom inner, .prefix)
   | .followedBy inner => ("&" ++ printLexicalAs .atom inner, .prefix)
+  | .capture name captured body =>
+    let items := match body with
+      | .sequence items => items
+      | other => [other]
+    (" ".intercalate ((name ++ ":" ++ printLexicalAs .postfix captured) ::
+      items.map (printLexicalAs .prefix)), .sequence)
+  | .reference name => (name, .atom)
 
 /-- A lexical expression printed where `required` binds. -/
 partial def printLexicalAs (required : LexicalBinding) (expression : CharacterExpression) :

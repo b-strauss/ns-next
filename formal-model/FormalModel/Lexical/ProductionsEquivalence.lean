@@ -13,14 +13,18 @@ is proved against (`lex_sound`, `lex_complete`): `identifier_matches`,
 `symbolSelector_matches`, `binarySelector_matches`,
 `decimalNumber_matches`, `radixNumber_matches`,
 `singleQuotedString_matches`, `doubleQuotedString_matches`,
-`symbol_matches`, and NewspeakNext's `nextString_matches` and
-`nextSymbol_matches`, the one-character productions `letter`, `digit`,
+`symbol_matches`, and NewspeakNext's `nextString_matches`,
+`multiLineString_matches`, `rawString_matches`,
+`rawMultiLineString_matches` and `nextSymbol_matches`, the one-character productions `letter`, `digit`,
 `extendedDigit` and `lineBreak` through `CharacterLike`. Where the
 segmentation reads a production otherwise, the theorem says how: a
 decimal number's `-` is a piece of its own joined to it
 (`r[lex.number.sign]`), and a symbol's ordered choice takes the longest
 of the bodies the segmentation's relation allows, which its longest
-candidate takes.
+candidate takes. A raw string's production captures its `#`s and reads
+them again at its end; `rawString_matches` and
+`rawMultiLineString_matches` read the capture as the count of `#`s the
+segmentation's relations name.
 -/
 
 namespace FormalModel.Lexical
@@ -1745,12 +1749,13 @@ theorem indentation_total {text : String} (position : Nat) :
     obtain ⟨stop, run, _⟩ := run_of_dropWhile isIndentation characters restAt_located
     exact ⟨stop, indentation_some.2 run⟩
 
-/-- A run of spaces and tabs that `"""` follows is the closing line's
-indentation, as `MultiLineLines.closing` names it. -/
-theorem closing_of_run {text : String} {position stop : Nat}
-    (run : Run text isIndentation position stop) (closes : standsAt text stop tripleQuote = true) :
+/-- A run of spaces and tabs that a closing delimiter follows -- `"""`,
+or a multi-line raw string's -- is the closing line's indentation, as
+`MultiLineLines.closing` and `RawLines.closing` name it. -/
+theorem closing_of_run {text : String} {position stop : Nat} {closing : List Char}
+    (run : Run text isIndentation position stop) (closes : standsAt text stop closing = true) :
     ∃ indentation, indentation.all isIndentation = true ∧
-      standsAt text position (indentation ++ tripleQuote) = true ∧
+      standsAt text position (indentation ++ closing) = true ∧
       stop = position + byteLength indentation := by
   induction run with
   | stop _ => exact ⟨[], rfl, by simpa using closes, by simp [byteLength]⟩
@@ -1761,22 +1766,28 @@ theorem closing_of_run {text : String} {position stop : Nat}
     rw [List.cons_append, standsAt_cons]
     simp [first, stands]
 
-theorem run_of_closing {text : String} {position : Nat} :
+theorem run_of_closing {text : String} {position : Nat} {closing : List Char}
+    (quoted : closing.head? = some '"') :
     ∀ {indentation : List Char}, indentation.all isIndentation = true →
-      standsAt text position (indentation ++ tripleQuote) = true →
+      standsAt text position (indentation ++ closing) = true →
       Run text isIndentation position (position + byteLength indentation) ∧
-        standsAt text (position + byteLength indentation) tripleQuote = true
+        standsAt text (position + byteLength indentation) closing = true
   | [], _, stands => by
     refine ⟨.stop ?_, by simpa [byteLength] using stands⟩
-    have quote := standsAt_head (character := '"') (rest := ['"', '"'])
-      (by simpa [tripleQuote] using stands)
+    obtain ⟨more, rfl⟩ : ∃ more, closing = '"' :: more := by
+      cases closing with
+      | nil => cases quoted
+      | cons first more =>
+        simp only [List.head?_cons, Option.some.injEq] at quoted
+        exact ⟨more, by rw [quoted]⟩
+    have quote := standsAt_head (character := '"') (rest := more) (by simpa using stands)
     simp [characterIs_of quote, isIndentation]
   | character :: indentation, indented, stands => by
     simp only [List.all_cons, Bool.and_eq_true] at indented
     rw [List.cons_append, standsAt_cons] at stands
     simp only [Bool.and_eq_true, beq_iff_eq] at stands
-    obtain ⟨run, closes⟩ := run_of_closing (position := position + character.utf8Size) indented.2
-      stands.2
+    obtain ⟨run, closes⟩ :=
+      run_of_closing (position := position + character.utf8Size) quoted indented.2 stands.2
     rw [byteLength_cons, ← Nat.add_assoc]
     exact ⟨.step stands.1 indented.1 run, closes⟩
 
@@ -1794,7 +1805,7 @@ theorem closingPattern_some {text : String} {position stop : Nat} :
     simp only [byteLength, List.map_append, List.sum_append] at *
     omega
   · rintro ⟨indentation, indented, stands, rfl⟩
-    obtain ⟨run, closes⟩ := run_of_closing indented stands
+    obtain ⟨run, closes⟩ := run_of_closing rfl indented stands
     have := Matches.sequenceStep (indentation_some.2 run)
       (.sequenceStep (.literalStands closes) .sequenceEmpty)
     simp only [byteLength, List.map_append, List.sum_append, Nat.add_assoc] at this ⊢
@@ -2150,6 +2161,596 @@ theorem multiLineString_iff {text : String} {start stop : Nat} :
     cases string with
     | intro opens ending lines indented => exact ⟨_, _, _, _, opens, ending, lines, rfl, indented⟩
   · rintro ⟨first, starts, indentation, closingStart, opens, ending, lines, rfl, indented⟩
+    exact .intro opens ending lines indented
+
+/-! ## NewspeakNext's raw strings -/
+
+theorem standsAt_append_of {text : String} :
+    ∀ {position : Nat} {first second : List Char},
+      standsAt text position first = true →
+      standsAt text (position + byteLength first) second = true →
+      standsAt text position (first ++ second) = true
+  | position, [], second, _, stands => by simpa [byteLength] using stands
+  | position, character :: more, second, stands, rest => by
+    rw [standsAt_cons] at stands
+    rw [List.cons_append, standsAt_cons]
+    simp only [Bool.and_eq_true, beq_iff_eq] at stands ⊢
+    refine ⟨stands.1, standsAt_append_of stands.2 ?_⟩
+    rw [byteLength_cons, ← Nat.add_assoc] at rest
+    exact rest
+
+/-- `expression` reads `spelling` where it stands, and fails where it
+does not: a literal, and a raw string's closing delimiter once its `#`s
+are read. -/
+def ReadsSpelling (text : String) (expression : CharacterExpression) (spelling : List Char) :
+    Prop :=
+  ∀ position, (∀ stop, Matches text position expression (some stop) ↔
+      standsAt text position spelling = true ∧ stop = position + byteLength spelling) ∧
+    (Matches text position expression none ↔ standsAt text position spelling = false)
+
+theorem readsSpelling_literal {text : String} {spelling : List Char} :
+    ReadsSpelling text (.literal spelling) spelling := by
+  intro position
+  refine ⟨fun stop => ⟨fun matched => matched.literal_some, ?_⟩,
+    ⟨fun matched => ?_, fun absent => .literalAbsent absent⟩⟩
+  · rintro ⟨stands, rfl⟩
+    exact .literalStands stands
+  · cases matched with
+    | literalAbsent absent => exact absent
+
+theorem readsSpelling_pair {text : String} {first second : List Char} :
+    ReadsSpelling text (.sequence [.literal first, .literal second]) (first ++ second) := by
+  intro position
+  refine ⟨fun stop => ⟨fun matched => ?_, ?_⟩, ⟨fun matched => ?_, fun absent => ?_⟩⟩
+  · obtain ⟨middle, firstMatched, rest⟩ := matched.sequence_cons_some
+    obtain ⟨firstStands, rfl⟩ := firstMatched.literal_some
+    obtain ⟨secondStands, rfl⟩ := rest.sequence_single.literal_some
+    refine ⟨standsAt_append_of firstStands secondStands, ?_⟩
+    rw [byteLength_append]
+    omega
+  · rintro ⟨stands, rfl⟩
+    obtain ⟨firstStands, secondStands⟩ := standsAt_append stands
+    have taken := Matches.sequenceStep (.literalStands firstStands)
+      (.sequenceStep (.literalStands secondStands) .sequenceEmpty)
+    rw [byteLength_append, ← Nat.add_assoc]
+    exact taken
+  · rw [Bool.eq_false_iff]
+    intro stands
+    obtain ⟨firstStands, secondStands⟩ := standsAt_append stands
+    have taken := Matches.sequenceStep (.literalStands firstStands)
+      (.sequenceStep (items := []) (.literalStands secondStands) .sequenceEmpty)
+    cases matched.deterministic taken
+  · cases firstStands : standsAt text position first
+    · exact .sequenceFails (.literalAbsent firstStands)
+    · refine .sequenceStep (.literalStands firstStands) (.sequenceFails (.literalAbsent ?_))
+      rw [Bool.eq_false_iff]
+      intro secondStands
+      rw [standsAt_append_of firstStands secondStands] at absent
+      cases absent
+
+/-- A raw string's character before its closing delimiter, which
+`closing` reads: `!(closing | lineBreak) any`. -/
+abbrev rawCharacter (closing : CharacterExpression) : CharacterExpression :=
+  .sequence [.notFollowedBy (.choice [closing, .rule .lineBreak]), .any]
+
+section RawCharacters
+
+variable {text : String} {closingExpression : CharacterExpression} {closing : List Char}
+
+theorem rawCharacter_some (reads : ReadsSpelling text closingExpression closing)
+    {position stop : Nat} :
+    Matches text position (rawCharacter closingExpression) (some stop) ↔
+      ∃ character, characterAt text position = some character ∧
+        isLineBreak character = false ∧ standsAt text position closing = false ∧
+        stop = position + character.utf8Size := by
+  constructor
+  · intro matched
+    obtain ⟨middle, notExcluded, rest⟩ := matched.sequence_cons_some
+    obtain ⟨rfl, excluded⟩ := notExcluded.not_stop
+    cases excluded with
+    | choiceNext closingFails later =>
+      cases later with
+      | choiceNext lineBreakFails _ =>
+        obtain ⟨character, at_, _, rfl⟩ := characterLike_any.success rest.sequence_single
+        have notBreak := characterLike_lineBreak.failure lineBreakFails
+        rw [characterIs_of at_] at notBreak
+        exact ⟨character, at_, notBreak, (reads _).2.1 closingFails, rfl⟩
+  · rintro ⟨character, at_, notBreak, notClosing, rfl⟩
+    exact .sequenceStep (.notSucceeds (.choiceNext ((reads _).2.2 notClosing)
+      (.choiceNext (characterLike_lineBreak.absent (by rw [characterIs_of at_]; exact notBreak))
+        .choiceEmpty)))
+      (.sequenceStep (characterLike_any.taken at_ rfl) .sequenceEmpty)
+
+theorem rawCharacter_none_of_closing (reads : ReadsSpelling text closingExpression closing)
+    {position : Nat} (closes : standsAt text position closing = true) :
+    Matches text position (rawCharacter closingExpression) none :=
+  .sequenceFails (.notFails (.choiceFirst (((reads _).1 _).2 ⟨closes, rfl⟩)))
+
+theorem rawCharacter_none_of_lineBreak (reads : ReadsSpelling text closingExpression closing)
+    {position : Nat} {character : Char} (at_ : characterAt text position = some character)
+    (breaks : isLineBreak character = true) :
+    Matches text position (rawCharacter closingExpression) none := by
+  cases closes : standsAt text position closing
+  · exact .sequenceFails (.notFails (.choiceNext ((reads _).2.2 closes)
+      (.choiceFirst (characterLike_lineBreak.taken at_ breaks))))
+  · exact rawCharacter_none_of_closing reads closes
+
+/-- The characters of a one-line raw string up to its closing delimiter,
+then that delimiter, are a `RawRest`. -/
+theorem rawRest_of_star (reads : ReadsSpelling text closingExpression closing)
+    {position middle : Nat}
+    (matched : Matches text position (.star (rawCharacter closingExpression)) (some middle))
+    (closes : standsAt text middle closing = true) :
+    RawRest closing text position (middle + byteLength closing) := by
+  generalize shape : CharacterExpression.star (rawCharacter closingExpression) = written at matched
+  generalize outcome : (some middle : Option Nat) = result at matched
+  induction matched generalizing middle with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    exact .close closes
+  | starStep taken _ _ restIh =>
+    cases shape
+    obtain ⟨character, at_, notBreak, notClosing, rfl⟩ := (rawCharacter_some reads).1 taken
+    exact .character at_ notBreak notClosing (restIh closes rfl outcome)
+  | _ => cases shape
+
+theorem star_of_rawRest (reads : ReadsSpelling text closingExpression closing)
+    {position stop : Nat} (rest : RawRest closing text position stop) :
+    ∃ middle, Matches text position (.star (rawCharacter closingExpression)) (some middle) ∧
+      standsAt text middle closing = true ∧ stop = middle + byteLength closing := by
+  induction rest with
+  | close closes => exact ⟨_, .starStop (rawCharacter_none_of_closing reads closes), closes, rfl⟩
+  | character at_ notBreak notClosing _ restIh =>
+    obtain ⟨middle, matched, closes, rfl⟩ := restIh
+    exact ⟨middle, .starStep ((rawCharacter_some reads).2 ⟨_, at_, notBreak, notClosing, rfl⟩)
+      matched, closes, rfl⟩
+
+end RawCharacters
+
+theorem takeBytes_hashSigns (more : List Char) :
+    ∀ count, takeBytes (hashSigns count ++ more) count = hashSigns count
+  | 0 => by cases more <;> simp [takeBytes, hashSigns]
+  | count + 1 => by
+    have one : '#'.utf8Size = 1 := rfl
+    have step := takeBytes_hashSigns more count
+    simp only [hashSigns] at step ⊢
+    simp only [List.replicate_succ, List.cons_append, takeBytes, Nat.add_one_ne_zero, ↓reduceIte,
+      one, Nat.add_sub_cancel, step]
+
+/-- A run of `#`s that `after` follows is a raw string's `#`s. -/
+theorem hashes_of_run {text : String} {position stop : Nat} {after : List Char}
+    (run : Run text (· == '#') position stop) (follows : standsAt text stop after = true) :
+    ∃ count, stop = position + count ∧
+      standsAt text position (hashSigns count ++ after) = true := by
+  induction run with
+  | stop _ => exact ⟨0, rfl, by simpa [hashSigns] using follows⟩
+  | @step position character _ first holding _ restIh =>
+    obtain ⟨count, rfl, stands⟩ := restIh follows
+    simp only [beq_iff_eq] at holding
+    subst holding
+    have one : '#'.utf8Size = 1 := rfl
+    refine ⟨count + 1, by omega, ?_⟩
+    rw [show hashSigns (count + 1) ++ after = '#' :: (hashSigns count ++ after) by
+      simp [hashSigns, List.replicate_succ], standsAt_cons]
+    simp [first, stands]
+
+theorem charactersBetween_hashSigns {text : String} {position count : Nat} {after : List Char}
+    (stands : standsAt text position (hashSigns count ++ after) = true) :
+    charactersBetween text position (position + count) = hashSigns count := by
+  unfold standsAt at stands
+  unfold charactersBetween
+  split at stands
+  · rename_i rest located
+    rw [Nat.add_sub_cancel_left]
+    have split := List.prefix_iff_eq_append.mp (List.isPrefixOf_iff_prefix.mp stands)
+    rw [← split, List.append_assoc, takeBytes_hashSigns]
+  · cases stands
+
+/-- A raw string's `#`s, then a `"`, are a run of `#`s. -/
+theorem run_of_hashes {text : String} :
+    ∀ {count position : Nat} {after : List Char},
+      standsAt text position (hashSigns count ++ '"' :: after) = true →
+      Run text (· == '#') position (position + count)
+  | 0, position, after, stands => .stop (by
+      have quote := standsAt_head (character := '"') (rest := after)
+        (by simpa [hashSigns] using stands)
+      rw [characterIs_of quote]
+      decide)
+  | count + 1, position, after, stands => by
+    have one : '#'.utf8Size = 1 := rfl
+    have hashed : standsAt text position ('#' :: (hashSigns count ++ '"' :: after)) = true := by
+      simpa [hashSigns, List.replicate_succ] using stands
+    rw [standsAt_cons] at hashed
+    simp only [Bool.and_eq_true, beq_iff_eq] at hashed
+    have run := run_of_hashes (position := position + '#'.utf8Size) hashed.2
+    rw [show position + (count + 1) = position + '#'.utf8Size + count by rw [one]; omega]
+    exact .step hashed.1 (by decide) run
+
+/-! ### One-line raw strings -/
+
+/-- A one-line raw string's part between double quotes, after its
+`#`s: `!"\"\"\"" "\"" (!("\"" hashes | lineBreak) any)* "\"" hashes`. -/
+abbrev rawDoubleBody : CharacterExpression :=
+  .sequence [.notFollowedBy (.literal tripleQuote), .literal ['"'],
+    .star (rawCharacter (.sequence [.literal ['"'], hashesReference])), .literal ['"'],
+    hashesReference]
+
+theorem production_rawString :
+    production .rawString = .sequence [.literal ['r'],
+      .choice [.sequence [.literal ['\''], .star (rawCharacter (.literal ['\''])), .literal ['\'']],
+        capturedHashes rawDoubleBody]] := rfl
+
+theorem rawDoubleBody_substitute (spelling : List Char) :
+    rawDoubleBody.substitute hashesName spelling =
+      .sequence [.notFollowedBy (.literal tripleQuote), .literal ['"'],
+        .star (rawCharacter (.sequence [.literal ['"'], .literal spelling])), .literal ['"'],
+        .literal spelling] := by
+  simp [rawCharacter, CharacterExpression.substitute,
+    CharacterExpression.substituteAll, hashesReference]
+
+/-- `rawString ← "r" ("'" (!("'" | lineBreak) any)* "'" | hashes:"#"* !"\"\"\"" "\""
+(!("\"" hashes | lineBreak) any)* "\"" hashes)` is `RawString`: the `#`s
+captured are the ones the closing delimiter repeats. -/
+-- spec: lex.next.string.raw
+theorem rawString_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .rawString) (some stop) ↔ RawString text start stop := by
+  rw [Matches.rule_iff, production_rawString]
+  have rByte : byteLength ['r'] = 1 := rfl
+  have quoteByte : byteLength ['\''] = 1 := rfl
+  have doubleByte : byteLength ['"'] = 1 := rfl
+  constructor
+  · intro matched
+    obtain ⟨afterR, rMatched, rest⟩ := matched.sequence_cons_some
+    obtain ⟨rStands, rfl⟩ := rMatched.literal_some
+    rw [rByte] at rest
+    cases rest.sequence_single with
+    | choiceFirst single =>
+      obtain ⟨afterQuote, quote, rest⟩ := single.sequence_cons_some
+      obtain ⟨quoteStands, rfl⟩ := quote.literal_some
+      obtain ⟨closingAt, items, rest⟩ := rest.sequence_cons_some
+      obtain ⟨closes, rfl⟩ := rest.sequence_single.literal_some
+      rw [quoteByte] at items
+      refine .single (standsAt_append_of (first := ['r']) rStands quoteStands) ?_
+      have rawRest := rawRest_of_star readsSpelling_literal items closes
+      rwa [show start + 1 + 1 = start + 2 by omega] at rawRest
+    | choiceNext _ later =>
+      have captured := later.choice_single
+      simp only [capturedHashes] at captured
+      cases captured with
+      | captureTaken hashes body =>
+        rename_i middle
+        have run := characterLike_spelled.star_run hashes
+        generalize spelled : charactersBetween text (start + 1) middle = spelling at body
+        rw [rawDoubleBody_substitute] at body
+        obtain ⟨afterCheck, notTriple, rest⟩ := body.sequence_cons_some
+        obtain ⟨rfl, tripleFails⟩ := notTriple.not_stop
+        obtain ⟨afterQuote, quote, rest⟩ := rest.sequence_cons_some
+        obtain ⟨quoteStands, rfl⟩ := quote.literal_some
+        obtain ⟨count, rfl, stands⟩ := hashes_of_run run quoteStands
+        rw [charactersBetween_hashSigns stands] at spelled
+        subst spelled
+        obtain ⟨closingAt, items, rest⟩ := rest.sequence_cons_some
+        obtain ⟨closingHashes, closeQuote, rest⟩ := rest.sequence_cons_some
+        obtain ⟨closeQuoteStands, rfl⟩ := closeQuote.literal_some
+        obtain ⟨hashesStand, rfl⟩ := rest.sequence_single.literal_some
+        refine .double (count := count) ?_ ?_ ?_
+        · exact standsAt_append_of (first := ['r']) rStands stands
+        · cases tripleFails with
+          | literalAbsent absent => exact absent
+        · rw [doubleByte] at items
+          have rawRest := rawRest_of_star readsSpelling_pair items
+            (standsAt_append_of closeQuoteStands hashesStand)
+          rw [byteLength_append, doubleByte] at rawRest
+          rw [doubleByte]
+          rwa [show start + 1 + count + 1 = start + 2 + count by omega, ← Nat.add_assoc] at rawRest
+  · intro string
+    have rStands : standsAt text start ['r'] = true := by
+      cases string with
+      | single opens _ => exact (standsAt_append (first := ['r']) (second := ['\'']) opens).1
+      | double opens _ _ => exact (standsAt_append (first := ['r']) (rawOpening_stands opens)).1
+    refine .sequenceStep (.literalStands rStands) (.sequenceStep ?_ .sequenceEmpty)
+    rw [rByte]
+    cases string with
+    | single opens rest =>
+      have quoteStands := (standsAt_append (first := ['r']) (second := ['\'']) opens).2
+      rw [rByte] at quoteStands
+      obtain ⟨middle, items, closes, rfl⟩ := star_of_rawRest readsSpelling_literal rest
+      refine .choiceFirst (.sequenceStep (.literalStands quoteStands)
+        (.sequenceStep ?_ (.sequenceStep (.literalStands closes) .sequenceEmpty)))
+      rw [quoteByte, show start + 1 + 1 = start + 2 by omega]
+      exact items
+    | @double count _ opens notMultiLine rest =>
+      have afterR : standsAt text (start + 1) (hashSigns count ++ ['"']) = true := by
+        have := (standsAt_append (first := ['r']) (rawOpening_stands opens)).2
+        rwa [rByte] at this
+      have quoteStands : standsAt text (start + 1 + count) ['"'] = true := rawOpening_after opens
+      refine .choiceNext ?_ (.choiceFirst ?_)
+      · refine .sequenceFails (.literalAbsent ?_)
+        rw [Bool.eq_false_iff]
+        intro quote
+        exact rawOpening_not_single
+          (standsAt_append_of (first := ['r']) rStands (by rw [rByte]; exact quote))
+          (rawOpening_stands opens)
+      · simp only [capturedHashes]
+        refine .captureTaken (characterLike_spelled.run_star (run_of_hashes afterR)) ?_
+        rw [charactersBetween_hashSigns afterR, rawDoubleBody_substitute]
+        obtain ⟨middle, items, closes, rfl⟩ := star_of_rawRest
+          (readsSpelling_pair (first := ['"']) (second := hashSigns count) :
+            ReadsSpelling text _ ('"' :: hashSigns count)) rest
+        obtain ⟨closeQuote, hashesStand⟩ := standsAt_append (first := ['"']) closes
+        refine .sequenceStep (.notSucceeds (.literalAbsent notMultiLine))
+          (.sequenceStep (.literalStands quoteStands) (.sequenceStep ?_
+            (.sequenceStep (.literalStands closeQuote) (.sequenceStep ?_ .sequenceEmpty))))
+        · rw [doubleByte, show start + 1 + count + 1 = start + 2 + count by omega]
+          exact items
+        · rw [byteLength_append, ← Nat.add_assoc]
+          exact .literalStands hashesStand
+/-! ### Multi-line raw strings -/
+
+/-- A multi-line raw string's line, which `closing` -- its closing
+delimiter -- reads: `!(indentation closing) (!(closing | lineBreak)
+any)* lineEnding`. -/
+abbrev rawLine (closing : CharacterExpression) : CharacterExpression :=
+  .sequence [.notFollowedBy (.sequence [.rule .indentation, closing]),
+    .star (rawCharacter closing), .rule .lineEnding]
+
+/-- A multi-line raw string after its `#`s:
+`"\"\"\"" lineEnding rawLine* indentation "\"\"\"" hashes`. -/
+abbrev rawMultiLineBody : CharacterExpression :=
+  .sequence [.literal tripleQuote, .rule .lineEnding, .star (rawLine rawClosingExpression),
+    .rule .indentation, rawClosingExpression]
+
+theorem production_rawMultiLineString :
+    production .rawMultiLineString =
+      .sequence [.literal ['r'], capturedHashes rawMultiLineBody] := rfl
+
+theorem rawMultiLineBody_substitute (spelling : List Char) :
+    rawMultiLineBody.substitute hashesName spelling =
+      .sequence [.literal tripleQuote, .rule .lineEnding,
+        .star (rawLine (.sequence [.literal tripleQuote, .literal spelling])), .rule .indentation,
+        .sequence [.literal tripleQuote, .literal spelling]] := by
+  simp [rawLine, rawCharacter, rawClosingExpression, CharacterExpression.substitute,
+    CharacterExpression.substituteAll, hashesReference]
+
+section RawLines
+
+variable {text : String} {closingExpression : CharacterExpression} {closing : List Char}
+
+/-- `rawClosesAt` reads a closing line as the closing pattern does. -/
+theorem rawClosesAt_of_run {position stop : Nat} (run : Run text isIndentation position stop) :
+    rawClosesAt closing text position = standsAt text stop closing := by
+  cases located : restAt text position with
+  | none =>
+    have : stop = position := by
+      cases run with
+      | stop => rfl
+      | step first => simp [characterAt, located] at first
+    subst this
+    simp [rawClosesAt, standsAt, located]
+  | some characters =>
+    have dropped := run_dropWhile run located
+    simp [rawClosesAt, standsAt, located, dropped]
+
+theorem rawClosingPattern_none (reads : ReadsSpelling text closingExpression closing)
+    {position : Nat} :
+    Matches text position (.sequence [.rule .indentation, closingExpression]) none ↔
+      rawClosesAt closing text position = false := by
+  obtain ⟨stop, indentation⟩ := indentation_total (text := text) position
+  have run := indentation_some.1 indentation
+  rw [rawClosesAt_of_run run]
+  constructor
+  · intro matched
+    cases matched with
+    | sequenceFails failed => cases failed.deterministic indentation
+    | sequenceStep first rest =>
+      cases first.deterministic indentation
+      cases rest with
+      | sequenceFails absent => exact (reads _).2.1 absent
+      | sequenceStep taken empty => cases empty.sequence_nil
+  · intro absent
+    exact .sequenceStep indentation (.sequenceFails ((reads _).2.2 absent))
+
+theorem rawClosingPattern_some (reads : ReadsSpelling text closingExpression closing)
+    (quoted : closing.head? = some '"') {position stop : Nat} :
+    Matches text position (.sequence [.rule .indentation, closingExpression]) (some stop) ↔
+      ∃ indentation, indentation.all isIndentation = true ∧
+        standsAt text position (indentation ++ closing) = true ∧
+        stop = position + byteLength (indentation ++ closing) := by
+  constructor
+  · intro matched
+    obtain ⟨middle, indentation, rest⟩ := matched.sequence_cons_some
+    obtain ⟨closes, rfl⟩ := ((reads _).1 _).1 rest.sequence_single
+    obtain ⟨found, indented, stands, rfl⟩ := closing_of_run (indentation_some.1 indentation) closes
+    refine ⟨found, indented, stands, ?_⟩
+    rw [byteLength_append]
+    omega
+  · rintro ⟨indentation, indented, stands, rfl⟩
+    obtain ⟨run, closes⟩ := run_of_closing quoted indented stands
+    have := Matches.sequenceStep (indentation_some.2 run)
+      (.sequenceStep (((reads _).1 _).2 ⟨closes, rfl⟩) .sequenceEmpty)
+    rw [byteLength_append, ← Nat.add_assoc]
+    exact this
+
+theorem rawLineRest_of_star (reads : ReadsSpelling text closingExpression closing)
+    {position middle stop : Nat}
+    (matched : Matches text position (.star (rawCharacter closingExpression)) (some middle))
+    (ends : Matches text middle (.rule .lineEnding) (some stop)) :
+    RawLineRest closing text position stop := by
+  generalize shape : CharacterExpression.star (rawCharacter closingExpression) = written at matched
+  generalize outcome : (some middle : Option Nat) = result at matched
+  induction matched generalizing middle with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    exact .ending (lineEnding_some.1 ends)
+  | starStep taken _ _ restIh =>
+    cases shape
+    obtain ⟨character, at_, notBreak, notClosing, rfl⟩ := (rawCharacter_some reads).1 taken
+    exact .character at_ notBreak notClosing (restIh ends rfl outcome)
+  | _ => cases shape
+
+theorem star_of_rawLineRest (reads : ReadsSpelling text closingExpression closing)
+    {position stop : Nat} (line : RawLineRest closing text position stop) :
+    ∃ middle, Matches text position (.star (rawCharacter closingExpression)) (some middle) ∧
+      Matches text middle (.rule .lineEnding) (some stop) := by
+  induction line with
+  | ending ending =>
+    obtain ⟨character, at_, breaks⟩ := ending.first
+    exact ⟨_, .starStop (rawCharacter_none_of_lineBreak reads at_ breaks),
+      lineEnding_some.2 ending⟩
+  | character at_ notBreak notClosing _ restIh =>
+    obtain ⟨middle, items, ends⟩ := restIh
+    exact ⟨middle, .starStep ((rawCharacter_some reads).2 ⟨_, at_, notBreak, notClosing, rfl⟩)
+      items, ends⟩
+
+theorem rawLine_some (reads : ReadsSpelling text closingExpression closing)
+    {position stop : Nat} :
+    Matches text position (rawLine closingExpression) (some stop) ↔
+      rawClosesAt closing text position = false ∧ RawLineRest closing text position stop := by
+  constructor
+  · intro matched
+    obtain ⟨middle, notClosing, rest⟩ := matched.sequence_cons_some
+    obtain ⟨rfl, closingFails⟩ := notClosing.not_stop
+    obtain ⟨itemsStop, items, rest⟩ := rest.sequence_cons_some
+    exact ⟨(rawClosingPattern_none reads).1 closingFails,
+      rawLineRest_of_star reads items rest.sequence_single⟩
+  · rintro ⟨notClosing, line⟩
+    obtain ⟨middle, items, ends⟩ := star_of_rawLineRest reads line
+    exact .sequenceStep (.notSucceeds ((rawClosingPattern_none reads).2 notClosing))
+      (.sequenceStep items (.sequenceStep ends .sequenceEmpty))
+
+theorem RawLines.closing_data {position closingStart : Nat} {starts : List Nat}
+    {indentation : List Char} (lines : RawLines closing text position starts indentation closingStart) :
+    indentation.all isIndentation = true ∧
+      standsAt text closingStart (indentation ++ closing) = true := by
+  induction lines with
+  | closing indented closes => exact ⟨indented, closes⟩
+  | line _ _ _ restIh => exact restIh
+
+theorem rawLines_of_star (reads : ReadsSpelling text closingExpression closing)
+    (quoted : closing.head? = some '"') {position closingStart stop : Nat}
+    (matched : Matches text position (.star (rawLine closingExpression)) (some closingStart))
+    (closes : Matches text closingStart (.sequence [.rule .indentation, closingExpression])
+      (some stop)) :
+    ∃ starts indentation, RawLines closing text position starts indentation closingStart ∧
+      stop = closingStart + byteLength (indentation ++ closing) := by
+  generalize shape : CharacterExpression.star (rawLine closingExpression) = written at matched
+  generalize outcome : (some closingStart : Option Nat) = result at matched
+  induction matched generalizing closingStart with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    obtain ⟨indentation, indented, stands, rfl⟩ := (rawClosingPattern_some reads quoted).1 closes
+    exact ⟨[], indentation, .closing indented stands, rfl⟩
+  | starStep taken _ _ restIh =>
+    cases shape
+    obtain ⟨notClosing, line⟩ := (rawLine_some reads).1 taken
+    obtain ⟨starts, indentation, lines, rfl⟩ := restIh closes rfl outcome
+    exact ⟨_, indentation, .line notClosing line lines, rfl⟩
+  | _ => cases shape
+
+theorem star_of_rawLines (reads : ReadsSpelling text closingExpression closing)
+    (quoted : closing.head? = some '"') {position closingStart : Nat} {starts : List Nat}
+    {indentation : List Char}
+    (lines : RawLines closing text position starts indentation closingStart) :
+    Matches text position (.star (rawLine closingExpression)) (some closingStart) := by
+  induction lines with
+  | closing indented closes =>
+    exact .starStop (.sequenceFails (.notFails
+      ((rawClosingPattern_some reads quoted).2 ⟨_, indented, closes, rfl⟩)))
+  | line notClosing line _ restIh => exact .starStep ((rawLine_some reads).2 ⟨notClosing, line⟩) restIh
+
+end RawLines
+
+/-- A multi-line raw string as its production reads it: `r`, its `#`s
+and `"""`, a line break, its lines and its closing line, before the
+indentation of its lines is judged. -/
+def RawMultiLineShape (text : String) (start stop : Nat) : Prop :=
+  ∃ count first starts indentation closingStart,
+    standsAt text start (rawMultiLineOpening count) = true ∧
+    LineEnding text (start + 4 + count) first ∧
+    RawLines (rawClosing count) text first starts indentation closingStart ∧
+    stop = closingStart + byteLength (indentation ++ rawClosing count)
+
+/-- `rawMultiLineString ← "r" hashes:"#"* "\"\"\"" lineEnding (!(indentation
+"\"\"\"" hashes) (!("\"\"\"" hashes | lineBreak) any)* lineEnding)*
+indentation "\"\"\"" hashes` is `r`, the `#`s, `"""`, a line break and a
+`RawLines` to the closing delimiter that repeats the `#`s. -/
+-- spec: lex.next.string.raw.multi-line
+theorem rawMultiLineString_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .rawMultiLineString) (some stop) ↔
+      RawMultiLineShape text start stop := by
+  rw [Matches.rule_iff, production_rawMultiLineString]
+  have rByte : byteLength ['r'] = 1 := rfl
+  have tripleBytes : byteLength tripleQuote = 3 := rfl
+  constructor
+  · intro matched
+    obtain ⟨afterR, rMatched, rest⟩ := matched.sequence_cons_some
+    obtain ⟨rStands, rfl⟩ := rMatched.literal_some
+    rw [rByte] at rest
+    have captured := rest.sequence_single
+    simp only [capturedHashes] at captured
+    cases captured with
+    | captureTaken hashes body =>
+      rename_i middle
+      have run := characterLike_spelled.star_run hashes
+      generalize spelled : charactersBetween text (start + 1) middle = spelling at body
+      rw [rawMultiLineBody_substitute] at body
+      obtain ⟨afterTriple, triple, rest⟩ := body.sequence_cons_some
+      obtain ⟨tripleStands, rfl⟩ := triple.literal_some
+      obtain ⟨count, rfl, stands⟩ := hashes_of_run run tripleStands
+      rw [charactersBetween_hashSigns stands] at spelled
+      subst spelled
+      obtain ⟨first, ending, rest⟩ := rest.sequence_cons_some
+      obtain ⟨closingStart, lines, rest⟩ := rest.sequence_cons_some
+      obtain ⟨starts, indentation, read, rfl⟩ :=
+        rawLines_of_star (readsSpelling_pair (first := tripleQuote) (second := hashSigns count))
+          rfl lines rest
+      refine ⟨count, first, starts, indentation, closingStart,
+        standsAt_append_of (first := ['r']) rStands stands, ?_, read, rfl⟩
+      have lineEnding := lineEnding_some.1 ending
+      rwa [tripleBytes, show start + 1 + count + 3 = start + 4 + count by omega] at lineEnding
+  · rintro ⟨count, first, starts, indentation, closingStart, opens, ending, lines, rfl⟩
+    have rStands := (standsAt_append (first := ['r']) (rawMultiLineOpening_stands opens)).1
+    have afterR : standsAt text (start + 1) (hashSigns count ++ tripleQuote) = true := by
+      have := (standsAt_append (first := ['r']) (rawMultiLineOpening_stands opens)).2
+      rwa [rByte] at this
+    have tripleStands : standsAt text (start + 1 + count) tripleQuote = true :=
+      rawMultiLineOpening_triple opens
+    have reads : ReadsSpelling text (.sequence [.literal tripleQuote, .literal (hashSigns count)])
+        (rawClosing count) := readsSpelling_pair
+    obtain ⟨indented, closes⟩ := lines.closing_data
+    refine .sequenceStep (.literalStands rStands) (.sequenceStep ?_ .sequenceEmpty)
+    rw [rByte]
+    simp only [capturedHashes]
+    refine .captureTaken (characterLike_spelled.run_star (run_of_hashes afterR)) ?_
+    rw [charactersBetween_hashSigns afterR, rawMultiLineBody_substitute]
+    refine .sequenceStep (.literalStands tripleStands) (.sequenceStep ?_
+      (.sequenceStep (star_of_rawLines reads rfl lines)
+        ((rawClosingPattern_some reads rfl).2 ⟨indentation, indented, closes, rfl⟩)))
+    rw [tripleBytes, show start + 1 + count + 3 = start + 4 + count by omega]
+    exact lineEnding_some.2 ending
+
+/-- A multi-line raw string is its production's reading whose every line
+the closing line's indentation begins or is blank, the condition
+`r[lex.next.string.indentation]` states. -/
+-- spec: lex.next.string.raw.multi-line
+-- spec: lex.next.string.indentation
+theorem rawMultiLineString_iff {text : String} {start stop : Nat} :
+    RawMultiLineString text start stop ↔
+      ∃ count first starts indentation closingStart,
+        standsAt text start (rawMultiLineOpening count) = true ∧
+        LineEnding text (start + 4 + count) first ∧
+        RawLines (rawClosing count) text first starts indentation closingStart ∧
+        stop = closingStart + byteLength (indentation ++ rawClosing count) ∧
+        starts.all (lineIndented text indentation) = true := by
+  constructor
+  · intro string
+    cases string with
+    | intro opens ending lines indented =>
+      exact ⟨_, _, _, _, _, opens, ending, lines, rfl, indented⟩
+  · rintro ⟨count, first, starts, indentation, closingStart, opens, ending, lines, rfl, indented⟩
     exact .intro opens ending lines indented
 
 /-! ## Symbols -/

@@ -128,6 +128,24 @@ theorem multiLineLinesEnd_unfold (opening : Nat) (read : List (Nat × List Char)
   · rfl
   · split <;> simp_all
 
+/-- `rawLinesEnd`'s unfolding without the hypothesis its line's match
+names, so that `simp` reduces the match once the line is read. -/
+theorem rawLinesEnd_unfold (closing : List Char) (opening : Nat) (read : List (Nat × List Char))
+    (rest : List Char) (position : Nat) :
+    rawLinesEnd closing opening read rest position =
+      if closing.isPrefixOf (rest.dropWhile isIndentation) then
+        .ok ⟨read.reverse, rest.takeWhile isIndentation, position,
+          position + byteLength (rest.takeWhile isIndentation ++ closing),
+          (rest.dropWhile isIndentation).drop closing.length⟩
+      else
+        match rawLineRestEnd closing opening rest position with
+        | .ok scan => rawLinesEnd closing opening ((position, rest) :: read) scan.2 scan.1
+        | .error refused => .error refused := by
+  rw [rawLinesEnd.eq_def]
+  split
+  · rfl
+  · split <;> simp_all
+
 -- One simplification set serves every atom, and each atom uses part of
 -- it, so the linter that names a lemma one call does not use would
 -- name most of them.
@@ -152,7 +170,8 @@ macro "lexer_simp" : tactic => `(tactic| (
     commentAtom, lineCommentAtom, munchesBars, isPunctuationOf, closedScan, symbolStringEnd, escapeEnd, escapeFuel,
     escapeBody, evaluateExpression, production, inRange, byteLength, tripleQuote,
     multiLineStringEnd, lineEndingEnd, continuationEnd, firstUnindented, blankRest, isIndentation, List.dropWhile,
-    List.takeWhile, *]))
+    List.takeWhile, rawPrefixHere, rawPrefixOf, rawStringEnd, rawRestEnd, rawLineRestEnd,
+    rawMultiLineStringEnd, rawClosing, hashSigns, *]))
 
 /-- `ReadsAsItself` of a concrete atom: the candidates computed, a
 symbol's further keywords one at a time, since `keywordsEnd` recurses by
@@ -166,7 +185,8 @@ macro "reads_as_itself" : tactic => `(tactic| (
   all_goals repeat (rw [nextStringRestEnd_unfold]; lexer_simp)
   all_goals repeat (first
     | (rw [lineRestEnd_unfold]; lexer_simp)
-    | (rw [multiLineLinesEnd_unfold]; lexer_simp))
+    | (rw [multiLineLinesEnd_unfold]; lexer_simp)
+    | (rw [rawLinesEnd_unfold]; lexer_simp))
   all_goals decide))
 
 /-- `ReadsAsItself` of a concrete atom before any character its boundary
@@ -322,13 +342,20 @@ theorem nextMultiLineAtoms_read_as_themselves :
     GroupReadsAsItself .newspeakNext nextMultiLineAtoms :=
   ⟨by group_reads_at_end nextMultiLineAtoms, by group_reads_before nextMultiLineAtoms⟩
 
+/-- NewspeakNext's raw strings read as themselves in NewspeakNext, a
+`\` as itself and the string closed by its own delimiter. -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
+theorem nextRawAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextRawAtoms :=
+  ⟨by group_reads_at_end nextRawAtoms, by group_reads_before nextRawAtoms⟩
+
 /-- Every atom of `dialect`'s catalogue reads as itself in `dialect`. -/
 theorem catalogueOf_reads_as_itself : GroupReadsAsItself dialect (catalogueOf dialect) := by
   cases dialect
   · exact catalogue_reads_as_itself.append newspeak3Atoms_read_as_themselves
-  · exact (((catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
+  · exact ((((catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
       nextBarAtoms_read_as_themselves).append nextStringAtoms_read_as_themselves).append
-      nextMultiLineAtoms_read_as_themselves
+      nextMultiLineAtoms_read_as_themselves).append nextRawAtoms_read_as_themselves
 
 /-- Every atom of a dialect's catalogue has characters, the first one of
 `firstCharacters`. -/

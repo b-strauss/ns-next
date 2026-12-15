@@ -183,6 +183,88 @@ theorem Lexeme.piece_trivia_or_token {text : String} {previous : Option Piece}
     piece.isTrivia = true ∨ ∃ token, piece = .token token :=
   piece.trivia_or_token
 
+/-- A character that begins `offset` bytes into `characters`, before
+`bytes` bytes, is among the first `bytes` bytes' characters. -/
+theorem mem_takeBytes {character : Char} {after : List Char} :
+    ∀ (characters : List Char) (offset bytes : Nat),
+      suffixAt characters offset = some (character :: after) → offset < bytes →
+      character ∈ takeBytes characters bytes
+  | [], offset, _, found, _ => by cases offset <;> simp [suffixAt] at found
+  | head :: tail, 0, bytes, found, before => by
+    simp only [suffixAt, Option.some.injEq, List.cons.injEq] at found
+    obtain ⟨rfl, rfl⟩ := found
+    simp [takeBytes, show bytes ≠ 0 by omega]
+  | head :: tail, offset + 1, bytes, found, before => by
+    simp only [suffixAt] at found
+    split at found
+    · cases found
+    · rename_i inside
+      have later := mem_takeBytes tail (offset + 1 - head.utf8Size) (bytes - head.utf8Size)
+        found (by omega)
+      simp [takeBytes, show bytes ≠ 0 by omega, later]
+
+/-- A character that begins between `start` and `stop` is among the
+characters between them. -/
+theorem mem_charactersBetween {text : String} {start position stop : Nat} {character : Char}
+    {rest : List Char} (located : restAt text start = some rest)
+    (found : characterAt text position = some character) (after : start ≤ position)
+    (before : position < stop) : character ∈ charactersBetween text start stop := by
+  obtain ⟨later, atPosition⟩ := restAt_of_characterAt found
+  have shifted : suffixAt rest (position - start) = some (character :: later) := by
+    unfold restAt at located atPosition
+    rw [← suffixAt_add located, Nat.add_sub_cancel' after]
+    exact atPosition
+  unfold charactersBetween
+  rw [located]
+  exact mem_takeBytes rest (position - start) (stop - start) shifted (by omega)
+
+/-- A span whose characters are those of `NewspeakNext` begins no raw
+string: they hold no `r`. -/
+theorem not_raw_of_spelled {text : String} {start stop : Nat}
+    (spelled : charactersBetween text start stop = "NewspeakNext".toList) :
+    rawPrefixAt text start = false := by
+  rw [Bool.eq_false_iff]
+  intro raw
+  have atR := (rawPrefixAt_characters raw).1
+  obtain ⟨rest, located⟩ := restAt_of_characterAt atR
+  have before : start < stop := by
+    apply Nat.lt_of_not_le
+    intro notBefore
+    have empty : charactersBetween text start stop = [] := by
+      unfold charactersBetween
+      rw [show stop - start = 0 by omega]
+      split
+      · rename_i rest _
+        cases rest <;> simp [takeBytes]
+      · rfl
+    rw [empty] at spelled
+    simp at spelled
+  have member := mem_charactersBetween located atR (Nat.le_refl _) before
+  rw [spelled] at member
+  simp at member
+
+/-- A lexeme that is whitespace or a comment begins no raw string. -/
+theorem Lexeme.not_raw_of_trivia {text : String} {previous : Option Piece}
+    {start stop : Nat} {piece : Piece}
+    (lexeme : Lexeme dialect text previous start piece stop) (trivial : piece.isTrivia = true) :
+    rawPrefixAt text start = false := by
+  rw [Bool.eq_false_iff]
+  intro raw
+  have atR := (rawPrefixAt_characters raw).1
+  cases lexeme with
+  | longest candidate _ =>
+    cases rawHere : rawPrefixStands dialect text start with
+    | true =>
+      obtain ⟨rfl, _⟩ := candidate.at_raw rawHere
+      simp [Piece.isTrivia] at trivial
+    | false =>
+      obtain ⟨character, first, starts⟩ := candidate.first_character rawHere
+      cases same_character first atR
+      cases piece with
+      | token => simp [Piece.isTrivia] at trivial
+      | whitespace => simp [pieceStart, isWhitespace] at starts
+      | comment => simp [pieceStart] at starts
+
 /-- The reading from `position` begins with whitespace and comments,
 each a lexeme, and then `token`, a lexeme too. -/
 inductive LeadsWith (dialect : Dialect) (text : String) : Nat → Option Piece → Token → Prop
@@ -198,19 +280,25 @@ letter or `_`. -/
 def beginsTriviaOrWord (character : Char) : Bool :=
   isWhitespace character || character == '(' || character == '/' || isIdentifierStart character
 
+/-- A candidate token covers the span it stands at. -/
+theorem Candidate.token_span {text : String} {previous : Option Piece} {start stop : Nat}
+    {token : Token} (candidate : Candidate dialect text previous start (.token token) stop) :
+    token.start = start ∧ token.stop = stop := by
+  cases candidate <;> simp
+
 /-- At a position whose character begins whitespace, a comment or a
 word, every dialect has the same candidates. -/
 theorem Candidate.inDialect {other : Dialect} {text : String} {previous : Option Piece}
     {start stop : Nat} {piece : Piece} {character : Char}
     (first : characterAt text start = some character)
-    (begins : beginsTriviaOrWord character = true)
+    (begins : beginsTriviaOrWord character = true) (notRaw : rawPrefixAt text start = false)
     (candidate : Candidate dialect text previous start piece stop) :
     Candidate other text previous start piece stop := by
   cases candidate with
   | whitespace run => exact .whitespace run
   | blockComment comment => exact .blockComment comment
   | lineComment comment => exact .lineComment comment
-  | identifier name => exact .identifier name
+  | identifier _ name => exact .identifier (by simp [rawPrefixStands, notRaw]) name
   | keyword keyword => exact .keyword keyword
   | setterKeyword keyword => exact .setterKeyword keyword
   | binarySelector selector selectorFirst notPunctuation =>
@@ -262,19 +350,21 @@ theorem Candidate.inDialect {other : Dialect} {text : String} {previous : Option
     exfalso
     cases same_character first hash
     simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
+  | rawString _ string => simp [string.prefix_at] at notRaw
+  | rawMultiLineString _ string => simp [string.prefix_at] at notRaw
 
 /-- At a position whose character begins whitespace, a comment or a
 word, every dialect reads the same lexeme. -/
 theorem Lexeme.inDialect {other : Dialect} {text : String} {previous : Option Piece}
     {start stop : Nat} {piece : Piece} {character : Char}
     (first : characterAt text start = some character)
-    (begins : beginsTriviaOrWord character = true)
+    (begins : beginsTriviaOrWord character = true) (notRaw : rawPrefixAt text start = false)
     (lexeme : Lexeme dialect text previous start piece stop) :
     Lexeme other text previous start piece stop := by
   cases lexeme with
   | longest candidate noLonger =>
-    exact .longest (candidate.inDialect first begins) fun piece otherStop otherCandidate =>
-      noLonger piece otherStop (otherCandidate.inDialect first begins)
+    exact .longest (candidate.inDialect first begins notRaw) fun piece otherStop otherCandidate =>
+      noLonger piece otherStop (otherCandidate.inDialect first begins notRaw)
 
 /-- A lexeme that is whitespace, a comment or an identifier begins with
 a character `beginsTriviaOrWord` holds of. -/
@@ -287,7 +377,15 @@ theorem Lexeme.begins_of_trivia_or_identifier {text : String} {previous : Option
       beginsTriviaOrWord character = true := by
   cases lexeme with
   | longest candidate _ =>
-    obtain ⟨character, first, starts⟩ := candidate.first_character
+    cases raw : rawPrefixStands dialect text start with
+    | true =>
+      obtain ⟨rfl, _⟩ := candidate.at_raw raw
+      rcases kind with trivial | ⟨token, equation, identifier⟩
+      · simp [Piece.isTrivia] at trivial
+      · cases equation
+        simp at identifier
+    | false =>
+    obtain ⟨character, first, starts⟩ := candidate.first_character raw
     refine ⟨character, first, ?_⟩
     rcases kind with trivial | ⟨token, rfl, identifier⟩
     · cases piece with
@@ -301,21 +399,27 @@ theorem Lexeme.begins_of_trivia_or_identifier {text : String} {previous : Option
     · simp_all [pieceStart, tokenStart, beginsTriviaOrWord]
 
 /-- Where a reading begins with whitespace and comments and then an
-identifier, every dialect's reading begins with them. -/
+identifier that begins no raw string, every dialect's reading begins
+with them. -/
 -- spec: lex.next.dialect
 theorem LeadsWith.inDialect {other : Dialect} {text : String} {position : Nat}
     {previous : Option Piece} {token : Token}
     (leads : LeadsWith dialect text position previous token)
-    (identifier : token.kind = .identifier) :
+    (identifier : token.kind = .identifier) (notRaw : rawPrefixAt text token.start = false) :
     LeadsWith other text position previous token := by
   induction leads with
   | trivia lexeme trivial _ inductionHypothesis =>
     obtain ⟨_, first, begins⟩ := lexeme.begins_of_trivia_or_identifier (.inl trivial)
-    exact .trivia (lexeme.inDialect first begins) trivial (inductionHypothesis identifier)
-  | token lexeme =>
+    exact .trivia (lexeme.inDialect first begins (lexeme.not_raw_of_trivia trivial)) trivial
+      (inductionHypothesis identifier notRaw)
+  | @token _ position token _ lexeme =>
     obtain ⟨_, first, begins⟩ :=
       lexeme.begins_of_trivia_or_identifier (.inr ⟨_, rfl, identifier⟩)
-    exact .token (lexeme.inDialect first begins)
+    have start : token.start = position := by
+      cases lexeme with
+      | longest candidate _ => exact candidate.token_span.1
+    rw [start] at notRaw
+    exact .token (lexeme.inDialect first begins notRaw)
 
 /-- A reading that leads with `token` keeps it as its first token. -/
 theorem LeadsWith.head {text : String} {position : Nat} {previous : Option Piece}
@@ -454,55 +558,17 @@ theorem dialectOfFirstToken_of_segments {text : String} {pieces : List Piece}
       have identifier : token.kind = .identifier := by
         simp only [selectsNewspeakNext, Bool.and_eq_true, beq_iff_eq] at selects
         exact selects.1
+      have notRaw : rawPrefixAt text token.start = false := by
+        simp only [selectsNewspeakNext, Bool.and_eq_true, beq_iff_eq] at selects
+        exact not_raw_of_spelled (by rw [← selects.2, String.toList_ofList])
       have leads := (lexReading_leadsWith first (selectsNewspeakNext_covers selects)).inDialect
-        (other := .newspeakNext) identifier
+        (other := .newspeakNext) identifier notRaw
       cases segments with
       | read _ segmentsFrom =>
         rw [leads.head segmentsFrom]
         simp [dialectOfFirstToken, selects]
 
 /-! ## The token spelled `NewspeakNext` -/
-
-/-- A character that begins `offset` bytes into `characters`, before
-`bytes` bytes, is among the first `bytes` bytes' characters. -/
-theorem mem_takeBytes {character : Char} {after : List Char} :
-    ∀ (characters : List Char) (offset bytes : Nat),
-      suffixAt characters offset = some (character :: after) → offset < bytes →
-      character ∈ takeBytes characters bytes
-  | [], offset, _, found, _ => by cases offset <;> simp [suffixAt] at found
-  | head :: tail, 0, bytes, found, before => by
-    simp only [suffixAt, Option.some.injEq, List.cons.injEq] at found
-    obtain ⟨rfl, rfl⟩ := found
-    simp [takeBytes, show bytes ≠ 0 by omega]
-  | head :: tail, offset + 1, bytes, found, before => by
-    simp only [suffixAt] at found
-    split at found
-    · cases found
-    · rename_i inside
-      have later := mem_takeBytes tail (offset + 1 - head.utf8Size) (bytes - head.utf8Size)
-        found (by omega)
-      simp [takeBytes, show bytes ≠ 0 by omega, later]
-
-/-- A character that begins between `start` and `stop` is among the
-characters between them. -/
-theorem mem_charactersBetween {text : String} {start position stop : Nat} {character : Char}
-    {rest : List Char} (located : restAt text start = some rest)
-    (found : characterAt text position = some character) (after : start ≤ position)
-    (before : position < stop) : character ∈ charactersBetween text start stop := by
-  obtain ⟨later, atPosition⟩ := restAt_of_characterAt found
-  have shifted : suffixAt rest (position - start) = some (character :: later) := by
-    unfold restAt at located atPosition
-    rw [← suffixAt_add located, Nat.add_sub_cancel' after]
-    exact atPosition
-  unfold charactersBetween
-  rw [located]
-  exact mem_takeBytes rest (position - start) (stop - start) shifted (by omega)
-
-/-- A candidate token covers the span it stands at. -/
-theorem Candidate.token_span {text : String} {previous : Option Piece} {start stop : Nat}
-    {token : Token} (candidate : Candidate dialect text previous start (.token token) stop) :
-    token.start = start ∧ token.stop = stop := by
-  cases candidate <;> simp
 
 /-- A lexeme spelled `NewspeakNext` is an identifier: no other token is
 spelled with letters alone. -/
@@ -520,13 +586,15 @@ theorem Lexeme.identifier_of_spelling {text : String} {previous : Option Piece}
     have letters : ∀ character ∈ "NewspeakNext".toList, isLetter character = true := by
       decide
     have noColon : ':' ∉ "NewspeakNext".toList := by decide
-    obtain ⟨character, first, starts⟩ := candidate.first_character
+    have notRaw : rawPrefixStands dialect text start = false := by
+      simp [rawPrefixStands, not_raw_of_spelled characters]
+    obtain ⟨character, first, starts⟩ := candidate.first_character notRaw
     obtain ⟨rest, located⟩ := restAt_of_characterAt first
     have letter : isLetter character = true :=
       letters character (characters ▸
         mem_charactersBetween located first (Nat.le_refl start) candidate.longer)
     cases candidate with
-    | identifier name =>
+    | identifier _ name =>
       simp only [wordKind, characters, String.ofList_toList]
       decide
     | keyword keyword =>

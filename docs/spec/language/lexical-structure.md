@@ -9,9 +9,12 @@ separating tokens.
 The lexical rules are written as a parsing expression grammar over
 characters, each production `nonterminal ← …`: `"x"` is the character
 `x`, `"a" - "z"` a range, `|` an alternative, `*`, `+` and `?` repetition
-and option, and `!x` a position where `x` does not follow. An optional or
-repeated part is taken whenever it matches, and of alternatives the
-first that matches wins. Throughout this book a production written `←`
+and option, and `!x` a position where `x` does not follow. `name:x` reads
+`x` and names the characters it read, and `name` in what follows it
+reads those characters again, so that `hashes:"#"* "\"" … "\"" hashes`
+ends with as many `#` as it began with. An optional or repeated part is
+taken whenever it matches, and of alternatives the first that matches
+wins. Throughout this book a production written `←`
 is read so, as a parsing expression grammar reads it, and one written
 `→` as a context-free grammar reads it, an optional part present or
 absent, a repetition taken any number of times and any alternative: the
@@ -488,10 +491,12 @@ continuation
 ([`lex.next.string.continuation`](#r-lex.next.string.continuation)).
 
 r[lex.next.string.one-line]
-A string ends on the line it begins on: a line feed or a carriage return
-before its closing quote is refused where it stands, `a line break ends
-a one-line string before its closing quote`, so that a string broken by
-a carriage return and a line feed is refused at the carriage return.
+A string ends on the line it begins on, a raw one
+([`lex.next.string.raw`](#r-lex.next.string.raw)) as an ordinary one: a
+line feed or a carriage return before its closing quote is refused where
+it stands, `a line break ends a one-line string before its closing
+quote`, so that a string broken by a carriage return and a line feed is
+refused at the carriage return.
 
 r[lex.next.string.multi-line]
 In NewspeakNext a string literal may span several lines: `"""`
@@ -540,7 +545,9 @@ multiLineLine ← !(indentation "\"\"\"") (escape | !("\"\"\"" | "\\" | lineBrea
 
 r[lex.next.string.indentation]
 A multi-line string's closing line's spaces and tabs before its `"""`
-are its indentation, and every line of the string begins with that
+are its indentation, a raw one's
+([`lex.next.string.raw.multi-line`](#r-lex.next.string.raw.multi-line))
+as an ordinary one's, and every line of the string begins with that
 indentation, character for character, but a *blank* line: one that
 holds nothing but spaces and tabs, or nothing at all. The indentation
 is left out of every line that begins with it, the blank lines among
@@ -562,7 +569,7 @@ indentation ← (" " | "\t")*
 <!-- end generated -->
 
 r[lex.next.string.line-ending]
-A line break in a multi-line string is a line feed, a carriage return
+A line break in a multi-line string, raw or not, is a line feed, a carriage return
 and a line feed together, or a carriage return alone, as a line comment
 ends at either ([`lex.comment.line`](#r-lex.comment.line)), and every
 line break between two lines of its value is a line feed, so that a
@@ -594,6 +601,75 @@ with spaces and tabs between them or without.
 <!-- generated: lex.next.string.continuation -->
 ```text
 continuation ← "\\" indentation lineEnding
+```
+<!-- end generated -->
+
+r[lex.next.string.raw]
+In NewspeakNext a string literal may be *raw*: `r` directly followed by
+its opening delimiter -- a `'`, or as many `#` as its text needs, none
+included, and a `"` --, any characters but a line break, and its closing
+delimiter, the same quote followed by as many `#` as the opening has:
+`r'…'`, `r"…"`, `r#"…"#`, `r##"…"##`. No `\` begins an escape in it,
+so that its value is the characters between its delimiters as they
+stand: `r'C:\temp'` is the string `'C:\\temp'`, `r'\(x)'` holds no
+interpolation, and `r'\'` is the string of one `\`. The string ends at
+the first `"` that the opening's number of `#` follow: `r#"say "hi""#`
+is `'say "hi"'`, `r##"a"#b"##` is `'a"#b'`, and in `r#"a"##b` the
+string is `r#"a"#` and `#b` the symbol after it. A `#` stands only
+before a `"`, never before a `'`. An `r` is a raw string's prefix only
+where a token begins with it and a `'`, or `#`s and a `"`, follow it
+directly: `rx'a'` is the identifier `rx` and the string `'a'`, `16r'a'`
+the number `16` and the raw string `r'a'`, `r#foo` the identifier `r`
+and the symbol `#foo`, and `r#'a'` the identifier `r` and the symbol
+`#'a'`. Where the prefix stands the `r` is never an identifier: the
+raw string is read or refused. `"""` after the `r` and its `#`s opens a
+multi-line raw string wherever it stands
+([`lex.next.string.raw.multi-line`](#r-lex.next.string.raw.multi-line)),
+so that `r""` is the empty string where no third `"` follows it. A raw
+string ends on the line it begins on: a line break before its closing
+delimiter is refused where it stands
+([`lex.next.string.one-line`](#r-lex.next.string.one-line)). A raw
+string that the end of the source reaches before its closing delimiter
+is refused at its `r`, `unterminated raw string literal`: `r'abc`,
+`r#"a"` and `r##"a"#`. Newspeak3 has no raw string: there `r'a'` is the
+identifier `r` and the string `'a'`.
+
+<!-- generated: lex.next.string.raw -->
+```text
+rawString ← "r" ("'" (!("'" | lineBreak) any)* "'" | hashes:"#"* !"\"\"\"" "\"" (!("\"" hashes | lineBreak) any)* "\"" hashes)
+```
+<!-- end generated -->
+
+r[lex.next.string.raw.multi-line]
+A raw string may span several lines: `r`, its `#`s, `"""` followed
+directly by a line break
+([`lex.next.string.line-ending`](#r-lex.next.string.line-ending)), its
+lines, each ended by a line break, and a closing line that holds nothing
+before its closing delimiter -- `"""` and as many `#` as the opening
+has -- but spaces and tabs: `r"""` … `"""` and `r#"""` … `"""#`. A
+line holds any characters but a line break and the closing delimiter,
+so that `\` and a `"""` that the opening's `#`s do not follow stand in
+it as they are: there is no escape and no continuation. Its value is
+read as a multi-line string's
+([`lex.next.string.multi-line`](#r-lex.next.string.multi-line)): its
+lines, each without the closing line's indentation
+([`lex.next.string.indentation`](#r-lex.next.string.indentation)) and
+otherwise as they stand, joined by line feeds, the line break after the
+opening `"""` and the one before the closing line not the string's own.
+A string is read from its `r` on, and the first of these that the
+reading meets refuses it: the closing delimiter after other text than
+spaces and tabs on its line, refused where it stands, ``a multi-line
+string's closing `"""` stands on a line of its own``; the end of the
+source, refused at its `r`, `unterminated multi-line string literal`;
+and, once the closing line is read, a line that its indentation does not
+begin ([`lex.next.string.indentation`](#r-lex.next.string.indentation)).
+An opening `"""` that no line break follows directly is refused at its
+`r`, ``a multi-line string's opening `"""` is followed by a line
+break``: `r"""a"""` and `r#"""#`.
+
+<!-- generated: lex.next.string.raw.multi-line -->
+```text
+rawMultiLineString ← "r" (hashes:"#"* "\"\"\"" lineEnding (!(indentation ("\"\"\"" hashes)) (!("\"\"\"" hashes | lineBreak) any)* lineEnding)* indentation ("\"\"\"" hashes))
 ```
 <!-- end generated -->
 

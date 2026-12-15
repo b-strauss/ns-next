@@ -443,3 +443,36 @@ entry a file in their order.
 - `text-215.ns`, `NewspeakNext\na '\\ \nb'`: a `\\` before a space and a line
   break in a one-line string, refused at the `\\`
   (`lex.next.string.escape.invalid`).
+- `text-216.ns`, `NewspeakNext\nr'C:\\temp' r"\\d+" r'\\' r'' r""`: raw strings
+  of either quote, each `\\` its own, and the empty ones (`lex.next.string.raw`).
+- `text-217.ns`, `NewspeakNext\nr#"say "hi""# r##"a"#b"## r#"a"##b`: raw strings
+  whose `#`s let them hold a `"` that fewer `#` follow, and more `#` than the
+  opening has read after the string as a symbol (`lex.next.string.raw`,
+  `lex.symbol`).
+- `text-218.ns`, `NewspeakNext\nr foo rx'a' r#foo r#'a' #r'a' 16r'a'`: an `r`
+  that no raw string's opening follows directly, or that stands inside a token,
+  is no prefix: identifiers, symbols and a string, and after a number the raw
+  string `r'a'` (`lex.next.string.raw`, `lex.identifier`).
+- `text-219.ns`, `r'a' r"a"`: the same spellings in Newspeak3, which has no raw
+  string: the identifier `r` before each string (`lex.identifier`,
+  `lex.string.single-quoted`, `lex.string.double-quoted`).
+- `text-220.ns`, `NewspeakNext\na r#"b"`: a raw string the text ends in before
+  its closing delimiter, refused at its `r` (`lex.next.string.raw`).
+- `text-221.ns`, `NewspeakNext\na r'b\nc'`: a line break in a one-line raw
+  string, refused where it stands (`lex.next.string.one-line`).
+- `text-222.ns`, `NewspeakNext\nr"""\n  C:\\temp\\\n    \\n "q"\n\n  """`: a
+  multi-line raw string, its `\\`s standing as they are, a blank line among its
+  lines (`lex.next.string.raw.multi-line`).
+- `text-223.ns`, `NewspeakNext\na r#"""\n    a\n  b\n    """#`: a multi-line raw
+  string with a line indented less than its closing line, refused at its start
+  (`lex.next.string.indentation`).
+- `text-224.ns`, `NewspeakNext\na r"""\n  b """ c`: a multi-line raw string's
+  closing delimiter after other text on its line, refused where it stands
+  (`lex.next.string.raw.multi-line`).
+- `text-225.ns`, `NewspeakNext\na r#"""#x`: the opening of a multi-line raw
+  string that no line break follows, refused at its `r`
+  (`lex.next.string.raw.multi-line`).
+- `text-226.ns`, `NewspeakNext\nr#"""\r\n  a """ b\r\n  """#`: a multi-line raw
+  string with `#`s and carriage returns and line feeds, a `"""` that no `#`
+  follows standing in a line (`lex.next.string.raw.multi-line`,
+  `lex.next.string.line-ending`).

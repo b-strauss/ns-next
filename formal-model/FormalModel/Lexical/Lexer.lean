@@ -617,7 +617,10 @@ theorem doubleQuotedEnd_advances {rest : List Char} {position : Nat} {scan : Sca
 on, as `Matches` states it, in at most `fuel` steps: `some (some scan)`
 where it succeeds and stops where `scan` says, `some none` where it
 fails, and `none` where the steps run out first. Each step reads one
-constructor, so the recursion is on the steps alone; NewspeakNext's
+constructor, so the recursion is on the steps alone; a capture reads
+its body with its references read as the characters it captured
+(`CharacterExpression.substitute`), and a reference left unread fails,
+as `Matches` states. NewspeakNext's
 escapes are read by it (`escapeEnd`), whose production repeats nothing
 and so never runs out (`escapeFuel`). -/
 def evaluateExpression : Nat → CharacterExpression → List Char → Nat → Option (Option Scan)
@@ -682,9 +685,18 @@ def evaluateExpression : Nat → CharacterExpression → List Char → Nat → O
       | some (some _) => some (some (position, rest))
       | some none => some none
       | none => none
+    | .capture name captured body =>
+      match evaluateExpression fuel captured rest position with
+      | some (some scan) =>
+        evaluateExpression fuel (body.substitute name (takeBytes rest (scan.1 - position)))
+          scan.2 scan.1
+      | some none => some none
+      | none => none
+    | .reference _ => some none
 
 /-- Whether `fuel` steps read `expression` to its outcome on every text:
-it repeats nothing, and its productions unfold within the steps. -/
+it repeats nothing, captures nothing, and its productions unfold within
+the steps. -/
 def hasFuelFor : Nat → CharacterExpression → Bool
   | 0, _ => false
   | fuel + 1, expression =>
@@ -697,6 +709,8 @@ def hasFuelFor : Nat → CharacterExpression → Bool
       hasFuelFor fuel alternative && hasFuelFor fuel (.choice alternatives)
     | .star _ | .plus _ => false
     | .optional inner | .notFollowedBy inner | .followedBy inner => hasFuelFor fuel inner
+    | .capture _ _ _ => false
+    | .reference _ => true
 
 theorem bytesOf_eq_byteLength (spelling : List Char) : bytesOf spelling = byteLength spelling := by
   induction spelling with
@@ -805,6 +819,14 @@ theorem evaluateExpression_consumes : ∀ (fuel : Nat) (expression : CharacterEx
         exact Consumes.refl _ _
       · cases evaluated
       · cases evaluated
+    | capture name captured body =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i middle first
+        exact (inner _ _ _ _ first).trans (inner _ _ _ _ evaluated)
+      · cases evaluated
+      · cases evaluated
+    | reference name => simp [evaluateExpression] at evaluated
 
 /-! ## NewspeakNext's strings -/
 
@@ -1173,6 +1195,258 @@ theorem multiLineStringEnd_advances_of {opening : Nat} {after : List Char} {scan
   simp only [List.drop_succ_cons, List.drop_zero] at scanned
   exact multiLineStringEnd_advances scanned
 
+/-! ## NewspeakNext's raw strings -/
+
+/-- Whether a raw string's prefix begins `rest` in `dialect`
+(`rawPrefixStands`). The characters are asked first, so that where they
+begin no raw string the answer needs no dialect. -/
+def rawPrefixHere (dialect : Dialect) (rest : List Char) : Bool :=
+  rawPrefixOf rest && dialect == .newspeakNext
+
+/-- A spelling's characters are consumed in as many bytes as
+`byteLength` counts. -/
+theorem consumes_prefix {spelling rest : List Char} {position : Nat}
+    (prefixed : spelling.isPrefixOf rest = true) :
+    Consumes rest position (position + byteLength spelling) (rest.drop spelling.length) := by
+  have split := List.prefix_iff_eq_append.mp (List.isPrefixOf_iff_prefix.mp prefixed)
+  exact ⟨spelling, by
+    conv => lhs; rw [← split], by rw [bytesOf_eq_byteLength]⟩
+
+/-- A one-line raw string's characters after its opening delimiter,
+opened at `opening`, from `position` to past its closing delimiter
+`closing` (`RawRest`), or the refusal of the first problem met
+(`RawFails`). The call is in tail position. -/
+def rawRestEnd (closing : List Char) (opening : Nat) : List Char → Nat → Except Refusal Scan
+  | [], _ => .error ⟨.nextStringRaw, opening⟩
+  | character :: after, position =>
+    if closing.isPrefixOf (character :: after) then
+      .ok (position + byteLength closing, (character :: after).drop closing.length)
+    else if isLineBreak character then .error ⟨.nextStringOneLine, position⟩
+    else rawRestEnd closing opening after (position + character.utf8Size)
+
+theorem rawRestEnd_advances {quote : Char} {more : List Char} {opening : Nat} :
+    ∀ {rest : List Char} {position : Nat} {scan : Scan},
+      rawRestEnd (quote :: more) opening rest position = .ok scan →
+      Advances rest position scan.1 scan.2
+  | [], _, _, scanned => by simp [rawRestEnd] at scanned
+  | character :: after, position, scan, scanned => by
+    unfold rawRestEnd at scanned
+    split at scanned
+    · rename_i prefixed
+      cases scanned
+      refine ⟨consumes_prefix prefixed, ?_⟩
+      have := Char.utf8Size_pos quote
+      simp only [byteLength, List.map_cons, List.sum_cons]
+      omega
+    · split at scanned
+      · cases scanned
+      · exact Advances.step (rawRestEnd_advances scanned).1
+
+-- The hypothesis `ending` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A line of a multi-line raw string opened at `opening`, from
+`position` to past its line break (`RawLineRest`), or the refusal of
+the first problem met in it (`RawLineRestFails`). -/
+def rawLineRestEnd (closing : List Char) (opening : Nat) : List Char → Nat → Except Refusal Scan
+  | [], _ => .error ⟨.nextStringRawMultiLine, opening⟩
+  | character :: after, position =>
+    match lineEndingEnd (character :: after) position with
+    | some scan => .ok scan
+    | none =>
+      if closing.isPrefixOf (character :: after) then .error ⟨.nextStringRawMultiLine, position⟩
+      else rawLineRestEnd closing opening after (position + character.utf8Size)
+
+theorem rawLineRestEnd_advances {closing : List Char} {opening : Nat} :
+    ∀ {rest : List Char} {position : Nat} {scan : Scan},
+      rawLineRestEnd closing opening rest position = .ok scan →
+      Advances rest position scan.1 scan.2
+  | [], _, _, scanned => by simp [rawLineRestEnd] at scanned
+  | character :: after, position, scan, scanned => by
+    unfold rawLineRestEnd at scanned
+    split at scanned
+    · rename_i found ending
+      cases scanned
+      exact lineEndingEnd_advances ending
+    · split at scanned
+      · cases scanned
+      · exact Advances.step (rawLineRestEnd_advances scanned).1
+
+-- The hypothesis `scanned` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A multi-line raw string's lines opened at `opening`, from the start
+of one at `position` to past its closing delimiter `closing`
+(`RawLines`), `read` holding the lines before in reverse, or the refusal
+of the first problem met in a line (`RawLinesFail`). The call is in tail
+position, so a string of many lines needs no stack. -/
+def rawLinesEnd (closing : List Char) (opening : Nat) (read : List (Nat × List Char))
+    (rest : List Char) (position : Nat) : Except Refusal MultiLineScan :=
+  if closing.isPrefixOf (rest.dropWhile isIndentation) then
+    .ok ⟨read.reverse, rest.takeWhile isIndentation, position,
+      position + byteLength (rest.takeWhile isIndentation ++ closing),
+      (rest.dropWhile isIndentation).drop closing.length⟩
+  else
+    match scanned : rawLineRestEnd closing opening rest position with
+    | .ok scan => rawLinesEnd closing opening ((position, rest) :: read) scan.2 scan.1
+    | .error refused => .error refused
+termination_by bytesOf rest
+decreasing_by exact (rawLineRestEnd_advances scanned).fewer_bytes
+
+theorem takeWhile_dropWhile_before {closing rest : List Char}
+    (closes : closing.isPrefixOf (rest.dropWhile isIndentation) = true) :
+    rest = (rest.takeWhile isIndentation ++ closing) ++
+      (rest.dropWhile isIndentation).drop closing.length := by
+  have split := List.prefix_iff_eq_append.mp (List.isPrefixOf_iff_prefix.mp closes)
+  conv => lhs; rw [← List.takeWhile_append_dropWhile (p := isIndentation) (l := rest)]
+  rw [List.append_assoc]
+  congr 1
+  conv => lhs; rw [← split]
+
+theorem rawLinesEnd_consumes {closing : List Char} {opening : Nat}
+    {read : List (Nat × List Char)} {rest : List Char} {position : Nat} {scan : MultiLineScan}
+    (scanned : rawLinesEnd closing opening read rest position = .ok scan) :
+    Consumes rest position scan.stop scan.after := by
+  induction read, rest, position using rawLinesEnd.induct closing opening with
+  | case1 read rest position closes =>
+    rw [rawLinesEnd] at scanned
+    simp only [closes, ↓reduceIte, Except.ok.injEq] at scanned
+    subst scanned
+    exact ⟨_, takeWhile_dropWhile_before closes, by simp [bytesOf_eq_byteLength]⟩
+  | case2 read rest position notClosing scan found inductionHypothesis =>
+    rw [rawLinesEnd] at scanned
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte] at scanned
+    split at scanned
+    · rename_i other same
+      rw [found] at same
+      cases same
+      exact (rawLineRestEnd_advances found).1.trans (inductionHypothesis scanned)
+    · rename_i other same
+      rw [found] at same
+      cases same
+  | case3 read rest position notClosing refused found =>
+    rw [rawLinesEnd] at scanned
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte] at scanned
+    split at scanned
+    · rename_i other same
+      rw [found] at same
+      cases same
+    · cases scanned
+
+/-- A multi-line raw string opened at its `r`, `opening`, with `count`
+`#`s, `afterTriple` the characters past its `"""`: past its closing
+delimiter (`RawMultiLineString`), or its refusal (`RawRefused`). -/
+def rawMultiLineStringEnd (opening count : Nat) (afterTriple : List Char) :
+    Except Refusal Scan :=
+  match lineEndingEnd afterTriple (opening + 4 + count) with
+  | none => .error ⟨.nextStringRawMultiLine, opening⟩
+  | some first =>
+    match rawLinesEnd (rawClosing count) opening [] first.2 first.1 with
+    | .error refused => .error refused
+    | .ok scan =>
+      match firstUnindented scan.indentation scan.lines with
+      | some line => .error ⟨.nextStringIndentation, line⟩
+      | none => .ok (scan.stop, scan.after)
+
+theorem rawMultiLineStringEnd_consumes {opening count : Nat} {afterTriple : List Char}
+    {scan : Scan} (scanned : rawMultiLineStringEnd opening count afterTriple = .ok scan) :
+    Consumes afterTriple (opening + 4 + count) scan.1 scan.2 := by
+  unfold rawMultiLineStringEnd at scanned
+  split at scanned
+  · cases scanned
+  · rename_i first ending
+    split at scanned
+    · cases scanned
+    · rename_i lines linesScanned
+      split at scanned
+      · cases scanned
+      · cases scanned
+        exact (lineEndingEnd_advances ending).1.trans (rawLinesEnd_consumes linesScanned)
+
+/-- A raw string opened at its `r`, `opening`, `after` the characters
+past the `r`: past its closing delimiter (`RawString`,
+`RawMultiLineString`), or its refusal (`RawRefused`). Where no raw
+string's prefix stands, which the lexer never asks, it answers the
+refusal of an unterminated raw string. -/
+def rawStringEnd (opening : Nat) (after : List Char) : Except Refusal Scan :=
+  match after with
+  | '\'' :: more => rawRestEnd ['\''] opening more (opening + 2)
+  | _ =>
+    let count := (after.takeWhile (· == '#')).length
+    let afterHashes := after.dropWhile (· == '#')
+    if tripleQuote.isPrefixOf afterHashes then
+      rawMultiLineStringEnd opening count (afterHashes.drop 3)
+    else
+      match afterHashes with
+      | '"' :: more => rawRestEnd ('"' :: hashSigns count) opening more (opening + 2 + count)
+      | _ => .error ⟨.nextStringRaw, opening⟩
+
+theorem takeWhile_hash_bytes : ∀ (rest : List Char),
+    bytesOf (rest.takeWhile (· == '#')) = (rest.takeWhile (· == '#')).length
+  | [] => rfl
+  | character :: after => by
+    simp only [List.takeWhile_cons]
+    by_cases hash : character = '#'
+    · subst hash
+      simp [bytesOf, takeWhile_hash_bytes after]
+      have : '#'.utf8Size = 1 := rfl
+      omega
+    · simp [hash]
+      rfl
+
+/-- A raw string's `#`s are consumed, one byte each. -/
+theorem consumes_hashes (after : List Char) (position : Nat) :
+    Consumes after position (position + (after.takeWhile (· == '#')).length)
+      (after.dropWhile (· == '#')) :=
+  ⟨after.takeWhile (· == '#'), (List.takeWhile_append_dropWhile).symm,
+    by rw [takeWhile_hash_bytes]⟩
+
+theorem rawStringEnd_advances {opening : Nat} {after : List Char} {scan : Scan}
+    (scanned : rawStringEnd opening after = .ok scan) :
+    Advances ('r' :: after) opening scan.1 scan.2 := by
+  unfold rawStringEnd at scanned
+  split at scanned
+  · rename_i more
+    have rest := (rawRestEnd_advances scanned).1
+    have shift : opening + 'r'.utf8Size + '\''.utf8Size = opening + 2 := rfl
+    exact Advances.step (Consumes.step (shift ▸ rest))
+  · have hashes := consumes_hashes after (opening + 1)
+    have stepped {stop : Nat} {left : List Char}
+        (consumes : Consumes after (opening + 1) stop left) :
+        Advances ('r' :: after) opening stop left := Advances.step consumes
+    simp only at scanned
+    split at scanned
+    · rename_i triple
+      apply stepped
+      refine hashes.trans ?_
+      have rest := rawMultiLineStringEnd_consumes scanned
+      generalize after.dropWhile (· == '#') = afterHashes at triple rest ⊢
+      generalize (after.takeWhile (· == '#')).length = count at rest ⊢
+      rcases afterHashes with _ | ⟨first, _ | ⟨second, _ | ⟨third, more⟩⟩⟩
+      all_goals simp only [tripleQuote, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq,
+        Bool.false_eq_true, and_false] at triple
+      obtain ⟨rfl, rfl, rfl, -⟩ := triple
+      simp only [List.drop_succ_cons, List.drop_zero] at rest
+      have shift : opening + 1 + count + '"'.utf8Size + '"'.utf8Size + '"'.utf8Size =
+          opening + 4 + count := by
+        have : '"'.utf8Size = 1 := rfl
+        omega
+      exact Consumes.step (Consumes.step (Consumes.step (shift ▸ rest)))
+    · split at scanned
+      · rename_i more equation
+        apply stepped
+        refine hashes.trans ?_
+        rw [equation]
+        refine Consumes.step ?_
+        have rest := (rawRestEnd_advances scanned).1
+        have shift : opening + 1 + (after.takeWhile (· == '#')).length + '"'.utf8Size =
+            opening + 2 + (after.takeWhile (· == '#')).length := by
+          have : '"'.utf8Size = 1 := rfl
+          omega
+        rw [shift]
+        exact rest
+      · cases scanned
+
 /-! ## Comments -/
 
 /-- The items of a block comment from `position` to past the `*)` that
@@ -1363,7 +1637,9 @@ def numberCandidates (dialect : Dialect) (joined sign : Bool) (rest : List Char)
 
 /-- A single-quoted and a double-quoted string of `dialect`
 (`Candidate.singleQuotedString`, `.doubleQuotedString`, and in
-NewspeakNext `.nextSingleQuotedString`, `.nextDoubleQuotedString`). -/
+NewspeakNext `.nextSingleQuotedString`, `.nextDoubleQuotedString`,
+`.multiLineString`, and where a raw string's prefix stands
+`.rawString` and `.rawMultiLineString`). -/
 def stringCandidates (dialect : Dialect) (joined : Bool) (rest : List Char) (position : Nat) :
     List Found :=
   -- The first character before the dialect, so that a text whose first
@@ -1389,6 +1665,11 @@ def stringCandidates (dialect : Dialect) (joined : Bool) (rest : List Char) (pos
       else
         fromScan (closedScan (nextStringRestEnd '"' position after (position + 1)))
           (tokenFound .doubleQuotedString position joined)
+  | 'r' :: after =>
+    if rawPrefixHere dialect ('r' :: after) then
+      fromScan (closedScan (rawStringEnd position after))
+        (tokenFound .doubleQuotedString position joined)
+    else []
   | _ => []
 
 /-- A symbol's string in `dialect`, from its quote at `position`
@@ -1423,11 +1704,13 @@ def symbolCandidates (dialect : Dialect) (joined : Bool) (rest : List Char) (pos
 
 /-- Every piece the productions derive at `position` in `dialect`,
 `rest` the characters from there on (`Candidate`); of a symbol's
-keywords, only the longest run. -/
+keywords, only the longest run, and no word where a raw string's prefix
+stands. -/
 def candidatesAt (dialect : Dialect) (previous : Option Piece) (previousFirst : Option Char)
     (rest : List Char) (position : Nat) : List Found :=
   whitespaceCandidates rest position ++ blockCommentCandidates rest position ++
-    lineCommentCandidates rest position ++ wordCandidates (joins previous) rest position ++
+    lineCommentCandidates rest position ++
+    (if rawPrefixHere dialect rest then [] else wordCandidates (joins previous) rest position) ++
     selectorCandidates dialect (joins previous) rest position ++
     punctuationCandidates dialect (joins previous) rest position ++
     numberCandidates dialect (joins previous) (signBefore previous previousFirst rest position)
@@ -1522,7 +1805,9 @@ theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
       exact ⟨((consumes.step (character := '/')).step (character := '/')).step (character := '/'),
         by have := consumes.monotone; simp; omega⟩
     · cases line
-  · simp only [wordCandidates, List.mem_append] at word
+  · split at word
+    · cases word
+    simp only [wordCandidates, List.mem_append] at word
     rcases word with (name | keyword) | setter
     · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => identifierEnd_advances) _ name
     · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => keywordEnd_advances) _ keyword
@@ -1578,6 +1863,14 @@ theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
         · cases scanned
       · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
         exact Advances.step (closedScan_advances scanned).1
+    · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
+      unfold closedScan at scanned
+      split at scanned
+      · rename_i found same
+        cases scanned
+        exact rawStringEnd_advances same
+      · cases scanned
+    · cases string
     · cases string
   · unfold symbolCandidates at symbol
     split at symbol
@@ -1682,6 +1975,8 @@ begins a decimal number, stands without a candidate only where a
 separator no digit takes follows one of its numbers. -/
 def refusalAt (dialect : Dialect) (rest : List Char) (position : Nat) : Refusal :=
   if separates dialect && rest.head?.any isDigit then ⟨.numberSeparator, position⟩
+  else if rawPrefixHere dialect rest then
+    refusalOf ⟨.source, position⟩ (rawStringEnd position rest.tail)
   else if commentOpening.isPrefixOf rest then ⟨.blockComment, position⟩
   else if dialect == .newspeakNext && rest.head? == some '\'' then
     refusalOf ⟨.source, position⟩ (nextStringRestEnd '\'' position rest.tail (position + 1))

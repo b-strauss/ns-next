@@ -320,12 +320,16 @@ impl<'a> Lexer<'a> {
                     self.single(TokenKind::Colon);
                 }
             }
+            b'r' if self.dialect == Dialect::NewspeakNext && self.raw_prefix_stands() => {
+                self.scan_raw_string();
+                self.push(TokenKind::String, start, self.position);
+            }
             _ if byte == b'_' || byte.is_ascii_alphabetic() => self.lex_word(),
             _ if byte.is_ascii_digit() => self.lex_number(),
             b'"' if self.dialect == Dialect::NewspeakNext
                 && self.stands_at(0, MULTI_LINE_QUOTES) =>
             {
-                self.scan_multi_line_string();
+                self.scan_multi_line_string(start, MultiLineForm::ESCAPED);
                 self.push(TokenKind::String, start, self.position);
             }
             b'\'' | b'"' if self.dialect == Dialect::NewspeakNext => {
@@ -771,29 +775,116 @@ impl<'a> Lexer<'a> {
             .is_some_and(|rest| rest.starts_with(expected))
     }
 
-    /// NewspeakNext's multi-line string from its opening `"""` to past its
-    /// closing one (`lex.next.string.multi-line`): `"""` and a line break,
-    /// the lines, and `"""` after nothing but spaces and tabs on a line of
-    /// its own. Its lines are read once, front to back: each line that is
-    /// not blank narrows the indentation the lines share
-    /// ([`Indentation`]), so that the first line the closing line's
-    /// indentation does not begin is known when the closing `"""` is read,
-    /// without a second pass over the lines (`lex.next.string.indentation`).
-    /// The refusals come in the order the reading meets them: an escape no
-    /// rule takes where it stands, then `"""` after other text on its line
-    /// where it stands, the end of the text at the opening `"""`, or, once
-    /// the closing `"""` is read, the first line indented otherwise.
-    fn scan_multi_line_string(&mut self) {
+    /// Whether a NewspeakNext raw string's prefix stands at the cursor, an
+    /// `r` directly followed by a quote, or by `#`s and a `"`
+    /// (`lex.next.string.raw`); an `r` before anything else is the
+    /// identifier it begins.
+    fn raw_prefix_stands(&self) -> bool {
+        match self.peek_at(1) {
+            Some(b'\'' | b'"') => true,
+            Some(b'#') => {
+                let after_hashes = self.bytes[self.position + 1..]
+                    .iter()
+                    .position(|&byte| byte != b'#');
+                after_hashes.is_some_and(|offset| self.peek_at(1 + offset) == Some(b'"'))
+            }
+            _ => false,
+        }
+    }
+
+    /// NewspeakNext's raw string from its `r` to past its closing
+    /// delimiter (`lex.next.string.raw`): `r`, its `#`s and a quote, any
+    /// characters but a line break, and the quote again with as many `#`;
+    /// no `\` begins an escape. A `"""` after the `#`s opens a multi-line
+    /// raw string (`lex.next.string.raw.multi-line`). A line break before
+    /// the closing delimiter is refused where it stands and ends the
+    /// string past it, as in an ordinary string
+    /// (`lex.next.string.one-line`); a string the text ends in is refused
+    /// at its `r`.
+    fn scan_raw_string(&mut self) {
         let opening = self.position;
+        self.position += 1;
+        let hashes_start = self.position;
+        while self.peek() == Some(b'#') {
+            self.position += 1;
+        }
+        let hashes = self.position - hashes_start;
+        if self.stands_at(0, MULTI_LINE_QUOTES) {
+            self.scan_multi_line_string(opening, MultiLineForm { raw: true, hashes });
+            return;
+        }
+        let quote = self.bytes[self.position];
+        self.position += 1;
+        loop {
+            match self.peek() {
+                None => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(opening, self.position),
+                        "unterminated raw string literal",
+                        "lex.next.string.raw",
+                    ));
+                    return;
+                }
+                Some(byte) if byte == quote && self.hashes_stand(1, hashes) => {
+                    self.position += 1 + hashes;
+                    return;
+                }
+                Some(b'\n' | b'\r') => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(self.position, self.position + 1),
+                        "a line break ends a one-line string before its closing quote",
+                        "lex.next.string.one-line",
+                    ));
+                    self.position += 1;
+                    return;
+                }
+                Some(_) => self.position += 1,
+            }
+        }
+    }
+
+    /// Whether `count` `#`s stand `offset` bytes past the cursor.
+    fn hashes_stand(&self, offset: usize, count: usize) -> bool {
+        self.bytes
+            .get(self.position + offset..self.position + offset + count)
+            .is_some_and(|hashes| hashes.iter().all(|&byte| byte == b'#'))
+    }
+
+    /// Whether a multi-line string of `form` closes at the cursor: `"""`,
+    /// and after a raw string's `"""` as many `#` as its opening has.
+    fn closing_stands(&self, form: MultiLineForm) -> bool {
+        self.stands_at(0, MULTI_LINE_QUOTES)
+            && self.hashes_stand(MULTI_LINE_QUOTES.len(), form.hashes)
+    }
+
+    /// NewspeakNext's multi-line string of `form` opened at `opening`, its
+    /// `"""` at the cursor, to past its closing delimiter
+    /// (`lex.next.string.multi-line`, `lex.next.string.raw.multi-line`):
+    /// `"""` and a line break, the lines, and the closing delimiter after
+    /// nothing but spaces and tabs on a line of its own. Its lines are read
+    /// once, front to back: each line that is not blank narrows the
+    /// indentation the lines share ([`Indentation`]), so that the first line
+    /// the closing line's indentation does not begin is known when the
+    /// closing delimiter is read, without a second pass over the lines
+    /// (`lex.next.string.indentation`). The refusals come in the order the
+    /// reading meets them: an escape no rule takes where it stands, then
+    /// the closing delimiter after other text on its line where it stands,
+    /// the end of the text at the opening, or, once the closing delimiter
+    /// is read, the first line indented otherwise. A raw string's `\`
+    /// begins nothing.
+    fn scan_multi_line_string(&mut self, opening: usize, form: MultiLineForm) {
+        let rule = form.rule();
         self.position += MULTI_LINE_QUOTES.len();
+        let opening_span = Span::from_offsets(opening, self.position);
         let Some(length) = line_break_length(self.bytes, self.position) else {
             self.diagnostics.push(Diagnostic::refusal(
                 Span::from_offsets(opening, self.position),
                 "a multi-line string's opening `\"\"\"` is followed by a line break",
-                "lex.next.string.multi-line",
+                rule,
             ));
             return;
         };
+        let closing_length = MULTI_LINE_QUOTES.len() + form.hashes;
         self.position += length;
         let mut indentation = Indentation::default();
         // The `\\` of the continuation that ended the line before, which the
@@ -805,9 +896,9 @@ impl<'a> Lexer<'a> {
                 self.position += 1;
             }
             let whitespace_end = self.position;
-            if self.stands_at(0, MULTI_LINE_QUOTES) {
+            if self.closing_stands(form) {
                 if let Some(backslash) = continued_at {
-                    self.position += MULTI_LINE_QUOTES.len();
+                    self.position += closing_length;
                     self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(backslash, backslash + 1),
                         "a continuation ends a multi-line string's last line",
@@ -815,7 +906,7 @@ impl<'a> Lexer<'a> {
                     ));
                     return;
                 }
-                self.position += MULTI_LINE_QUOTES.len();
+                self.position += closing_length;
                 let closing = &self.bytes[line_start..whitespace_end];
                 if let Some(line) = indentation.first_line_not_beginning_with(self.bytes, closing) {
                     self.diagnostics.push(Diagnostic::refusal(
@@ -834,7 +925,7 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             if self.position == self.bytes.len() {
-                self.refuse_unterminated_multi_line_string(opening);
+                self.refuse_unterminated_multi_line_string(opening_span, rule);
                 return;
             }
             let first_character = self.source[whitespace_end..]
@@ -850,26 +941,26 @@ impl<'a> Lexer<'a> {
             loop {
                 match self.peek() {
                     None => {
-                        self.refuse_unterminated_multi_line_string(opening);
+                        self.refuse_unterminated_multi_line_string(opening_span, rule);
                         return;
                     }
                     Some(b'\n' | b'\r') => {
                         self.position += line_break_length(self.bytes, self.position).unwrap_or(1);
                         break;
                     }
-                    Some(b'"') if self.stands_at(0, MULTI_LINE_QUOTES) => {
+                    Some(b'"') if self.closing_stands(form) => {
                         let quotes = self.position;
-                        self.position += MULTI_LINE_QUOTES.len();
+                        self.position += closing_length;
                         self.diagnostics.push(Diagnostic::refusal(
                             Span::from_offsets(quotes, self.position),
                             "a multi-line string's closing `\"\"\"` stands on a line of its own",
-                            "lex.next.string.multi-line",
+                            rule,
                         ));
                         return;
                     }
                     // `\\` before a line break, directly or after spaces and
                     // tabs, joins the lines (`lex.next.string.continuation`).
-                    Some(b'\\') => {
+                    Some(b'\\') if !form.raw => {
                         let mut line_break = self.position + 1;
                         while matches!(self.bytes.get(line_break), Some(b' ' | b'\t')) {
                             line_break += 1;
@@ -889,11 +980,11 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn refuse_unterminated_multi_line_string(&mut self, opening: usize) {
+    fn refuse_unterminated_multi_line_string(&mut self, opening: Span, rule: &'static str) {
         self.diagnostics.push(Diagnostic::refusal(
-            Span::from_offsets(opening, opening + MULTI_LINE_QUOTES.len()),
+            opening,
             "unterminated multi-line string literal",
-            "lex.next.string.multi-line",
+            rule,
         ));
     }
 
@@ -938,6 +1029,33 @@ impl<'a> Lexer<'a> {
 
 /// The quotes that open and close a NewspeakNext multi-line string.
 const MULTI_LINE_QUOTES: &[u8] = b"\"\"\"";
+
+/// What a multi-line string's lines are read as: an ordinary one's, its
+/// escapes and continuations taken, or a raw one's, closed by `"""` and
+/// the `#`s of its opening (`lex.next.string.raw.multi-line`).
+#[derive(Clone, Copy)]
+struct MultiLineForm {
+    raw: bool,
+    hashes: usize,
+}
+
+impl MultiLineForm {
+    /// An ordinary multi-line string, `"""` alone.
+    const ESCAPED: Self = Self {
+        raw: false,
+        hashes: 0,
+    };
+
+    /// The rule whose refusals of the string's opening, its closing and
+    /// its end name.
+    fn rule(self) -> &'static str {
+        if self.raw {
+            "lex.next.string.raw.multi-line"
+        } else {
+            "lex.next.string.multi-line"
+        }
+    }
+}
 
 /// The length of the line break at `offset`, a carriage return and a line
 /// feed together one, none where no line break stands

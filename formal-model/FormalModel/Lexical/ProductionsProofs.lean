@@ -17,20 +17,6 @@ open CharacterExpression
 
 /-! ## Spellings -/
 
-theorem restAt_of_characterAt {text : String} {position : Nat} {character : Char}
-    (first : characterAt text position = some character) :
-    ∃ rest, restAt text position = some (character :: rest) := by
-  unfold characterAt at first
-  cases equation : restAt text position with
-  | none => simp [equation] at first
-  | some suffix =>
-    rw [equation] at first
-    cases suffix with
-    | nil => simp at first
-    | cons head tail =>
-      simp at first
-      exact ⟨tail, by rw [first]⟩
-
 theorem standsAt_single {text : String} {position : Nat} {character : Char} :
     standsAt text position [character] = true ↔ characterAt text position = some character := by
   constructor
@@ -38,30 +24,6 @@ theorem standsAt_single {text : String} {position : Nat} {character : Char} :
   · intro first
     obtain ⟨rest, equation⟩ := restAt_of_characterAt first
     simp [standsAt, equation, List.isPrefixOf]
-
-theorem standsAt_cons {text : String} {position : Nat} {character : Char} {rest : List Char} :
-    standsAt text position (character :: rest) =
-      (characterAt text position == some character &&
-        standsAt text (position + character.utf8Size) rest) := by
-  cases stands : standsAt text position (character :: rest)
-  · symm
-    cases first : characterAt text position with
-    | none => simp
-    | some other =>
-      by_cases same : other = character
-      · subst same
-        obtain ⟨suffix, equation⟩ := restAt_of_characterAt first
-        have stepped := suffixAt_step _ _ _ _ equation
-        simp only [standsAt, equation, List.isPrefixOf, beq_self_eq_true, Bool.true_and] at stands
-        simp only [beq_self_eq_true, Bool.true_and, standsAt, restAt, stepped]
-        exact stands
-      · simp [same]
-  · rw [standsAt_head stands, standsAt_tail stands]
-    simp
-
-theorem byteLength_cons (character : Char) (rest : List Char) :
-    byteLength (character :: rest) = character.utf8Size + byteLength rest := by
-  simp [byteLength]
 
 /-! ## Expressions that read one character -/
 

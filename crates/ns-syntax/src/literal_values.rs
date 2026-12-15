@@ -13,7 +13,10 @@ use crate::ast::Dialect;
 pub fn string_value(text: &str, dialect: Dialect) -> String {
     match dialect {
         Dialect::Newspeak3 => newspeak3_string_value(text),
-        Dialect::NewspeakNext if text.starts_with(MULTI_LINE_QUOTES) => multi_line_value(text),
+        Dialect::NewspeakNext if text.starts_with(MULTI_LINE_QUOTES) => {
+            multi_line_value(&text[MULTI_LINE_QUOTES.len()..], MULTI_LINE_QUOTES, false)
+        }
+        Dialect::NewspeakNext if text.starts_with('r') => raw_value(&text[1..]),
         Dialect::NewspeakNext => unescaped(crate::parser::lexeme_body(text)),
     }
 }
@@ -27,16 +30,18 @@ const MULTI_LINE_QUOTES: &str = "\"\"\"";
 /// read as empty -- and its escapes read, joined by a line feed whatever
 /// line break stands between them (`r[lex.next.string.line-ending]`), or
 /// by nothing after a `\` that ends its line
-/// (`r[lex.next.string.continuation]`). The editor's recovered module holds
-/// the strings the lexer refused, so a spelling without its line break or
-/// its closing line is read as far as it goes, its lines unindented.
-fn multi_line_value(text: &str) -> String {
-    let after_opening = &text[MULTI_LINE_QUOTES.len()..];
+/// (`r[lex.next.string.continuation]`); a raw one's, `raw`, its lines as
+/// they stand, `\` meaning nothing (`r[lex.next.string.raw.multi-line]`).
+/// `after_opening` is its spelling past its opening `"""`, `closing` its
+/// closing delimiter. The editor's recovered module holds the strings the
+/// lexer refused, so a spelling without its line break or its closing
+/// line is read as far as it goes, its lines unindented.
+fn multi_line_value(after_opening: &str, closing: &str, raw: bool) -> String {
     let content = match crate::lexer::line_break_length(after_opening.as_bytes(), 0) {
         Some(length) => &after_opening[length..],
         None => after_opening,
     };
-    let (lines, indentation) = match content.strip_suffix(MULTI_LINE_QUOTES) {
+    let (lines, indentation) = match content.strip_suffix(closing) {
         Some(before_closing) => {
             let closing_line = before_closing
                 .rfind(['\n', '\r'])
@@ -70,7 +75,12 @@ fn multi_line_value(text: &str) -> String {
             None if line.bytes().all(is_indentation) => "",
             None => line,
         };
-        let continued = unescape_into(&mut value, unindented);
+        let continued = if raw {
+            value.push_str(unindented);
+            false
+        } else {
+            unescape_into(&mut value, unindented)
+        };
         match after {
             Some(after) => {
                 if !continued {
@@ -81,6 +91,34 @@ fn multi_line_value(text: &str) -> String {
             None => return value,
         }
     }
+}
+
+/// A NewspeakNext raw string's value, over its spelling past its `r`
+/// (`r[lex.next.string.raw]`): what stands between its opening quote and
+/// its closing one with as many `#` as its opening has, every `\` its own;
+/// a multi-line raw string's lines as an ordinary multi-line string's are
+/// read, without escapes (`r[lex.next.string.raw.multi-line]`). A spelling
+/// the lexer refused, which the editor's recovered module holds, is read
+/// as far as it goes.
+fn raw_value(after_prefix: &str) -> String {
+    let hashes = after_prefix
+        .bytes()
+        .take_while(|&byte| byte == b'#')
+        .count();
+    let (opening_hashes, after_hashes) = after_prefix.split_at(hashes);
+    if let Some(after_opening) = after_hashes.strip_prefix(MULTI_LINE_QUOTES) {
+        let closing = format!("{MULTI_LINE_QUOTES}{opening_hashes}");
+        return multi_line_value(after_opening, &closing, true);
+    }
+    let mut characters = after_hashes.chars();
+    let Some(quote) = characters.next() else {
+        return String::new();
+    };
+    let body = characters.as_str();
+    let closing = format!("{quote}{opening_hashes}");
+    body.strip_suffix(closing.as_str())
+        .unwrap_or(body)
+        .to_string()
 }
 
 /// Whether `byte` may stand in a multi-line string's indentation: a space
@@ -356,6 +394,11 @@ mod tests {
             let text = multi_line(&["  a \\ \t", "    b"], "  ", line_break);
             assert_eq!(string_value(&text, next), "a   b", "{line_break:?}");
         }
+        // A continuation before a blank line joins that line.
+        let text = multi_line(&["  a\\", "", "  b"], "  ", "\n");
+        assert_eq!(string_value(&text, next), "a\nb");
+        let text = multi_line(&["  a\\", ""], "  ", "\n");
+        assert_eq!(string_value(&text, next), "a");
         // An escaped `\\` before a space is no continuation.
         let text = multi_line(&["  a\\\\ "], "  ", "\n");
         assert_eq!(string_value(&text, next), "a\\ ");
@@ -382,5 +425,41 @@ mod tests {
         assert_eq!(string_value("\"\"\"\n  a \"\"\"", next), "  a \"\"\"");
         // A continuation before the closing line joins nothing.
         assert_eq!(string_value("\"\"\"\n  a\\\n  \"\"\"", next), "a");
+    }
+
+    // spec: lex.next.string.raw
+    #[test]
+    fn a_raw_string_is_what_stands_between_its_delimiters() {
+        let next = Dialect::NewspeakNext;
+        assert_eq!(string_value(r"r'C:\temp'", next), r"C:\temp");
+        assert_eq!(string_value(r#"r"\(x)\n""#, next), r"\(x)\n");
+        assert_eq!(string_value(r##"r#"say "hi""#"##, next), r#"say "hi""#);
+        assert_eq!(string_value(r###"r##"a"#b"##"###, next), r##"a"#b"##);
+        assert_eq!(string_value("r''", next), "");
+    }
+
+    // spec: lex.next.string.raw.multi-line
+    // spec: lex.next.string.indentation
+    #[test]
+    fn a_raw_multi_line_string_reads_its_lines_as_they_stand() {
+        let next = Dialect::NewspeakNext;
+        let mut text = String::from("r");
+        text.push_str(&multi_line(&["  a\\", "    \\n", "", "  b"], "  ", "\r\n"));
+        assert_eq!(string_value(&text, next), "a\\\n  \\n\n\nb");
+        let text = "r#\"\"\"\n  a \"\"\" b\n  \"\"\"#";
+        assert_eq!(string_value(text, next), "a \"\"\" b");
+    }
+
+    /// The editor's recovered module holds the raw strings the lexer
+    /// refused, whose values are read without a panic.
+    // spec: lex.next.string.raw
+    #[test]
+    fn a_refused_raw_spelling_has_a_value() {
+        let next = Dialect::NewspeakNext;
+        assert_eq!(string_value("r'", next), "");
+        assert_eq!(string_value("r'ab", next), "ab");
+        assert_eq!(string_value("r#\"a\n", next), "a\n");
+        assert_eq!(string_value("r#\"\"\"", next), "");
+        assert_eq!(string_value("r\"\"\"\n  a", next), "  a");
     }
 }

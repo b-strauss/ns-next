@@ -751,6 +751,199 @@ inductive MultiLineRefused (text : String) (opening : Nat) : Refusal → Prop
       (unindented : starts.find? (fun line => !lineIndented text indentation line) = some line) :
       MultiLineRefused text opening ⟨.nextStringIndentation, line⟩
 
+/-! ## NewspeakNext's raw strings -/
+
+/-- `count` `#`s, the number a raw string's opening and closing
+delimiters repeat (`r[lex.next.string.raw]`). -/
+-- spec: lex.next.string.raw
+def hashSigns (count : Nat) : List Char := List.replicate count '#'
+
+/-- A raw string's opening between double quotes, `r`, `count` `#`s and
+`"`. -/
+-- spec: lex.next.string.raw
+def rawOpening (count : Nat) : List Char := 'r' :: hashSigns count ++ ['"']
+
+/-- A multi-line raw string's opening, `r`, `count` `#`s and `"""`. -/
+-- spec: lex.next.string.raw.multi-line
+def rawMultiLineOpening (count : Nat) : List Char := 'r' :: hashSigns count ++ tripleQuote
+
+/-- A multi-line raw string's closing delimiter, `"""` and `count`
+`#`s. -/
+-- spec: lex.next.string.raw.multi-line
+def rawClosing (count : Nat) : List Char := tripleQuote ++ hashSigns count
+
+/-- Whether a raw string's prefix begins `characters`: `r` directly
+followed by `'`, or by `#`s and `"`. -/
+-- spec: lex.next.string.raw
+def rawPrefixOf : List Char → Bool
+  | 'r' :: after => after.head? == some '\'' || (after.dropWhile (· == '#')).head? == some '"'
+  | _ => false
+
+/-- Whether a raw string's prefix stands at `position`. -/
+-- spec: lex.next.string.raw
+def rawPrefixAt (text : String) (position : Nat) : Bool :=
+  match restAt text position with
+  | some rest => rawPrefixOf rest
+  | none => false
+
+/-- Whether a raw string's prefix stands at `position` in `dialect`:
+only NewspeakNext has raw strings, so that there the `r` is no
+identifier. -/
+-- spec: lex.next.string.raw
+def rawPrefixStands (dialect : Dialect) (text : String) (position : Nat) : Bool :=
+  dialect == .newspeakNext && rawPrefixAt text position
+
+/-- A one-line raw string's characters after its opening delimiter, to
+past its closing delimiter `closing`: any characters but a line break,
+the first `closing` ending it. -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.one-line
+inductive RawRest (closing : List Char) (text : String) : Nat → Nat → Prop
+  | close (closes : standsAt text position closing = true) :
+      RawRest closing text position (position + byteLength closing)
+  | character (first : characterAt text position = some character)
+      (notLineBreak : isLineBreak character = false)
+      (notClosing : standsAt text position closing = false)
+      (rest : RawRest closing text (position + character.utf8Size) stop) :
+      RawRest closing text position stop
+
+/-- A one-line raw string opened at `opening`, from `position` on,
+refused at the first problem met: the end of the text, which
+`lex.next.string.raw` refuses at its `r`, and a line break, which
+`lex.next.string.one-line` refuses where it stands. -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.one-line
+inductive RawFails (closing : List Char) (text : String) (opening : Nat) : Nat → Refusal → Prop
+  | atEnd (ends : isEnd text position = true) :
+      RawFails closing text opening position ⟨.nextStringRaw, opening⟩
+  | lineBreak (first : characterAt text position = some character)
+      (breaks : isLineBreak character = true) :
+      RawFails closing text opening position ⟨.nextStringOneLine, position⟩
+  | character (first : characterAt text position = some character)
+      (notLineBreak : isLineBreak character = false)
+      (notClosing : standsAt text position closing = false)
+      (rest : RawFails closing text opening (position + character.utf8Size) refused) :
+      RawFails closing text opening position refused
+
+/-- A one-line raw string from its `r` to past its closing delimiter:
+`r'…'`, or `r`, `#`s, `"`, its characters, `"` and as many `#`s, where
+the `"` is no multi-line raw string's `"""`. -/
+-- spec: lex.next.string.raw
+inductive RawString (text : String) (start : Nat) : Nat → Prop
+  | single (opens : standsAt text start ['r', '\''] = true)
+      (rest : RawRest ['\''] text (start + 2) stop) : RawString text start stop
+  | double (opens : standsAt text start (rawOpening count) = true)
+      (notMultiLine : standsAt text (start + 1 + count) tripleQuote = false)
+      (rest : RawRest ('"' :: hashSigns count) text (start + 2 + count) stop) :
+      RawString text start stop
+
+/-- A line of a multi-line raw string from `position` to past its line
+break: any characters but a line break and the string's closing
+delimiter `closing`, then a line break. -/
+-- spec: lex.next.string.raw.multi-line
+inductive RawLineRest (closing : List Char) (text : String) : Nat → Nat → Prop
+  | ending (ending : LineEnding text position next) : RawLineRest closing text position next
+  | character (first : characterAt text position = some character)
+      (notLineBreak : isLineBreak character = false)
+      (notClosing : standsAt text position closing = false)
+      (rest : RawLineRest closing text (position + character.utf8Size) stop) :
+      RawLineRest closing text position stop
+
+/-- A line of a multi-line raw string opened at `opening`, from
+`position` on, refused at the first problem met: the end of the text,
+at the `r`, and the closing delimiter after other text on its line,
+where it stands. -/
+-- spec: lex.next.string.raw.multi-line
+inductive RawLineRestFails (closing : List Char) (text : String) (opening : Nat) :
+    Nat → Refusal → Prop
+  | atEnd (ends : isEnd text position = true) :
+      RawLineRestFails closing text opening position ⟨.nextStringRawMultiLine, opening⟩
+  | closing (stands : standsAt text position closing = true) :
+      RawLineRestFails closing text opening position ⟨.nextStringRawMultiLine, position⟩
+  | character (first : characterAt text position = some character)
+      (notLineBreak : isLineBreak character = false)
+      (notClosing : standsAt text position closing = false)
+      (rest : RawLineRestFails closing text opening (position + character.utf8Size) refused) :
+      RawLineRestFails closing text opening position refused
+
+/-- Whether the line at `position` is a multi-line raw string's closing
+line: spaces and tabs, then its closing delimiter `closing`. -/
+-- spec: lex.next.string.raw.multi-line
+def rawClosesAt (closing : List Char) (text : String) (position : Nat) : Bool :=
+  match restAt text position with
+  | some rest => closing.isPrefixOf (rest.dropWhile isIndentation)
+  | none => false
+
+/-- A multi-line raw string's lines from the start of one to its closing
+line, as `MultiLineLines` states an ordinary one's. -/
+-- spec: lex.next.string.raw.multi-line
+-- spec: lex.next.string.indentation
+inductive RawLines (closing : List Char) (text : String) : Nat → List Nat → List Char → Nat → Prop
+  | closing (indented : indentation.all isIndentation = true)
+      (closes : standsAt text position (indentation ++ closing) = true) :
+      RawLines closing text position [] indentation position
+  | line (notClosing : rawClosesAt closing text position = false)
+      (line : RawLineRest closing text position next)
+      (rest : RawLines closing text next lines indentation closingStart) :
+      RawLines closing text position (position :: lines) indentation closingStart
+
+/-- A multi-line raw string's lines from the start of one, opened at
+`opening`, refused at the first problem met in a line. -/
+-- spec: lex.next.string.raw.multi-line
+inductive RawLinesFail (closing : List Char) (text : String) (opening : Nat) :
+    Nat → Refusal → Prop
+  | line (notClosing : rawClosesAt closing text position = false)
+      (line : RawLineRest closing text position next)
+      (rest : RawLinesFail closing text opening next refused) :
+      RawLinesFail closing text opening position refused
+  | lineFails (notClosing : rawClosesAt closing text position = false)
+      (fails : RawLineRestFails closing text opening position refused) :
+      RawLinesFail closing text opening position refused
+
+/-- A multi-line raw string from its `r` to past its closing delimiter:
+`r`, `#`s and `"""`, a line break, its lines and its closing line, each
+line beginning with the closing line's indentation or blank. -/
+-- spec: lex.next.string.raw.multi-line
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+inductive RawMultiLineString (text : String) (start : Nat) : Nat → Prop
+  | intro (opens : standsAt text start (rawMultiLineOpening count) = true)
+      (ending : LineEnding text (start + 4 + count) first)
+      (lines : RawLines (rawClosing count) text first starts indentation closingStart)
+      (indented : starts.all (lineIndented text indentation) = true) :
+      RawMultiLineString text start
+        (closingStart + byteLength (indentation ++ rawClosing count))
+
+/-- A raw string opened at its `r`, `opening`, refused: a one-line raw
+string's first problem; a multi-line raw string's `"""` that no line
+break follows directly, at the `r`; the first problem met in one of its
+lines; or, once its closing line is read, the first line that the
+closing line's indentation does not begin and that is not blank, at
+that line's start. -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
+-- spec: lex.next.string.indentation
+inductive RawRefused (text : String) (opening : Nat) : Refusal → Prop
+  | single (opens : standsAt text opening ['r', '\''] = true)
+      (fails : RawFails ['\''] text opening (opening + 2) refused) :
+      RawRefused text opening refused
+  | double (opens : standsAt text opening (rawOpening count) = true)
+      (notMultiLine : standsAt text (opening + 1 + count) tripleQuote = false)
+      (fails : RawFails ('"' :: hashSigns count) text opening (opening + 2 + count) refused) :
+      RawRefused text opening refused
+  | noLineBreak (opens : standsAt text opening (rawMultiLineOpening count) = true)
+      (notBreak : characterIs text (opening + 4 + count) isLineBreak = false) :
+      RawRefused text opening ⟨.nextStringRawMultiLine, opening⟩
+  | fails (opens : standsAt text opening (rawMultiLineOpening count) = true)
+      (ending : LineEnding text (opening + 4 + count) first)
+      (fails : RawLinesFail (rawClosing count) text opening first refused) :
+      RawRefused text opening refused
+  | unindented (opens : standsAt text opening (rawMultiLineOpening count) = true)
+      (ending : LineEnding text (opening + 4 + count) first)
+      (lines : RawLines (rawClosing count) text first starts indentation closingStart)
+      (unindented : starts.find? (fun line => !lineIndented text indentation line) = some line) :
+      RawRefused text opening ⟨.nextStringIndentation, line⟩
+
 /-! ## Symbols -/
 
 /-- One or more keywords, `keyword+`. -/
@@ -841,6 +1034,8 @@ they exclude. -/
 -- spec: lex.string.one-character
 -- spec: lex.next.string
 -- spec: lex.next.string.multi-line
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
 -- spec: lex.symbol
 -- spec: lex.next.symbol.quoted
 inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece) :
@@ -857,8 +1052,10 @@ inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece
   | lineComment (comment : LineComment text start stop) :
       Candidate dialect text previous start (.comment start stop false) stop
   /-- `lex.identifier`, `lex.reserved-words`, `lex.unreserved-words`: an
-  identifier, or the word's own token. -/
-  | identifier (name : Identifier text start stop) :
+  identifier, or the word's own token, but in NewspeakNext the `r` of a
+  raw string's prefix (`lex.next.string.raw`). -/
+  | identifier (notRaw : rawPrefixStands dialect text start = false)
+      (name : Identifier text start stop) :
       Candidate dialect text previous start
         (.token ⟨wordKind text start stop, start, stop, joins previous⟩) stop
   /-- `lex.keyword`. -/
@@ -939,6 +1136,17 @@ inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece
   | multiLineString (next : dialect = .newspeakNext) (string : MultiLineString text start stop) :
       Candidate dialect text previous start
         (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
+  /-- `lex.next.string.raw`: in NewspeakNext, a one-line raw string, a
+  double-quoted string's token. -/
+  | rawString (next : dialect = .newspeakNext) (string : RawString text start stop) :
+      Candidate dialect text previous start
+        (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
+  /-- `lex.next.string.raw.multi-line`: in NewspeakNext, a multi-line raw
+  string, a double-quoted string's token. -/
+  | rawMultiLineString (next : dialect = .newspeakNext)
+      (string : RawMultiLineString text start stop) :
+      Candidate dialect text previous start
+        (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
   /-- `lex.symbol` and `lex.next.symbol.quoted`. -/
   | symbol (hash : characterAt text start = some '#')
       (body : SymbolBody dialect text (start + 1) stop) :
@@ -988,6 +1196,8 @@ naming its rule and its position. -/
 -- spec: lex.next.string.one-line
 -- spec: lex.next.string.multi-line
 -- spec: lex.next.string.indentation
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
 -- spec: lex.next.symbol.quoted
 inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option Piece) :
     Nat → Refusal → Prop
@@ -1070,6 +1280,12 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
   | multiLineString (next : dialect = .newspeakNext) (quote : characterAt text position = some '"')
       (refusal : MultiLineRefused text position refused) :
       LexicalRefusal dialect text previous position refused
+  /-- `lex.next.string.raw`, `lex.next.string.raw.multi-line`,
+  `lex.next.string.one-line` and `lex.next.string.indentation`: in
+  NewspeakNext, a raw string refused. -/
+  | rawString (next : dialect = .newspeakNext) (prefixed : characterAt text position = some 'r')
+      (refusal : RawRefused text position refused) :
+      LexicalRefusal dialect text previous position refused
 
 /-! ## The segmentation -/
 
@@ -1101,8 +1317,9 @@ inductive SegmentsFrom (dialect : Dialect) (text : String) :
   `lex.literal-array-refused`, `lex.symbol`,
   `lex.next.number.separator`, `lex.next.string`,
   `lex.next.string.escape.invalid`, `lex.next.string.one-line`,
-  `lex.next.string.multi-line` or `lex.next.string.indentation`), ends
-  the reading. -/
+  `lex.next.string.multi-line`, `lex.next.string.indentation`,
+  `lex.next.string.continuation`, `lex.next.string.raw` or
+  `lex.next.string.raw.multi-line`), ends the reading. -/
   | refuse (refusal : LexicalRefusal dialect text previous position refused) :
       SegmentsFrom dialect text position previous (.error refused)
 

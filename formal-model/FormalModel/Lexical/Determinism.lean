@@ -1436,6 +1436,891 @@ theorem MultiLineRefused.not_nextFails {text : String} {position opening : Nat}
     (fails : NextStringFails '"' text opening (position + 1) other) : False :=
   NextStringFails.not_at_tripleQuote refusal.opens fails
 
+/-! ## NewspeakNext's raw strings -/
+
+theorem restAt_of_characterAt {text : String} {position : Nat} {character : Char}
+    (first : characterAt text position = some character) :
+    ∃ rest, restAt text position = some (character :: rest) := by
+  unfold characterAt at first
+  cases equation : restAt text position with
+  | none => simp [equation] at first
+  | some suffix =>
+    rw [equation] at first
+    cases suffix with
+    | nil => simp at first
+    | cons head tail =>
+      simp at first
+      exact ⟨tail, by rw [first]⟩
+
+theorem standsAt_cons {text : String} {position : Nat} {character : Char} {rest : List Char} :
+    standsAt text position (character :: rest) =
+      (characterAt text position == some character &&
+        standsAt text (position + character.utf8Size) rest) := by
+  cases stands : standsAt text position (character :: rest)
+  · symm
+    cases first : characterAt text position with
+    | none => simp
+    | some other =>
+      by_cases same : other = character
+      · subst same
+        obtain ⟨suffix, equation⟩ := restAt_of_characterAt first
+        have stepped := suffixAt_step _ _ _ _ equation
+        simp only [standsAt, equation, List.isPrefixOf, beq_self_eq_true, Bool.true_and] at stands
+        simp only [beq_self_eq_true, Bool.true_and, standsAt, restAt, stepped]
+        exact stands
+      · simp [same]
+  · rw [standsAt_head stands, standsAt_tail stands]
+    simp
+
+theorem byteLength_cons (character : Char) (rest : List Char) :
+    byteLength (character :: rest) = character.utf8Size + byteLength rest := by
+  simp [byteLength]
+
+theorem byteLength_append (first second : List Char) :
+    byteLength (first ++ second) = byteLength first + byteLength second := by
+  simp [byteLength]
+
+theorem byteLength_hashSigns (count : Nat) : byteLength (hashSigns count) = count := by
+  induction count with
+  | zero => rfl
+  | succ count inductionHypothesis =>
+    simp only [hashSigns, List.replicate_succ, byteLength, List.map_cons, List.sum_cons] at *
+    rw [inductionHypothesis]
+    have hash : '#'.utf8Size = 1 := rfl
+    omega
+
+/-- Where a spelling stands, its first part stands, and its second part
+stands past the first. -/
+theorem standsAt_append {text : String} :
+    ∀ {position : Nat} {first second : List Char},
+      standsAt text position (first ++ second) = true →
+      standsAt text position first = true ∧
+        standsAt text (position + byteLength first) second = true
+  | position, [], second, stands => by
+    refine ⟨?_, by simpa [byteLength] using stands⟩
+    unfold standsAt at stands ⊢
+    split at stands <;> simp_all
+  | position, character :: more, second, stands => by
+    have tail := standsAt_append (standsAt_tail (character := character) stands)
+    refine ⟨?_, ?_⟩
+    · rw [standsAt_cons]
+      simp [standsAt_head stands, tail.1]
+    · rw [byteLength_cons, ← Nat.add_assoc]
+      exact tail.2
+
+theorem dropWhile_hashSigns (count : Nat) (after : List Char) :
+    (hashSigns count ++ '"' :: after).dropWhile (· == '#') = '"' :: after := by
+  induction count with
+  | zero => simp [hashSigns]
+  | succ count inductionHypothesis =>
+    simp only [hashSigns, List.replicate_succ, List.cons_append, List.dropWhile_cons,
+      beq_self_eq_true, ↓reduceIte] at *
+    exact inductionHypothesis
+
+/-- Two runs of `#` that `"` follows in one text are as long. -/
+theorem hashSigns_unique : ∀ {count other : Nat} {after otherAfter rest : List Char},
+    (hashSigns count ++ '"' :: after).isPrefixOf rest = true →
+    (hashSigns other ++ '"' :: otherAfter).isPrefixOf rest = true → count = other
+  | 0, 0, _, _, _, _, _ => rfl
+  | 0, _ + 1, _, _, rest, prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp at prefixed
+    | cons head _ =>
+      simp only [hashSigns, List.replicate, List.nil_append, List.isPrefixOf, Bool.and_eq_true,
+        beq_iff_eq] at prefixed
+      simp only [hashSigns, List.replicate_succ, List.cons_append, List.isPrefixOf,
+        Bool.and_eq_true, beq_iff_eq] at otherPrefixed
+      rw [← prefixed.1] at otherPrefixed
+      cases otherPrefixed.1
+  | _ + 1, 0, _, _, rest, prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp at otherPrefixed
+    | cons head _ =>
+      simp only [hashSigns, List.replicate, List.nil_append, List.isPrefixOf, Bool.and_eq_true,
+        beq_iff_eq] at otherPrefixed
+      simp only [hashSigns, List.replicate_succ, List.cons_append, List.isPrefixOf,
+        Bool.and_eq_true, beq_iff_eq] at prefixed
+      rw [← otherPrefixed.1] at prefixed
+      cases prefixed.1
+  | count + 1, other + 1, after, otherAfter, rest, prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp [hashSigns] at prefixed
+    | cons head tail =>
+      simp only [hashSigns, List.replicate_succ, List.cons_append, List.isPrefixOf,
+        Bool.and_eq_true, beq_iff_eq] at prefixed otherPrefixed
+      rw [hashSigns_unique (count := count) (other := other) prefixed.2 otherPrefixed.2]
+
+/-- Two raw openings that stand at one position have as many `#`s. -/
+theorem rawCount_unique {text : String} {position count other : Nat}
+    {after otherAfter : List Char}
+    (stands : standsAt text position ('r' :: (hashSigns count ++ '"' :: after)) = true)
+    (otherStands : standsAt text position ('r' :: (hashSigns other ++ '"' :: otherAfter)) = true) :
+    count = other := by
+  have tail := standsAt_tail (character := 'r') stands
+  have otherTail := standsAt_tail (character := 'r') otherStands
+  unfold standsAt at tail otherTail
+  split at tail
+  · rename_i rest equation
+    rw [equation] at otherTail
+    exact hashSigns_unique tail otherTail
+  · simp at tail
+
+/-- No raw opening between double quotes stands where `r'` does. -/
+theorem rawOpening_not_single {text : String} {position count : Nat} {after : List Char}
+    (single : standsAt text position ['r', '\''] = true)
+    (stands : standsAt text position ('r' :: (hashSigns count ++ '"' :: after)) = true) : False := by
+  have quote := standsAt_head (standsAt_tail (character := 'r') single)
+  cases count with
+  | zero =>
+    have second := standsAt_head (standsAt_tail (character := 'r') stands)
+    cases same_character quote second
+  | succ count =>
+    have second := standsAt_head (standsAt_tail (character := 'r') stands)
+    cases same_character quote second
+
+theorem rawOpening_stands {text : String} {position count : Nat}
+    (opens : standsAt text position (rawOpening count) = true) :
+    standsAt text position ('r' :: (hashSigns count ++ '"' :: [])) = true := opens
+
+theorem rawMultiLineOpening_stands {text : String} {position count : Nat}
+    (opens : standsAt text position (rawMultiLineOpening count) = true) :
+    standsAt text position ('r' :: (hashSigns count ++ '"' :: ['"', '"'])) = true := opens
+
+/-- Past a raw opening's `r` and `#`s stands what follows them. -/
+theorem rawOpening_after {text : String} {position count : Nat} {after : List Char}
+    (stands : standsAt text position ('r' :: (hashSigns count ++ after)) = true) :
+    standsAt text (position + 1 + count) after = true := by
+  have split := (standsAt_append (first := 'r' :: hashSigns count) stands).2
+  have single : 'r'.utf8Size = 1 := rfl
+  rwa [byteLength_cons, byteLength_hashSigns, single, ← Nat.add_assoc] at split
+
+/-- After a multi-line raw string's `r` and `#`s stands `"""`. -/
+theorem rawMultiLineOpening_triple {text : String} {position count : Nat}
+    (opens : standsAt text position (rawMultiLineOpening count) = true) :
+    standsAt text (position + 1 + count) tripleQuote = true :=
+  rawOpening_after opens
+
+theorem rawPrefixOf_stands {characters : List Char} {count : Nat} {after : List Char}
+    (prefixed : ('r' :: (hashSigns count ++ '"' :: after)).isPrefixOf characters = true) :
+    rawPrefixOf characters = true := by
+  obtain ⟨more, rfl⟩ := List.isPrefixOf_iff_prefix.mp prefixed
+  simp only [List.cons_append, rawPrefixOf, List.append_assoc]
+  rw [dropWhile_hashSigns]
+  simp
+
+theorem rawPrefixAt_of_opening {text : String} {position count : Nat} {after : List Char}
+    (stands : standsAt text position ('r' :: (hashSigns count ++ '"' :: after)) = true) :
+    rawPrefixAt text position = true := by
+  unfold standsAt at stands
+  unfold rawPrefixAt
+  split at stands
+  · rename_i rest equation
+    rw [equation]
+    exact rawPrefixOf_stands stands
+  · simp at stands
+
+theorem rawPrefixAt_of_single {text : String} {position : Nat}
+    (stands : standsAt text position ['r', '\''] = true) : rawPrefixAt text position = true := by
+  unfold standsAt at stands
+  unfold rawPrefixAt
+  split at stands
+  · rename_i rest equation
+    rw [equation]
+    obtain ⟨more, rfl⟩ := List.isPrefixOf_iff_prefix.mp stands
+    simp [rawPrefixOf]
+  · simp at stands
+
+/-- Where a raw string's prefix stands, `r` stands, and after it a `'`,
+a `#` or a `"`. -/
+theorem rawPrefixAt_characters {text : String} {position : Nat}
+    (raw : rawPrefixAt text position = true) :
+    characterAt text position = some 'r' ∧ ∃ character,
+      characterAt text (position + 1) = some character ∧
+        (character = '\'' ∨ character = '#' ∨ character = '"') := by
+  unfold rawPrefixAt at raw
+  split at raw
+  · rename_i rest equation
+    cases rest with
+    | nil => simp [rawPrefixOf] at raw
+    | cons first after =>
+      by_cases isR : first = 'r'
+      · subst isR
+        have atR : characterAt text position = some 'r' := by simp [characterAt, equation]
+        refine ⟨atR, ?_⟩
+        have stepped : restAt text (position + 1) = some after :=
+          suffixAt_step _ _ _ _ equation
+        have head : ∀ character, after.head? = some character →
+            characterAt text (position + 1) = some character := by
+          intro character found
+          simp [characterAt, stepped, found]
+        simp only [rawPrefixOf, Bool.or_eq_true, beq_iff_eq] at raw
+        rcases raw with quote | quote
+        · exact ⟨_, head _ quote, Or.inl rfl⟩
+        · cases after with
+          | nil => simp at quote
+          | cons second more =>
+            refine ⟨second, head _ rfl, ?_⟩
+            by_cases hash : second = '#'
+            · exact Or.inr (Or.inl hash)
+            · simp [hash] at quote
+              exact Or.inr (Or.inr quote)
+      · simp [rawPrefixOf, isR] at raw
+  · cases raw
+
+/-- An identifier that begins with a raw string's prefix is the `r`
+alone. -/
+theorem Identifier.at_raw {text : String} {start stop : Nat}
+    (raw : rawPrefixAt text start = true) (name : Identifier text start stop) :
+    stop = start + 1 := by
+  obtain ⟨atR, character, second, quoted⟩ := rawPrefixAt_characters raw
+  cases name with
+  | intro atFirst _ rest =>
+    cases same_character atFirst atR
+    have stops : Run text isIdentifierPart (start + 1) (start + 1) :=
+      Run.stop (by
+        rw [characterIs_of second]
+        rcases quoted with rfl | rfl | rfl <;> rfl)
+    exact Run.deterministic rest stops
+
+theorem Keyword.not_at_raw {text : String} {start stop : Nat}
+    (raw : rawPrefixAt text start = true) (keyword : Keyword text start stop) : False := by
+  obtain ⟨_, character, second, quoted⟩ := rawPrefixAt_characters raw
+  cases keyword with
+  | intro name colon _ =>
+    cases name.at_raw raw
+    cases same_character second colon
+    rcases quoted with quoted | quoted | quoted <;> cases quoted
+
+theorem SetterKeyword.not_at_raw {text : String} {start stop : Nat}
+    (raw : rawPrefixAt text start = true) (keyword : SetterKeyword text start stop) : False := by
+  obtain ⟨_, character, second, quoted⟩ := rawPrefixAt_characters raw
+  cases keyword with
+  | intro name colons _ =>
+    cases name.at_raw raw
+    cases same_character second (standsAt_head colons)
+    rcases quoted with quoted | quoted | quoted <;> cases quoted
+
+theorem RawRest.deterministic {quote : Char} {more : List Char} {text : String}
+    {position stop otherStop : Nat}
+    (first : RawRest (quote :: more) text position stop)
+    (second : RawRest (quote :: more) text position otherStop) : stop = otherStop := by
+  induction first generalizing otherStop with
+  | close closes =>
+    cases second with
+    | close => rfl
+    | character _ _ notClosing _ => rw [closes] at notClosing; cases notClosing
+  | character atFirst _ notClosing _ inductionHypothesis =>
+    cases second with
+    | close closes => rw [closes] at notClosing; cases notClosing
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem RawRest.not_fails {quote : Char} {more : List Char} {text : String}
+    {opening position stop : Nat} {refused : Refusal} (notBreak : isLineBreak quote = false)
+    (string : RawRest (quote :: more) text position stop)
+    (fails : RawFails (quote :: more) text opening position refused) : False := by
+  induction string with
+  | close closes =>
+    cases fails with
+    | atEnd ends => exact standsAt_not_end closes ends
+    | lineBreak atFirst breaks =>
+      cases same_character atFirst (standsAt_head closes)
+      rw [notBreak] at breaks
+      cases breaks
+    | character _ _ notClosing _ => rw [closes] at notClosing; cases notClosing
+  | character atFirst notLineBreak _ _ inductionHypothesis =>
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | lineBreak atSecond breaks =>
+      cases same_character atFirst atSecond
+      rw [notLineBreak] at breaks
+      cases breaks
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem RawFails.deterministic {quote : Char} {more : List Char} {text : String}
+    {opening position : Nat} {refused other : Refusal}
+    (first : RawFails (quote :: more) text opening position refused)
+    (second : RawFails (quote :: more) text opening position other) : refused = other := by
+  induction first generalizing other with
+  | atEnd ends =>
+    cases second with
+    | atEnd => rfl
+    | lineBreak atFirst _ => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | character atFirst _ _ _ => rw [isEnd_no_character ends] at atFirst; cases atFirst
+  | lineBreak atFirst breaks =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | lineBreak => rfl
+    | character atSecond notLineBreak _ _ =>
+      cases same_character atFirst atSecond
+      rw [notLineBreak] at breaks
+      cases breaks
+  | character atFirst notLineBreak _ _ inductionHypothesis =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | lineBreak atSecond breaks =>
+      cases same_character atFirst atSecond
+      rw [notLineBreak] at breaks
+      cases breaks
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem RawFails.rule_of {closing : List Char} {text : String} {opening position : Nat}
+    {refused : Refusal} (fails : RawFails closing text opening position refused) :
+    refused.rule = .nextStringRaw ∨ refused.rule = .nextStringOneLine := by
+  induction fails with
+  | atEnd => exact Or.inl rfl
+  | lineBreak => exact Or.inr rfl
+  | character _ _ _ _ inductionHypothesis => exact inductionHypothesis
+
+theorem RawFails.after_opening {closing : List Char} {text : String} {opening position : Nat}
+    {refused : Refusal} (fails : RawFails closing text opening position refused)
+    (opened : opening ≤ position) : opening ≤ refused.position := by
+  induction fails with
+  | atEnd => exact Nat.le_refl _
+  | lineBreak => exact opened
+  | character _ _ _ _ inductionHypothesis => exact inductionHypothesis (by omega)
+
+theorem RawRest.longer {quote : Char} {more : List Char} {text : String} {position stop : Nat}
+    (string : RawRest (quote :: more) text position stop) : position < stop := by
+  induction string with
+  | close =>
+    rw [byteLength_cons]
+    have := Char.utf8Size_pos quote
+    omega
+  | character _ _ _ _ inductionHypothesis => omega
+
+theorem RawLineRest.deterministic {quote : Char} {more : List Char} {text : String}
+    {position stop otherStop : Nat}
+    (first : RawLineRest (quote :: more) text position stop)
+    (second : RawLineRest (quote :: more) text position otherStop) : stop = otherStop := by
+  induction first generalizing otherStop with
+  | ending ending =>
+    cases second with
+    | ending otherEnding => exact ending.deterministic otherEnding
+    | character atFirst notLineBreak _ _ => exact (ending.not_character atFirst notLineBreak).elim
+  | character atFirst notLineBreak _ _ inductionHypothesis =>
+    cases second with
+    | ending ending => exact (ending.not_character atFirst notLineBreak).elim
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem RawLineRest.not_fails {quote : Char} {more : List Char} {text : String}
+    {opening position stop : Nat} {refused : Refusal} (notBreak : isLineBreak quote = false)
+    (line : RawLineRest (quote :: more) text position stop)
+    (fails : RawLineRestFails (quote :: more) text opening position refused) : False := by
+  induction line with
+  | ending ending =>
+    cases fails with
+    | atEnd ends => exact ending.not_end ends
+    | closing stands => exact ending.not_character (standsAt_head stands) notBreak
+    | character atFirst notLineBreak _ _ => exact ending.not_character atFirst notLineBreak
+  | character atFirst _ notClosing _ inductionHypothesis =>
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | closing stands => rw [stands] at notClosing; cases notClosing
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem RawLineRestFails.deterministic {quote : Char} {more : List Char} {text : String}
+    {opening position : Nat} {refused other : Refusal}
+    (first : RawLineRestFails (quote :: more) text opening position refused)
+    (second : RawLineRestFails (quote :: more) text opening position other) :
+    refused = other := by
+  induction first generalizing other with
+  | atEnd ends =>
+    cases second with
+    | atEnd => rfl
+    | closing stands => exact (standsAt_not_end stands ends).elim
+    | character atFirst _ _ _ => rw [isEnd_no_character ends] at atFirst; cases atFirst
+  | closing stands =>
+    cases second with
+    | atEnd ends => exact (standsAt_not_end stands ends).elim
+    | closing => rfl
+    | character _ _ notClosing _ => rw [stands] at notClosing; cases notClosing
+  | character atFirst _ notClosing _ inductionHypothesis =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | closing stands => rw [stands] at notClosing; cases notClosing
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem RawLineRestFails.rule_of {closing : List Char} {text : String} {opening position : Nat}
+    {refused : Refusal} (fails : RawLineRestFails closing text opening position refused) :
+    refused.rule = .nextStringRawMultiLine := by
+  induction fails with
+  | atEnd => rfl
+  | closing => rfl
+  | character _ _ _ _ inductionHypothesis => exact inductionHypothesis
+
+theorem RawLineRestFails.after_opening {closing : List Char} {text : String}
+    {opening position : Nat} {refused : Refusal}
+    (fails : RawLineRestFails closing text opening position refused)
+    (opened : opening ≤ position) : opening ≤ refused.position := by
+  induction fails with
+  | atEnd => exact Nat.le_refl _
+  | closing => exact opened
+  | character _ _ _ _ inductionHypothesis => exact inductionHypothesis (by omega)
+
+theorem RawLineRest.longer {closing : List Char} {text : String} {position stop : Nat}
+    (line : RawLineRest closing text position stop) : position < stop := by
+  induction line with
+  | ending ending => exact ending.longer
+  | character _ _ _ _ inductionHypothesis => omega
+
+/-- Two runs of spaces and tabs that a closing delimiter follows in one
+text are one, the delimiter beginning with no space and no tab. -/
+theorem indentation_unique_before {quote : Char} {more : List Char}
+    (notIndentation : isIndentation quote = false) :
+    ∀ {indentation other rest : List Char},
+    indentation.all isIndentation = true → other.all isIndentation = true →
+    (indentation ++ quote :: more).isPrefixOf rest = true →
+    (other ++ quote :: more).isPrefixOf rest = true → indentation = other
+  | [], [], _, _, _, _, _ => rfl
+  | [], character :: _, rest, _, indented, prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp at prefixed
+    | cons head _ =>
+      simp only [List.nil_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at prefixed
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at otherPrefixed
+      simp only [List.all_cons, Bool.and_eq_true] at indented
+      rw [otherPrefixed.1, ← prefixed.1, notIndentation] at indented
+      cases indented.1
+  | character :: _, [], rest, indented, _, prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp at otherPrefixed
+    | cons head _ =>
+      simp only [List.nil_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at otherPrefixed
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at prefixed
+      simp only [List.all_cons, Bool.and_eq_true] at indented
+      rw [prefixed.1, ← otherPrefixed.1, notIndentation] at indented
+      cases indented.1
+  | character :: after, otherCharacter :: otherAfter, rest, indented, otherIndented,
+      prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp at prefixed
+    | cons head tail =>
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at prefixed
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at otherPrefixed
+      simp only [List.all_cons, Bool.and_eq_true] at indented otherIndented
+      obtain ⟨rfl, prefixedTail⟩ := prefixed
+      obtain ⟨rfl, otherTail⟩ := otherPrefixed
+      rw [indentation_unique_before notIndentation indented.2 otherIndented.2 prefixedTail
+        otherTail]
+
+theorem dropWhile_indentation_before {quote : Char} {more after : List Char}
+    (notIndentation : isIndentation quote = false) :
+    ∀ {indentation : List Char}, indentation.all isIndentation = true →
+    (indentation ++ quote :: more ++ after).dropWhile isIndentation = quote :: more ++ after
+  | [], _ => by simp [notIndentation]
+  | character :: rest, indented => by
+    simp only [List.all_cons, Bool.and_eq_true] at indented
+    simp only [List.cons_append, List.dropWhile_cons, indented.1, ↓reduceIte]
+    exact dropWhile_indentation_before notIndentation indented.2
+
+theorem rawClosesAt_of_closing {quote : Char} {more : List Char} {text : String}
+    {position : Nat} {indentation : List Char} (notIndentation : isIndentation quote = false)
+    (indented : indentation.all isIndentation = true)
+    (closes : standsAt text position (indentation ++ quote :: more) = true) :
+    rawClosesAt (quote :: more) text position = true := by
+  unfold standsAt at closes
+  unfold rawClosesAt
+  cases located : restAt text position with
+  | none => simp [located] at closes
+  | some rest =>
+    simp only [located] at closes ⊢
+    obtain ⟨after, rfl⟩ := List.isPrefixOf_iff_prefix.mp closes
+    rw [dropWhile_indentation_before notIndentation indented]
+    exact List.isPrefixOf_iff_prefix.mpr (List.prefix_append _ _)
+
+theorem RawLines.deterministic {quote : Char} {more : List Char} {text : String}
+    {position : Nat} {starts otherStarts : List Nat} {indentation otherIndentation : List Char}
+    {closingStart otherClosingStart : Nat} (notIndentation : isIndentation quote = false)
+    (first : RawLines (quote :: more) text position starts indentation closingStart)
+    (second : RawLines (quote :: more) text position otherStarts otherIndentation
+      otherClosingStart) :
+    starts = otherStarts ∧ indentation = otherIndentation ∧ closingStart = otherClosingStart := by
+  induction first generalizing otherStarts with
+  | closing indented closes =>
+    cases second with
+    | closing otherIndented otherCloses =>
+      refine ⟨rfl, ?_, rfl⟩
+      unfold standsAt at closes otherCloses
+      split at closes
+      · rename_i rest equation
+        rw [equation] at otherCloses
+        exact indentation_unique_before notIndentation indented otherIndented closes otherCloses
+      · simp at closes
+    | line notClosing _ _ =>
+      rw [rawClosesAt_of_closing notIndentation indented closes] at notClosing
+      cases notClosing
+  | line notClosing line _ inductionHypothesis =>
+    cases second with
+    | closing indented closes =>
+      rw [rawClosesAt_of_closing notIndentation indented closes] at notClosing
+      cases notClosing
+    | line _ otherLine rest =>
+      cases line.deterministic otherLine
+      obtain ⟨rfl, rfl, rfl⟩ := inductionHypothesis rest
+      exact ⟨rfl, rfl, rfl⟩
+
+theorem RawLines.not_fails {quote : Char} {more : List Char} {text : String}
+    {opening position : Nat} {starts : List Nat} {indentation : List Char} {closingStart : Nat}
+    {refused : Refusal} (notBreak : isLineBreak quote = false)
+    (notIndentation : isIndentation quote = false)
+    (lines : RawLines (quote :: more) text position starts indentation closingStart)
+    (fails : RawLinesFail (quote :: more) text opening position refused) : False := by
+  induction lines with
+  | closing indented closes =>
+    cases fails with
+    | line notClosing _ _ =>
+      rw [rawClosesAt_of_closing notIndentation indented closes] at notClosing
+      cases notClosing
+    | lineFails notClosing _ =>
+      rw [rawClosesAt_of_closing notIndentation indented closes] at notClosing
+      cases notClosing
+  | line _ line _ inductionHypothesis =>
+    cases fails with
+    | line _ otherLine rest =>
+      cases line.deterministic otherLine
+      exact inductionHypothesis rest
+    | lineFails _ lineFails => exact line.not_fails notBreak lineFails
+
+theorem RawLinesFail.deterministic {quote : Char} {more : List Char} {text : String}
+    {opening position : Nat} {refused other : Refusal} (notBreak : isLineBreak quote = false)
+    (first : RawLinesFail (quote :: more) text opening position refused)
+    (second : RawLinesFail (quote :: more) text opening position other) : refused = other := by
+  induction first generalizing other with
+  | line _ line _ inductionHypothesis =>
+    cases second with
+    | line _ otherLine rest =>
+      cases line.deterministic otherLine
+      exact inductionHypothesis rest
+    | lineFails _ fails => exact (line.not_fails notBreak fails).elim
+  | lineFails _ fails =>
+    cases second with
+    | line _ line _ => exact (line.not_fails notBreak fails).elim
+    | lineFails _ otherFails => exact fails.deterministic otherFails
+
+theorem RawLinesFail.rule_of {closing : List Char} {text : String} {opening position : Nat}
+    {refused : Refusal} (fails : RawLinesFail closing text opening position refused) :
+    refused.rule = .nextStringRawMultiLine := by
+  induction fails with
+  | line _ _ _ inductionHypothesis => exact inductionHypothesis
+  | lineFails _ fails => exact fails.rule_of
+
+theorem RawLinesFail.after_opening {closing : List Char} {text : String}
+    {opening position : Nat} {refused : Refusal}
+    (fails : RawLinesFail closing text opening position refused) (opened : opening ≤ position) :
+    opening ≤ refused.position := by
+  induction fails with
+  | line _ line _ inductionHypothesis => exact inductionHypothesis (by have := line.longer; omega)
+  | lineFails _ fails => exact fails.after_opening opened
+
+theorem RawLines.starts_after {closing : List Char} {text : String} {position closingStart : Nat}
+    {starts : List Nat} {indentation : List Char}
+    (lines : RawLines closing text position starts indentation closingStart) :
+    ∀ line ∈ starts, position ≤ line := by
+  induction lines with
+  | closing => simp
+  | line _ line _ inductionHypothesis =>
+    intro start member
+    rcases List.mem_cons.mp member with rfl | member
+    · exact Nat.le_refl _
+    · have := inductionHypothesis start member
+      have := line.longer
+      omega
+
+theorem RawLines.monotone {closing : List Char} {text : String} {position closingStart : Nat}
+    {starts : List Nat} {indentation : List Char}
+    (lines : RawLines closing text position starts indentation closingStart) :
+    position ≤ closingStart := by
+  induction lines with
+  | closing => exact Nat.le_refl _
+  | line _ line _ inductionHypothesis => have := line.longer; omega
+
+/-- A multi-line raw string's closing delimiter begins with a `"`. -/
+theorem rawClosing_eq (count : Nat) :
+    rawClosing count = '"' :: ('"' :: '"' :: hashSigns count) := rfl
+
+theorem RawString.deterministic {text : String} {start stop otherStop : Nat}
+    (first : RawString text start stop) (second : RawString text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | single opens rest =>
+    cases second with
+    | single _ otherRest => exact rest.deterministic otherRest
+    | double otherOpens _ _ => exact (rawOpening_not_single opens otherOpens).elim
+  | double opens _ rest =>
+    cases second with
+    | single otherOpens _ => exact (rawOpening_not_single otherOpens opens).elim
+    | double otherOpens _ otherRest =>
+      cases rawCount_unique (rawOpening_stands opens) (rawOpening_stands otherOpens)
+      exact rest.deterministic otherRest
+
+theorem RawMultiLineString.deterministic {text : String} {start stop otherStop : Nat}
+    (first : RawMultiLineString text start stop)
+    (second : RawMultiLineString text start otherStop) : stop = otherStop := by
+  cases first with
+  | intro opens ending lines _ =>
+    cases second with
+    | intro otherOpens otherEnding otherLines _ =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      cases ending.deterministic otherEnding
+      rw [rawClosing_eq] at lines otherLines
+      obtain ⟨rfl, rfl, rfl⟩ := lines.deterministic rfl otherLines
+      rfl
+
+/-- No one-line raw string begins where a multi-line raw string's
+opening stands. -/
+theorem RawString.not_multiLine {text : String} {start stop count : Nat}
+    (string : RawString text start stop)
+    (opens : standsAt text start (rawMultiLineOpening count) = true) : False := by
+  cases string with
+  | single single _ => exact rawOpening_not_single single (rawMultiLineOpening_stands opens)
+  | double otherOpens notMultiLine _ =>
+    cases rawCount_unique (rawOpening_stands otherOpens) (rawMultiLineOpening_stands opens)
+    rw [rawMultiLineOpening_triple opens] at notMultiLine
+    cases notMultiLine
+
+theorem RawMultiLineString.opens {text : String} {start stop : Nat}
+    (string : RawMultiLineString text start stop) :
+    ∃ count, standsAt text start (rawMultiLineOpening count) = true := by
+  cases string with
+  | intro opens _ _ _ => exact ⟨_, opens⟩
+
+theorem RawString.not_multiLineString {text : String} {start stop otherStop : Nat}
+    (string : RawString text start stop) (multiLine : RawMultiLineString text start otherStop) :
+    False := by
+  obtain ⟨_, opens⟩ := multiLine.opens
+  exact string.not_multiLine opens
+
+theorem RawString.not_refused {text : String} {start stop : Nat} {refused : Refusal}
+    (string : RawString text start stop) (refusal : RawRefused text start refused) : False := by
+  cases refusal with
+  | single opens fails =>
+    cases string with
+    | single _ rest => exact rest.not_fails rfl fails
+    | double otherOpens _ _ => exact rawOpening_not_single opens otherOpens
+  | double opens _ fails =>
+    cases string with
+    | single otherOpens _ => exact rawOpening_not_single otherOpens opens
+    | double otherOpens _ rest =>
+      cases rawCount_unique (rawOpening_stands opens) (rawOpening_stands otherOpens)
+      exact rest.not_fails rfl fails
+  | noLineBreak opens _ => exact string.not_multiLine opens
+  | fails opens _ _ => exact string.not_multiLine opens
+  | unindented opens _ _ _ => exact string.not_multiLine opens
+
+/-- Where a multi-line raw string's opening stands, no one-line raw
+string's does. -/
+theorem rawMultiLine_not_oneLine {text : String} {start count other : Nat}
+    (opens : standsAt text start (rawMultiLineOpening count) = true)
+    (otherOpens : standsAt text start (rawOpening other) = true)
+    (notMultiLine : standsAt text (start + 1 + other) tripleQuote = false) : False := by
+  cases rawCount_unique (rawOpening_stands otherOpens) (rawMultiLineOpening_stands opens)
+  rw [rawMultiLineOpening_triple opens] at notMultiLine
+  cases notMultiLine
+
+theorem RawMultiLineString.not_refused {text : String} {start stop : Nat} {refused : Refusal}
+    (string : RawMultiLineString text start stop) (refusal : RawRefused text start refused) :
+    False := by
+  cases string with
+  | intro opens ending lines indented =>
+    rw [rawClosing_eq] at lines
+    cases refusal with
+    | single otherOpens _ => exact rawOpening_not_single otherOpens (rawMultiLineOpening_stands opens)
+    | double otherOpens notMultiLine _ => exact rawMultiLine_not_oneLine opens otherOpens notMultiLine
+    | noLineBreak otherOpens notBreak =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      rw [ending.breaks] at notBreak
+      cases notBreak
+    | fails otherOpens otherEnding fails =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      cases ending.deterministic otherEnding
+      rw [rawClosing_eq] at fails
+      exact lines.not_fails rfl rfl fails
+    | unindented otherOpens otherEnding otherLines unindented =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      cases ending.deterministic otherEnding
+      rw [rawClosing_eq] at otherLines
+      obtain ⟨rfl, rfl, rfl⟩ := lines.deterministic rfl otherLines
+      have notIndented := List.find?_some unindented
+      have member := List.mem_of_find?_eq_some unindented
+      rw [List.all_eq_true] at indented
+      simp [indented _ member] at notIndented
+
+theorem RawRefused.deterministic {text : String} {opening : Nat} {refused other : Refusal}
+    (first : RawRefused text opening refused) (second : RawRefused text opening other) :
+    refused = other := by
+  cases first with
+  | single opens fails =>
+    cases second with
+    | single _ otherFails => exact fails.deterministic otherFails
+    | double otherOpens _ _ => exact (rawOpening_not_single opens otherOpens).elim
+    | noLineBreak otherOpens _ =>
+      exact (rawOpening_not_single opens (rawMultiLineOpening_stands otherOpens)).elim
+    | fails otherOpens _ _ =>
+      exact (rawOpening_not_single opens (rawMultiLineOpening_stands otherOpens)).elim
+    | unindented otherOpens _ _ _ =>
+      exact (rawOpening_not_single opens (rawMultiLineOpening_stands otherOpens)).elim
+  | double opens notMultiLine fails =>
+    cases second with
+    | single otherOpens _ => exact (rawOpening_not_single otherOpens opens).elim
+    | double otherOpens _ otherFails =>
+      cases rawCount_unique (rawOpening_stands opens) (rawOpening_stands otherOpens)
+      exact fails.deterministic otherFails
+    | noLineBreak otherOpens _ => exact (rawMultiLine_not_oneLine otherOpens opens notMultiLine).elim
+    | fails otherOpens _ _ => exact (rawMultiLine_not_oneLine otherOpens opens notMultiLine).elim
+    | unindented otherOpens _ _ _ =>
+      exact (rawMultiLine_not_oneLine otherOpens opens notMultiLine).elim
+  | noLineBreak opens notBreak =>
+    cases second with
+    | single otherOpens _ =>
+      exact (rawOpening_not_single otherOpens (rawMultiLineOpening_stands opens)).elim
+    | double otherOpens notMultiLine _ =>
+      exact (rawMultiLine_not_oneLine opens otherOpens notMultiLine).elim
+    | noLineBreak => rfl
+    | fails otherOpens ending _ =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      rw [ending.breaks] at notBreak
+      cases notBreak
+    | unindented otherOpens ending _ _ =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      rw [ending.breaks] at notBreak
+      cases notBreak
+  | fails opens ending fails =>
+    rw [rawClosing_eq] at fails
+    cases second with
+    | single otherOpens _ =>
+      exact (rawOpening_not_single otherOpens (rawMultiLineOpening_stands opens)).elim
+    | double otherOpens notMultiLine _ =>
+      exact (rawMultiLine_not_oneLine opens otherOpens notMultiLine).elim
+    | noLineBreak otherOpens notBreak =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      rw [ending.breaks] at notBreak
+      cases notBreak
+    | fails otherOpens otherEnding otherFails =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      cases ending.deterministic otherEnding
+      rw [rawClosing_eq] at otherFails
+      exact fails.deterministic rfl otherFails
+    | unindented otherOpens otherEnding lines _ =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      cases ending.deterministic otherEnding
+      rw [rawClosing_eq] at lines
+      exact (lines.not_fails rfl rfl fails).elim
+  | unindented opens ending lines unindented =>
+    rw [rawClosing_eq] at lines
+    cases second with
+    | single otherOpens _ =>
+      exact (rawOpening_not_single otherOpens (rawMultiLineOpening_stands opens)).elim
+    | double otherOpens notMultiLine _ =>
+      exact (rawMultiLine_not_oneLine opens otherOpens notMultiLine).elim
+    | noLineBreak otherOpens notBreak =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      rw [ending.breaks] at notBreak
+      cases notBreak
+    | fails otherOpens otherEnding fails =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      cases ending.deterministic otherEnding
+      rw [rawClosing_eq] at fails
+      exact (lines.not_fails rfl rfl fails).elim
+    | unindented otherOpens otherEnding otherLines otherUnindented =>
+      cases rawCount_unique (rawMultiLineOpening_stands opens)
+        (rawMultiLineOpening_stands otherOpens)
+      cases ending.deterministic otherEnding
+      rw [rawClosing_eq] at otherLines
+      obtain ⟨rfl, rfl, rfl⟩ := lines.deterministic rfl otherLines
+      rw [unindented] at otherUnindented
+      cases otherUnindented
+      rfl
+
+/-- A raw string's refusal is under its rules, a one-line string's or
+the indentation's. -/
+theorem RawRefused.rule_of {text : String} {opening : Nat} {refused : Refusal}
+    (refusal : RawRefused text opening refused) :
+    refused.rule = .nextStringRaw ∨ refused.rule = .nextStringOneLine ∨
+      refused.rule = .nextStringRawMultiLine ∨ refused.rule = .nextStringIndentation := by
+  cases refusal with
+  | single _ fails =>
+    rcases fails.rule_of with ruled | ruled
+    · exact Or.inl ruled
+    · exact Or.inr (Or.inl ruled)
+  | double _ _ fails =>
+    rcases fails.rule_of with ruled | ruled
+    · exact Or.inl ruled
+    · exact Or.inr (Or.inl ruled)
+  | noLineBreak => exact Or.inr (Or.inr (Or.inl rfl))
+  | fails _ _ fails => exact Or.inr (Or.inr (Or.inl fails.rule_of))
+  | unindented => exact Or.inr (Or.inr (Or.inr rfl))
+
+/-- A raw string's refusal stands at its `r` or past it. -/
+theorem RawRefused.after_opening {text : String} {opening : Nat} {refused : Refusal}
+    (refusal : RawRefused text opening refused) : opening ≤ refused.position := by
+  cases refusal with
+  | single _ fails => exact fails.after_opening (by omega)
+  | double _ _ fails => exact fails.after_opening (by omega)
+  | noLineBreak => exact Nat.le_refl _
+  | fails _ ending fails => exact fails.after_opening (by have := ending.longer; omega)
+  | unindented _ ending lines unindented =>
+    have := lines.starts_after _ (List.mem_of_find?_eq_some unindented)
+    have := ending.longer
+    simp only
+    omega
+
+theorem RawString.longer {text : String} {start stop : Nat} (string : RawString text start stop) :
+    start < stop := by
+  cases string with
+  | single _ rest => have := rest.longer; omega
+  | double _ _ rest => have := rest.longer; omega
+
+theorem RawMultiLineString.longer {text : String} {start stop : Nat}
+    (string : RawMultiLineString text start stop) : start < stop := by
+  cases string with
+  | intro _ ending lines _ =>
+    have := ending.longer
+    have := lines.monotone
+    omega
+
+theorem RawString.prefix_at {text : String} {start stop : Nat}
+    (string : RawString text start stop) : rawPrefixAt text start = true := by
+  cases string with
+  | single opens _ => exact rawPrefixAt_of_single opens
+  | double opens _ _ => exact rawPrefixAt_of_opening (rawOpening_stands opens)
+
+theorem RawMultiLineString.prefix_at {text : String} {start stop : Nat}
+    (string : RawMultiLineString text start stop) : rawPrefixAt text start = true := by
+  cases string with
+  | intro opens _ _ _ => exact rawPrefixAt_of_opening (rawMultiLineOpening_stands opens)
+
+theorem RawRefused.prefix_at {text : String} {opening : Nat} {refused : Refusal}
+    (refusal : RawRefused text opening refused) : rawPrefixAt text opening = true := by
+  cases refusal with
+  | single opens _ => exact rawPrefixAt_of_single opens
+  | double opens _ _ => exact rawPrefixAt_of_opening (rawOpening_stands opens)
+  | noLineBreak opens _ => exact rawPrefixAt_of_opening (rawMultiLineOpening_stands opens)
+  | fails opens _ _ => exact rawPrefixAt_of_opening (rawMultiLineOpening_stands opens)
+  | unindented opens _ _ _ => exact rawPrefixAt_of_opening (rawMultiLineOpening_stands opens)
+
 /-! ## Candidates -/
 
 /-- The characters a token of `kind` may begin with: what tells two
@@ -1514,8 +2399,16 @@ macro_rules
         Char.le_def, Char.ext_iff, UInt32.le_iff_toNat_le, ← UInt32.toNat_inj] at * <;> omega))
 
 
+/-- Where no raw string's prefix stands, which `rawPrefixAbsurd`
+refutes for a raw candidate, a candidate begins with a character of its
+piece's class. -/
+theorem rawPrefixAbsurd {text : String} {start : Nat}
+    (notRaw : rawPrefixStands dialect text start = false) (next : dialect = .newspeakNext)
+    (raw : rawPrefixAt text start = true) : False := by
+  simp [rawPrefixStands, next, raw] at notRaw
+
 theorem Candidate.first_character {text : String} {previous : Option Piece}
-    {start stop : Nat} {piece : Piece}
+    {start stop : Nat} {piece : Piece} (notRaw : rawPrefixStands dialect text start = false)
     (candidate : Candidate dialect text previous start piece stop) :
     ∃ character, characterAt text start = some character ∧ pieceStart piece character = true := by
   cases candidate with
@@ -1529,7 +2422,7 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
     | intro opens _ =>
       exact ⟨'/', standsAt_head (character := '/') (rest := ['/', '/']) opens,
         by simp [pieceStart]⟩
-  | identifier name =>
+  | identifier _ name =>
     obtain ⟨character, atFirst, begins⟩ := name.first
     exact ⟨character, atFirst, by simp [pieceStart, tokenStart_wordKind, begins]⟩
   | keyword keyword =>
@@ -1555,6 +2448,8 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
     cases string with
     | oneCharacter opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
     | general opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
+  | rawString next string => exact (rawPrefixAbsurd notRaw next string.prefix_at).elim
+  | rawMultiLineString next string => exact (rawPrefixAbsurd notRaw next string.prefix_at).elim
   | symbol hash _ => exact ⟨_, hash, by simp [pieceStart, tokenStart]⟩
 
 /-- Two punctuation tokens over one span are one: no two spellings of
@@ -1680,6 +2575,60 @@ theorem BinarySelector.not_punctuation {munched : Bool} {text : String} {start s
          simp [continuesSelector, characterIs_of second, isSpecialCharacter,
            specialCharacters] at goesOn)
 
+/-- Where a raw string's prefix stands, the only candidates are raw
+strings: the `r` is no identifier there, and no other piece begins with
+an `r`. -/
+-- spec: lex.next.string.raw
+theorem Candidate.at_raw {text : String} {previous : Option Piece} {start stop : Nat}
+    {piece : Piece} (raw : rawPrefixStands dialect text start = true)
+    (candidate : Candidate dialect text previous start piece stop) :
+    piece = .token ⟨.doubleQuotedString, start, stop, joins previous⟩ ∧
+      (RawString text start stop ∨ RawMultiLineString text start stop) := by
+  simp only [rawPrefixStands, Bool.and_eq_true, beq_iff_eq] at raw
+  obtain ⟨next, prefixRaw⟩ := raw
+  have atR := (rawPrefixAt_characters prefixRaw).1
+  have notR : ∀ {character : Char}, characterAt text start = some character →
+      character ≠ 'r' → False := fun first differ => differ (same_character first atR)
+  cases candidate with
+  | whitespace run =>
+    obtain ⟨_, first, holds⟩ := run.first
+    cases same_character first atR
+    exact absurd holds (by decide)
+  | blockComment comment => exact (notR comment.first (by decide)).elim
+  | lineComment comment => exact (notR comment.first (by decide)).elim
+  | identifier notRaw _ => simp [rawPrefixStands, next, prefixRaw] at notRaw
+  | keyword keyword => exact (Keyword.not_at_raw prefixRaw keyword).elim
+  | setterKeyword keyword => exact (SetterKeyword.not_at_raw prefixRaw keyword).elim
+  | binarySelector selector _ _ =>
+    obtain ⟨_, first, begins⟩ := selector.first
+    cases same_character first atR
+    exact absurd begins (by decide)
+  | punctuation listed stands _ _ =>
+    exfalso
+    punctuation_cases listed <;>
+      (try simp only [String.reduceToList, Char.isValue] at stands) <;>
+      exact notR (standsAt_head stands) (by decide)
+  | decimalNumber number _ =>
+    obtain ⟨_, first, digit⟩ := number.first
+    cases same_character first atR
+    exact absurd digit (by decide)
+  | radixNumber number _ _ =>
+    obtain ⟨_, first, digit⟩ := number.first
+    cases same_character first atR
+    exact absurd digit (by decide)
+  | prefixedNumber _ number _ =>
+    obtain ⟨_, first, digit⟩ := number.first
+    cases same_character first atR
+    exact absurd digit (by decide)
+  | singleQuotedString _ quote _ => exact (notR quote (by decide)).elim
+  | nextSingleQuotedString _ quote _ => exact (notR quote (by decide)).elim
+  | nextDoubleQuotedString _ quote _ _ => exact (notR quote (by decide)).elim
+  | doubleQuotedString three _ => exact (three_not_next three next).elim
+  | multiLineString _ string => exact (notR (standsAt_head string.opens) (by decide)).elim
+  | rawString _ string => exact ⟨rfl, Or.inl string⟩
+  | rawMultiLineString _ string => exact ⟨rfl, Or.inr string⟩
+  | symbol hash _ => exact (notR hash (by decide)).elim
+
 -- The case analysis meets every pair of candidates, NewspeakNext's
 -- strings among them: it needs between 200,000 and 300,000 heartbeats
 -- (measured on 2026-12-15), the default being 200,000, so the limit
@@ -1691,12 +2640,20 @@ theorem Candidate.same_span {text : String} {previous : Option Piece} {start sto
     {piece other : Piece} (first : Candidate dialect text previous start piece stop)
     (second : Candidate dialect text previous start other otherStop) (same : stop = otherStop) :
     piece = other := by
-  obtain ⟨character, atFirst, firstClass⟩ := first.first_character
-  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character
+  cases raw : rawPrefixStands dialect text start
+  case true =>
+    obtain ⟨rfl, _⟩ := first.at_raw raw
+    obtain ⟨rfl, _⟩ := second.at_raw raw
+    subst same
+    rfl
+  obtain ⟨character, atFirst, firstClass⟩ := first.first_character raw
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character raw
   cases same_character atFirst atSecond
   cases first <;> cases second
   all_goals first
     | (subst same; rfl)
+    | exact (rawPrefixAbsurd raw ‹_› (RawString.prefix_at ‹_›)).elim
+    | exact (rawPrefixAbsurd raw ‹_› (RawMultiLineString.prefix_at ‹_›)).elim
     | exact (three_not_next ‹dialect = .newspeak3› ‹dialect = .newspeakNext›).elim
     | (exfalso; character_classes)
     | (have := punctuation_same ‹_› ‹_› ‹_› ‹_› same
@@ -1727,6 +2684,16 @@ theorem Candidate.same_span {text : String} {previous : Option Piece} {start sto
     | (exfalso
        punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
        character_classes)
+
+/-- A candidate stands on a character. -/
+theorem Candidate.has_character {text : String} {previous : Option Piece} {start stop : Nat}
+    {piece : Piece} (candidate : Candidate dialect text previous start piece stop) :
+    ∃ character, characterAt text start = some character := by
+  cases raw : rawPrefixStands dialect text start
+  · obtain ⟨character, atFirst, _⟩ := candidate.first_character raw
+    exact ⟨character, atFirst⟩
+  · simp only [rawPrefixStands, Bool.and_eq_true] at raw
+    exact ⟨_, (rawPrefixAt_characters raw.2).1⟩
 
 /-- Two lexemes at one position are one: the maximal munch premise makes
 their stops equal, and two candidates over one span are one piece. -/
@@ -1759,9 +2726,10 @@ def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool 
   | .nextString | .nextStringOneLine | .nextStringEscapeInvalid =>
     character == '\'' || character == '"' || character == '#'
   | .nextStringMultiLine | .nextStringIndentation | .nextStringContinuation => character == '"'
+  | .nextStringRaw | .nextStringRawMultiLine => character == 'r'
 
 theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
-    {position : Nat} {refused : Refusal}
+    {position : Nat} {refused : Refusal} (notRaw : rawPrefixStands dialect text position = false)
     (refusal : LexicalRefusal dialect text previous position refused) :
     ∃ character, characterAt text position = some character ∧
       refusalStart refused position character = true := by
@@ -1786,6 +2754,53 @@ theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
   | multiLineString _ quote refusal =>
     refine ⟨_, quote, ?_⟩
     rcases refusal.rule_of with ruled | ruled | ruled | ruled <;> simp [refusalStart, ruled]
+  | rawString next _ refusal => exact (rawPrefixAbsurd notRaw next refusal.prefix_at).elim
+
+/-- Where a raw string's prefix stands, the only refusal is a raw
+string's. -/
+-- spec: lex.next.string.raw
+theorem LexicalRefusal.at_raw {text : String} {previous : Option Piece} {position : Nat}
+    {refused : Refusal} (raw : rawPrefixStands dialect text position = true)
+    (refusal : LexicalRefusal dialect text previous position refused) :
+    RawRefused text position refused := by
+  simp only [rawPrefixStands, Bool.and_eq_true, beq_iff_eq] at raw
+  obtain ⟨next, prefixRaw⟩ := raw
+  have atR := (rawPrefixAt_characters prefixRaw).1
+  have notR : ∀ {character : Char}, characterAt text position = some character →
+      character ≠ 'r' → False := fun first differ => differ (same_character first atR)
+  cases refusal with
+  | unexpectedCharacter first unexpected =>
+    cases same_character first atR
+    exact absurd unexpected (by decide)
+  | unterminatedComment opens _ =>
+    exact (notR (standsAt_head (character := '(') (rest := ['*']) opens) (by decide)).elim
+  | unterminatedSingleQuoted _ quote _ => exact (notR quote (by decide)).elim
+  | unterminatedSymbolString _ hash _ _ => exact (notR hash (by decide)).elim
+  | unterminatedDoubleQuoted _ quote _ _ => exact (notR quote (by decide)).elim
+  | assignment stands => exact (notR (standsAt_head stands) (by decide)).elim
+  | literalArray stands => exact (notR (standsAt_head stands) (by decide)).elim
+  | symbolExpected hash _ _ => exact (notR hash (by decide)).elim
+  | numberSeparator _ number _ =>
+    obtain ⟨_, first, digit⟩ := number.first
+    cases same_character first atR
+    exact absurd digit (by decide)
+  | nextSingleQuotedString _ quote _ => exact (notR quote (by decide)).elim
+  | nextDoubleQuotedString _ quote _ => exact (notR quote (by decide)).elim
+  | nextSymbolSingleQuoted _ hash _ _ => exact (notR hash (by decide)).elim
+  | nextSymbolDoubleQuoted _ hash _ _ => exact (notR hash (by decide)).elim
+  | multiLineString _ quote _ => exact (notR quote (by decide)).elim
+  | rawString _ _ refusal => exact refusal
+
+/-- A refusal stands on a character. -/
+theorem LexicalRefusal.has_character {text : String} {previous : Option Piece}
+    {position : Nat} {refused : Refusal}
+    (refusal : LexicalRefusal dialect text previous position refused) :
+    ∃ character, characterAt text position = some character := by
+  cases raw : rawPrefixStands dialect text position
+  · obtain ⟨character, atFirst, _⟩ := refusal.first_character raw
+    exact ⟨character, atFirst⟩
+  · simp only [rawPrefixStands, Bool.and_eq_true] at raw
+    exact ⟨_, (rawPrefixAt_characters raw.2).1⟩
 
 theorem symbolString_not_literalArray {text : String} {position : Nat} {quote : Char}
     (quoted : characterAt text (position + 1) = some quote) (notParenthesis : quote ≠ '(')
@@ -1876,12 +2891,15 @@ theorem LexicalRefusal.deterministic {text : String} {previous : Option Piece} {
     (first : LexicalRefusal dialect text previous position refused)
     (second : LexicalRefusal dialect text previous position other) :
     refused = other := by
-  obtain ⟨character, atFirst, firstClass⟩ := first.first_character
-  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character
+  cases raw : rawPrefixStands dialect text position
+  case true => exact (first.at_raw raw).deterministic (second.at_raw raw)
+  obtain ⟨character, atFirst, firstClass⟩ := first.first_character raw
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character raw
   cases same_character atFirst atSecond
   cases first <;> cases second
   all_goals first
     | rfl
+    | exact (rawPrefixAbsurd raw ‹_› (RawRefused.prefix_at ‹_›)).elim
     | (exfalso; omega)
     | exact (three_not_next ‹dialect = .newspeak3› ‹dialect = .newspeakNext›).elim
     | (exfalso; refusal_classes)
@@ -2057,12 +3075,21 @@ theorem Candidate.not_refused {text : String} {previous : Option Piece} {start s
     {piece : Piece} {refused : Refusal}
     (candidate : Candidate dialect text previous start piece stop)
     (refusal : LexicalRefusal dialect text previous start refused) : False := by
-  obtain ⟨character, atFirst, firstClass⟩ := candidate.first_character
-  obtain ⟨otherCharacter, atSecond, secondClass⟩ := refusal.first_character
+  cases raw : rawPrefixStands dialect text start
+  case true =>
+    obtain ⟨_, string⟩ := candidate.at_raw raw
+    rcases string with string | string
+    · exact string.not_refused (refusal.at_raw raw)
+    · exact string.not_refused (refusal.at_raw raw)
+  obtain ⟨character, atFirst, firstClass⟩ := candidate.first_character raw
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := refusal.first_character raw
   cases same_character atFirst atSecond
   cases refusal <;> cases candidate
   all_goals first
     | omega
+    | exact rawPrefixAbsurd raw ‹_› (RawRefused.prefix_at ‹_›)
+    | exact rawPrefixAbsurd raw ‹_› (RawString.prefix_at ‹_›)
+    | exact rawPrefixAbsurd raw ‹_› (RawMultiLineString.prefix_at ‹_›)
     | exact three_not_next ‹dialect = .newspeak3› ‹dialect = .newspeakNext›
     | refusal_classes
     | (refine same_character_then atFirst ‹characterAt text start = some '\''› ?_
@@ -2126,14 +3153,14 @@ theorem Lexeme.not_at_end {text : String} {previous : Option Piece} {position ne
     (lexeme : Lexeme dialect text previous position piece next) : False := by
   cases lexeme with
   | longest candidate _ =>
-    obtain ⟨_, atFirst, _⟩ := candidate.first_character
+    obtain ⟨_, atFirst⟩ := candidate.has_character
     rw [isEnd_no_character ends] at atFirst
     cases atFirst
 
 theorem LexicalRefusal.not_at_end {text : String} {previous : Option Piece} {position : Nat}
     {refused : Refusal} (ends : isEnd text position = true)
     (refusal : LexicalRefusal dialect text previous position refused) : False := by
-  obtain ⟨_, atFirst, _⟩ := refusal.first_character
+  obtain ⟨_, atFirst⟩ := refusal.has_character
   rw [isEnd_no_character ends] at atFirst
   cases atFirst
 
@@ -2300,7 +3327,7 @@ theorem Candidate.longer {text : String} {previous : Option Piece} {start stop :
   | lineComment comment =>
     cases comment with
     | intro _ body => have := body.monotone; omega
-  | identifier name => exact name.longer
+  | identifier _ name => exact name.longer
   | keyword keyword => exact keyword.longer
   | setterKeyword keyword =>
     cases keyword with
@@ -2319,6 +3346,8 @@ theorem Candidate.longer {text : String} {previous : Option Piece} {start stop :
     cases string with
     | oneCharacter => omega
     | general _ _ rest => have := rest.longer; omega
+  | rawString _ string => exact string.longer
+  | rawMultiLineString _ string => exact string.longer
   | symbol _ body => have := body.longer; omega
 
 /-- Every lexeme advances: a reading from a position goes on from a

@@ -726,7 +726,7 @@ theorem LexicalRefusal.stop_le_position {text : String} {previous : Option Piece
   | nextSymbolSingleQuoted _ _ _ fails | nextSymbolDoubleQuoted _ _ _ fails =>
     have := fails.after_opening (by omega)
     omega
-  | multiLineString _ _ refusal => exact refusal.after_opening
+  | multiLineString _ _ refusal | rawString _ _ refusal => exact refusal.after_opening
   | _ => simp
 
 /-- A refused `readFrom` keeps, after what it had read, lexemes read one

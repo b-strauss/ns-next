@@ -31,15 +31,19 @@ inductive LexicalName where
   | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
   | binaryDigits | binaryDigit | nextBinarySelector
   | nextString | escape | escapeCharacter | scalarDigits | surrogate | escapeDigit
-  | multiLineString | multiLineLine | indentation | lineEnding | continuation | nextSymbol
+  | multiLineString | multiLineLine | indentation | lineEnding | continuation
+  | rawString | rawMultiLineString | nextSymbol
   deriving DecidableEq, Repr
 
 /-- The lexical chapter's parsing expressions over characters: a
 literal spelling, `"(*"`; a range, `"a" - "z"`; any one character; a
 class of characters the chapter's prose defines, printed by its name,
 `whitespace`; a production, by its name; a sequence; an ordered choice;
-the repetitions `x*` and `x+`; an optional part `x?`; and the predicates
-`!x` and `&x`. -/
+the repetitions `x*` and `x+`; an optional part `x?`; the predicates
+`!x` and `&x`; and a capture, `name:x` and what follows it, `body`, in
+which `name`, a reference, reads the characters `x` read again. A
+reference stands only in the body of the capture that names it, in
+the production that writes them both: it is no production's name. -/
 inductive CharacterExpression where
   | literal (spelling : List Char)
   | range (low high : Char)
@@ -53,6 +57,8 @@ inductive CharacterExpression where
   | optional (inner : CharacterExpression)
   | notFollowedBy (inner : CharacterExpression)
   | followedBy (inner : CharacterExpression)
+  | capture (name : String) (captured body : CharacterExpression)
+  | reference (name : String)
 
 /-- Whether `character` lies in the range from `low` to `high`. -/
 def inRange (low high character : Char) : Bool :=
@@ -84,7 +90,8 @@ def all : List LexicalName :=
     nextDecimalNumber, nextExponent, digits, nextRadixNumber, extendedDigits, prefixedNumber,
     hexadecimalDigits, hexadecimalDigit, octalDigits, octalDigit, binaryDigits, binaryDigit,
     nextBinarySelector, nextString, escape, escapeCharacter, scalarDigits, surrogate, escapeDigit,
-    multiLineString, multiLineLine, indentation, lineEnding, continuation, nextSymbol]
+    multiLineString, multiLineLine, indentation, lineEnding, continuation, rawString,
+    rawMultiLineString, nextSymbol]
 
 /-- Every name is among them. -/
 theorem mem_all (name : LexicalName) : name ∈ all := by
@@ -139,6 +146,8 @@ def spelling : LexicalName → String
   | indentation => "indentation"
   | lineEnding => "lineEnding"
   | continuation => "continuation"
+  | rawString => "rawString"
+  | rawMultiLineString => "rawMultiLineString"
   | nextSymbol => "nextSymbol"
 
 /-- The rule of the book whose block prints the production. -/
@@ -165,6 +174,8 @@ def bookRule : LexicalName → String
   | indentation => "lex.next.string.indentation"
   | lineEnding => "lex.next.string.line-ending"
   | continuation => "lex.next.string.continuation"
+  | rawString => "lex.next.string.raw"
+  | rawMultiLineString => "lex.next.string.raw.multi-line"
   | nextSymbol => "lex.next.symbol.quoted"
 
 end LexicalName
@@ -186,6 +197,21 @@ def tripleQuote : List Char := ['"', '"', '"']
 (`r[lex.next.string.multi-line]`). -/
 def doubleQuotedOnOneLine : CharacterExpression :=
   .sequence [.notFollowedBy (.literal tripleQuote), quotedOnOneLine '"']
+
+/-- The name a raw string's `#`s are captured by, so that its closing
+delimiter has as many (`r[lex.next.string.raw]`). -/
+def hashesName : String := "hashes"
+
+/-- A raw string's `#`s, captured as `hashes`, then `body`. -/
+def capturedHashes (body : CharacterExpression) : CharacterExpression :=
+  .capture hashesName (.star (.literal ['#'])) body
+
+/-- What follows a capture's name in its body: the characters it read. -/
+def hashesReference : CharacterExpression := .reference hashesName
+
+/-- A multi-line raw string's closing delimiter, `"\"\"\"" hashes`. -/
+def rawClosingExpression : CharacterExpression :=
+  .sequence [.literal tripleQuote, hashesReference]
 
 /-- What an escape reads after its `\`: one of the escaped characters,
 or `u{`, the digits of a Unicode scalar value and `}`. -/
@@ -226,6 +252,8 @@ the comment's extent being `blockComment`'s. -/
 -- spec: lex.next.string.indentation
 -- spec: lex.next.string.line-ending
 -- spec: lex.next.string.continuation
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
 -- spec: lex.next.symbol.quoted
 def production : LexicalName → CharacterExpression
   | blockComment =>
@@ -331,11 +359,61 @@ def production : LexicalName → CharacterExpression
   | indentation => .star (.choice [.literal [' '], .literal ['\t']])
   | lineEnding => .choice [.literal ['\r', '\n'], .literal ['\n'], .literal ['\r']]
   | continuation => .sequence [.literal ['\\'], .rule indentation, .rule lineEnding]
+  | rawString =>
+    .sequence [.literal ['r'],
+      .choice [
+        .sequence [.literal ['\''],
+          .star (.sequence [.notFollowedBy (.choice [.literal ['\''], .rule lineBreak]), .any]),
+          .literal ['\'']],
+        capturedHashes (.sequence [.notFollowedBy (.literal tripleQuote), .literal ['"'],
+          .star (.sequence [
+            .notFollowedBy (.choice [.sequence [.literal ['"'], hashesReference], .rule lineBreak]),
+            .any]),
+          .literal ['"'], hashesReference])]]
+  | rawMultiLineString =>
+    .sequence [.literal ['r'],
+      capturedHashes (.sequence [.literal tripleQuote, .rule lineEnding,
+        .star (.sequence [
+          .notFollowedBy (.sequence [.rule indentation, rawClosingExpression]),
+          .star (.sequence [.notFollowedBy (.choice [rawClosingExpression, .rule lineBreak]),
+            .any]),
+          .rule lineEnding]),
+        .rule indentation, rawClosingExpression])]
   | nextSymbol =>
     .sequence [.literal ['#'],
       .choice [.rule nextString, .plus (.rule keyword), .rule identifier, .rule symbolSelector]]
 
 /-! ## Their meaning -/
+
+mutual
+
+/-- `expression` with each reference to `name` read as `spelling`, the
+characters its capture read; a capture of `name` inside names its own
+characters, so that its body keeps its references. -/
+def CharacterExpression.substitute (name : String) (spelling : List Char) :
+    CharacterExpression → CharacterExpression
+  | .reference other => if other == name then .literal spelling else .reference other
+  | .sequence items => .sequence (CharacterExpression.substituteAll name spelling items)
+  | .choice alternatives => .choice (CharacterExpression.substituteAll name spelling alternatives)
+  | .star inner => .star (inner.substitute name spelling)
+  | .plus inner => .plus (inner.substitute name spelling)
+  | .optional inner => .optional (inner.substitute name spelling)
+  | .notFollowedBy inner => .notFollowedBy (inner.substitute name spelling)
+  | .followedBy inner => .followedBy (inner.substitute name spelling)
+  | .capture other captured body =>
+    .capture other (captured.substitute name spelling)
+      (if other == name then body else body.substitute name spelling)
+  | other => other
+
+/-- Each of `expressions` with each reference to `name` read as
+`spelling`. -/
+def CharacterExpression.substituteAll (name : String) (spelling : List Char) :
+    List CharacterExpression → List CharacterExpression
+  | [] => []
+  | expression :: expressions =>
+    expression.substitute name spelling :: CharacterExpression.substituteAll name spelling expressions
+
+end
 
 /-- What an expression reads in `text` from the byte offset `position`:
 `some stop` where it succeeds and leaves the text at `stop`, `none`
@@ -343,7 +421,11 @@ where it fails. A sequence reads its items one after another, a choice
 answers its first alternative that succeeds, a repetition reads its
 inner expression for as long as it succeeds, an optional part is taken
 whenever it succeeds, and `!x` and `&x` read nothing, succeeding where
-`x` fails and where it succeeds. -/
+`x` fails and where it succeeds. A capture reads `x`, then its body with
+each reference to its name read as a literal of the characters `x`
+read; a reference outside the body of its capture reads nothing, and
+fails. An expression without a capture reads by the other constructors
+alone, as it did before captures were part of the notation. -/
 inductive Matches (text : String) : Nat → CharacterExpression → Option Nat → Prop
   | literalStands (stands : standsAt text position spelling = true) :
       Matches text position (.literal spelling) (some (position + byteLength spelling))
@@ -398,6 +480,13 @@ inductive Matches (text : String) : Nat → CharacterExpression → Option Nat �
       Matches text position (.followedBy expression) (some position)
   | andFails (inner : Matches text position expression none) :
       Matches text position (.followedBy expression) none
+  | captureTaken (inner : Matches text position captured (some middle))
+      (rest : Matches text middle (body.substitute name (charactersBetween text position middle))
+        result) :
+      Matches text position (.capture name captured body) result
+  | captureFails (inner : Matches text position captured none) :
+      Matches text position (.capture name captured body) none
+  | referenceUnbound : Matches text position (.reference name) none
 
 /-! ## One outcome -/
 
@@ -537,6 +626,22 @@ theorem Matches.deterministic {text : String} {position : Nat} {expression : Cha
     cases second with
     | andSucceeds inner' => cases innerIh inner'
     | andFails => rfl
+  | captureTaken _ _ innerIh restIh =>
+    intro other second
+    cases second with
+    | captureTaken inner' rest' =>
+      cases innerIh inner'
+      exact restIh rest'
+    | captureFails inner' => cases innerIh inner'
+  | captureFails _ innerIh =>
+    intro other second
+    cases second with
+    | captureTaken inner' => cases innerIh inner'
+    | captureFails => rfl
+  | referenceUnbound =>
+    intro other second
+    cases second
+    rfl
 
 /-- What an expression reads it reads forward. -/
 theorem Matches.le {text : String} {position : Nat} {expression : CharacterExpression}
@@ -556,6 +661,9 @@ theorem Matches.le {text : String} {position : Nat} {expression : CharacterExpre
   | choiceFirst _ firstIh => exact firstIh
   | choiceNext _ _ _ restIh => exact restIh
   | optionalTaken _ innerIh => exact innerIh
+  | captureTaken _ _ innerIh restIh =>
+    intro stop same
+    exact Nat.le_trans (innerIh rfl) (restIh same)
   | _ =>
     intro stop same
     cases same

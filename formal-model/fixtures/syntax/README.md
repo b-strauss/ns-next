@@ -308,6 +308,19 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-103.ns`, a multi-line string whose continuations have
   spaces and tabs before their line breaks, the string `'ab c'`
   (`lex.next.string.continuation`, `semantics.literal.string`).
+- `modules/text-104.ns`, a NewspeakNext method answering raw strings,
+  their values what stands between their delimiters, every `\\` its own
+  and a `"` that fewer `#` than the opening's follow inside
+  (`lex.next.string.raw`, `semantics.literal.string`).
+- `modules/text-105.ns`, a NewspeakNext method answering a multi-line raw
+  string: its value its lines without the closing line's indentation, a
+  `\\` at a line's end no continuation and a `"""` that no `#` follows
+  standing in it (`lex.next.string.raw.multi-line`,
+  `lex.next.string.indentation`, `semantics.literal.string`).
+- `modules/text-106.ns`, a raw string the source ends in before its
+  closing delimiter, refused (`lex.next.string.raw`).
+- `modules/text-107.ns`, a multi-line raw string with a line indented
+  less than its closing line, refused (`lex.next.string.indentation`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -354,3 +367,7 @@ Code bodies, each read whole in the dialect its directory names
   multi-line strings in a NewspeakNext code body, the second without
   lines and so empty (`lex.next.string.multi-line`,
   `lex.next.string.line-ending`).
+- `code-bodies/NewspeakNext/body-010.ns`, `r'\\n' , r#"a"b"# , r"""\n
+  x\\\n  """`: raw strings in a NewspeakNext code body, a one-line one
+  of each quote and a multi-line one, their `\\`s their own
+  (`lex.next.string.raw`, `lex.next.string.raw.multi-line`).

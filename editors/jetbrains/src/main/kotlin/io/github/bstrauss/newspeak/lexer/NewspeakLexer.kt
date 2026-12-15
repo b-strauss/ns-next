@@ -176,6 +176,10 @@ class NewspeakLexer : LexerBase() {
                 }
                 else -> single(Types.COLON)
             }
+            character == 'r' && dialect == NewspeakDialect.NEWSPEAK_NEXT && rawPrefixStands() -> {
+                scanRawString()
+                Types.STRING
+            }
             character == '_' || isAsciiLetter(character) -> lexWord()
             isAsciiDigit(character) -> lexNumber()
             character == '"' && dialect == NewspeakDialect.NEWSPEAK_NEXT && standsAt(0, MULTI_LINE_QUOTES) -> {
@@ -459,16 +463,19 @@ class NewspeakLexer : LexerBase() {
      * closes the string; a `"""` after other text ends it too; a `\` before
      * spaces, tabs and a line break goes on at the next line
      * (`lex.next.string.continuation`);
-     * unterminated, it runs to the end. The Rust lexer refuses what the
+     * unterminated, it runs to the end. A raw string's lines, [raw], close
+     * at `"""` and its opening's [hashes] `#`s, and its `\` begins nothing
+     * (`lex.next.string.raw.multi-line`). The Rust lexer refuses what the
      * book refuses; this one only finds the token's end the same way.
      */
-    private fun scanMultiLineString() {
+    private fun scanMultiLineString(raw: Boolean = false, hashes: Int = 0) {
+        val closingLength = MULTI_LINE_QUOTES.length + hashes
         position += MULTI_LINE_QUOTES.length
         position += lineBreakLength(position) ?: return
         while (true) {
             while (peek() == ' ' || peek() == '\t') position += 1
-            if (standsAt(0, MULTI_LINE_QUOTES)) {
-                position += MULTI_LINE_QUOTES.length
+            if (closingStands(hashes)) {
+                position += closingLength
                 return
             }
             val blankLine = lineBreakLength(position)
@@ -484,13 +491,15 @@ class NewspeakLexer : LexerBase() {
                         position += lineBreakLength(position) ?: 1
                         break
                     }
-                    '"' -> if (standsAt(0, MULTI_LINE_QUOTES)) {
-                        position += MULTI_LINE_QUOTES.length
+                    '"' -> if (closingStands(hashes)) {
+                        position += closingLength
                         return
                     } else {
                         position += 1
                     }
-                    '\\' -> {
+                    '\\' -> if (raw) {
+                        position += 1
+                    } else {
                         var lineBreak = position + 1
                         while (lineBreak < bufferEnd && (buffer[lineBreak] == ' ' || buffer[lineBreak] == '\t')) {
                             lineBreak += 1
@@ -504,6 +513,69 @@ class NewspeakLexer : LexerBase() {
                     }
                     else -> position += 1
                 }
+            }
+        }
+    }
+
+    /**
+     * `closing_stands`: whether a multi-line string closes at the cursor,
+     * `"""` and [hashes] `#`s.
+     */
+    private fun closingStands(hashes: Int): Boolean =
+        standsAt(0, MULTI_LINE_QUOTES) && hashesStand(MULTI_LINE_QUOTES.length, hashes)
+
+    /** `hashes_stand`: whether [count] `#`s stand [offset] chars past the cursor. */
+    private fun hashesStand(offset: Int, count: Int): Boolean =
+        standsAt(offset, "#".repeat(count))
+
+    /**
+     * `raw_prefix_stands`: whether a NewspeakNext raw string's prefix stands
+     * at the cursor, an `r` directly followed by a quote, or by `#`s and a
+     * `"` (`lex.next.string.raw`).
+     */
+    private fun rawPrefixStands(): Boolean {
+        val next = peek(1)
+        if (next == '\'' || next == '"') return true
+        if (next != '#') return false
+        var offset = 1
+        while (peek(offset) == '#') offset += 1
+        return peek(offset) == '"'
+    }
+
+    /**
+     * `scan_raw_string`: NewspeakNext's raw string from its `r`
+     * (`lex.next.string.raw`): the `#`s, a quote, any characters but a line
+     * break, and the quote again with as many `#`s; `"""` after the `#`s
+     * opens a multi-line raw string. A line break ends the string past it;
+     * unterminated, it runs to the end.
+     */
+    private fun scanRawString() {
+        position += 1
+        var hashes = 0
+        while (peek() == '#') {
+            position += 1
+            hashes += 1
+        }
+        if (standsAt(0, MULTI_LINE_QUOTES)) {
+            scanMultiLineString(raw = true, hashes = hashes)
+            return
+        }
+        val quote = buffer[position]
+        position += 1
+        while (true) {
+            when (peek()) {
+                null -> return
+                '\n', '\r' -> {
+                    position += 1
+                    return
+                }
+                quote -> if (hashesStand(1, hashes)) {
+                    position += 1 + hashes
+                    return
+                } else {
+                    position += 1
+                }
+                else -> position += 1
             }
         }
     }

@@ -30,9 +30,10 @@ theorem utf8Size_two {character : Char} (large : ¬ character.val ≤ 127)
 /-- An identifier's candidate, its kind given by an equation, so that a
 derivation for a stated token can be built. -/
 theorem Candidate.identifier_as {text : String} {previous : Option Piece} {start stop : Nat}
-    {kind : TokenKind} (name : Identifier text start stop) (named : wordKind text start stop = kind) :
+    {kind : TokenKind} (notRaw : rawPrefixStands dialect text start = false)
+    (name : Identifier text start stop) (named : wordKind text start stop = kind) :
     Candidate dialect text previous start (.token ⟨kind, start, stop, joins previous⟩) stop :=
-  named ▸ Candidate.identifier name
+  named ▸ Candidate.identifier notRaw name
 
 /-- A block comment's candidate, its metadata bit given by an
 equation. -/

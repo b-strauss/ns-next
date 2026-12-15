@@ -747,3 +747,136 @@ fn a_quoted_symbol_is_never_multi_line() {
         [(TokenKind::Symbol, "#\"\""), (TokenKind::Identifier, "x")]
     );
 }
+
+/// The string literal of a NewspeakNext code body that is `source` alone,
+/// its value `value`.
+fn string_literal(source: &str, value: &str) -> Literal {
+    Literal::String {
+        value: value.to_string(),
+        text: source.to_string(),
+        span: Span::from_offsets(0, source.len()),
+    }
+}
+
+/// A raw string keeps every `\`: none begins an escape, an interpolation
+/// or a continuation, and its value is what stands between its quotes.
+// spec: lex.next.string.raw
+#[test]
+fn a_raw_string_keeps_its_backslashes() {
+    for (source, value) in [
+        (r"r'C:\temp'", r"C:\temp"),
+        (r#"r"\d+\.\d+""#, r"\d+\.\d+"),
+        (r"r'\(x)'", r"\(x)"),
+        (r"r'\'", "\\"),
+        (r#"r'say "hi"'"#, r#"say "hi""#),
+        ("r''", ""),
+        ("r\"\"", ""),
+    ] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(TokenKind::String, source)],
+            "{source}"
+        );
+        assert_eq!(literal_of(source), string_literal(source, value));
+    }
+}
+
+/// `#`s around a raw string's double quotes let it hold a `"` with fewer
+/// `#` after it: the string ends at the first `"` that as many `#` follow
+/// as precede its opening quote.
+// spec: lex.next.string.raw
+#[test]
+fn hashes_let_a_raw_string_hold_its_quote() {
+    for (source, value) in [
+        (r##"r#"say "hi""#"##, r#"say "hi""#),
+        (r###"r##"a"#b"##"###, r##"a"#b"##),
+        (r##"r#""#"##, ""),
+        (r##"r#"\"#"##, "\\"),
+    ] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(TokenKind::String, source)],
+            "{source}"
+        );
+        assert_eq!(literal_of(source), string_literal(source, value));
+    }
+    // More `#` than the opening has are read after the string.
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r###"r#"a"##b"###),
+        [
+            (TokenKind::String, r##"r#"a"#"##),
+            (TokenKind::Symbol, "#b"),
+        ]
+    );
+}
+
+/// The multi-line raw strings take the indentation of their closing line
+/// as a `"""` string does, and nothing but their closing delimiter ends
+/// them: no escape, no continuation.
+// spec: lex.next.string.raw.multi-line
+// spec: lex.next.string.indentation
+// spec: lex.next.string.line-ending
+#[test]
+fn a_raw_multi_line_string_takes_the_indentation_rule() {
+    let source = indoc! {r#"
+        r"""
+          C:\temp\
+            \n "quoted"
+
+          """"#};
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, source),
+        [(TokenKind::String, source)]
+    );
+    assert_eq!(
+        literal_of(source),
+        string_literal(source, "C:\\temp\\\n  \\n \"quoted\"\n")
+    );
+    let source = "r#\"\"\"\r\n  a \"\"\" b\r\n  \"\"\"#";
+    assert_eq!(literal_of(source), string_literal(source, "a \"\"\" b"));
+    let source = "r\"\"\"\n\"\"\"";
+    assert_eq!(literal_of(source), string_literal(source, ""));
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "r\"\"\"\n    a\n  b\n    \"\"\""),
+        [("lex.next.string.indentation", 11)]
+    );
+}
+
+/// An `r` is a raw string's prefix only where a token begins with it and
+/// a quote, or `#`s and a `"`, follow it directly, and only in
+/// NewspeakNext.
+// spec: lex.next.string.raw
+// spec: lex.identifier
+#[test]
+fn r_alone_stays_an_identifier() {
+    use TokenKind::{Identifier, Number, String, Symbol};
+    assert_eq!(kinds_in(Dialect::NewspeakNext, "r"), [(Identifier, "r")]);
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "r foo"),
+        [(Identifier, "r"), (Identifier, "foo")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "rx'a'"),
+        [(Identifier, "rx"), (String, "'a'")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "r#foo"),
+        [(Identifier, "r"), (Symbol, "#foo")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "r#'a'"),
+        [(Identifier, "r"), (Symbol, "#'a'")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "#r'a'"),
+        [(Symbol, "#r"), (String, "'a'")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "16r'a'"),
+        [(Number, "16"), (String, "r'a'")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::Newspeak3, "r'a'"),
+        [(Identifier, "r"), (String, "'a'")]
+    );
+}

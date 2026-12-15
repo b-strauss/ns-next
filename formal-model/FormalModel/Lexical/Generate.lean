@@ -53,6 +53,9 @@ inductive Boundary where
   word: a character that continues an identifier extends it, and `:`
   makes it a keyword. -/
   | word
+  /-- The identifier `r`: as a word, and a quote or a `#` may make it
+  a raw string's prefix in NewspeakNext. -/
+  | rawPrefix
   /-- A keyword: `:` makes it a setter keyword, `=` the refused `:=`. -/
   | keyword
   /-- A symbol of keywords: a further keyword joins it, and its last
@@ -93,6 +96,9 @@ this boundary. -/
 def Boundary.allows : Boundary → Char → Bool
   | .anything, _ => true
   | .word, character => !isIdentifierPart character && character != ':'
+  | .rawPrefix, character =>
+    !isIdentifierPart character && character != ':' && character != '\'' &&
+      character != '"' && character != '#'
   | .keyword, character => !isColonOrEquals character
   | .keywordSymbol, character => !isIdentifierPart character && !isColonOrEquals character
   | .setterKeyword, character => character != '='
@@ -162,7 +168,7 @@ def wordAtoms : List Atom :=
   [tokenAtom .identifier "a" .word, tokenAtom .identifier "zA9_" .word,
     tokenAtom .identifier "_" .word, tokenAtom .identifier "self" .word,
     tokenAtom .identifier "super" .word, tokenAtom .identifier "nil" .word,
-    tokenAtom .identifier "lazy" .word, tokenAtom .identifier "r" .word,
+    tokenAtom .identifier "lazy" .word, tokenAtom .identifier "r" .rawPrefix,
     tokenAtom .identifier "e" .word, tokenAtom .identifier "rFF" .word,
     tokenAtom .identifier "e1" .word, tokenAtom .identifier "classy" .word,
     tokenAtom .identifier "outer" .word, tokenAtom .identifier "true" .word,
@@ -323,6 +329,28 @@ def nextMultiLineAtoms : List Atom :=
     tokenAtom .doubleQuotedString "\"\"\"\n \"a\" \\\"\"\"\n \"\"\"" .anything,
     tokenAtom .doubleQuotedString "\"\"\"\né€𝔸\\u{41}\\n\n\"\"\"" .anything]
 
+/-- NewspeakNext's raw strings (`r[lex.next.string.raw]`,
+`r[lex.next.string.raw.multi-line]`): of either quote, a `\` read as
+itself, a quote inside a string the other quote or `#`s close, as many
+`#`s at the end as at the start and fewer inside, the empty ones, and
+multi-line ones with a line feed, a carriage return and a line feed
+together and no line at all, a `\` and a `"""` inside. Newspeak3
+reads `r` as an identifier, so they are atoms of NewspeakNext's
+catalogue alone (`catalogueOf`); `r""` is followed by no `"`, which
+would make its quotes a multi-line string's opening, and every other
+string closed is read the same whatever follows it. -/
+def nextRawAtoms : List Atom :=
+  [tokenAtom .doubleQuotedString "r'a\\b'" .anything,
+    tokenAtom .doubleQuotedString "r'\\'" .anything,
+    tokenAtom .doubleQuotedString "r\"a'b\"" .anything,
+    tokenAtom .doubleQuotedString "r\"\"" .emptyDoubleQuoted,
+    tokenAtom .doubleQuotedString "r#\"a\"b\"#" .anything,
+    tokenAtom .doubleQuotedString "r##\"\"#\"##" .anything,
+    tokenAtom .doubleQuotedString "r#\"\"#" .anything,
+    tokenAtom .doubleQuotedString "r\"\"\"\n  a\\n\n  \"\"\"" .anything,
+    tokenAtom .doubleQuotedString "r#\"\"\"\r\n\ta \"\"\" b\r\n\t\"\"\"#" .anything,
+    tokenAtom .doubleQuotedString "r\"\"\"\n\"\"\"" .anything]
+
 /-- Whitespace of each of the book's five characters, a carriage return
 and a line feed together among them. -/
 def whitespaceAtoms : List Atom :=
@@ -357,7 +385,8 @@ strings. -/
 def catalogueOf : Dialect → List Atom
   | .newspeak3 => catalogue ++ newspeak3Atoms
   | .newspeakNext =>
-    catalogue ++ nextNumberAtoms ++ nextBarAtoms ++ nextStringAtoms ++ nextMultiLineAtoms
+    catalogue ++ nextNumberAtoms ++ nextBarAtoms ++ nextStringAtoms ++ nextMultiLineAtoms ++
+      nextRawAtoms
 
 /-- NewspeakNext's numbers' count, which `docs/design/formal-model.md`
 states beside the catalogue's. -/
@@ -367,8 +396,8 @@ theorem nextNumberAtoms_length : nextNumberAtoms.length = 12 := rfl
 `docs/design/formal-model.md` states beside the catalogue's. -/
 theorem own_atoms_length :
     newspeak3Atoms.length = 4 ∧ nextBarAtoms.length = 4 ∧ nextStringAtoms.length = 19 ∧
-      nextMultiLineAtoms.length = 9 :=
-  ⟨rfl, rfl, rfl, rfl⟩
+      nextMultiLineAtoms.length = 9 ∧ nextRawAtoms.length = 10 :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The catalogue's atoms are atoms of every dialect's. -/
 theorem catalogue_subset_catalogueOf (dialect : Dialect) :
@@ -376,8 +405,8 @@ theorem catalogue_subset_catalogueOf (dialect : Dialect) :
   intro atom member
   cases dialect
   · exact List.mem_append_left _ member
-  · exact List.mem_append_left _
-      (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ member)))
+  · exact List.mem_append_left _ (List.mem_append_left _
+      (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ member))))
 
 /-- The first characters of the catalogue's atoms, each once: whatever
 follows an atom in a sequence begins with one of them. -/
@@ -586,7 +615,12 @@ less than its closing line or by a tab where the closing line has
 spaces, one whose closing `"""` follows other text, one with an unknown
 escape, one whose last line ends in a continuation, alone or before a
 space, a `\` before a space and a line break in a one-line string, and
-a symbol of one. A Newspeak3 text reads most of them as
+a symbol of one; and a raw string the text ends in, of either quote and
+with `#`s, one with fewer `#`s at its end than at its start, a line
+break inside a one-line raw string, a raw `"""` that no line break
+follows, a multi-line raw string with a line indented less than its
+closing line, one whose closing delimiter follows other text, and the
+refused `r#"""#`. A Newspeak3 text reads most of them as
 strings. -/
 def nearMissStrings : List String :=
   ["'\\q'", "'\\(x)'", "'\\u{}'", "'\\u{1234567}'", "'\\u{110000}'", "'\\u{D800}'",
@@ -594,7 +628,8 @@ def nearMissStrings : List String :=
     "'a\\\nb'", "'\\", "\"\"\"a\"\"\"", "\"\"\" \n\"\"\"", "\"\"\"\n  a",
     "\"\"\"\n  a\n b\n  \"\"\"", "\"\"\"\n\ta\n  \"\"\"", "\"\"\"\n  a \"\"\"\n  \"\"\"",
     "\"\"\"\n  \\q\n  \"\"\"", "\"\"\"\n  a\\\n  \"\"\"", "\"\"\"\n  a\\ \n\"\"\"", "'a\\ \nb'",
-    "#\"\"\"\n  a\n  \"\"\""]
+    "#\"\"\"\n  a\n  \"\"\"", "r'a", "r#\"a\"", "r##\"a\"#", "r\"a\nb\"",
+    "r\"\"\"a\"\"\"", "r\"\"\"\n  a\n b\n  \"\"\"", "r\"\"\"\n  a \"\"\"\n  \"\"\"", "r#\"\"\"#"]
 
 /-- The near misses of one sequence, each drawn afresh. The inserted
 characters are the ones the exhaustive alphabet leaves out: `$`, an

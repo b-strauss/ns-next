@@ -496,7 +496,19 @@ read the text past the comment's closing `*)`, where a tag holding
 `metadataText ← whitespace* ":" tag ":" payload`, read against the
 comment's text between `(*` and the `*)` that closes it, the comment's
 extent being `blockComment`'s, and `r[lex.comment.metadata]` says so;
-the language is unchanged. Options weighed: the relations derived from
+the language is unchanged. A raw string's closing delimiter repeats as
+many `#` as its opening has (`r[lex.next.string.raw]`), which no
+production of a fixed text states, so the notation holds a capture and
+a back-reference, as pest's `PUSH` and `PEEK` do: `name:x` reads `x`,
+then what follows it with each reference `name` read as a literal of
+the characters `x` read, and a reference outside its capture fails; an
+expression without a capture reads by the other constructors alone, as
+it did before. The raw strings' productions are then printed and proved
+as every other is (`rawString_matches`, `rawMultiLineString_matches`),
+the capture read as the count of `#`s the relations name; an infinite
+family of productions, one for each count, and prose beside a
+production, which the model would print but not prove, were weighed.
+Options weighed: the relations derived from
 the data, which would restate the lexer's proofs over the data's
 meaning for no gain the equivalences do not give; and the productions
 kept by hand with a test comparing their text, which would compare
@@ -715,6 +727,22 @@ named by the declarations that state it in a `-- spec:` line, about
   (`r[lex.next.string.multi-line]`, `r[lex.next.string.indentation]`,
   `r[lex.next.string.line-ending]`, `r[lex.next.string.continuation]`);
   a one-line `"` string and a symbol's begin where no `"""` stands.
+  Its raw strings (`RawString`, `RawMultiLineString`,
+  `Candidate.rawString`, `.rawMultiLineString`) stand where a raw
+  string's prefix does (`rawPrefixStands`: NewspeakNext, and at the
+  token's start an `r` that a `'`, or `#`s and a `"`, follow), where
+  no identifier is a candidate (`Candidate.identifier`'s premise), so
+  that the prefix's string is read or refused; a one-line raw string is
+  its opening, any characters but a line break and its closing
+  delimiter, the opening's quote and as many `#` (`RawRest`), and a
+  multi-line one a multi-line string's lines with no escape and no
+  continuation, each ended by a line break and holding no closing
+  delimiter (`RawLines`, `RawLineRest`); its refusal (`RawRefused`) is
+  the first problem the reading meets -- the text's end at the `r`, a
+  line break in a one-line one, no line break after the opening `"""`,
+  at the `r`, a closing delimiter after other text on its line, where
+  it stands -- and the indentation judged as a multi-line string's
+  (`r[lex.next.string.raw]`, `r[lex.next.string.raw.multi-line]`).
   `Positions.lean` holds the positions in
   a text and their facts, which the productions' `Matches` and the
   segmentation share.
@@ -741,7 +769,11 @@ named by the declarations that state it in a `-- spec:` line, about
   `lex_bars_read_by_newspeak3`; `lex_strings_hold_their_escapes`,
   `lex_the_boundary_code_points`, `lex_an_unknown_escape_is_refused`,
   `lex_a_line_break_ends_an_ordinary_string_with_a_refusal`,
-  `lex_a_doubled_quote_is_two_strings` and their neighbours). An escape
+  `lex_a_doubled_quote_is_two_strings` and their neighbours;
+  `lex_a_raw_string_keeps_its_backslashes`,
+  `lex_r_alone_stays_an_identifier`,
+  `lex_an_unterminated_raw_string_is_refused_at_its_opening` and their
+  neighbours). An escape
   is read by `evaluateExpression`, the book's production evaluated over
   the text's characters with a bound on its steps that
   `hasFuelFor_escapeBody` proves enough, and proved to answer what
@@ -756,9 +788,11 @@ named by the declarations that state it in a `-- spec:` line, about
   past them (`firstTokenFrom`), NewspeakNext where that token is the
   identifier `NewspeakNext` -- which `dialectOfText_eq` proves the
   decision of the first token `lexReading` keeps. A piece that begins
-  with whitespace, `(`, `/`, a letter or `_` has the same candidates in
-  every dialect (`Candidate.inDialect`), so the whitespace, the comments
-  and the identifier a reading leads with are every dialect's
+  with whitespace, `(`, `/`, a letter or `_`, where no raw string's
+  prefix stands, has the same candidates in every dialect
+  (`Candidate.inDialect`), so the whitespace, the comments and the
+  identifier a reading leads with -- `NewspeakNext`, which holds no `r`
+  (`not_raw_of_spelled`) -- are every dialect's
   (`LeadsWith.inDialect`); a rule that differs by dialect touches that
   proof only in its own constructor's case, whose first character is
   another. `dialectOfFirstToken_of_segments` concludes that a text read
@@ -792,7 +826,7 @@ named by the declarations that state it in a `-- spec:` line, about
   45): `CharacterExpression`, the lexical chapter's notation -- a
   spelling, a range, any character, a class the prose defines, a
   production by its name, a sequence, an ordered choice, `*`, `+`, `?`,
-  `!` and `&` --, `production`, each of the chapter's productions as a
+  `!`, `&`, and a capture and its reference (decision 45) --, `production`, each of the chapter's productions as a
   value of it, by `LexicalName`, and `Matches`, its meaning, the
   parsing expression grammar's over a text's characters, proved to have
   one outcome at a position (`Matches.deterministic`); each production
@@ -804,7 +838,9 @@ named by the declarations that state it in a `-- spec:` line, about
   `decimalNumber_matches`, `radixNumber_matches`,
   NewspeakNext's `nextDecimalNumber_matches`, `nextRadixNumber_matches`,
   `prefixedNumber_matches`, `nextString_matches`,
-  `nextSymbol_matches` and `nextBinarySelector_matches`, which reads
+  `multiLineString_matches`, `rawString_matches`,
+  `rawMultiLineString_matches`, `nextSymbol_matches` and
+  `nextBinarySelector_matches`, which reads
   the same production as `binarySelector_matches` with the bars
   munched, a separated run of digits through
   `DigitsLike` as an unseparated one,
@@ -2438,7 +2474,12 @@ indentation of spaces, of a tab and of none, no line, blank lines, a
 line indented further, a continuation, directly and after a space and
 a tab, quotes, escapes and characters
 outside ASCII inside -- which Newspeak3 reads as one-character strings
-around other tokens (`catalogueOf`); the catalogue holds every kind of token the book names, every punctuation
+around other tokens, and 10 raw strings (`nextRawAtoms`) -- of either
+quote, a `\` its own, a quote that fewer `#` follow inside, the empty
+ones, multi-line ones with a line feed, a carriage return and a line
+feed together and no line, a `\` and a `"""` inside -- which it reads
+as the identifier `r` before a string (`catalogueOf`), the identifier
+`r` of the catalogue followed by no quote and no `#`; the catalogue holds every kind of token the book names, every punctuation
 token, the reserved words and the words with tokens of their own, the
 words the grammar reads by their text and the language ids of both
 dialects, which the generated programs print, whitespace of each of the
@@ -2470,7 +2511,12 @@ break follows, a multi-line string the text ends in, one with a line
 indented less than its closing line or by a tab where it has spaces,
 one whose closing `"""` follows other text, one with an unknown escape,
 one whose last line ends in a continuation, a `\` before a space and a
-line break in a one-line string and a symbol of one.
+line break in a one-line string and a symbol of one, a raw string the
+text ends in, of either quote and with `#`s, one with fewer `#`s at its
+end than at its start, a line break in a one-line raw string, a raw
+`"""` that no line break follows, a multi-line raw string with a line
+indented less than its closing line, one whose closing delimiter
+follows other text, and `r#"""#`.
 And every text up to a length over a reduced alphabet of 27
 characters, one for each class the lexical rules tell apart
 (`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,

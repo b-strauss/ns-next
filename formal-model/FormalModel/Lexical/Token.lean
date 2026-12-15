@@ -220,6 +220,13 @@ inductive RefusalRule where
   /-- `lex.next.string.continuation`: in NewspeakNext, a continuation
   that ends a multi-line string's last line, before its closing line. -/
   | nextStringContinuation
+  /-- `lex.next.string.raw`: in NewspeakNext, a raw string that reaches
+  the end of the text before its closing delimiter. -/
+  | nextStringRaw
+  /-- `lex.next.string.raw.multi-line`: in NewspeakNext, a raw `"""` no
+  line break follows, a multi-line raw string that reaches the end of
+  the text, and its closing delimiter after other text on its line. -/
+  | nextStringRawMultiLine
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -238,6 +245,8 @@ reports a lexer diagnostic under. -/
 -- spec: lex.next.string.multi-line
 -- spec: lex.next.string.indentation
 -- spec: lex.next.string.continuation
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
 def RefusalRule.identifier : RefusalRule → String
   | .source => "lex.source"
   | .blockComment => "lex.comment.block"
@@ -253,6 +262,8 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextStringMultiLine => "lex.next.string.multi-line"
   | .nextStringIndentation => "lex.next.string.indentation"
   | .nextStringContinuation => "lex.next.string.continuation"
+  | .nextStringRaw => "lex.next.string.raw"
+  | .nextStringRawMultiLine => "lex.next.string.raw.multi-line"
 
 /-- No two rules share an identifier, so a refusal's identifier names
 its rule. -/

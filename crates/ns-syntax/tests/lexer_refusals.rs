@@ -323,3 +323,68 @@ fn a_continuation_before_the_closing_line_is_refused() {
         9,
     );
 }
+
+// spec: lex.next.string.raw
+// spec: lex.next.string.raw.multi-line
+#[test]
+fn an_unterminated_raw_string_is_refused_at_its_opening() {
+    assert_refused_in_newspeak_next("a r'b", "lex.next.string.raw", 2);
+    assert_refused_in_newspeak_next("a r\"b", "lex.next.string.raw", 2);
+    assert_refused_in_newspeak_next("a r#\"b\"", "lex.next.string.raw", 2);
+    assert_refused_in_newspeak_next("a r##\"b\"#", "lex.next.string.raw", 2);
+    assert_refused_in_newspeak_next("a r'\\", "lex.next.string.raw", 2);
+    assert_refused_in_newspeak_next("a r\"\"\"\n  b", "lex.next.string.raw.multi-line", 2);
+    assert_refused_in_newspeak_next(
+        "a r#\"\"\"\n  b\n  \"\"\"",
+        "lex.next.string.raw.multi-line",
+        2,
+    );
+}
+
+// spec: lex.next.string.one-line
+// spec: lex.next.string.raw
+#[test]
+fn a_line_break_ends_a_one_line_raw_string_with_a_refusal() {
+    assert_refused_in_newspeak_next("a r'b\nc", "lex.next.string.one-line", 5);
+    // What follows the line break is read anew.
+    assert_eq!(
+        refusals_in_newspeak_next("a r#\"b\r\n\"#")[0],
+        ("lex.next.string.one-line", 6)
+    );
+}
+
+// spec: lex.next.string.raw.multi-line
+#[test]
+fn a_raw_multi_line_string_opens_and_closes_on_lines_of_their_own() {
+    assert_eq!(
+        refusals_in_newspeak_next("a r\"\"\"b\"\"\"")[0],
+        ("lex.next.string.raw.multi-line", 2)
+    );
+    assert_refused_in_newspeak_next("a r#\"\"\"#x", "lex.next.string.raw.multi-line", 2);
+    assert_refused_in_newspeak_next(
+        "a r\"\"\"\n  b \"\"\" c",
+        "lex.next.string.raw.multi-line",
+        11,
+    );
+    assert_refused_in_newspeak_next(
+        "a r#\"\"\"\n  b \"\"\"# c",
+        "lex.next.string.raw.multi-line",
+        12,
+    );
+    // A `\\` before a line break is no continuation: the closing line
+    // follows the line it ends.
+    for source in ["r\"\"\"\n  a\\\n  \"\"\"", "r\"\"\"\n  \\q\n  \"\"\""] {
+        assert!(refusals_in_newspeak_next(source).is_empty(), "{source:?}");
+    }
+}
+
+// spec: lex.next.string.indentation
+// spec: lex.next.string.raw.multi-line
+#[test]
+fn a_raw_line_indented_less_is_refused() {
+    assert_refused_in_newspeak_next(
+        "a r#\"\"\"\n    a\n  b\n    \"\"\"#",
+        "lex.next.string.indentation",
+        14,
+    );
+}
