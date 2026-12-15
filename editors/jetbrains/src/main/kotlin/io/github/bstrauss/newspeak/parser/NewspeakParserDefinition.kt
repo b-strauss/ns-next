@@ -48,6 +48,11 @@ class NewspeakParserDefinition : ParserDefinition {
          */
         @JvmField val COMMENTS: TokenSet =
             TokenSet.create(NewspeakTokenTypes.COMMENT, NewspeakTokenTypes.LINE_COMMENT, NewspeakTokenTypes.DOC_COMMENT)
-        @JvmField val STRINGS: TokenSet = TokenSet.create(NewspeakTokenTypes.STRING)
+        @JvmField val STRINGS: TokenSet = TokenSet.create(
+            NewspeakTokenTypes.STRING,
+            NewspeakTokenTypes.STRING_HEAD,
+            NewspeakTokenTypes.STRING_MIDDLE,
+            NewspeakTokenTypes.STRING_TAIL,
+        )
     }
 }

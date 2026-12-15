@@ -133,14 +133,7 @@ theorem Segments.first_identifier {dialect : Dialect} {text : String} {pieces : 
     (spelled : String.ofList (charactersBetween text token.start token.stop) = "NewspeakNext") :
     token.kind = .identifier := by
   cases segments with
-  | read _ segmentsFrom =>
-    rcases segmentsFrom.leadsWith first with leads | empty
-    · obtain ⟨_, _, _, lexeme⟩ := leads.lexeme
-      exact lexeme.identifier_of_spelling spelled
-    · have covered := selectsNewspeakNext_covers (text := text) (token := { token with
-        kind := .identifier })
-      simp [selectsNewspeakNext, spelled] at covered
-      exact (covered empty).elim
+  | read _ segmentsFrom => exact segmentsFrom.first_identifier rfl first spelled
 
 /-- An accepted module's language id selects the dialect its tree is
 derived in: a known id, the one that names it, or none for Newspeak3. -/

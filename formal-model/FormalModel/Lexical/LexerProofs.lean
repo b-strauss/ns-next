@@ -1112,11 +1112,13 @@ theorem nextStringRestEnd_sound (quote : Char) (opening : Nat) (rest : List Char
     (position : Nat) (located : restAt text position = some rest) :
     (∀ scan, nextStringRestEnd quote opening rest position = .ok scan →
       NextStringRest quote text position scan.1) ∧
-    (∀ refused, nextStringRestEnd quote opening rest position = .error refused →
-      NextStringFails quote text opening position refused) := by
+    (∀ interpolates refused, nextStringRestEnd quote opening rest position = .error refused →
+      (interpolates = true → ∀ stop, ¬ NextStringHead quote text position stop) →
+      NextStringFails quote interpolates text opening position refused) := by
   induction rest, position using nextStringRestEnd.induct quote with
   | case1 position =>
-    refine ⟨fun _ scanned => by simp [nextStringRestEnd] at scanned, fun refused scanned => ?_⟩
+    refine ⟨fun _ scanned => by simp [nextStringRestEnd] at scanned,
+      fun _ refused scanned _ => ?_⟩
     simp only [nextStringRestEnd, Except.error.injEq] at scanned
     subst scanned
     exact NextStringFails.atEnd (by simp [isEnd_of located])
@@ -1125,13 +1127,13 @@ theorem nextStringRestEnd_sound (quote : Char) (opening : Nat) (rest : List Char
     subst closes
     rw [nextStringRestEnd]
     simp only [beq_self_eq_true, ↓reduceIte]
-    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    refine ⟨fun scan scanned => ?_, fun _ _ scanned => (by cases scanned)⟩
     cases scanned
     exact NextStringRest.close (by simp [characterAt_of located])
   | case3 position character after notQuote breaks =>
     rw [nextStringRestEnd]
     simp only [notQuote, breaks, ↓reduceIte, Bool.false_eq_true]
-    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    refine ⟨fun _ scanned => (by cases scanned), fun _ refused scanned _ => ?_⟩
     cases scanned
     exact NextStringFails.lineBreak (by simp [characterAt_of located]) breaks
   | case4 position character after notQuote notBreak backslash found escaped
@@ -1148,8 +1150,11 @@ theorem nextStringRestEnd_sound (quote : Char) (opening : Nat) (rest : List Char
         inductionHypothesis (restAt_advances located (escapeEnd_advances escaped))
       exact ⟨fun scan scanned => NextStringRest.escape (escapeEnd_sound located escaped)
           (sound scan scanned),
-        fun refused scanned => NextStringFails.escape (escapeEnd_sound located escaped)
-          (fails refused scanned)⟩
+        fun interpolates refused scanned noHead => NextStringFails.escape
+          (escapeEnd_sound located escaped)
+          (fails interpolates refused scanned fun interpolating stop head =>
+            noHead interpolating stop (NextStringHead.escape (escapeEnd_sound located escaped)
+              head))⟩
     · rename_i same
       rw [escaped] at same
       cases same
@@ -1162,10 +1167,15 @@ theorem nextStringRestEnd_sound (quote : Char) (opening : Nat) (rest : List Char
     · rename_i other same
       rw [escaped] at same
       cases same
-    · refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    · refine ⟨fun _ scanned => (by cases scanned), fun interpolates refused scanned noHead => ?_⟩
       cases scanned
-      exact NextStringFails.invalidEscape (by simp [characterAt_of located])
-        (escapeEnd_none located escaped)
+      refine NextStringFails.invalidEscape (by simp [characterAt_of located])
+        (escapeEnd_none located escaped) ?_
+      cases interpolates with
+      | false => exact Or.inl rfl
+      | true =>
+        exact Or.inr (Bool.eq_false_iff.mpr fun opens =>
+          noHead rfl (position + 2) (NextStringHead.opening opens))
   | case6 position character after notQuote notBreak notBackslash inductionHypothesis =>
     rw [nextStringRestEnd]
     simp only [notQuote, notBreak, notBackslash, ↓reduceIte, Bool.false_eq_true]
@@ -1175,8 +1185,10 @@ theorem nextStringRestEnd_sound (quote : Char) (opening : Nat) (rest : List Char
     obtain ⟨sound, fails⟩ := inductionHypothesis (restAt_step located)
     exact ⟨fun scan scanned => NextStringRest.character first notQuote notBackslash notBreak
         (sound scan scanned),
-      fun refused scanned => NextStringFails.character first notQuote notBackslash notBreak
-        (fails refused scanned)⟩
+      fun interpolates refused scanned noHead => NextStringFails.character first notQuote
+        notBackslash notBreak (fails interpolates refused scanned fun interpolating stop head =>
+          noHead interpolating stop
+            (NextStringHead.character first notQuote notBackslash notBreak head))⟩
 
 theorem nextStringRestEnd_complete {quote : Char} {opening : Nat} {rest : List Char}
     {position stop : Nat} (notBackslash : quote ≠ '\\') (notBreak : isLineBreak quote = false)
@@ -1185,7 +1197,9 @@ theorem nextStringRestEnd_complete {quote : Char} {opening : Nat} {rest : List C
     ∃ after, nextStringRestEnd quote opening rest position = .ok (stop, after) := by
   obtain ⟨sound, fails⟩ := nextStringRestEnd_sound quote opening rest position located
   cases scanning : nextStringRestEnd quote opening rest position with
-  | error refused => exact (string.not_fails notBackslash notBreak (fails refused scanning)).elim
+  | error refused =>
+    exact (string.not_fails (interpolates := false) notBackslash notBreak
+      (fails false refused scanning (fun never => by cases never))).elim
   | ok scan =>
     obtain ⟨scanStop, scanAfter⟩ := scan
     have same : scanStop = stop := (sound _ scanning).deterministic notBackslash string
@@ -1298,22 +1312,23 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     (located : restAt text position = some rest) :
     (∀ scan, lineRestEnd opening rest position = .ok scan → LineRest text position scan.1) ∧
     (∀ refused, lineRestEnd opening rest position = .error refused →
+      (∀ stop, ¬ LineHeadRest text position stop) →
       LineRestFails text opening position refused) := by
   induction rest, position using lineRestEnd.induct with
   | case1 position =>
-    refine ⟨fun _ scanned => by simp [lineRestEnd] at scanned, fun refused scanned => ?_⟩
+    refine ⟨fun _ scanned => by simp [lineRestEnd] at scanned, fun refused scanned _ => ?_⟩
     simp only [lineRestEnd, Except.error.injEq] at scanned
     subst scanned
     exact LineRestFails.atEnd (by simp [isEnd_of located])
   | case2 position character after found ending =>
     rw [lineRestEnd, ending]
-    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    refine ⟨fun scan scanned => ?_, fun _ scanned _ => (by cases scanned)⟩
     cases scanned
     exact LineRest.ending (lineEndingEnd_sound located ending)
   | case3 position character after noEnding closing =>
     rw [lineRestEnd, noEnding]
     simp only [closing, ↓reduceIte]
-    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned _ => ?_⟩
     cases scanned
     exact LineRestFails.closing (by rw [standsAt_of located]; exact closing)
   | case4 position character after noEnding notClosing backslash found ending closes =>
@@ -1321,7 +1336,7 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     subst backslash
     rw [lineRestEnd, noEnding]
     simp only [notClosing, beq_self_eq_true, ending, closes, ↓reduceIte, Bool.false_eq_true]
-    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned _ => ?_⟩
     cases scanned
     obtain ⟨continued, located'⟩ := continuationEnd_sound (by simp [characterAt_of located])
       (restAt_one located rfl) ending
@@ -1331,7 +1346,7 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     subst backslash
     rw [lineRestEnd, noEnding]
     simp only [notClosing, beq_self_eq_true, ending, notCloses, ↓reduceIte, Bool.false_eq_true]
-    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    refine ⟨fun scan scanned => ?_, fun _ scanned _ => (by cases scanned)⟩
     cases scanned
     obtain ⟨continued, located'⟩ := continuationEnd_sound (by simp [characterAt_of located])
       (restAt_one located rfl) ending
@@ -1351,8 +1366,9 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
         inductionHypothesis (restAt_advances located (escapeEnd_advances escaped))
       exact ⟨fun scan scanned => LineRest.escape (escapeEnd_sound located escaped)
           (sound scan scanned),
-        fun refused scanned => LineRestFails.escape (escapeEnd_sound located escaped)
-          (fails refused scanned)⟩
+        fun refused scanned noHead => LineRestFails.escape (escapeEnd_sound located escaped)
+          (fails refused scanned fun stop head =>
+            noHead stop (LineHeadRest.escape (escapeEnd_sound located escaped) head))⟩
     · rename_i same
       rw [escaped] at same
       cases same
@@ -1365,11 +1381,12 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     · rename_i other same
       rw [escaped] at same
       cases same
-    · refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    · refine ⟨fun _ scanned => (by cases scanned), fun refused scanned noHead => ?_⟩
       cases scanned
       exact LineRestFails.invalidEscape (by simp [characterAt_of located])
         (continuationEnd_none (restAt_one located rfl) noContinuation)
         (escapeEnd_none located escaped)
+        (Bool.eq_false_iff.mpr fun opens => noHead _ (LineHeadRest.opening opens))
   | case8 position character after noEnding notClosing notBackslash inductionHypothesis =>
     rw [lineRestEnd, noEnding]
     simp only [notClosing, notBackslash, ↓reduceIte, Bool.false_eq_true]
@@ -1384,8 +1401,9 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     obtain ⟨sound, fails⟩ := inductionHypothesis (restAt_step located)
     exact ⟨fun scan scanned => LineRest.character first notBackslash notBreak notTriple
         (sound scan scanned),
-      fun refused scanned => LineRestFails.character first notBackslash notBreak notTriple
-        (fails refused scanned)⟩
+      fun refused scanned noHead => LineRestFails.character first notBackslash notBreak notTriple
+        (fails refused scanned fun stop head =>
+          noHead stop (LineHeadRest.character first notBackslash notBreak notTriple head))⟩
 
 theorem all_takeWhile (holds : Char → Bool) : ∀ (characters : List Char),
     (characters.takeWhile holds).all holds = true
@@ -1409,12 +1427,13 @@ theorem multiLineLinesEnd_sound (opening : Nat) (read : List (Nat × List Char))
         (∀ entry ∈ lines, restAt text entry.1 = some entry.2) ∧
         scan.stop = scan.closingStart + byteLength (scan.indentation ++ tripleQuote)) ∧
     (∀ refused, multiLineLinesEnd opening read rest position = .error refused →
+      (∀ starts stop, ¬ MultiLineHeadLines text position starts stop) →
       MultiLineFails text opening position refused) := by
   induction read, rest, position using multiLineLinesEnd.induct opening with
   | case1 read rest position closes =>
     rw [multiLineLinesEnd]
     simp only [closes, ↓reduceIte]
-    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    refine ⟨fun scan scanned => ?_, fun _ scanned _ => (by cases scanned)⟩
     cases scanned
     refine ⟨[], by simp, MultiLineLines.closing (all_takeWhile _ _) ?_, by simp, rfl⟩
     rw [standsAt_of located]
@@ -1432,8 +1451,9 @@ theorem multiLineLinesEnd_sound (opening : Nat) (read : List (Nat × List Char))
     · rename_i other same
       rw [found] at same
       cases same
-      refine ⟨fun result scanned => ?_, fun refused scanned =>
-        MultiLineFails.line notCloses line (fails refused scanned)⟩
+      refine ⟨fun result scanned => ?_, fun refused scanned noHead =>
+        MultiLineFails.line notCloses line (fails refused scanned fun starts stop head =>
+          noHead _ stop (MultiLineHeadLines.line notCloses line head))⟩
       obtain ⟨lines, listed, more, entries, stops⟩ := sound result scanned
       refine ⟨(position, rest) :: lines, by simp [listed], MultiLineLines.line notCloses line more,
         ?_, stops⟩
@@ -1457,10 +1477,11 @@ theorem multiLineLinesEnd_sound (opening : Nat) (read : List (Nat × List Char))
     · rename_i other same
       rw [found] at same
       cases same
-      refine ⟨fun _ scanned => (by cases scanned), fun other scanned => ?_⟩
+      refine ⟨fun _ scanned => (by cases scanned), fun other scanned noHead => ?_⟩
       cases scanned
       exact MultiLineFails.lineFails notCloses
-        ((lineRestEnd_sound opening rest position located).2 _ found)
+        ((lineRestEnd_sound opening rest position located).2 _ found fun stop head =>
+          noHead _ stop (MultiLineHeadLines.head notCloses head))
 
 theorem firstUnindented_eq (indentation : List Char) : ∀ (lines : List (Nat × List Char)),
     (∀ entry ∈ lines, restAt text entry.1 = some entry.2) →
@@ -1486,6 +1507,7 @@ theorem multiLineStringEnd_sound {opening : Nat} {after : List Char}
     (located : restAt text opening = some ('"' :: '"' :: '"' :: after)) :
     (∀ scan, multiLineStringEnd opening after = .ok scan → MultiLineString text opening scan.1) ∧
     (∀ refused, multiLineStringEnd opening after = .error refused →
+      (∀ stop frame, ¬ InterpolationHead text opening stop frame) →
       MultiLineRefused text opening refused) := by
   have opens : standsAt text opening tripleQuote = true := by
     simp [standsAt_of located, tripleQuote, List.isPrefixOf]
@@ -1493,7 +1515,7 @@ theorem multiLineStringEnd_sound {opening : Nat} {after : List Char}
   unfold multiLineStringEnd
   split
   · rename_i noEnding
-    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned _ => ?_⟩
     cases scanned
     exact MultiLineRefused.noLineBreak opens (lineEndingEnd_none afterQuotes noEnding)
   · rename_i first ending
@@ -1502,21 +1524,22 @@ theorem multiLineStringEnd_sound {opening : Nat} {after : List Char}
       (restAt_advances afterQuotes (lineEndingEnd_advances ending))
     split
     · rename_i refused scanned
-      refine ⟨fun _ scanned => (by cases scanned), fun other refusing => ?_⟩
+      refine ⟨fun _ scanned => (by cases scanned), fun other refusing noHead => ?_⟩
       cases refusing
-      exact MultiLineRefused.fails opens lineEnding (fails refused scanned)
+      exact MultiLineRefused.fails opens lineEnding (fails refused scanned fun starts stop head =>
+        noHead stop _ (InterpolationHead.multiLine opens lineEnding head))
     · rename_i scan scanned
       obtain ⟨lines, listed, read, entries, stops⟩ := sound scan scanned
       simp only [List.reverse_nil, List.nil_append] at listed
       have found := firstUnindented_eq (text := text) scan.indentation lines entries
       split
       · rename_i line unindented
-        refine ⟨fun _ scanned => (by cases scanned), fun refused refusing => ?_⟩
+        refine ⟨fun _ scanned => (by cases scanned), fun refused refusing _ => ?_⟩
         cases refusing
         rw [listed, found] at unindented
         exact MultiLineRefused.unindented opens lineEnding read unindented
       · rename_i indented
-        refine ⟨fun result scanned => ?_, fun _ scanned => (by cases scanned)⟩
+        refine ⟨fun result scanned => ?_, fun _ scanned _ => (by cases scanned)⟩
         cases scanned
         rw [listed, found, List.find?_eq_none] at indented
         have all : (lines.map Prod.fst).all (lineIndented text scan.indentation) = true := by
@@ -1533,7 +1556,19 @@ theorem multiLineStringEnd_complete {opening stop : Nat} {after : List Char}
     ∃ left, multiLineStringEnd opening after = .ok (stop, left) := by
   obtain ⟨sound, fails⟩ := multiLineStringEnd_sound located
   cases scanning : multiLineStringEnd opening after with
-  | error refused => exact (string.not_refused (fails refused scanning)).elim
+  | error refused =>
+    refine (string.not_refused (fails refused scanning fun headStop frame head => ?_)).elim
+    cases head with
+    | single quote _ =>
+      have := characterAt_of located
+      simp_all
+    | double _ notMultiLine _ =>
+      simp [standsAt_of located, tripleQuote, List.isPrefixOf] at notMultiLine
+    | multiLine _ ending lines =>
+      cases string with
+      | intro _ otherEnding otherLines _ =>
+        cases ending.deterministic otherEnding
+        exact otherLines.not_head lines
   | ok scan =>
     obtain ⟨scanStop, scanAfter⟩ := scan
     have same : scanStop = stop := (sound _ scanning).deterministic string
@@ -2721,17 +2756,19 @@ theorem newspeak3_of_not_next {condition : Bool}
 
 /-- Where no NewspeakNext string closes after its quote, the lexer's
 refusal of it is the relation's. -/
-theorem nextStringRefused {quote : Char} {previous : Option Piece} {position opening start : Nat}
+theorem nextStringRefused {quote : Char} {interpolates : Bool} {previous : Option Piece}
+    {position opening start : Nat}
     {after : List Char} (located : restAt text start = some after)
     (noString : ∀ stop, NextStringRest quote text start stop → False)
-    (refuse : ∀ refused, NextStringFails quote text opening start refused →
+    (noHead : interpolates = true → ∀ stop, ¬ NextStringHead quote text start stop)
+    (refuse : ∀ refused, NextStringFails quote interpolates text opening start refused →
       LexicalRefusal dialect text previous position refused) :
     LexicalRefusal dialect text previous position
       (refusalOf ⟨.source, position⟩ (nextStringRestEnd quote opening after start)) := by
   obtain ⟨sound, fails⟩ := nextStringRestEnd_sound quote opening after start located
   cases scanning : nextStringRestEnd quote opening after start with
   | ok scan => exact (noString _ (sound scan scanning)).elim
-  | error refused => exact refuse refused (fails refused scanning)
+  | error refused => exact refuse refused (fails interpolates refused scanning noHead)
 
 /-- An `if` is proved by its branches, each under its condition: `split`
 without the simplification of every branch under it, which the long
@@ -2747,7 +2784,8 @@ theorem ite_cases {condition : Prop} [Decidable condition] {α : Sort _} {positi
 /-- Where no candidate stands, the text is refused as `refusalAt` says. -/
 theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char}
     {others : List Char} (located : restAt text position = some (first :: others))
-    (noCandidate : ∀ piece stop, ¬ Candidate dialect text previous position piece stop) :
+    (noCandidate : ∀ piece stop, ¬ Candidate dialect text previous position piece stop)
+    (noHead : dialect = .newspeakNext → ∀ stop frame, ¬ InterpolationHead text position stop frame) :
     LexicalRefusal dialect text previous position
       (refusalAt dialect (first :: others) position) := by
   have atFirst : characterAt text position = some first := by simp [characterAt_of located]
@@ -2813,6 +2851,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     obtain ⟨next, rfl⟩ := quoteHere
     exact nextStringRefused (restAt_one located rfl)
       (fun _ string => noCandidate _ _ (Candidate.nextSingleQuotedString next atFirst string))
+      (fun _ stop head => noHead next stop _ (InterpolationHead.single atFirst head))
       (fun _ fails => LexicalRefusal.nextSingleQuotedString next atFirst fails)
   refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
     (fun _ => ?_)
@@ -2828,7 +2867,8 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     simp only [List.drop_succ_cons, List.drop_zero]
     cases scanning : multiLineStringEnd position after with
     | ok scan => exact (noCandidate _ _ (Candidate.multiLineString next (sound scan scanning))).elim
-    | error refused => exact LexicalRefusal.multiLineString next atFirst (fails refused scanning)
+    | error refused =>
+      exact LexicalRefusal.multiLineString next atFirst (fails refused scanning (noHead next))
   refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
     (fun _ => ?_)
   · -- `"` in NewspeakNext: the one-line string, where no `"""` stands.
@@ -2842,6 +2882,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     exact nextStringRefused (restAt_one located rfl)
       (fun _ string => noCandidate _ _
         (Candidate.nextDoubleQuotedString next atFirst notMultiLine string))
+      (fun _ stop head => noHead next stop _ (InterpolationHead.double atFirst notMultiLine head))
       (fun _ fails => LexicalRefusal.nextDoubleQuotedString next atFirst fails)
   refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
     (fun _ => ?_)
@@ -2857,6 +2898,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     exact nextStringRefused (restAt_one afterHash rfl)
       (fun _ string => noCandidate _ _
         (Candidate.symbol atFirst (SymbolBody.nextSingleQuoted next quote string)))
+      (fun never => by cases never)
       (fun _ fails => LexicalRefusal.nextSymbolSingleQuoted next atFirst quote fails)
   refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
     (fun _ => ?_)
@@ -2892,6 +2934,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     exact nextStringRefused (restAt_one afterHash rfl)
       (fun _ string => noCandidate _ _
         (Candidate.symbol atFirst (SymbolBody.nextDoubleQuoted next quote notMultiLine string)))
+      (fun never => by cases never)
       (fun _ fails => LexicalRefusal.nextSymbolDoubleQuoted next atFirst quote fails)
   refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
     (fun _ => ?_)
@@ -3079,6 +3122,651 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
 
 end Reading
 
+/-! ## NewspeakNext's interpolations -/
+
+section Interpolations
+
+variable {text : String}
+
+/-- Where a `\` stands, whether `\(` does is whether `(` follows it. -/
+theorem opening_of_rest {position : Nat} {after : List Char}
+    (located : restAt text position = some ('\\' :: after)) :
+    standsAt text position interpolationOpening = (after.head? == some '(') := by
+  rw [standsAt_of located]
+  rcases after with _ | ⟨second, more⟩
+  · rfl
+  · by_cases parenthesis : second = '('
+    · subst parenthesis
+      rfl
+    · have different : ('(' == second) = false := by simpa using Ne.symm parenthesis
+      have other : (second == '(') = false := by simpa using parenthesis
+      simp [interpolationOpening, List.isPrefixOf, different, other]
+
+/-- What the lexer reads of a string's text to an interpolation is what
+`NextStringHead` derives, and where it reads none, none stands. -/
+theorem nextStringHeadEnd_sound (quote : Char) (rest : List Char) (position : Nat)
+    (located : restAt text position = some rest) :
+    (∀ scan, nextStringHeadEnd quote rest position = some scan →
+      NextStringHead quote text position scan.1) ∧
+    (nextStringHeadEnd quote rest position = none →
+      ∀ stop, ¬ NextStringHead quote text position stop) := by
+  induction rest, position using nextStringHeadEnd.induct quote with
+  | case1 position =>
+    refine ⟨fun _ scanned => by simp [nextStringHeadEnd] at scanned, fun _ stop head => ?_⟩
+    have ends := isEnd_no_character (by simp [isEnd_of located] : isEnd text position = true)
+    cases head with
+    | opening opens => rw [standsAt_head opens] at ends; cases ends
+    | escape escaped _ => rw [(escape_begins escaped).1] at ends; cases ends
+    | character first => rw [first] at ends; cases ends
+  | case2 position character after backslash parenthesis =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [nextStringHeadEnd]
+    simp only [beq_self_eq_true, parenthesis, ↓reduceIte]
+    refine ⟨fun scan scanned => ?_, fun absent => by cases absent⟩
+    cases scanned
+    exact NextStringHead.opening (by rw [opening_of_rest located]; exact parenthesis)
+  | case3 position character after backslash notParenthesis found escaped inductionHypothesis =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    have notOpening : standsAt text position interpolationOpening = false := by
+      rw [opening_of_rest located]
+      exact Bool.eq_false_iff.mpr notParenthesis
+    have escapes := escapeEnd_sound located escaped
+    obtain ⟨sound, absent⟩ :=
+      inductionHypothesis (restAt_advances located (escapeEnd_advances escaped))
+    rw [nextStringHeadEnd]
+    simp only [beq_self_eq_true, notParenthesis, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      refine ⟨fun scan scanned => NextStringHead.escape escapes (sound scan scanned),
+        fun scanned stop head => ?_⟩
+      cases head with
+      | opening opens => rw [opens] at notOpening; cases notOpening
+      | escape otherEscaped rest =>
+        cases escapes.deterministic otherEscaped
+        exact absent scanned stop rest
+      | character first _ notBackslash =>
+        exact notBackslash (same_character first (by simp [characterAt_of located]))
+    · rename_i same
+      rw [escaped] at same
+      cases same
+  | case4 position character after backslash notParenthesis escaped =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    have notOpening : standsAt text position interpolationOpening = false := by
+      rw [opening_of_rest located]
+      exact Bool.eq_false_iff.mpr notParenthesis
+    have invalid := escapeEnd_none located escaped
+    rw [nextStringHeadEnd]
+    simp only [beq_self_eq_true, notParenthesis, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+    · refine ⟨fun _ scanned => by simp at scanned, fun _ stop head => ?_⟩
+      cases head with
+      | opening opens => rw [opens] at notOpening; cases notOpening
+      | escape otherEscaped _ => cases invalid.deterministic otherEscaped
+      | character first _ notBackslash =>
+        exact notBackslash (same_character first (by simp [characterAt_of located]))
+  | case5 position character after notBackslash ends =>
+    rw [nextStringHeadEnd]
+    simp only [notBackslash, ends, ↓reduceIte, Bool.false_eq_true]
+    refine ⟨fun _ scanned => by simp at scanned, fun _ stop head => ?_⟩
+    have atFirst : characterAt text position = some character := by simp [characterAt_of located]
+    simp only [beq_iff_eq] at notBackslash
+    cases head with
+    | opening opens => exact notBackslash (same_character atFirst (standsAt_head opens))
+    | escape escaped _ => exact notBackslash (same_character atFirst (escape_begins escaped).1)
+    | character first notQuote _ notLineBreak =>
+      cases same_character atFirst first
+      simp only [Bool.or_eq_true, beq_iff_eq] at ends
+      rcases ends with same | breaks
+      · exact notQuote same
+      · rw [notLineBreak] at breaks
+        cases breaks
+  | case6 position character after notBackslash notEnds inductionHypothesis =>
+    rw [nextStringHeadEnd]
+    simp only [notBackslash, notEnds, ↓reduceIte, Bool.false_eq_true]
+    have atFirst : characterAt text position = some character := by simp [characterAt_of located]
+    simp only [beq_iff_eq] at notBackslash
+    simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at notEnds
+    obtain ⟨notQuote, notBreak⟩ := notEnds
+    obtain ⟨sound, absent⟩ := inductionHypothesis (restAt_step located)
+    refine ⟨fun scan scanned =>
+      NextStringHead.character atFirst notQuote notBackslash notBreak (sound scan scanned),
+      fun scanned stop head => ?_⟩
+    cases head with
+    | opening opens => exact notBackslash (same_character atFirst (standsAt_head opens))
+    | escape escaped _ => exact notBackslash (same_character atFirst (escape_begins escaped).1)
+    | character first _ _ _ rest =>
+      cases same_character atFirst first
+      exact absent scanned stop rest
+
+/-- What the lexer reads of a multi-line string's line to an
+interpolation is what `LineHeadRest` derives, and where it reads none,
+none stands. -/
+theorem lineHeadRestEnd_sound (rest : List Char) (position : Nat)
+    (located : restAt text position = some rest) :
+    (∀ scan, lineHeadRestEnd rest position = some scan → LineHeadRest text position scan.1) ∧
+    (lineHeadRestEnd rest position = none → ∀ stop, ¬ LineHeadRest text position stop) := by
+  induction rest, position using lineHeadRestEnd.induct with
+  | case1 position =>
+    refine ⟨fun _ scanned => by simp [lineHeadRestEnd] at scanned, fun _ stop head => ?_⟩
+    have ends := isEnd_no_character (by simp [isEnd_of located] : isEnd text position = true)
+    cases head with
+    | opening opens => rw [standsAt_head opens] at ends; cases ends
+    | escape escaped _ => rw [(escape_begins escaped).1] at ends; cases ends
+    | character first => rw [first] at ends; cases ends
+  | case2 position character after backslash parenthesis =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [lineHeadRestEnd]
+    simp only [beq_self_eq_true, parenthesis, ↓reduceIte]
+    refine ⟨fun scan scanned => ?_, fun absent => by cases absent⟩
+    cases scanned
+    exact LineHeadRest.opening (by rw [opening_of_rest located]; exact parenthesis)
+  | case3 position character after backslash notParenthesis found escaped inductionHypothesis =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    have notOpening : standsAt text position interpolationOpening = false := by
+      rw [opening_of_rest located]
+      exact Bool.eq_false_iff.mpr notParenthesis
+    have escapes := escapeEnd_sound located escaped
+    obtain ⟨sound, absent⟩ :=
+      inductionHypothesis (restAt_advances located (escapeEnd_advances escaped))
+    rw [lineHeadRestEnd]
+    simp only [beq_self_eq_true, notParenthesis, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      refine ⟨fun scan scanned => LineHeadRest.escape escapes (sound scan scanned),
+        fun scanned stop head => ?_⟩
+      cases head with
+      | opening opens => rw [opens] at notOpening; cases notOpening
+      | escape otherEscaped rest =>
+        cases escapes.deterministic otherEscaped
+        exact absent scanned stop rest
+      | character first notBackslash =>
+        exact notBackslash (same_character first (by simp [characterAt_of located]))
+    · rename_i same
+      rw [escaped] at same
+      cases same
+  | case4 position character after backslash notParenthesis escaped =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    have notOpening : standsAt text position interpolationOpening = false := by
+      rw [opening_of_rest located]
+      exact Bool.eq_false_iff.mpr notParenthesis
+    have invalid := escapeEnd_none located escaped
+    rw [lineHeadRestEnd]
+    simp only [beq_self_eq_true, notParenthesis, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+    · refine ⟨fun _ scanned => by simp at scanned, fun _ stop head => ?_⟩
+      cases head with
+      | opening opens => rw [opens] at notOpening; cases notOpening
+      | escape otherEscaped _ => cases invalid.deterministic otherEscaped
+      | character first notBackslash =>
+        exact notBackslash (same_character first (by simp [characterAt_of located]))
+  | case5 position character after notBackslash ends =>
+    rw [lineHeadRestEnd]
+    simp only [notBackslash, ends, ↓reduceIte, Bool.false_eq_true]
+    refine ⟨fun _ scanned => by simp at scanned, fun _ stop head => ?_⟩
+    have atFirst : characterAt text position = some character := by simp [characterAt_of located]
+    simp only [beq_iff_eq] at notBackslash
+    cases head with
+    | opening opens => exact notBackslash (same_character atFirst (standsAt_head opens))
+    | escape escaped _ => exact notBackslash (same_character atFirst (escape_begins escaped).1)
+    | character first _ notLineBreak notClosing =>
+      cases same_character atFirst first
+      simp only [Bool.or_eq_true] at ends
+      rcases ends with breaks | closes
+      · rw [notLineBreak] at breaks
+        cases breaks
+      · rw [standsAt_of located, closes] at notClosing
+        cases notClosing
+  | case6 position character after notBackslash notEnds inductionHypothesis =>
+    rw [lineHeadRestEnd]
+    simp only [notBackslash, notEnds, ↓reduceIte, Bool.false_eq_true]
+    have atFirst : characterAt text position = some character := by simp [characterAt_of located]
+    simp only [beq_iff_eq] at notBackslash
+    simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at notEnds
+    obtain ⟨notBreak, notTriple⟩ := notEnds
+    have notClosing : standsAt text position tripleQuote = false := by
+      rw [standsAt_of located]
+      exact notTriple
+    obtain ⟨sound, absent⟩ := inductionHypothesis (restAt_step located)
+    refine ⟨fun scan scanned =>
+      LineHeadRest.character atFirst notBackslash notBreak notClosing (sound scan scanned),
+      fun scanned stop head => ?_⟩
+    cases head with
+    | opening opens => exact notBackslash (same_character atFirst (standsAt_head opens))
+    | escape escaped _ => exact notBackslash (same_character atFirst (escape_begins escaped).1)
+    | character first _ _ _ rest =>
+      cases same_character atFirst first
+      exact absent scanned stop rest
+
+/-- An interpolation the lexer holds open is the relation's with its
+lines located: each line's start with the characters from there on. -/
+def OpenLocated (text : String) (opened : OpenInterpolation) : Prop :=
+  opened.1.lines = opened.2.map Prod.fst ∧ ∀ entry ∈ opened.2, restAt text entry.1 = some entry.2
+
+/-- What the lexer reads of a multi-line string's lines to an
+interpolation is what `MultiLineHeadLines` derives, each line located,
+and where it reads none, none stands. -/
+theorem multiLineHeadLinesEnd_sound (opening : Nat) (read : List (Nat × List Char))
+    (rest : List Char) (position : Nat) (located : restAt text position = some rest) :
+    (∀ lines scan, multiLineHeadLinesEnd opening read rest position = some (lines, scan) →
+      ∃ entries, lines = read.reverse ++ entries ∧
+        MultiLineHeadLines text position (entries.map Prod.fst) scan.1 ∧
+        (∀ entry ∈ entries, restAt text entry.1 = some entry.2)) ∧
+    (multiLineHeadLinesEnd opening read rest position = none →
+      ∀ starts stop, ¬ MultiLineHeadLines text position starts stop) := by
+  induction read, rest, position using multiLineHeadLinesEnd.induct opening with
+  | case1 read rest position closes =>
+    rw [multiLineHeadLinesEnd]
+    simp only [closes, ↓reduceIte]
+    have closing : closesAt text position = true := by rw [closesAt_of_rest located]; exact closes
+    refine ⟨fun _ _ scanned => by simp at scanned, fun _ starts stop lines => ?_⟩
+    cases lines with
+    | head notClosing _ | line notClosing _ _ => rw [closing] at notClosing; cases notClosing
+  | case2 read rest position notClosing scan head =>
+    rw [multiLineHeadLinesEnd]
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte, head]
+    have notCloses : closesAt text position = false := by
+      rw [closesAt_of_rest located]
+      exact Bool.eq_false_iff.mpr notClosing
+    refine ⟨fun lines result scanned => ?_, fun absent => by cases absent⟩
+    simp only [Option.some.injEq, Prod.mk.injEq] at scanned
+    obtain ⟨rfl, rfl⟩ := scanned
+    refine ⟨[(position, rest)], by simp, ?_, by simpa using located⟩
+    exact MultiLineHeadLines.head notCloses ((lineHeadRestEnd_sound rest position located).1 _ head)
+  | case3 read rest position notClosing noHead first line inductionHypothesis =>
+    rw [multiLineHeadLinesEnd]
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte, noHead]
+    have notCloses : closesAt text position = false := by
+      rw [closesAt_of_rest located]
+      exact Bool.eq_false_iff.mpr notClosing
+    have lineRest := (lineRestEnd_sound opening rest position located).1 first line
+    obtain ⟨sound, absent⟩ :=
+      inductionHypothesis (restAt_advances located (lineRestEnd_advances line))
+    split
+    · rename_i other same
+      rw [line] at same
+      cases same
+      refine ⟨fun lines result scanned => ?_, fun scanned starts stop lines => ?_⟩
+      · obtain ⟨entries, listed, more, entriesLocated⟩ := sound lines result scanned
+        refine ⟨(position, rest) :: entries, by simp [listed], ?_, ?_⟩
+        · exact MultiLineHeadLines.line notCloses lineRest more
+        · intro entry member
+          rcases List.mem_cons.mp member with rfl | member
+          · exact located
+          · exact entriesLocated entry member
+      · cases lines with
+        | head _ otherHead =>
+          exact (lineHeadRestEnd_sound rest position located).2 noHead _ otherHead
+        | line _ otherLine rest =>
+          cases lineRest.deterministic otherLine
+          exact absent scanned _ stop rest
+    · rename_i other same
+      rw [line] at same
+      cases same
+  | case4 read rest position notClosing noHead refused line =>
+    rw [multiLineHeadLinesEnd]
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte, noHead]
+    split
+    · rename_i other same
+      rw [line] at same
+      cases same
+    · refine ⟨fun _ _ scanned => by simp at scanned, fun _ starts stop lines => ?_⟩
+      have noLineHead := (lineHeadRestEnd_sound rest position located).2 noHead
+      have fails := (lineRestEnd_sound opening rest position located).2 refused line noLineHead
+      cases lines with
+      | head _ otherHead => exact noLineHead _ otherHead
+      | line _ otherLine _ => exact otherLine.not_fails fails
+
+/-- What the lexer reads of a string's head is what `InterpolationHead`
+derives, the interpolation it opens located, and where it reads none,
+none stands. -/
+theorem interpolationHeadEnd_sound (rest : List Char) (position : Nat)
+    (located : restAt text position = some rest) :
+    (∀ opened scan, interpolationHeadEnd rest position = some (opened, scan) →
+      InterpolationHead text position scan.1 opened.1 ∧ OpenLocated text opened) ∧
+    (interpolationHeadEnd rest position = none →
+      ∀ stop frame, ¬ InterpolationHead text position stop frame) := by
+  have atFirst := characterAt_of located
+  unfold interpolationHeadEnd
+  split
+  · rename_i after
+    have quote : characterAt text position = some '\'' := by simpa using atFirst
+    obtain ⟨sound, absent⟩ := nextStringHeadEnd_sound '\'' after (position + 1) (restAt_one located rfl)
+    cases found : nextStringHeadEnd '\'' after (position + 1) with
+    | some scan =>
+      refine ⟨fun opened result scanned => ?_, fun scanned => by simp at scanned⟩
+      simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at scanned
+      obtain ⟨rfl, rfl⟩ := scanned
+      exact ⟨InterpolationHead.single quote (sound scan found), rfl, by simp⟩
+    | none =>
+      refine ⟨fun _ _ scanned => by simp at scanned, fun _ stop frame head => ?_⟩
+      cases head with
+      | single _ rest => exact absent found _ rest
+      | double otherQuote => cases same_character quote otherQuote
+      | multiLine opens => cases same_character quote (standsAt_head opens)
+  · rename_i after
+    have quote : characterAt text position = some '"' := by simpa using atFirst
+    split
+    · rename_i triple
+      have opens : standsAt text position tripleQuote = true := by
+        rw [standsAt_of located]
+        exact triple
+      obtain ⟨more, equation⟩ := rest_of_tripleQuote located opens
+      cases equation
+      have afterQuotes := restAt_past_tripleQuote located
+      simp only [List.drop_succ_cons, List.drop_zero]
+      split
+      · rename_i noEnding
+        refine ⟨fun _ _ scanned => by simp at scanned, fun _ stop frame head => ?_⟩
+        cases head with
+        | single otherQuote => cases same_character quote otherQuote
+        | double _ notMultiLine => rw [opens] at notMultiLine; cases notMultiLine
+        | multiLine _ ending _ =>
+          have := lineEndingEnd_none afterQuotes noEnding
+          obtain ⟨_, atEnding, breaks⟩ := ending.first
+          simp [characterIs_of atEnding, breaks] at this
+      · rename_i first ending
+        have lineEnding := lineEndingEnd_sound afterQuotes ending
+        obtain ⟨sound, absent⟩ := multiLineHeadLinesEnd_sound position [] first.2 first.1
+          (restAt_advances afterQuotes (lineEndingEnd_advances ending))
+        cases found : multiLineHeadLinesEnd position [] first.2 first.1 with
+        | some result =>
+          refine ⟨fun opened scan scanned => ?_, fun scanned => by simp at scanned⟩
+          simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at scanned
+          obtain ⟨rfl, rfl⟩ := scanned
+          obtain ⟨entries, listed, lines, entriesLocated⟩ := sound result.1 result.2 found
+          simp only [List.reverse_nil, List.nil_append] at listed
+          refine ⟨?_, ?_, ?_⟩
+          · rw [listed]
+            exact InterpolationHead.multiLine opens lineEnding lines
+          · rfl
+          · rw [listed]
+            exact entriesLocated
+        | none =>
+          refine ⟨fun _ _ scanned => by simp at scanned, fun _ stop frame head => ?_⟩
+          cases head with
+          | single otherQuote => cases same_character quote otherQuote
+          | double _ notMultiLine => rw [opens] at notMultiLine; cases notMultiLine
+          | multiLine _ otherEnding lines =>
+            cases lineEnding.deterministic otherEnding
+            exact absent found _ _ lines
+    · rename_i notTriple
+      have notMultiLine : standsAt text position tripleQuote = false := by
+        rw [standsAt_of located]
+        exact Bool.eq_false_iff.mpr notTriple
+      obtain ⟨sound, absent⟩ := nextStringHeadEnd_sound '"' after (position + 1) (restAt_one located rfl)
+      cases found : nextStringHeadEnd '"' after (position + 1) with
+      | some scan =>
+        refine ⟨fun opened result scanned => ?_, fun scanned => by simp at scanned⟩
+        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at scanned
+        obtain ⟨rfl, rfl⟩ := scanned
+        exact ⟨InterpolationHead.double quote notMultiLine (sound scan found), rfl, by simp⟩
+      | none =>
+        refine ⟨fun _ _ scanned => by simp at scanned, fun _ stop frame head => ?_⟩
+        cases head with
+        | single otherQuote => cases same_character quote otherQuote
+        | double _ _ rest => exact absent found _ rest
+        | multiLine opens => rw [opens] at notMultiLine; cases notMultiLine
+  · rename_i notQuote notDouble
+    refine ⟨fun _ _ scanned => by simp at scanned, fun _ stop frame head => ?_⟩
+    rcases head.first with quote | quote
+    · rcases rest with _ | ⟨character, after⟩
+      · simp at atFirst
+        rw [atFirst] at quote
+        cases quote
+      · simp only [List.head?_cons] at atFirst
+        cases same_character atFirst quote
+        exact notQuote after rfl
+    · rcases rest with _ | ⟨character, after⟩
+      · simp at atFirst
+        rw [atFirst] at quote
+        cases quote
+      · simp only [List.head?_cons] at atFirst
+        cases same_character atFirst quote
+        exact notDouble after rfl
+
+/-- What the lexer reads of a string's text after an interpolation is
+what `SegmentRead` derives, an interpolation left open located, and its
+refusal what `SegmentRefused` derives. -/
+theorem segmentEnd_sound (frame : Interpolation) (entries : List (Nat × List Char))
+    (rest : List Char) (position : Nat) (located : restAt text position = some rest)
+    (frameLocated : OpenLocated text (frame, entries)) :
+    (∀ after scan, segmentEnd frame entries rest position = .ok (after, scan) →
+      SegmentRead text frame position scan.1 (after.map Prod.fst) ∧
+        ∀ opened, after = some opened → OpenLocated text opened) ∧
+    (∀ refused, segmentEnd frame entries rest position = .error refused →
+      SegmentRefused text frame position refused) := by
+  obtain ⟨linesListed, linesLocated⟩ := frameLocated
+  simp only at linesListed linesLocated
+  unfold segmentEnd
+  split
+  · rename_i quote form
+    obtain ⟨headSound, headNone⟩ := nextStringHeadEnd_sound quote rest position located
+    obtain ⟨sound, fails⟩ := nextStringRestEnd_sound quote frame.opening rest position located
+    cases head : nextStringHeadEnd quote rest position with
+    | some scan =>
+      refine ⟨fun after result scanned => ?_, fun _ scanned => by simp at scanned⟩
+      simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+      obtain ⟨rfl, rfl⟩ := scanned
+      refine ⟨SegmentRead.quotedMiddle form (headSound scan head), ?_⟩
+      intro opened same
+      cases same
+      exact ⟨linesListed, linesLocated⟩
+    | none =>
+      cases scanning : nextStringRestEnd quote frame.opening rest position with
+      | ok scan =>
+        refine ⟨fun after result scanned => ?_, fun _ scanned => by simp at scanned⟩
+        simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+        obtain ⟨rfl, rfl⟩ := scanned
+        exact ⟨SegmentRead.quotedTail form (sound scan scanning), fun _ same => by cases same⟩
+      | error refused =>
+        refine ⟨fun _ _ scanned => by simp at scanned, fun other scanned => ?_⟩
+        cases scanned
+        exact SegmentRefused.quoted form
+          (fails true refused scanning fun _ stop found => headNone head stop found)
+  · rename_i form
+    obtain ⟨headSound, headNone⟩ := lineHeadRestEnd_sound rest position located
+    cases head : lineHeadRestEnd rest position with
+    | some scan =>
+      refine ⟨fun after result scanned => ?_, fun _ scanned => by simp at scanned⟩
+      simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+      obtain ⟨rfl, rfl⟩ := scanned
+      refine ⟨SegmentRead.inlineMiddle form (headSound scan head), ?_⟩
+      intro opened same
+      cases same
+      exact ⟨linesListed, linesLocated⟩
+    | none =>
+      obtain ⟨lineSound, lineFails⟩ := lineRestEnd_sound frame.opening rest position located
+      cases line : lineRestEnd frame.opening rest position with
+      | error refused =>
+        refine ⟨fun _ _ scanned => by simp at scanned, fun other scanned => ?_⟩
+        cases scanned
+        exact SegmentRefused.lineFails form (lineFails refused line (headNone head))
+      | ok first =>
+        dsimp only
+        have lineRest := lineSound first line
+        have next := restAt_advances located (lineRestEnd_advances line)
+        obtain ⟨linesSound, linesNone⟩ :=
+          multiLineHeadLinesEnd_sound frame.opening [] first.2 first.1 next
+        cases headLines : multiLineHeadLinesEnd frame.opening [] first.2 first.1 with
+        | some found =>
+          dsimp only
+          refine ⟨fun after result scanned => ?_, fun _ scanned => by simp at scanned⟩
+          simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+          obtain ⟨rfl, rfl⟩ := scanned
+          obtain ⟨added, listed, lines, addedLocated⟩ := linesSound found.1 found.2 headLines
+          simp only [List.reverse_nil, List.nil_append] at listed
+          refine ⟨?_, ?_⟩
+          · simp only [Option.map_some, listed]
+            exact SegmentRead.linesMiddle form lineRest lines
+          · intro opened same
+            cases same
+            refine ⟨by simp [linesListed, listed], ?_⟩
+            intro entry member
+            rcases List.mem_append.mp member with member | member
+            · exact linesLocated entry member
+            · rw [listed] at member
+              exact addedLocated entry member
+        | none =>
+          dsimp only
+          obtain ⟨closedSound, closedFails⟩ :=
+            multiLineLinesEnd_sound frame.opening [] first.2 first.1 next
+          cases closed : multiLineLinesEnd frame.opening [] first.2 first.1 with
+          | error refused =>
+            refine ⟨fun _ _ scanned => by simp at scanned, fun other scanned => ?_⟩
+            cases scanned
+            exact SegmentRefused.linesFail form lineRest
+              (closedFails refused closed (linesNone headLines))
+          | ok scan =>
+            dsimp only
+            obtain ⟨lines, listed, read, entriesLocated, stops⟩ := closedSound scan closed
+            simp only [List.reverse_nil, List.nil_append] at listed
+            have allLocated : ∀ entry ∈ entries ++ scan.lines,
+                restAt text entry.1 = some entry.2 := by
+              intro entry member
+              rcases List.mem_append.mp member with member | member
+              · exact linesLocated entry member
+              · rw [listed] at member
+                exact entriesLocated entry member
+            have found := firstUnindented_eq (text := text) scan.indentation _ allLocated
+            have starts : (entries ++ scan.lines).map Prod.fst =
+                frame.lines ++ lines.map Prod.fst := by
+              simp [linesListed, listed]
+            rw [starts] at found
+            split
+            · rename_i line unindented
+              refine ⟨fun _ _ scanned => by simp at scanned, fun other scanned => ?_⟩
+              cases scanned
+              rw [found] at unindented
+              exact SegmentRefused.unindented form lineRest read unindented
+            · rename_i indented
+              refine ⟨fun after result scanned => ?_, fun _ scanned => by simp at scanned⟩
+              simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+              obtain ⟨rfl, rfl⟩ := scanned
+              rw [found, List.find?_eq_none] at indented
+              have all : (frame.lines ++ lines.map Prod.fst).all
+                  (lineIndented text scan.indentation) = true := by
+                rw [List.all_eq_true]
+                intro line member
+                simpa using indented line member
+              refine ⟨?_, fun _ same => by cases same⟩
+              simp only [Option.map_none]
+              rw [stops]
+              exact SegmentRead.linesTail form lineRest read all
+
+theorem closingSegment_some {stack outer : List OpenInterpolation} {first : Char}
+    {others : List Char} {position : Nat}
+    {result : Except Refusal (Option OpenInterpolation × Scan)}
+    (closing : closingSegment stack (first :: others) position = some (result, outer)) :
+    ∃ frame entries, stack = (frame, entries) :: outer ∧ first = ')' ∧ frame.parentheses = 0 ∧
+      segmentEnd frame entries others (position + 1) = result := by
+  unfold closingSegment at closing
+  split at closing
+  · rename_i frame entries rest after same
+    simp only [List.cons.injEq] at same
+    obtain ⟨rfl, rfl⟩ := same
+    split at closing
+    · rename_i balanced
+      simp only [Option.some.injEq, Prod.mk.injEq] at closing
+      obtain ⟨rfl, rfl⟩ := closing
+      exact ⟨frame, entries, rfl, rfl, by simpa using balanced, rfl⟩
+    · cases closing
+  · cases closing
+
+theorem closingSegment_none {stack : List OpenInterpolation} {first : Char}
+    {others : List Char} {position : Nat}
+    (located : restAt text position = some (first :: others))
+    (absent : closingSegment stack (first :: others) position = none) :
+    closesInterpolation (stack.map Prod.fst) text position = false := by
+  have atFirst : characterAt text position = some first := by simp [characterAt_of located]
+  rcases stack with _ | ⟨⟨frame, entries⟩, outer⟩
+  · rfl
+  · simp only [List.map_cons, closesInterpolation, characterIs_of atFirst]
+    by_cases parenthesis : first = ')'
+    · subst parenthesis
+      simp only [closingSegment] at absent
+      split at absent
+      · cases absent
+      · rename_i unbalanced
+        simpa using unbalanced
+    · simp [parenthesis]
+
+theorem afterSegmentOpen_map (outer : List OpenInterpolation) (after : Option OpenInterpolation) :
+    (afterSegmentOpen outer after).map Prod.fst =
+      afterSegment (outer.map Prod.fst) (after.map Prod.fst) := by
+  cases after <;> rfl
+
+theorem countOpen_map (stack : List OpenInterpolation) (piece : Piece) :
+    (countOpen stack piece).map Prod.fst = countParentheses (stack.map Prod.fst) piece := by
+  rcases stack with _ | ⟨⟨frame, entries⟩, outer⟩
+  · cases piece <;> rfl
+  · cases piece with
+    | token token =>
+      simp only [countOpen, List.map_cons, countParentheses]
+      split
+      · rfl
+      · split <;> rfl
+    | whitespace => rfl
+    | comment => rfl
+
+theorem countOpen_located {stack : List OpenInterpolation} {piece : Piece}
+    (located : ∀ opened ∈ stack, OpenLocated text opened) :
+    ∀ opened ∈ countOpen stack piece, OpenLocated text opened := by
+  rcases stack with _ | ⟨⟨frame, entries⟩, outer⟩
+  · cases piece <;> exact located
+  · have top := located _ (List.mem_cons_self ..)
+    have below : ∀ opened ∈ outer, OpenLocated text opened :=
+      fun opened member => located opened (List.mem_cons_of_mem _ member)
+    have reframed : ∀ parentheses,
+        OpenLocated text ({ frame with parentheses := parentheses }, entries) :=
+      fun _ => top
+    intro opened member
+    cases piece with
+    | token token =>
+      simp only [countOpen] at member
+      split at member
+      · rcases List.mem_cons.mp member with rfl | member
+        · exact reframed _
+        · exact below opened member
+      · split at member
+        · rcases List.mem_cons.mp member with rfl | member
+          · exact reframed _
+          · exact below opened member
+        · exact located opened member
+    | whitespace => exact located opened member
+    | comment => exact located opened member
+
+theorem headAt_some {rest : List Char} {position : Nat} {opened : OpenInterpolation} {scan : Scan}
+    (headed : headAt dialect rest position = some (opened, scan)) :
+    dialect = .newspeakNext ∧ interpolationHeadEnd rest position = some (opened, scan) := by
+  cases dialect with
+  | newspeak3 => cases headed
+  | newspeakNext => exact ⟨rfl, headed⟩
+
+theorem headAt_none {rest : List Char} {position : Nat}
+    (located : restAt text position = some rest) (absent : headAt dialect rest position = none) :
+    dialect = .newspeakNext → ∀ stop frame, ¬ InterpolationHead text position stop frame := by
+  intro next
+  subst next
+  exact (interpolationHeadEnd_sound rest position located).2 absent
+
+end Interpolations
+
 /-! ## The segmentation -/
 
 /-- The pieces read before, `read`, put in front of a reading's pieces;
@@ -3094,41 +3782,106 @@ theorem Candidate.token_start {text : String} {previous : Option Piece} {positio
     (same : piece = .token token) : token.start = position := by
   cases candidate <;> cases same <;> rfl
 
-theorem lexFrom_found {previous : Option Piece} {previousFirst : Option Char} {first : Char}
-    {others : List Char} {position : Nat} {read : List Piece} {found : Found}
-    (chosen :
-      longest (candidatesAt dialect previous previousFirst (first :: others) position) =
-        some found) :
-    lexFrom dialect previous previousFirst (first :: others) position read =
-      lexFrom dialect (some found.piece) (some first) found.after found.stop
-      (found.piece :: read) := by
-  rw [lexFrom.eq_2]
-  split <;> simp_all
-
-theorem lexFrom_refused {previous : Option Piece} {previousFirst : Option Char} {first : Char}
-    {others : List Char} {position : Nat} {read : List Piece}
-    (none :
-      longest (candidatesAt dialect previous previousFirst (first :: others) position) = none) :
-    lexFrom dialect previous previousFirst (first :: others) position read =
-      .error (refusalAt dialect (first :: others) position) := by
-  rw [lexFrom.eq_2]
-  split <;> simp_all
-
 /-- What `lexFrom` answers is the reading's one segmentation from
-`position`, after the pieces it has read. -/
-theorem lexFrom_sound {text : String} (previous : Option Piece) (previousFirst : Option Char)
-    (rest : List Char) (position : Nat) (read : List Piece)
+`position`, with the interpolations `stack` open, after the pieces it
+has read. -/
+theorem lexFrom_sound {text : String} (stack : List OpenInterpolation) (previous : Option Piece)
+    (previousFirst : Option Char) (rest : List Char) (position : Nat) (read : List Piece)
     (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
-      characterAt text token.start = previousFirst) :
-    ∃ result, SegmentsFrom dialect text position previous result ∧
-      lexFrom dialect previous previousFirst rest position read =
+      characterAt text token.start = previousFirst)
+    (stackLocated : ∀ opened ∈ stack, OpenLocated text opened) :
+    ∃ result, SegmentsFrom dialect text (stack.map Prod.fst) position previous result ∧
+      lexFrom dialect stack previous previousFirst rest position read =
           prependRead read.reverse result := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct dialect with
+  induction stack, previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     refine ⟨_, SegmentsFrom.finish (by simp [isEnd_of located]), ?_⟩
     simp [lexFrom, prependRead]
-  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
+  | case2 previous previousFirst position read frame entries outer =>
+    refine ⟨_, SegmentsFrom.refuse (RefusedAt.unclosed (frame := frame) (outer := outer.map Prod.fst)
+      rfl (by simp [isEnd_of located])), ?_⟩
+    simp [lexFrom, prependRead]
+  | case3 stack previous previousFirst position read first others after scan outer closing piece
+      inductionHypothesis =>
+    simp only [piece] at inductionHypothesis
+    obtain ⟨frame, entries, rfl, rfl, balanced, scanned⟩ := closingSegment_some closing
+    have atFirst : characterAt text position = some ')' := by simp [characterAt_of located]
+    have frameLocated := stackLocated _ (List.mem_cons_self ..)
+    obtain ⟨sound, _⟩ := segmentEnd_sound frame entries others (position + 1)
+      (restAt_one located rfl) frameLocated
+    obtain ⟨segmentRead, afterLocated⟩ := sound after scan scanned
+    have next := restAt_advances located (closingSegment_advances closing)
+    have firstOfFound : ∀ token,
+        some (Piece.token ⟨segmentKind (after.map Prod.fst), position, scan.1, joins previous⟩) =
+          some (.token token) → characterAt text token.start = some ')' := by
+      intro token same
+      simp only [Option.some.injEq, Piece.token.injEq] at same
+      subst same
+      exact atFirst
+    have nextLocated : ∀ opened ∈ afterSegmentOpen outer after, OpenLocated text opened := by
+      intro opened member
+      cases after with
+      | none => exact stackLocated opened (List.mem_cons_of_mem _ member)
+      | some inner =>
+        rcases List.mem_cons.mp member with rfl | member
+        · exact afterLocated _ rfl
+        · exact stackLocated opened (List.mem_cons_of_mem _ member)
+    obtain ⟨result, segments, reads⟩ := inductionHypothesis next firstOfFound nextLocated
+    rw [lexFrom, closing]
+    simp only
+    rw [reads]
+    have step : Step dialect text (((frame, entries) :: outer).map Prod.fst) previous position
+        (.token ⟨segmentKind (after.map Prod.fst), position, scan.1, joins previous⟩) scan.1
+        ((afterSegmentOpen outer after).map Prod.fst) := by
+      rw [afterSegmentOpen_map]
+      exact Step.segment rfl atFirst balanced segmentRead
+    cases result with
+    | ok pieces => exact ⟨_, SegmentsFrom.read step segments, by simp [prependRead]⟩
+    | error refused => exact ⟨_, SegmentsFrom.readThenRefused step segments, rfl⟩
+  | case4 stack previous previousFirst position read first others refused outer closing =>
+    obtain ⟨frame, entries, rfl, rfl, balanced, scanned⟩ := closingSegment_some closing
+    have atFirst : characterAt text position = some ')' := by simp [characterAt_of located]
+    obtain ⟨_, fails⟩ := segmentEnd_sound frame entries others (position + 1)
+      (restAt_one located rfl) (stackLocated _ (List.mem_cons_self ..))
+    rw [lexFrom, closing]
+    exact ⟨_, SegmentsFrom.refuse (RefusedAt.segment (outer := outer.map Prod.fst) rfl atFirst
+      balanced (fails refused scanned)), rfl⟩
+  | case5 stack previous previousFirst position read first others closing opened scan headed piece
+      inductionHypothesis =>
+    simp only [piece] at inductionHypothesis
+    obtain ⟨next, found⟩ := headAt_some headed
+    obtain ⟨opens, openedLocated⟩ :=
+      (interpolationHeadEnd_sound (first :: others) position located).1 opened scan found
+    have notClosing := closingSegment_none located closing
+    have afterHead := restAt_advances located (headAt_advances headed)
+    have atFirst : characterAt text position = some first := by simp [characterAt_of located]
+    have firstOfFound : ∀ token,
+        some (Piece.token ⟨.stringHead, position, scan.1, joins previous⟩) = some (.token token) →
+          characterAt text token.start = some first := by
+      intro token same
+      simp only [Option.some.injEq, Piece.token.injEq] at same
+      subst same
+      exact atFirst
+    have nextLocated : ∀ other ∈ opened :: stack, OpenLocated text other := by
+      intro other member
+      rcases List.mem_cons.mp member with rfl | member
+      · exact openedLocated
+      · exact stackLocated other member
+    obtain ⟨result, segments, reads⟩ := inductionHypothesis afterHead firstOfFound nextLocated
+    rw [lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [reads]
+    have step := Step.head (stack := stack.map Prod.fst) (previous := previous) next notClosing opens
+    cases result with
+    | ok pieces => exact ⟨_, SegmentsFrom.read step segments, by simp [prependRead]⟩
+    | error refused => exact ⟨_, SegmentsFrom.readThenRefused step segments, rfl⟩
+  | case6 stack previous previousFirst position read first others closing headed found chosen
+      inductionHypothesis =>
+    have notClosing := closingSegment_none located closing
+    have noHead := headAt_none located headed
     have lexeme := longest_lexeme located firstOfPrevious chosen
     have advances := candidatesAt_advance found (longest_mem chosen)
     have next := restAt_advances located advances
@@ -3140,17 +3893,30 @@ theorem lexFrom_sound {text : String} (previous : Option Piece) (previousFirst :
         same
       rw [starts, characterAt_of located]
       rfl
-    obtain ⟨result, segments, reads⟩ := inductionHypothesis next firstOfFound
-    rw [lexFrom_found chosen, reads]
+    obtain ⟨result, segments, reads⟩ :=
+      inductionHypothesis next firstOfFound (countOpen_located stackLocated)
+    rw [lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [reads]
+    have step := Step.lexeme notClosing noHead lexeme
+    rw [← countOpen_map] at step
     cases result with
-    | ok pieces =>
-      exact ⟨_, SegmentsFrom.read lexeme segments, by simp [prependRead]⟩
-    | error refused =>
-      exact ⟨_, SegmentsFrom.readThenRefused lexeme segments, rfl⟩
-  | case3 previous previousFirst position read first others none =>
-    rw [lexFrom_refused none]
-    exact ⟨_, SegmentsFrom.refuse (refusalAt_sound located
-      (no_candidate located firstOfPrevious none)), rfl⟩
+    | ok pieces => exact ⟨_, SegmentsFrom.read step segments, by simp [prependRead]⟩
+    | error refused => exact ⟨_, SegmentsFrom.readThenRefused step segments, rfl⟩
+  | case7 stack previous previousFirst position read first others closing headed none =>
+    have notClosing := closingSegment_none located closing
+    have noHead := headAt_none located headed
+    rw [lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [none]
+    exact ⟨_, SegmentsFrom.refuse (RefusedAt.lexical notClosing noHead (refusalAt_sound located
+      (no_candidate located firstOfPrevious none) noHead)), rfl⟩
 
 /-- What `lex` answers is a segmentation of the text. -/
 -- spec: lex.source
@@ -3164,11 +3930,10 @@ theorem lex_sound {text : String} {result : Except Refusal (List Piece)} :
   · rename_i long
     exact Segments.tooLong long
   · rename_i within
-    obtain ⟨result, segments, reads⟩ := lexFrom_sound (text := text) none none text.toList 0 []
-      (by simp [restAt, suffixAt]) (fun _ same => by cases same)
+    obtain ⟨result, segments, reads⟩ := lexFrom_sound (text := text) [] none none text.toList 0 []
+      (by simp [restAt, suffixAt]) (fun _ same => by cases same) (fun _ member => by cases member)
     rw [reads]
     cases result <;> exact Segments.read (Nat.le_of_not_lt within) segments
-
 /-- `lex` answers every segmentation of the text: there is only one. -/
 -- spec: lex.source
 -- spec: lex.longest-token
@@ -3685,14 +4450,15 @@ theorem lex_the_boundary_code_points :
       lex .newspeakNext source = .error ⟨.nextStringEscapeInvalid, 3⟩ := by
   decide +kernel
 
-/-- A `\` that begins none of the escapes is refused at the `\`, `\(`
-among them, in a string and in a quoted symbol, and so is one the text
-ends after or a line break follows, before the string's own refusal. -/
+/-- A `\` that begins none of the escapes is refused at the `\`, in a
+string and in a quoted symbol, the `\(` of a quoted symbol among them,
+which does not interpolate, and so is one the text ends after or a line
+break follows, before the string's own refusal. -/
 -- spec: lex.next.string.escape.invalid
 theorem lex_an_unknown_escape_is_refused :
     lex .newspeakNext "a '\\q'" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
       lex .newspeakNext "a '\\x41'" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
-      lex .newspeakNext "a \"b\\(c)\"" = .error ⟨.nextStringEscapeInvalid, 4⟩ ∧
+      lex .newspeakNext "a #\"b\\(c)\"" = .error ⟨.nextStringEscapeInvalid, 5⟩ ∧
       lex .newspeakNext "a #'b\\q'" = .error ⟨.nextStringEscapeInvalid, 5⟩ ∧
       lex .newspeakNext "a '\\" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
       lex .newspeakNext "a '\\\nb" = .error ⟨.nextStringEscapeInvalid, 3⟩ := by
@@ -3965,6 +4731,122 @@ does not begin, and that is not blank, is refused at its start. -/
 theorem lex_a_raw_line_indented_less_is_refused :
     lex .newspeakNext "a r#\"\"\"\n    a\n  b\n    \"\"\"#" = .error ⟨.nextStringIndentation, 14⟩ ∧
     lex .newspeakNext "r\"\"\"\n    a\n  b\n    \"\"\"" = .error ⟨.nextStringIndentation, 11⟩ := by
+  decide +kernel
+
+/-- An interpolation is a string's head through its `\(`, the
+expression's own tokens -- whitespace, comments and line breaks among
+them -- and the string's tail from the `)` that closes it through the
+closing quote; an escape before or after it is the escape it is, `\\(`
+an escaped `\` and a `(`, and Newspeak3 has none. -/
+-- spec: lex.next.string.interpolation
+theorem lex_an_interpolation_is_a_head_its_tokens_and_a_tail :
+    lex .newspeakNext "\"x = \\(x)!\"" = .ok [.token ⟨.stringHead, 0, 7, false⟩,
+      .token ⟨.identifier, 7, 8, true⟩, .token ⟨.stringTail, 8, 11, true⟩,
+      .token ⟨.endOfInput, 11, 11, true⟩] ∧
+    lex .newspeakNext "'\\( 1 + 2 )'" = .ok [.token ⟨.stringHead, 0, 3, false⟩, .whitespace 3 4,
+      .token ⟨.decimalNumber, 4, 5, false⟩, .whitespace 5 6, .token ⟨.binarySelector, 6, 7, false⟩,
+      .whitespace 7 8, .token ⟨.decimalNumber, 8, 9, false⟩, .whitespace 9 10,
+      .token ⟨.stringTail, 10, 12, false⟩, .token ⟨.endOfInput, 12, 12, true⟩] ∧
+    lex .newspeakNext "'a\\(\n  x (* note *) /// line\n)b'" = .ok [
+      .token ⟨.stringHead, 0, 4, false⟩, .whitespace 4 7, .token ⟨.identifier, 7, 8, false⟩,
+      .whitespace 8 9, .comment 9 19 false, .whitespace 19 20, .comment 20 28 false,
+      .whitespace 28 29, .token ⟨.stringTail, 29, 32, false⟩,
+      .token ⟨.endOfInput, 32, 32, true⟩] ∧
+    lex .newspeakNext "'\\\\\\(x)\\n'" = .ok [.token ⟨.stringHead, 0, 5, false⟩,
+      .token ⟨.identifier, 5, 6, true⟩, .token ⟨.stringTail, 6, 10, true⟩,
+      .token ⟨.endOfInput, 10, 10, true⟩] ∧
+    lex .newspeakNext "'\\\\(x)'" = .ok [.token ⟨.singleQuotedString, 0, 7, false⟩,
+      .token ⟨.endOfInput, 7, 7, true⟩] ∧
+    lex .newspeak3 "'\\(x)'" = .ok [.token ⟨.singleQuotedString, 0, 6, false⟩,
+      .token ⟨.endOfInput, 6, 6, true⟩] := by
+  decide +kernel
+
+/-- A `(` inside an interpolation is counted, so that only the `)` that
+matches none of them closes it; a comment's parentheses are none. -/
+-- spec: lex.next.string.interpolation
+theorem lex_parentheses_inside_an_interpolation_are_counted :
+    lex .newspeakNext "\"\\((a + b) * c)\"" = .ok [.token ⟨.stringHead, 0, 3, false⟩,
+      .token ⟨.leftParenthesis, 3, 4, true⟩, .token ⟨.identifier, 4, 5, true⟩, .whitespace 5 6,
+      .token ⟨.binarySelector, 6, 7, false⟩, .whitespace 7 8, .token ⟨.identifier, 8, 9, false⟩,
+      .token ⟨.rightParenthesis, 9, 10, true⟩, .whitespace 10 11,
+      .token ⟨.binarySelector, 11, 12, false⟩, .whitespace 12 13,
+      .token ⟨.identifier, 13, 14, false⟩, .token ⟨.stringTail, 14, 16, true⟩,
+      .token ⟨.endOfInput, 16, 16, true⟩] ∧
+    lex .newspeakNext "'\\(x (* ( *))'" = .ok [.token ⟨.stringHead, 0, 3, false⟩,
+      .token ⟨.identifier, 3, 4, true⟩, .whitespace 4 5, .comment 5 12 false,
+      .token ⟨.stringTail, 12, 14, false⟩, .token ⟨.endOfInput, 14, 14, true⟩] := by
+  decide +kernel
+
+/-- A string inside an interpolation interpolates in its turn, of either
+quote or multi-line: each `)` closes the innermost interpolation open. -/
+-- spec: lex.next.string.interpolation
+theorem lex_interpolations_nest :
+    lex .newspeakNext "\"a\\(\"b\\(c)d\")e\"" = .ok [.token ⟨.stringHead, 0, 4, false⟩,
+      .token ⟨.stringHead, 4, 8, true⟩, .token ⟨.identifier, 8, 9, true⟩,
+      .token ⟨.stringTail, 9, 12, true⟩, .token ⟨.stringTail, 12, 15, true⟩,
+      .token ⟨.endOfInput, 15, 15, true⟩] ∧
+    lex .newspeakNext "'a\\(\"\"\"\n  b\\(c)\n  \"\"\")'" = .ok [
+      .token ⟨.stringHead, 0, 4, false⟩, .token ⟨.stringHead, 4, 13, true⟩,
+      .token ⟨.identifier, 13, 14, true⟩, .token ⟨.stringTail, 14, 21, true⟩,
+      .token ⟨.stringTail, 21, 23, true⟩, .token ⟨.endOfInput, 23, 23, true⟩] := by
+  decide +kernel
+
+/-- The text between two interpolations is the string's middle. -/
+-- spec: lex.next.string.interpolation
+theorem lex_two_interpolations_have_a_middle :
+    lex .newspeakNext "'\\(a) and \\(b)'" = .ok [.token ⟨.stringHead, 0, 3, false⟩,
+      .token ⟨.identifier, 3, 4, true⟩, .token ⟨.stringMiddle, 4, 12, true⟩,
+      .token ⟨.identifier, 12, 13, true⟩, .token ⟨.stringTail, 13, 15, true⟩,
+      .token ⟨.endOfInput, 15, 15, true⟩] ∧
+    lex .newspeakNext "'\\(a)\\(b)'" = .ok [.token ⟨.stringHead, 0, 3, false⟩,
+      .token ⟨.identifier, 3, 4, true⟩, .token ⟨.stringMiddle, 4, 7, true⟩,
+      .token ⟨.identifier, 7, 8, true⟩, .token ⟨.stringTail, 8, 10, true⟩,
+      .token ⟨.endOfInput, 10, 10, true⟩] := by
+  decide +kernel
+
+/-- A multi-line string interpolates: its text takes the indentation
+rule, a line that begins inside an interpolation is not judged, a line
+of the text indented less is refused where it begins once the closing
+line is read, and the closing `"""` stands on a line of its own. -/
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.string.indentation
+theorem lex_a_multi_line_string_interpolates :
+    lex .newspeakNext "\"\"\"\n  a \\(x) b\n  c \\(\ny) d\n  \"\"\"" = .ok [
+      .token ⟨.stringHead, 0, 10, false⟩, .token ⟨.identifier, 10, 11, true⟩,
+      .token ⟨.stringMiddle, 11, 21, true⟩, .whitespace 21 22,
+      .token ⟨.identifier, 22, 23, false⟩, .token ⟨.stringTail, 23, 32, true⟩,
+      .token ⟨.endOfInput, 32, 32, true⟩] ∧
+    lex .newspeakNext "\"\"\"\n  a \\(x)\n b\n  \"\"\"" = .error ⟨.nextStringIndentation, 13⟩ ∧
+    lex .newspeakNext "\"\"\"\n  \\(x)\"\"\"" = .error ⟨.nextStringMultiLine, 10⟩ := by
+  decide +kernel
+
+/-- A raw string and a quoted symbol do not interpolate: in a raw string
+`\(` is its text, in a quoted symbol an escape no rule takes. -/
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.string.raw
+-- spec: lex.next.symbol.quoted
+theorem lex_raw_strings_and_symbols_do_not_interpolate :
+    (∀ source ∈ ["r'\\(x)'", "r#\"\\(x)\"#", "r\"\"\"\n  \\(x)\n  \"\"\""],
+      ReadsAsOneToken .newspeakNext .doubleQuotedString source) ∧
+    lex .newspeakNext "#'a\\(b)'" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
+    lex .newspeakNext "#\"\\(b)\"" = .error ⟨.nextStringEscapeInvalid, 2⟩ := by
+  decide +kernel
+
+/-- An interpolation the text ends in is refused at its string's head,
+the innermost first; a string's text the text ends in after an
+interpolation is refused at its opening quote, as an unterminated
+string is, and a line break ends a one-line string's text as before. -/
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.string
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.one-line
+theorem lex_an_unterminated_interpolation_is_refused_at_its_head :
+    lex .newspeakNext "a '\\(b" = .error ⟨.nextStringInterpolation, 2⟩ ∧
+    lex .newspeakNext "a '\\(b (c)" = .error ⟨.nextStringInterpolation, 2⟩ ∧
+    lex .newspeakNext "'\\(\"\\(x" = .error ⟨.nextStringInterpolation, 3⟩ ∧
+    lex .newspeakNext "a '\\(b)c" = .error ⟨.nextString, 2⟩ ∧
+    lex .newspeakNext "\"\"\"\n\\(b)c" = .error ⟨.nextStringMultiLine, 0⟩ ∧
+    lex .newspeakNext "'\\(b)\nc'" = .error ⟨.nextStringOneLine, 5⟩ := by
   decide +kernel
 
 /-- A text longer than a source may be is refused at its start. -/

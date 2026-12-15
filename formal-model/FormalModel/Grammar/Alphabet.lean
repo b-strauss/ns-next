@@ -86,17 +86,22 @@ theorem tokensOf_covers (text : String) (pieces : List Piece) :
     rfl
 
 /-- A reading the lexer accepts ends with the end-of-input token. -/
-theorem lexFrom_ends {dialect : Dialect} {previous : Option Piece} {previousFirst : Option Char}
+theorem lexFrom_ends {dialect : Dialect} {stack : List OpenInterpolation}
+    {previous : Option Piece} {previousFirst : Option Char}
     {rest : List Char} {position : Nat} {read pieces : List Piece}
-    (lexed : lexFrom dialect previous previousFirst rest position read = .ok pieces) :
+    (lexed : lexFrom dialect stack previous previousFirst rest position read = .ok pieces) :
     ∃ stop joined, pieces.getLast? = some (.token ⟨.endOfInput, stop, stop, joined⟩) := by
-  fun_induction lexFrom dialect previous previousFirst rest position read with
+  fun_induction lexFrom dialect stack previous previousFirst rest position read with
   | case1 previous _ position read =>
     simp only [Except.ok.injEq] at lexed
     subst lexed
     exact ⟨position, joins previous, by simp⟩
-  | case2 _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
-  | case3 => cases lexed
+  | case2 => cases lexed
+  | case3 _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case4 => cases lexed
+  | case5 _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case6 _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case7 => cases lexed
 
 /-- The last piece of a list, when it is a token, is the last of its
 tokens. -/

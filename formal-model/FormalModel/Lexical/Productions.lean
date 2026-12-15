@@ -33,6 +33,8 @@ inductive LexicalName where
   | nextString | escape | escapeCharacter | scalarDigits | surrogate | escapeDigit
   | multiLineString | multiLineLine | indentation | lineEnding | continuation
   | rawString | rawMultiLineString | nextSymbol
+  | stringHead | singleQuotedPart | doubleQuotedPart | linePart | multiLinePart
+  | singleQuotedEnd | doubleQuotedEnd | multiLineEnd
   deriving DecidableEq, Repr
 
 /-- The lexical chapter's parsing expressions over characters: a
@@ -91,7 +93,8 @@ def all : List LexicalName :=
     hexadecimalDigits, hexadecimalDigit, octalDigits, octalDigit, binaryDigits, binaryDigit,
     nextBinarySelector, nextString, escape, escapeCharacter, scalarDigits, surrogate, escapeDigit,
     multiLineString, multiLineLine, indentation, lineEnding, continuation, rawString,
-    rawMultiLineString, nextSymbol]
+    rawMultiLineString, nextSymbol, stringHead, singleQuotedPart, doubleQuotedPart, linePart,
+    multiLinePart, singleQuotedEnd, doubleQuotedEnd, multiLineEnd]
 
 /-- Every name is among them. -/
 theorem mem_all (name : LexicalName) : name ∈ all := by
@@ -149,6 +152,14 @@ def spelling : LexicalName → String
   | rawString => "rawString"
   | rawMultiLineString => "rawMultiLineString"
   | nextSymbol => "nextSymbol"
+  | stringHead => "stringHead"
+  | singleQuotedPart => "singleQuotedPart"
+  | doubleQuotedPart => "doubleQuotedPart"
+  | linePart => "linePart"
+  | multiLinePart => "multiLinePart"
+  | singleQuotedEnd => "singleQuotedEnd"
+  | doubleQuotedEnd => "doubleQuotedEnd"
+  | multiLineEnd => "multiLineEnd"
 
 /-- The rule of the book whose block prints the production. -/
 def bookRule : LexicalName → String
@@ -177,6 +188,8 @@ def bookRule : LexicalName → String
   | rawString => "lex.next.string.raw"
   | rawMultiLineString => "lex.next.string.raw.multi-line"
   | nextSymbol => "lex.next.symbol.quoted"
+  | stringHead | singleQuotedPart | doubleQuotedPart | linePart | multiLinePart
+  | singleQuotedEnd | doubleQuotedEnd | multiLineEnd => "lex.next.string.interpolation"
 
 end LexicalName
 
@@ -188,6 +201,16 @@ def quotedOnOneLine (quote : Char) : CharacterExpression :=
       .sequence [.notFollowedBy (.choice [.literal [quote], .literal ['\\'], .rule .lineBreak]),
         .any]]),
     .literal [quote]]
+
+/-- A NewspeakNext one-line string's text between `quote`s, its escapes
+taken, up to `ending`, a closing quote or the `\(` of an interpolation:
+`(escape | !(quote | "\\" | lineBreak) any)* ending`. -/
+def quotedText (quote : Char) (ending : List Char) : CharacterExpression :=
+  .sequence [
+    .star (.choice [.rule .escape,
+      .sequence [.notFollowedBy (.choice [.literal [quote], .literal ['\\'], .rule .lineBreak]),
+        .any]]),
+    .literal ending]
 
 /-- The quotes that open and close a NewspeakNext multi-line string. -/
 def tripleQuote : List Char := ['"', '"', '"']
@@ -255,6 +278,7 @@ the comment's extent being `blockComment`'s. -/
 -- spec: lex.next.string.raw
 -- spec: lex.next.string.raw.multi-line
 -- spec: lex.next.symbol.quoted
+-- spec: lex.next.string.interpolation
 def production : LexicalName → CharacterExpression
   | blockComment =>
     .sequence [.literal ['(', '*'],
@@ -382,6 +406,22 @@ def production : LexicalName → CharacterExpression
   | nextSymbol =>
     .sequence [.literal ['#'],
       .choice [.rule nextString, .plus (.rule keyword), .rule identifier, .rule symbolSelector]]
+  | stringHead =>
+    .choice [.sequence [.literal ['\''], .rule singleQuotedPart],
+      .sequence [.notFollowedBy (.literal tripleQuote), .literal ['"'], .rule doubleQuotedPart],
+      .sequence [.literal tripleQuote, .rule lineEnding, .rule multiLinePart]]
+  | singleQuotedPart => quotedText '\'' ['\\', '(']
+  | doubleQuotedPart => quotedText '"' ['\\', '(']
+  | linePart =>
+    .sequence [
+      .star (.choice [.rule escape,
+        .sequence [.notFollowedBy (.choice [.literal tripleQuote, .literal ['\\'], .rule lineBreak]),
+          .any]]),
+      .literal ['\\', '(']]
+  | multiLinePart => .sequence [.star (.rule multiLineLine), .rule linePart]
+  | singleQuotedEnd => quotedText '\'' ['\'']
+  | doubleQuotedEnd => quotedText '"' ['"']
+  | multiLineEnd => .sequence [.plus (.rule multiLineLine), .rule indentation, .literal tripleQuote]
 
 /-! ## Their meaning -/
 

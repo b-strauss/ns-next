@@ -40,6 +40,18 @@ class LexerRestartTest {
         assertRestartsCorrectly("a -1. a-1. (a) -1. 3 - -1. x (*c*)-42", "fixture")
     }
 
+    /**
+     * Inside an interpolation a token's state is not the initial one, and a
+     * restart there finds the open interpolations again: the tokens after it
+     * are a full lex's, a `)` inside them a tail where it closes one.
+     */
+    @Test fun restartsInsideInterpolations() {
+        val text = "NewspeakNext\nx: 'a \\((b) c \\(\"d\\(e)\")'. y: \"\"\"\n  f \\(g\n  (h)) i\n  \"\"\""
+        assertRestartsCorrectly(text, "fixture")
+        assertRestartsCorrectly(text, "fixture", ::NewspeakHighlightingLexer)
+        assertRestartsCorrectly("NewspeakNext\n'\\(x\n/// a\n/// b\n)' /// c\n/// d\n", "doc comments", ::NewspeakHighlightingLexer)
+    }
+
     @Test fun restartsInsideEveryGolden() {
         val goldens = Path.of(System.getProperty("nsNext.repositoryRoot")).resolve("goldens")
         Files.walk(goldens).use { paths ->

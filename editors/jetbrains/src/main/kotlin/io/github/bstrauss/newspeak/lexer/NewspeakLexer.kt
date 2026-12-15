@@ -12,6 +12,20 @@ enum class NewspeakDialect(val languageId: String) {
 }
 
 /**
+ * `OpenInterpolation`: an interpolation whose `\(` has been read and whose
+ * closing `)` has not (`lex.next.string.interpolation`) -- the quote of
+ * its one-line string, null for a multi-line string, and how many of the
+ * expression's own `(` are open, so that only a `)` none of them takes
+ * closes it; [below] is the hash of the interpolations it is nested in,
+ * so that the state's hash of them all takes one step whatever the depth
+ * (`NewspeakLexer.stateOf`).
+ */
+internal data class OpenInterpolation(val quote: Char?, var parentheses: Int, val below: Int) {
+    /** The hash of this interpolation and every one it is nested in. */
+    fun hash(): Int = 31 * (31 * below + (quote?.code ?: 0)) + parentheses
+}
+
+/**
  * The Newspeak lexer, mirroring `crates/ns-syntax/src/lexer.rs` function by
  * function; read the two side by side. The differences, and why, are in
  * `docs/design/editor-support.md` and the plan that built this. The lexer
@@ -26,6 +40,16 @@ class NewspeakLexer : LexerBase() {
     private var currentType: IElementType? = null
     private var position = 0
 
+    /**
+     * The interpolations open at the cursor, the innermost last: a stack,
+     * not the call stack, as the Rust lexer's, so that an interpolation
+     * nested as deep as the text likes costs no stack.
+     */
+    private var interpolations = ArrayList<OpenInterpolation>()
+
+    /** The state at [tokenStart], [stateOf] the interpolations open there. */
+    private var tokenState = INITIAL
+
     /** The dialect the buffer is lexed in, decided before its first token ([readDialect]). */
     var dialect = NewspeakDialect.NEWSPEAK3
         private set
@@ -34,7 +58,43 @@ class NewspeakLexer : LexerBase() {
     private var dialectBuffer: CharSequence? = null
     private var dialectBufferLength = -1
 
+    /**
+     * A state other than [INITIAL] stands for interpolations open at
+     * [startOffset], which no `Int` can hold whole, so they are found again
+     * by lexing the buffer from its start up to [startOffset]. The editor
+     * restarts at a token in the initial state wherever it can, so this
+     * happens only where no such token stands before the offset it needs.
+     */
     override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int) {
+        readBuffer(buffer, endOffset)
+        interpolations = ArrayList()
+        tokenEnd = 0
+        if (initialState != INITIAL) {
+            while (tokenEnd < startOffset) {
+                advance()
+                if (currentType == null) break
+            }
+        }
+        tokenEnd = startOffset
+        advance()
+    }
+
+    /**
+     * Restarts at [startOffset] with [saved] open there, as
+     * [interpolationsSnapshot] answered them at a token that ends at
+     * [startOffset]: the highlighting lexer's way back after it read ahead.
+     */
+    internal fun resume(buffer: CharSequence, startOffset: Int, endOffset: Int, saved: List<OpenInterpolation>) {
+        readBuffer(buffer, endOffset)
+        interpolations = ArrayList(saved.map { open -> open.copy() })
+        tokenEnd = startOffset
+        advance()
+    }
+
+    /** A copy of the interpolations open past the current token, for [resume]. */
+    internal fun interpolationsSnapshot(): List<OpenInterpolation> = interpolations.map { open -> open.copy() }
+
+    private fun readBuffer(buffer: CharSequence, endOffset: Int) {
         this.buffer = buffer
         // The dialect is the whole buffer's, read from its offset 0 whatever
         // offset lexing restarts at, and read once a buffer: an editor
@@ -49,8 +109,6 @@ class NewspeakLexer : LexerBase() {
             dialectBufferLength = buffer.length
         }
         bufferEnd = endOffset
-        tokenEnd = startOffset
-        advance()
     }
 
     /**
@@ -77,8 +135,13 @@ class NewspeakLexer : LexerBase() {
         return if (isNewspeakNext) NewspeakDialect.NEWSPEAK_NEXT else NewspeakDialect.NEWSPEAK3
     }
 
-    /** Every token boundary is a restart point: the lexer carries no state across tokens. */
-    override fun getState(): Int = INITIAL
+    /**
+     * [INITIAL] at a token outside every interpolation, where the editor may
+     * restart; inside one, a number the interpolations open there decide
+     * ([stateOf]), so that an edit's relex never stops at a token whose
+     * interpolations it changed.
+     */
+    override fun getState(): Int = tokenState
     override fun getTokenType(): IElementType? = currentType
     override fun getTokenStart(): Int = tokenStart
     override fun getTokenEnd(): Int = tokenEnd
@@ -92,6 +155,7 @@ class NewspeakLexer : LexerBase() {
             return
         }
         position = tokenStart
+        tokenState = stateOf(interpolations)
         val type = lexOne()
         currentType = type
         tokenEnd = position
@@ -128,8 +192,23 @@ class NewspeakLexer : LexerBase() {
         }
         // `lex_one`, arm by arm.
         return when {
-            character == '(' -> single(Types.LEFT_PARENTHESIS)
-            character == ')' -> single(Types.RIGHT_PARENTHESIS)
+            // Inside an interpolation a `(` is counted, so that only the `)`
+            // none takes closes it (`lex.next.string.interpolation`).
+            character == '(' -> {
+                interpolations.lastOrNull()?.let { open -> open.parentheses += 1 }
+                single(Types.LEFT_PARENTHESIS)
+            }
+            character == ')' -> {
+                val open = interpolations.lastOrNull()
+                when {
+                    open == null -> single(Types.RIGHT_PARENTHESIS)
+                    open.parentheses == 0 -> lexStringAfterInterpolation()
+                    else -> {
+                        open.parentheses -= 1
+                        single(Types.RIGHT_PARENTHESIS)
+                    }
+                }
+            }
             character == '[' -> single(Types.LEFT_BRACKET)
             character == ']' -> single(Types.RIGHT_BRACKET)
             character == '{' -> single(Types.LEFT_BRACE)
@@ -182,13 +261,11 @@ class NewspeakLexer : LexerBase() {
             }
             character == '_' || isAsciiLetter(character) -> lexWord()
             isAsciiDigit(character) -> lexNumber()
-            character == '"' && dialect == NewspeakDialect.NEWSPEAK_NEXT && standsAt(0, MULTI_LINE_QUOTES) -> {
-                scanMultiLineString()
-                Types.STRING
-            }
+            character == '"' && dialect == NewspeakDialect.NEWSPEAK_NEXT && standsAt(0, MULTI_LINE_QUOTES) ->
+                if (scanMultiLineString()) openInterpolation(null) else Types.STRING
             (character == '\'' || character == '"') && dialect == NewspeakDialect.NEWSPEAK_NEXT -> {
-                scanOneLineString()
-                Types.STRING
+                position += 1
+                if (scanOneLineText(character, interpolates = true)) openInterpolation(character) else Types.STRING
             }
             character == '\'' -> lexString()
             character == '"' -> lexDoubleQuotedString()
@@ -410,29 +487,66 @@ class NewspeakLexer : LexerBase() {
     }
 
     /**
-     * `scan_one_line_string`: NewspeakNext's one-line string from its opening
-     * quote, `'` or `"` alike (`lex.next.string`). A `\` and the escape after
-     * it are taken together, and a `\` that begins no escape alone; a line
+     * `scan_one_line_text`: NewspeakNext's one-line string text from the
+     * cursor, past its opening quote or the `)` that closed an
+     * interpolation, `'` or `"` alike (`lex.next.string`), to past its
+     * closing [quote] or, where it [interpolates], past the `\(` of an
+     * interpolation, answered true then (`lex.next.string.interpolation`).
+     * A `\` and the escape after it are taken together, and a `\` that
+     * begins no escape alone -- a quoted symbol's `\(` among them; a line
      * break ends the string past it; unterminated, it runs to the end.
      */
-    private fun scanOneLineString() {
-        val quote = buffer[position]
-        position += 1
+    private fun scanOneLineText(quote: Char, interpolates: Boolean): Boolean {
         while (true) {
             when (peek()) {
-                null -> return
+                null -> return false
                 quote -> {
                     position += 1
-                    return
+                    return false
                 }
-                '\\' -> position += 1 + (escapeLength(position + 1) ?: 0)
+                '\\' -> if (interpolates && peek(1) == '(') {
+                    position += 2
+                    return true
+                } else {
+                    position += 1 + (escapeLength(position + 1) ?: 0)
+                }
                 '\n', '\r' -> {
                     position += 1
-                    return
+                    return false
                 }
                 else -> position += 1
             }
         }
+    }
+
+    /**
+     * `open_interpolation`: the string's head, from its opening quote to
+     * past its `\(`, and the interpolation it opens, of a one-line string
+     * closed by [quote] or, null, a multi-line one.
+     */
+    private fun openInterpolation(quote: Char?): IElementType {
+        interpolations.add(OpenInterpolation(quote, 0, interpolations.lastOrNull()?.hash() ?: 0))
+        return Types.STRING_HEAD
+    }
+
+    /**
+     * `lex_string_after_interpolation`: the string's text from the `)` at
+     * the cursor, which closes the innermost interpolation, to past the next
+     * interpolation's `\(`, a middle, or past the string's closing
+     * delimiter, its tail (`lex.next.string.interpolation`).
+     */
+    private fun lexStringAfterInterpolation(): IElementType {
+        position += 1
+        val open = interpolations.removeAt(interpolations.size - 1)
+        val quote = open.quote
+        val interpolates = if (quote != null) {
+            scanOneLineText(quote, interpolates = true)
+        } else {
+            scanMultiLineText(atLineStart = false, raw = false, hashes = 0)
+        }
+        if (!interpolates) return Types.STRING_TAIL
+        interpolations.add(open)
+        return Types.STRING_MIDDLE
     }
 
     /** `stands_at`: whether [expected] stands [offset] chars past the cursor. */
@@ -465,40 +579,59 @@ class NewspeakLexer : LexerBase() {
      * (`lex.next.string.continuation`);
      * unterminated, it runs to the end. A raw string's lines, [raw], close
      * at `"""` and its opening's [hashes] `#`s, and its `\` begins nothing
-     * (`lex.next.string.raw.multi-line`). The Rust lexer refuses what the
+     * (`lex.next.string.raw.multi-line`). An ordinary string's text ends
+     * past the `\(` of its first interpolation instead, answered true
+     * (`lex.next.string.interpolation`). The Rust lexer refuses what the
      * book refuses; this one only finds the token's end the same way.
      */
-    private fun scanMultiLineString(raw: Boolean = false, hashes: Int = 0) {
-        val closingLength = MULTI_LINE_QUOTES.length + hashes
+    private fun scanMultiLineString(raw: Boolean = false, hashes: Int = 0): Boolean {
         position += MULTI_LINE_QUOTES.length
-        position += lineBreakLength(position) ?: return
+        position += lineBreakLength(position) ?: return false
+        return scanMultiLineText(atLineStart = true, raw = raw, hashes = hashes)
+    }
+
+    /**
+     * `scan_multi_line_text`: a multi-line string's text from the cursor, at
+     * the start of a line where [atLineStart], otherwise just past the `)`
+     * that closed an interpolation, to past the string's closing delimiter
+     * or, answered true, the next interpolation's `\(`.
+     */
+    private fun scanMultiLineText(atLineStart: Boolean, raw: Boolean, hashes: Int): Boolean {
+        val closingLength = MULTI_LINE_QUOTES.length + hashes
+        var lineStart = atLineStart
         while (true) {
-            while (peek() == ' ' || peek() == '\t') position += 1
-            if (closingStands(hashes)) {
-                position += closingLength
-                return
+            if (lineStart) {
+                while (peek() == ' ' || peek() == '\t') position += 1
+                if (closingStands(hashes)) {
+                    position += closingLength
+                    return false
+                }
+                val blankLine = lineBreakLength(position)
+                if (blankLine != null) {
+                    position += blankLine
+                    continue
+                }
             }
-            val blankLine = lineBreakLength(position)
-            if (blankLine != null) {
-                position += blankLine
-                continue
-            }
+            lineStart = true
             // The rest of the line, to past its line break.
             while (true) {
                 when (peek()) {
-                    null -> return
+                    null -> return false
                     '\n', '\r' -> {
                         position += lineBreakLength(position) ?: 1
                         break
                     }
                     '"' -> if (closingStands(hashes)) {
                         position += closingLength
-                        return
+                        return false
                     } else {
                         position += 1
                     }
                     '\\' -> if (raw) {
                         position += 1
+                    } else if (peek(1) == '(') {
+                        position += 2
+                        return true
                     } else {
                         var lineBreak = position + 1
                         while (lineBreak < bufferEnd && (buffer[lineBreak] == ' ' || buffer[lineBreak] == '\t')) {
@@ -620,8 +753,12 @@ class NewspeakLexer : LexerBase() {
             // `lex.next.symbol.quoted`: `#` and a one-line string of either
             // quote; `"""` begins a multi-line string, so `#"""` is a `#` no
             // symbol's form follows.
+            // A symbol does not interpolate: its `\(` is an unknown escape.
             (next == '\'' || next == '"') && dialect == NewspeakDialect.NEWSPEAK_NEXT &&
-                !standsAt(0, MULTI_LINE_QUOTES) -> scanOneLineString()
+                !standsAt(0, MULTI_LINE_QUOTES) -> {
+                position += 1
+                scanOneLineText(next, interpolates = false)
+            }
             next == '\'' -> lexString()
             next != null && (next == '_' || isAsciiLetter(next)) -> {
                 eatWord()
@@ -671,6 +808,19 @@ class NewspeakLexer : LexerBase() {
 
     companion object {
         const val INITIAL = 0
+
+        /**
+         * The state of a token inside [open] interpolations: [INITIAL]
+         * outside every one, otherwise a number from 2 up, a hash of each
+         * open interpolation's string and parentheses, so that it never
+         * equals the highlighting lexer's own states, `0` and `1`. The
+         * innermost holds the hash of the ones around it, so that the state
+         * takes one step at any depth, never a walk of the stack a token.
+         */
+        internal fun stateOf(open: List<OpenInterpolation>): Int {
+            val innermost = open.lastOrNull() ?: return INITIAL
+            return 2 + (innermost.hash() and 0x3FFFFFFF)
+        }
 
         /** The Rust lexer's `SPECIAL`, §4.2's `specialCharacter`: `-` only starts a binary selector. */
         private const val SPECIAL = "+*/\\~<>=&|@%,?!"

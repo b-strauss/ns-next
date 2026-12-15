@@ -59,7 +59,7 @@ theorem lexFrom_spellingOf (atoms : List Atom)
     (position : Nat) (read : List Piece)
     (noSign : ∀ atom ∈ atoms.head?, atom.isRadix = true →
       signBefore previous previousFirst (spellingOf atoms) position = false) :
-    lexFrom dialect previous previousFirst (spellingOf atoms) position read =
+    lexFrom dialect [] previous previousFirst (spellingOf atoms) position read =
       .ok (read.reverse ++ readingFrom previous position atoms) := by
   induction atoms generalizing previous previousFirst position read with
   | nil =>
@@ -72,13 +72,10 @@ theorem lexFrom_spellingOf (atoms : List Atom)
       intro radix
       rw [← spellingOf_cons]
       exact noSign atom rfl radix
-    have reads : longest (candidatesAt dialect previous previousFirst
-        (atom.spelling ++ spellingOf rest) position) =
-        some ⟨atom.pieceAt position (joins previous), position + bytesOf atom.spelling,
-          spellingOf rest⟩ := by
+    have itself : ReadsAsItself dialect atom (spellingOf rest) := by
       cases rest with
       | nil =>
-        exact catalogueOf_reads_as_itself.1 atom member previous previousFirst position atomSign
+        exact catalogueOf_reads_as_itself.1 atom member
       | cons next more =>
         obtain ⟨nextFirst, nextOthers, nextSpelled, nextMember⟩ :=
           catalogue_spellings_begin next (catalogued next (by simp))
@@ -92,15 +89,20 @@ theorem lexFrom_spellingOf (atoms : List Atom)
           exact joined.1
         have restSpelled : spellingOf (next :: more) = nextFirst :: (nextOthers ++ spellingOf more) := by
           rw [spellingOf_cons, nextSpelled, List.cons_append]
-        rw [restSpelled] at atomSign ⊢
-        exact catalogueOf_reads_as_itself.2 atom member nextFirst nextMember allowed _ previous
-          previousFirst position atomSign
+        rw [restSpelled]
+        exact catalogueOf_reads_as_itself.2 atom member nextFirst nextMember allowed _
+    have reads := itself.reads previous previousFirst position atomSign
+    have noHead := itself.noHead position
     have text : atom.spelling ++ spellingOf rest = first :: (others ++ spellingOf rest) := by
       rw [spelled, List.cons_append]
     rw [spellingOf_cons, text]
-    rw [text] at reads
-    rw [lexFrom_found reads]
-    dsimp only
+    rw [text] at reads noHead
+    rw [lexFrom]
+    simp only [closingSegment]
+    rw [noHead]
+    simp only
+    rw [reads]
+    simp only [countOpen_nil]
     have restChain : chainJoinable rest = true := by
       cases rest with
       | nil => rfl

@@ -26,6 +26,9 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RESERVED_WORD
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RIGHT_PARENTHESIS
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.SETTER_KEYWORD
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_HEAD
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_MIDDLE
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_TAIL
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.SYMBOL
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -201,6 +204,43 @@ class NewspeakLexerTest {
      * quote took time quadratic in the text, over a minute, which the
      * timeout refuses.
      */
+    /**
+     * A NewspeakNext string's interpolation is the head, the expression's
+     * own tokens and the tail, a middle between two; a `(` inside it is
+     * counted, a string inside it interpolates in its turn, and a raw
+     * string and a quoted symbol do not interpolate
+     * (`lex.next.string.interpolation`).
+     */
+    @Test fun anInterpolationIsAHeadItsTokensAndATail() {
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", STRING_HEAD to "'a\\(", LEFT_PARENTHESIS to "(", IDENTIFIER to "b",
+                RIGHT_PARENTHESIS to ")", STRING_MIDDLE to ") c \\(", IDENTIFIER to "d", STRING_TAIL to ")e'"),
+            significant("NewspeakNext\n'a\\((b)) c \\(d)e'"),
+        )
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", STRING_HEAD to "\"a\\(", STRING_HEAD to "\"\"\"\n  b\\(",
+                IDENTIFIER to "c", STRING_TAIL to ")\n  \"\"\"", STRING_TAIL to ")\""),
+            significant("NewspeakNext\n\"a\\(\"\"\"\n  b\\(c)\n  \"\"\")\""),
+        )
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", STRING to "r'\\(x)'", SYMBOL to "#'\\(x)'"),
+            significant("NewspeakNext\nr'\\(x)' #'\\(x)'"),
+        )
+        assertEquals(listOf(STRING to "'\\(x)'"), significant("'\\(x)'"))
+    }
+
+    /**
+     * Interpolations nested 100,000 deep are read without recursing: the
+     * open ones are a stack of the lexer's own, as the Rust lexer's.
+     */
+    @Test(timeout = 10_000) fun interpolationsNestedDeepAreReadWithoutRecursing() {
+        val count = 100_000
+        val text = "NewspeakNext\n" + "'\\(".repeat(count) + "x" + ")'".repeat(count)
+        val tokens = significant(text)
+        assertEquals(2 * count + 2, tokens.size)
+        assertEquals(STRING_TAIL to ")'", tokens.last())
+    }
+
     @Test(timeout = 10_000) fun aRawStringOfManyHashesAndQuotesIsReadInLinearTime() {
         val count = 400_000
         val hashes = "#".repeat(count)

@@ -166,6 +166,7 @@ fn ends_an_operand(kind: TokenKind) -> bool {
         TokenKind::Identifier
             | TokenKind::Number
             | TokenKind::String
+            | TokenKind::StringTail
             | TokenKind::Symbol
             | TokenKind::RightParenthesis
             | TokenKind::RightBracket
@@ -229,6 +230,25 @@ mod tests {
         let result = fixed(text);
         assert!(result.contains("^x - 16r1F."), "{result}");
         assert!(ns_syntax::parse(&result).is_ok());
+    }
+
+    /// An interpolated string's tail ends an operand as a string does, so
+    /// that a `-` after it is a binary selector; its head and middle end
+    /// none, an interpolation's expression following them.
+    // spec: lex.next.string.interpolation
+    #[test]
+    fn a_minus_after_an_interpolated_string_is_a_binary_selector() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module = () (
+              public value: x = (
+                ^'a\\(x)' -16r1F.
+              )
+            )
+        "};
+        let signs = signs_of(text);
+        assert_eq!(signs.len(), 1);
+        assert_eq!(signs[0].meant, "- 16r1F");
     }
 
     #[test]

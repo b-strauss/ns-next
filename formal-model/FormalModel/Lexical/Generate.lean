@@ -605,7 +605,8 @@ def drawBoundary (atoms : List Atom) : Gen Nat := do
 /-- Strings NewspeakNext refuses, each near one it reads
 (`r[lex.next.string]`, `r[lex.next.string.escape.invalid]`,
 `r[lex.next.string.one-line]`, `r[lex.next.string.multi-line]`,
-`r[lex.next.string.indentation]`): an unknown escape, `\(`, a scalar
+`r[lex.next.string.indentation]`, `r[lex.next.string.interpolation]`):
+an unknown escape, a scalar
 value's escape just past each end of its ranges, empty, of seven digits
 or without its braces, a line break inside a string and a symbol, a
 `\` before a line break in a one-line string, a string the text ends in
@@ -620,8 +621,13 @@ with `#`s, one with fewer `#`s at its end than at its start, a line
 break inside a one-line raw string, a raw `"""` that no line break
 follows, a multi-line raw string with a line indented less than its
 closing line, one whose closing delimiter follows other text, and the
-refused `r#"""#`. A Newspeak3 text reads most of them as
-strings. -/
+refused `r#"""#`; and interpolations: one, two and nested ones a
+string reads, one the text ends in, alone and inside another, a string
+the text ends in after one, a line break after one in a one-line
+string, a multi-line string's line after one indented less than its
+closing line, a closing `"""` after one on its line, an unknown escape
+after one, and a quoted symbol's `\(`, which is no interpolation. A
+Newspeak3 text reads most of them as strings. -/
 def nearMissStrings : List String :=
   ["'\\q'", "'\\(x)'", "'\\u{}'", "'\\u{1234567}'", "'\\u{110000}'", "'\\u{D800}'",
     "'\\u{dfff}'", "'\\u{41'", "'\\u41'", "\"a\nb\"", "'a\r\nb'", "#'\\x'", "#\"a\rb\"",
@@ -629,7 +635,9 @@ def nearMissStrings : List String :=
     "\"\"\"\n  a\n b\n  \"\"\"", "\"\"\"\n\ta\n  \"\"\"", "\"\"\"\n  a \"\"\"\n  \"\"\"",
     "\"\"\"\n  \\q\n  \"\"\"", "\"\"\"\n  a\\\n  \"\"\"", "\"\"\"\n  a\\ \n\"\"\"", "'a\\ \nb'",
     "#\"\"\"\n  a\n  \"\"\"", "r'a", "r#\"a\"", "r##\"a\"#", "r\"a\nb\"",
-    "r\"\"\"a\"\"\"", "r\"\"\"\n  a\n b\n  \"\"\"", "r\"\"\"\n  a \"\"\"\n  \"\"\"", "r#\"\"\"#"]
+    "r\"\"\"a\"\"\"", "r\"\"\"\n  a\n b\n  \"\"\"", "r\"\"\"\n  a \"\"\"\n  \"\"\"", "r#\"\"\"#",
+    "'a\\(b)c\\(d)e'", "\"\\((a) b)\"", "'\\(\"\\(x)\")'", "'\\(x", "'\\(\"\\(x", "'\\(x)",
+    "'\\(x)\nb'", "\"\"\"\n  \\(x)\n b\n  \"\"\"", "\"\"\"\n  \\(x)\"\"\"", "'\\(x)\\q'", "#'\\(x)'"]
 
 /-- The near misses of one sequence, each drawn afresh. The inserted
 characters are the ones the exhaustive alphabet leaves out: `$`, an

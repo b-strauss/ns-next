@@ -9,7 +9,7 @@ where the relation goes on (`Completeness.lean`, `Sites`). Most of these
 places are decided by the first token alone, and only by what the
 grammar's terminals can tell of it: its kind, and for an identifier or a
 binary selector the few spellings the grammar names. A token's *shape*
-is that much of it (`shapeOf`): one of 53 numbers, 1 to 53, the
+is that much of it (`shapeOf`): one of 56 numbers, 1 to 56, the
 `endOfInput` token's 53, and an empty input 0 (`headShape`), so that a
 set of shapes is one natural number, its bits the shapes it holds, and
 the analyses over the grammar (`FirstFollow.lean`, `Starts.lean`) are
@@ -58,7 +58,8 @@ def selectorShape (text : String) : Nat :=
   | ['/'] => 20
   | _ => 23
 
-/-- The shape of a token of any other kind, 24 to 53. -/
+/-- The shape of a token of any other kind, 24 to 56: the pieces of an
+interpolated string, which no production takes yet, the last three. -/
 def otherShape : TokenKind → Nat
   | .identifier => 16
   | .binarySelector => 23
@@ -92,6 +93,9 @@ def otherShape : TokenKind → Nat
   | .doubleQuotedString => 51
   | .symbol => 52
   | .endOfInput => 53
+  | .stringHead => 54
+  | .stringMiddle => 55
+  | .stringTail => 56
 
 /-- A token's shape: its kind, and for an identifier or a binary
 selector the spelling the grammar names. -/
@@ -119,8 +123,8 @@ def ShapeSet.ofList : List Nat → ShapeSet
   | [] => 0
   | shape :: shapes => 2 ^ shape ||| ShapeSet.ofList shapes
 
-/-- Every shape: an empty input's 0 and a token's 1 to 53. -/
-def ShapeSet.everything : ShapeSet := 2 ^ 54 - 1
+/-- Every shape: an empty input's 0 and a token's 1 to 56. -/
+def ShapeSet.everything : ShapeSet := 2 ^ 57 - 1
 
 /-- Whether every shape of the first set is in the second. -/
 def ShapeSet.within (first second : ShapeSet) : Bool := first ||| second == second
@@ -169,7 +173,7 @@ theorem ShapeSet.not_has_of_disjoint {first second : ShapeSet}
   rw [disjoint, ShapeSet.has_zero, member, Bool.and_true] at both
   exact both.symm
 
-theorem ShapeSet.has_everything {shape : Nat} (small : shape < 54) :
+theorem ShapeSet.has_everything {shape : Nat} (small : shape < 57) :
     ShapeSet.everything.has shape = true := by
   simp only [ShapeSet.everything, ShapeSet.has, Nat.testBit_two_pow_sub_one, decide_eq_true_eq]
   exact small
@@ -231,7 +235,8 @@ def kindOfShape (shape : Nat) : TokenKind :=
     | 40 => .bar | 41 => .doubleBar | 42 => .equals | 43 => .lessThan | 44 => .greaterThan
     | 45 => .colonColonEquals | 46 => .mixinOperator | 47 => .eventualSendOperator
     | 48 => .decimalNumber | 49 => .radixNumber | 50 => .singleQuotedString
-    | 51 => .doubleQuotedString | 52 => .symbol | _ => .endOfInput
+    | 51 => .doubleQuotedString | 52 => .symbol | 54 => .stringHead | 55 => .stringMiddle
+    | 56 => .stringTail | _ => .endOfInput
 
 /-- A token's shape tells its kind. -/
 theorem kindOfShape_shapeOf (token : GrammarToken) : kindOfShape (shapeOf token) = token.kind := by
@@ -245,7 +250,7 @@ theorem kindOfShape_shapeOf (token : GrammarToken) : kindOfShape (shapeOf token)
   all_goals simp [kindOfShape, otherShape]
 
 /-- A token's shape is a shape of a token. -/
-theorem shapeOf_lt (token : GrammarToken) : shapeOf token < 54 := by
+theorem shapeOf_lt (token : GrammarToken) : shapeOf token < 57 := by
   unfold shapeOf
   have identifierBounds := identifierShape_bounds token.text
   have selectorBounds := selectorShape_bounds token.text
@@ -298,7 +303,7 @@ theorem ShapeSet.has_xor (first second : ShapeSet) (shape : Nat) :
 four words' with tokens of their own. -/
 theorem nameShapes_has {shape : Nat} (member : nameShapes.has shape = true) :
     (1 ≤ shape ∧ shape ≤ 16) ∨ (26 ≤ shape ∧ shape ≤ 29) := by
-  have small : shape < 54 ∨ 54 ≤ shape := Nat.lt_or_ge shape 54
+  have small : shape < 57 ∨ 57 ≤ shape := Nat.lt_or_ge shape 57
   rcases small with small | large
   · revert member
     revert shape

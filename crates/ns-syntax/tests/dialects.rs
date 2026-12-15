@@ -880,3 +880,242 @@ fn r_alone_stays_an_identifier() {
         [(Identifier, "r"), (String, "'a'")]
     );
 }
+
+/// An interpolation is a string's head through its `\(`, the
+/// expression's own tokens, and the string's tail from the `)` that
+/// closes it through the closing quote.
+// spec: lex.next.string.interpolation
+#[test]
+fn an_interpolation_is_a_head_its_tokens_and_a_tail() {
+    use TokenKind::{BinarySelector, Identifier, Number, StringHead, StringTail};
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r#""x = \(x)!""#),
+        [
+            (StringHead, r#""x = \("#),
+            (Identifier, "x"),
+            (StringTail, r#")!""#),
+        ]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r"'\( 1 + 2 )'"),
+        [
+            (StringHead, r"'\("),
+            (Number, "1"),
+            (BinarySelector, "+"),
+            (Number, "2"),
+            (StringTail, ")'"),
+        ]
+    );
+    // The expression's tokens are read as anywhere else: whitespace,
+    // comments and line breaks among them.
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "'a\\(\n  x (* note *) /// line\n)b'"),
+        [
+            (StringHead, r"'a\("),
+            (Identifier, "x"),
+            (StringTail, ")b'"),
+        ]
+    );
+    // An escape before or after an interpolation is the escape it is.
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r"'\\\(x)\n'"),
+        [
+            (StringHead, r"'\\\("),
+            (Identifier, "x"),
+            (StringTail, r")\n'"),
+        ]
+    );
+    // `\\(` is an escaped backslash and a `(`: no interpolation.
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r"'\\(x)'"),
+        [(TokenKind::String, r"'\\(x)'")]
+    );
+    // Newspeak3 has none: `\` is a character of its string.
+    assert_eq!(
+        kinds_in(Dialect::Newspeak3, r"'\(x)'"),
+        [(TokenKind::String, r"'\(x)'")]
+    );
+}
+
+/// A `(` inside an interpolation is counted, so that only the `)` that
+/// matches none of them closes it.
+// spec: lex.next.string.interpolation
+#[test]
+fn parentheses_inside_an_interpolation_are_counted() {
+    use TokenKind::{
+        BinarySelector, Identifier, LeftParenthesis, RightParenthesis, StringHead, StringTail,
+    };
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r#""\((a + b) * c)""#),
+        [
+            (StringHead, r#""\("#),
+            (LeftParenthesis, "("),
+            (Identifier, "a"),
+            (BinarySelector, "+"),
+            (Identifier, "b"),
+            (RightParenthesis, ")"),
+            (BinarySelector, "*"),
+            (Identifier, "c"),
+            (StringTail, r#")""#),
+        ]
+    );
+    // A comment's parentheses are no parentheses.
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r"'\(x (* ( *))'"),
+        [(StringHead, r"'\("), (Identifier, "x"), (StringTail, ")'"),]
+    );
+}
+
+/// A string inside an interpolation interpolates in its turn: each `)`
+/// closes the innermost interpolation open.
+// spec: lex.next.string.interpolation
+#[test]
+fn interpolations_nest() {
+    use TokenKind::{Identifier, StringHead, StringTail};
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r#""a\("b\(c)d")e""#),
+        [
+            (StringHead, r#""a\("#),
+            (StringHead, r#""b\("#),
+            (Identifier, "c"),
+            (StringTail, r#")d""#),
+            (StringTail, r#")e""#),
+        ]
+    );
+    // The other quote, and the multi-line form, nest alike.
+    let source = "'a\\(\"\"\"\n  b\\(c)\n  \"\"\")'";
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, source),
+        [
+            (StringHead, "'a\\("),
+            (StringHead, "\"\"\"\n  b\\("),
+            (Identifier, "c"),
+            (StringTail, ")\n  \"\"\""),
+            (StringTail, ")'"),
+        ]
+    );
+}
+
+/// The text between two interpolations is the string's middle.
+// spec: lex.next.string.interpolation
+#[test]
+fn two_interpolations_have_a_middle() {
+    use TokenKind::{Identifier, StringHead, StringMiddle, StringTail};
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r"'\(a) and \(b)'"),
+        [
+            (StringHead, r"'\("),
+            (Identifier, "a"),
+            (StringMiddle, r") and \("),
+            (Identifier, "b"),
+            (StringTail, ")'"),
+        ]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, r"'\(a)\(b)'"),
+        [
+            (StringHead, r"'\("),
+            (Identifier, "a"),
+            (StringMiddle, r")\("),
+            (Identifier, "b"),
+            (StringTail, ")'"),
+        ]
+    );
+}
+
+/// A multi-line string interpolates: its text parts take the
+/// indentation rule, and a line that begins inside an interpolation is
+/// no line of its text.
+// spec: lex.next.string.interpolation
+// spec: lex.next.string.indentation
+#[test]
+fn a_multi_line_string_interpolates() {
+    use TokenKind::{Identifier, StringHead, StringMiddle, StringTail};
+    let source = "\"\"\"\n  a \\(x) b\n  c \\(\ny) d\n  \"\"\"";
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, source),
+        [
+            (StringHead, "\"\"\"\n  a \\("),
+            (Identifier, "x"),
+            (StringMiddle, ") b\n  c \\("),
+            (Identifier, "y"),
+            (StringTail, ") d\n  \"\"\""),
+        ]
+    );
+    // A line of the text indented less is refused where it begins, once
+    // the closing line is read; the line `y) d` begins inside the
+    // interpolation and needs no indentation.
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "\"\"\"\n  a \\(x)\n b\n  \"\"\""),
+        [("lex.next.string.indentation", 13)]
+    );
+    // The closing `"""` stands on a line of its own.
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "\"\"\"\n  \\(x)\"\"\""),
+        [("lex.next.string.multi-line", 10)]
+    );
+}
+
+/// A raw string and a quoted symbol do not interpolate: in a raw string
+/// `\(` is its text, in a quoted symbol an escape no rule takes.
+// spec: lex.next.string.interpolation
+// spec: lex.next.string.raw
+// spec: lex.next.symbol.quoted
+#[test]
+fn raw_strings_and_symbols_do_not_interpolate() {
+    for source in [r"r'\(x)'", r##"r#"\(x)"#"##, "r\"\"\"\n  \\(x)\n  \"\"\""] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(TokenKind::String, source)],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, r"#'a\(b)'"),
+        [("lex.next.string.escape.invalid", 3)]
+    );
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, r#"#"\(b)""#),
+        [("lex.next.string.escape.invalid", 2)]
+    );
+}
+
+/// An interpolation the text ends in is refused at its string's head,
+/// the innermost first; a string's text the text ends in after an
+/// interpolation is refused at its opening quote, as an unterminated
+/// string is.
+// spec: lex.next.string.interpolation
+// spec: lex.next.string
+// spec: lex.next.string.multi-line
+#[test]
+fn an_unterminated_interpolation_is_refused_at_its_head() {
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, r"a '\(b"),
+        [("lex.next.string.interpolation", 2)]
+    );
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, r"a '\(b (c)"),
+        [("lex.next.string.interpolation", 2)]
+    );
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, r#"'\("\(x"#),
+        [
+            ("lex.next.string.interpolation", 3),
+            ("lex.next.string.interpolation", 0)
+        ]
+    );
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, r"a '\(b)c"),
+        [("lex.next.string", 2)]
+    );
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "\"\"\"\n\\(b)c"),
+        [("lex.next.string.multi-line", 0)]
+    );
+    // A line break in the text after an interpolation ends a one-line
+    // string as before.
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "'\\(b)\nc'"),
+        [("lex.next.string.one-line", 5), ("lex.next.string", 7)]
+    );
+}

@@ -83,40 +83,64 @@ theorem tokensOf_append (first second : List Piece) :
     tokensOf (first ++ second) = tokensOf first ++ tokensOf second := by
   simp [tokensOf, List.filterMap_append]
 
-/-- `firstTokenFrom` finds the first token of what `readFrom` reads after
-`read`, where `read` holds none. -/
-theorem readFrom_firstToken (previous : Option Piece) (previousFirst : Option Char)
-    (rest : List Char) (position : Nat) (read : List Piece) :
-    (tokensOf (readFrom dialect previous previousFirst rest position read).pieces).head? =
+/-- `firstTokenFrom` finds the first token of what Newspeak3's
+`readFrom` reads after `read`, where `read` holds none: Newspeak3 opens
+no interpolation. -/
+theorem readFrom_firstToken (stack : List OpenInterpolation) (previous : Option Piece)
+    (previousFirst : Option Char) (rest : List Char) (position : Nat) (read : List Piece)
+    (outside : stack = []) :
+    (tokensOf (readFrom .newspeak3 stack previous previousFirst rest position read).pieces).head? =
       (tokensOf read.reverse).head?.or
-        (firstTokenFrom dialect previous previousFirst rest position) := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct dialect with
+        (firstTokenFrom .newspeak3 previous previousFirst rest position) := by
+  induction stack, previous, previousFirst, rest, position, read using lexFrom.induct .newspeak3 with
   | case1 previous previousFirst position read =>
-    rw [readFrom.eq_1, firstTokenFrom.eq_1, List.reverse_cons, tokensOf_append]
+    rw [readFrom.eq_1, firstTokenFrom.eq_1]
+    simp only
+    rw [List.reverse_cons, tokensOf_append]
     cases (tokensOf read.reverse) <;> simp [tokensOf]
-  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
-    have reads : readFrom dialect previous previousFirst (first :: others) position read =
-        readFrom dialect (some found.piece) (some first) found.after found.stop
+  | case2 => cases outside
+  | case3 stack previous previousFirst position read first others after scan outer closing =>
+    subst outside
+    simp [closingSegment] at closing
+  | case4 stack previous previousFirst position read first others refused outer closing =>
+    subst outside
+    simp [closingSegment] at closing
+  | case5 stack previous previousFirst position read first others closing opened scan headed =>
+    cases headed
+  | case6 stack previous previousFirst position read first others closing headed found chosen
+      inductionHypothesis =>
+    subst outside
+    have reads : readFrom .newspeak3 [] previous previousFirst (first :: others) position read =
+        readFrom .newspeak3 [] (some found.piece) (some first) found.after found.stop
           (found.piece :: read) := by
-      rw [readFrom.eq_2]
-      split <;> simp_all
-    have finds : firstTokenFrom dialect previous previousFirst (first :: others) position =
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [chosen]
+      simp only [countOpen_nil]
+    have finds : firstTokenFrom .newspeak3 previous previousFirst (first :: others) position =
         match found.piece with
         | .token token => some token
-        | _ => firstTokenFrom dialect (some found.piece) (some first) found.after found.stop := by
+        | _ => firstTokenFrom .newspeak3 (some found.piece) (some first) found.after found.stop := by
       rw [firstTokenFrom.eq_2]
       split <;> simp_all
-    rw [reads, inductionHypothesis, finds, List.reverse_cons, tokensOf_append]
+    have continued := inductionHypothesis (countOpen_nil _)
+    rw [countOpen_nil] at continued
+    rw [reads, continued, finds, List.reverse_cons, tokensOf_append]
     cases (tokensOf read.reverse) with
     | cons head tail => simp
     | nil =>
       cases found.piece <;> simp [tokensOf]
-  | case3 previous previousFirst position read first others nothing =>
-    have reads : readFrom dialect previous previousFirst (first :: others) position read =
-        ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩ := by
-      rw [readFrom.eq_2]
-      split <;> simp_all
-    have finds : firstTokenFrom dialect previous previousFirst (first :: others) position =
+  | case7 stack previous previousFirst position read first others closing headed nothing =>
+    have reads : readFrom .newspeak3 stack previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some (refusalAt .newspeak3 (first :: others) position)⟩ := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [nothing]
+    have finds : firstTokenFrom .newspeak3 previous previousFirst (first :: others) position =
         none := by
       rw [firstTokenFrom.eq_2]
       split <;> simp_all
@@ -132,7 +156,7 @@ theorem dialectOfText_eq (text : String) :
   unfold dialectOfText lexReading
   split
   · rfl
-  · rw [readFrom_firstToken]
+  · rw [readFrom_firstToken [] none none text.toList 0 [] rfl]
     rfl
 
 /-- A reading that answers pieces keeps exactly them. -/
@@ -421,53 +445,88 @@ theorem LeadsWith.inDialect {other : Dialect} {text : String} {position : Nat}
     rw [start] at notRaw
     exact .token (lexeme.inDialect first begins notRaw)
 
-/-- A reading that leads with `token` keeps it as its first token. -/
+/-- Where a reading outside every interpolation has whitespace, a
+comment or an identifier as its lexeme, its step reads that lexeme and
+leaves no interpolation open: no string's head begins with what they
+begin with. -/
+theorem Step.of_leading {text : String} {previous : Option Piece} {position next stop : Nat}
+    {piece other : Piece} {after : List Interpolation}
+    (step : Step dialect text [] previous position piece next after)
+    (lexeme : Lexeme dialect text previous position other stop)
+    (kind : other.isTrivia = true ∨ ∃ token, other = .token token ∧ token.kind = .identifier) :
+    piece = other ∧ next = stop ∧ after = [] := by
+  cases step with
+  | lexeme _ _ stepLexeme =>
+    obtain ⟨rfl, rfl⟩ := stepLexeme.deterministic lexeme
+    exact ⟨rfl, rfl, countParentheses_nil _⟩
+  | head _ _ opens =>
+    obtain ⟨character, first, begins⟩ := lexeme.begins_of_trivia_or_identifier kind
+    rcases opens.first with quote | quote <;> cases same_character first quote <;>
+      simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
+  | segment innermost => cases innermost
+
+/-- A reading outside every interpolation that leads with `token` keeps
+it as its first token. -/
 theorem LeadsWith.head {text : String} {position : Nat} {previous : Option Piece}
     {token : Token} {pieces : List Piece}
     (leads : LeadsWith dialect text position previous token)
-    (segments : SegmentsFrom dialect text position previous (.ok pieces)) :
+    (segments : SegmentsFrom dialect text [] position previous (.ok pieces))
+    (identifier : token.kind = .identifier) :
     (tokensOf pieces).head? = some token := by
   induction leads generalizing pieces with
   | trivia lexeme trivial _ inductionHypothesis =>
     cases segments with
     | finish ends => exact (Lexeme.not_at_end ends lexeme).elim
-    | read otherLexeme rest =>
-      obtain ⟨samePiece, sameNext⟩ := lexeme.deterministic otherLexeme
-      subst samePiece
-      subst sameNext
+    | read step rest =>
+      obtain ⟨rfl, rfl, rfl⟩ := step.of_leading lexeme (.inl trivial)
       rw [tokensOf_cons_trivia trivial]
-      exact inductionHypothesis rest
+      exact inductionHypothesis rest identifier
   | token lexeme =>
     cases segments with
     | finish ends => exact (Lexeme.not_at_end ends lexeme).elim
-    | read otherLexeme _ =>
-      obtain ⟨samePiece, _⟩ := lexeme.deterministic otherLexeme
-      subst samePiece
+    | read step _ =>
+      obtain ⟨rfl, -, -⟩ := step.of_leading lexeme (.inr ⟨_, rfl, identifier⟩)
       exact tokensOf_cons_token
 
-/-- A chain of lexemes whose first token is `token` leads with it. -/
-theorem LeadsWith.of_chain {text : String} {position stop : Nat}
+/-- In Newspeak3 every step outside every interpolation is a lexeme and
+opens none. -/
+theorem Step.newspeak3 {text : String} {previous : Option Piece} {position next : Nat}
+    {piece : Piece} {after : List Interpolation}
+    (step : Step .newspeak3 text [] previous position piece next after) :
+    Lexeme .newspeak3 text previous position piece next ∧ after = [] := by
+  cases step with
+  | lexeme _ _ lexeme => exact ⟨lexeme, countParentheses_nil _⟩
+  | head next => cases next
+  | segment innermost => cases innermost
+
+/-- A Newspeak3 chain of steps whose first token is `token` leads with
+it. -/
+theorem LeadsWith.of_chain {text : String} {position stop : Nat} {stack final : List Interpolation}
     {previous last : Option Piece} {pieces : List Piece} {token : Token}
-    (chain : LexemeChain dialect text position previous pieces stop last)
+    (chain : StepChain .newspeak3 text stack position previous pieces final stop last)
+    (outside : stack = [])
     (first : (tokensOf pieces).head? = some token) :
-    LeadsWith dialect text position previous token := by
+    LeadsWith .newspeak3 text position previous token := by
   induction chain with
   | nil => simp [tokensOf] at first
-  | cons lexeme _ inductionHypothesis =>
+  | cons step _ inductionHypothesis =>
+    subst outside
+    obtain ⟨lexeme, rfl⟩ := step.newspeak3
     rcases lexeme.piece_trivia_or_token with trivial | ⟨found, rfl⟩
     · rw [tokensOf_cons_trivia trivial] at first
-      exact .trivia lexeme trivial (inductionHypothesis first)
+      exact .trivia lexeme trivial (inductionHypothesis rfl first)
     · rw [tokensOf_cons_token, Option.some.injEq] at first
       subst first
       exact .token lexeme
 
-/-- An accepted reading leads with its first token, unless that token
-is the end of input, which covers no character. -/
+/-- An accepted Newspeak3 reading leads with its first token, unless
+that token is the end of input, which covers no character. -/
 theorem SegmentsFrom.leadsWith {text : String} {position : Nat} {previous : Option Piece}
-    {pieces : List Piece} {token : Token}
-    (segments : SegmentsFrom dialect text position previous (.ok pieces))
+    {stack : List Interpolation} {pieces : List Piece} {token : Token}
+    (segments : SegmentsFrom .newspeak3 text stack position previous (.ok pieces))
+    (outside : stack = [])
     (first : (tokensOf pieces).head? = some token) :
-    LeadsWith dialect text position previous token ∨ token.start = token.stop := by
+    LeadsWith .newspeak3 text position previous token ∨ token.start = token.stop := by
   generalize accepted : (Except.ok pieces : Except Refusal (List Piece)) = result at segments
   induction segments generalizing pieces with
   | finish =>
@@ -476,11 +535,13 @@ theorem SegmentsFrom.leadsWith {text : String} {position : Nat} {previous : Opti
       Option.some.injEq] at first
     subst first
     exact .inr rfl
-  | read lexeme _ inductionHypothesis =>
+  | read step _ inductionHypothesis =>
     cases accepted
+    subst outside
+    obtain ⟨lexeme, rfl⟩ := step.newspeak3
     rcases lexeme.piece_trivia_or_token with trivial | ⟨found, rfl⟩
     · rw [tokensOf_cons_trivia trivial] at first
-      rcases inductionHypothesis first rfl with leads | empty
+      rcases inductionHypothesis rfl first rfl with leads | empty
       · exact .inl (.trivia lexeme trivial leads)
       · exact .inr empty
     · rw [tokensOf_cons_token, Option.some.injEq] at first
@@ -497,24 +558,24 @@ theorem LeadsWith.lexeme {text : String} {position : Nat} {previous : Option Pie
   | trivia _ _ _ inductionHypothesis => exact inductionHypothesis
   | token lexeme => exact ⟨_, _, _, lexeme⟩
 
-/-- The pieces `lexReading` keeps lead with their first token where it
-is not the end of input. -/
+/-- The pieces Newspeak3's `lexReading` keeps lead with their first token
+where it is not the end of input. -/
 theorem lexReading_leadsWith {text : String} {token : Token}
-    (first : (tokensOf (lexReading dialect text).pieces).head? = some token)
-    (notEnd : token.start ≠ token.stop) : LeadsWith dialect text 0 none token := by
-  cases refused : (lexReading dialect text).refused with
+    (first : (tokensOf (lexReading .newspeak3 text).pieces).head? = some token)
+    (notEnd : token.start ≠ token.stop) : LeadsWith .newspeak3 text 0 none token := by
+  cases refused : (lexReading .newspeak3 text).refused with
   | none =>
-    cases lexReading_accepted dialect text refused with
+    cases lexReading_accepted .newspeak3 text refused with
     | read _ segments =>
-      rcases segments.leadsWith first with leads | empty
+      rcases segments.leadsWith rfl first with leads | empty
       · exact leads
       · exact (notEnd empty).elim
   | some refusal =>
-    rcases lexReading_refused dialect text refusal refused with
-      ⟨_, empty, _⟩ | ⟨_, _, chain, _⟩
+    rcases lexReading_refused .newspeak3 text refusal refused with
+      ⟨_, empty, _⟩ | ⟨_, _, _, chain, _⟩
     · rw [empty] at first
       simp [tokensOf] at first
-    · exact LeadsWith.of_chain chain first
+    · exact LeadsWith.of_chain chain rfl first
 
 /-- The token that selects NewspeakNext covers characters. -/
 theorem selectsNewspeakNext_covers {text : String} {token : Token}
@@ -565,7 +626,7 @@ theorem dialectOfFirstToken_of_segments {text : String} {pieces : List Piece}
         (other := .newspeakNext) identifier notRaw
       cases segments with
       | read _ segmentsFrom =>
-        rw [leads.head segmentsFrom]
+        rw [leads.head segmentsFrom identifier]
         simp [dialectOfFirstToken, selects]
 
 /-! ## The token spelled `NewspeakNext` -/
@@ -613,5 +674,61 @@ theorem Lexeme.identifier_of_spelling {text : String} {previous : Option Piece}
       exfalso
       punctuation_cases listed <;> character_classes
     | _ => exfalso; character_classes
+
+/-- A reading in any dialect, outside every interpolation, whose first
+token is spelled `NewspeakNext` reads it as an identifier: a lexeme so
+spelled is one (`Lexeme.identifier_of_spelling`), a string's head begins
+with a quote, and the end of input is spelled by no character. -/
+-- spec: lex.next.dialect
+theorem SegmentsFrom.first_identifier {text : String} {stack : List Interpolation}
+    {position : Nat} {previous : Option Piece} {pieces : List Piece} {token : Token}
+    (segments : SegmentsFrom dialect text stack position previous (.ok pieces))
+    (outside : stack = [])
+    (first : (tokensOf pieces).head? = some token)
+    (spelled : String.ofList (charactersBetween text token.start token.stop) = "NewspeakNext") :
+    token.kind = .identifier := by
+  have covers := selectsNewspeakNext_covers (text := text) (token := { token with
+    kind := .identifier })
+  simp only [selectsNewspeakNext, spelled, beq_self_eq_true, Bool.and_self, ne_eq,
+    forall_const] at covers
+  generalize accepted : (Except.ok pieces : Except Refusal (List Piece)) = result at segments
+  induction segments generalizing pieces with
+  | finish =>
+    cases accepted
+    simp only [tokensOf, List.filterMap_cons, List.filterMap_nil, List.head?_cons,
+      Option.some.injEq] at first
+    subst first
+    exact (covers rfl).elim
+  | read step _ inductionHypothesis =>
+    cases accepted
+    subst outside
+    cases step with
+    | lexeme _ _ lexeme =>
+      rcases lexeme.piece_trivia_or_token with trivial | ⟨found, rfl⟩
+      · rw [tokensOf_cons_trivia trivial] at first
+        exact inductionHypothesis (countParentheses_nil _) first rfl
+      · rw [tokensOf_cons_token, Option.some.injEq] at first
+        subst first
+        exact lexeme.identifier_of_spelling spelled
+    | head _ _ opens =>
+      rw [tokensOf_cons_token, Option.some.injEq] at first
+      subst first
+      exfalso
+      have letters : ∀ character ∈ "NewspeakNext".toList, character ≠ '\'' ∧ character ≠ '"' := by
+        decide
+      have characters := congrArg String.toList spelled
+      rw [String.toList_ofList] at characters
+      rcases opens.first with quote | quote
+      · obtain ⟨rest, located⟩ := restAt_of_characterAt quote
+        have member := mem_charactersBetween located quote (Nat.le_refl _) opens.after
+        rw [characters] at member
+        exact (letters _ member).1 rfl
+      · obtain ⟨rest, located⟩ := restAt_of_characterAt quote
+        have member := mem_charactersBetween located quote (Nat.le_refl _) opens.after
+        rw [characters] at member
+        exact (letters _ member).2 rfl
+    | segment innermost => cases innermost
+  | readThenRefused => cases accepted
+  | refuse => cases accepted
 
 end FormalModel.Lexical

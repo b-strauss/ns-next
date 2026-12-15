@@ -553,30 +553,59 @@ inductive NextStringRest (quote : Char) (text : String) : Nat → Nat → Prop
       (rest : NextStringRest quote text (position + character.utf8Size) stop) :
       NextStringRest quote text position stop
 
+/-- The `\(` that opens an interpolation in a NewspeakNext string
+(`r[lex.next.string.interpolation]`). -/
+-- spec: lex.next.string.interpolation
+def interpolationOpening : List Char := ['\\', '(']
+
+/-- A NewspeakNext string after its opening `quote`, or after the `)`
+that closes an interpolation, to past the `\(` of its next
+interpolation, on one line:
+`(escape | !(quote | "\\" | lineBreak) any)* "\\("`. -/
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.string.escape
+inductive NextStringHead (quote : Char) (text : String) : Nat → Nat → Prop
+  | opening (opens : standsAt text position interpolationOpening = true) :
+      NextStringHead quote text position (position + 2)
+  | escape (escaped : Matches text position (.rule .escape) (some next))
+      (rest : NextStringHead quote text next stop) :
+      NextStringHead quote text position stop
+  | character (first : characterAt text position = some character) (notQuote : character ≠ quote)
+      (notBackslash : character ≠ '\\') (notLineBreak : isLineBreak character = false)
+      (rest : NextStringHead quote text (position + character.utf8Size) stop) :
+      NextStringHead quote text position stop
+
 /-- A NewspeakNext string after its opening `quote`, opened at
 `opening`, refused at the first problem met: the end of the text, which
 `lex.next.string` refuses at its opening quote; a line break, which
 `lex.next.string.one-line` refuses where it stands; and a `\` that
-begins no escape, which `lex.next.string.escape.invalid` refuses there. -/
+begins no escape, which `lex.next.string.escape.invalid` refuses there,
+but the `\(` of an interpolation where the string `interpolates` --
+a string does, a quoted symbol does not. -/
 -- spec: lex.next.string
 -- spec: lex.next.string.escape.invalid
 -- spec: lex.next.string.one-line
-inductive NextStringFails (quote : Char) (text : String) (opening : Nat) : Nat → Refusal → Prop
+-- spec: lex.next.string.interpolation
+inductive NextStringFails (quote : Char) (interpolates : Bool) (text : String) (opening : Nat) :
+    Nat → Refusal → Prop
   | atEnd (ends : isEnd text position = true) :
-      NextStringFails quote text opening position ⟨.nextString, opening⟩
+      NextStringFails quote interpolates text opening position ⟨.nextString, opening⟩
   | lineBreak (first : characterAt text position = some character)
       (breaks : isLineBreak character = true) :
-      NextStringFails quote text opening position ⟨.nextStringOneLine, position⟩
+      NextStringFails quote interpolates text opening position ⟨.nextStringOneLine, position⟩
   | invalidEscape (backslash : characterAt text position = some '\\')
-      (invalid : Matches text position (.rule .escape) none) :
-      NextStringFails quote text opening position ⟨.nextStringEscapeInvalid, position⟩
+      (invalid : Matches text position (.rule .escape) none)
+      (notOpening : interpolates = false ∨ standsAt text position interpolationOpening = false) :
+      NextStringFails quote interpolates text opening position
+        ⟨.nextStringEscapeInvalid, position⟩
   | escape (escaped : Matches text position (.rule .escape) (some next))
-      (rest : NextStringFails quote text opening next refused) :
-      NextStringFails quote text opening position refused
+      (rest : NextStringFails quote interpolates text opening next refused) :
+      NextStringFails quote interpolates text opening position refused
   | character (first : characterAt text position = some character) (notQuote : character ≠ quote)
       (notBackslash : character ≠ '\\') (notLineBreak : isLineBreak character = false)
-      (rest : NextStringFails quote text opening (position + character.utf8Size) refused) :
-      NextStringFails quote text opening position refused
+      (rest :
+        NextStringFails quote interpolates text opening (position + character.utf8Size) refused) :
+      NextStringFails quote interpolates text opening position refused
 
 /-! ## NewspeakNext's multi-line strings -/
 
@@ -642,7 +671,7 @@ inductive LineRest (text : String) : Nat → Nat → Prop
 on, refused at the first problem met: the end of the text, which
 `lex.next.string.multi-line` refuses at the opening `"""`; a `"""`
 after other text on its line, which it refuses where it stands; a
-`\` that begins no escape and no continuation, which
+`\` that begins no escape, no continuation and no interpolation, which
 `lex.next.string.escape.invalid` refuses there; and a continuation
 that the closing line follows, which `lex.next.string.continuation`
 refuses at its `\`. -/
@@ -656,7 +685,8 @@ inductive LineRestFails (text : String) (opening : Nat) : Nat → Refusal → Pr
       LineRestFails text opening position ⟨.nextStringMultiLine, position⟩
   | invalidEscape (backslash : characterAt text position = some '\\')
       (notContinuation : ¬∃ next, Continuation text position next)
-      (invalid : Matches text position (.rule .escape) none) :
+      (invalid : Matches text position (.rule .escape) none)
+      (notOpening : standsAt text position interpolationOpening = false) :
       LineRestFails text opening position ⟨.nextStringEscapeInvalid, position⟩
   | lastContinuation (continued : Continuation text position next)
       (last : closesAt text next = true) :
@@ -750,6 +780,170 @@ inductive MultiLineRefused (text : String) (opening : Nat) : Refusal → Prop
       (lines : MultiLineLines text first starts indentation closingStart)
       (unindented : starts.find? (fun line => !lineIndented text indentation line) = some line) :
       MultiLineRefused text opening ⟨.nextStringIndentation, line⟩
+
+/-- A line of a multi-line string from `position`, its start or the
+`)` that closed an interpolation, to past the `\(` of an interpolation
+on it: escapes and any characters but a line break, a `\` and the first
+`"` of `"""`, then `\(` (`r[lex.next.string.interpolation]`). -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.interpolation
+inductive LineHeadRest (text : String) : Nat → Nat → Prop
+  | opening (opens : standsAt text position interpolationOpening = true) :
+      LineHeadRest text position (position + 2)
+  | escape (escaped : Matches text position (.rule .escape) (some next))
+      (rest : LineHeadRest text next stop) : LineHeadRest text position stop
+  | character (first : characterAt text position = some character)
+      (notBackslash : character ≠ '\\') (notLineBreak : isLineBreak character = false)
+      (notClosing : standsAt text position tripleQuote = false)
+      (rest : LineHeadRest text (position + character.utf8Size) stop) :
+      LineHeadRest text position stop
+
+/-- A multi-line string's lines from the start of one to past the `\(`
+of an interpolation: the start of each line, the line the
+interpolation stands in last, which is no closing line. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.interpolation
+inductive MultiLineHeadLines (text : String) : Nat → List Nat → Nat → Prop
+  | head (notClosing : closesAt text position = false) (line : LineHeadRest text position stop) :
+      MultiLineHeadLines text position [position] stop
+  | line (notClosing : closesAt text position = false) (line : LineRest text position next)
+      (rest : MultiLineHeadLines text next lines stop) :
+      MultiLineHeadLines text position (position :: lines) stop
+
+/-! ## NewspeakNext's interpolations -/
+
+/-- The text an interpolation's string goes on in: a one-line string's,
+closed by its quote, or a multi-line string's. -/
+-- spec: lex.next.string.interpolation
+inductive InterpolatedForm where
+  | quoted (quote : Char)
+  | multiLine
+  deriving DecidableEq, Repr
+
+/-- An interpolation open where the reading stands: the form of its
+string, the string's opening quote, how many of the expression's own
+`(` are open, and, of a multi-line string, the start of every line of
+its text read so far, which its closing line's indentation is judged
+against (`r[lex.next.string.indentation]`). -/
+-- spec: lex.next.string.interpolation
+structure Interpolation where
+  form : InterpolatedForm
+  opening : Nat
+  parentheses : Nat
+  lines : List Nat
+  deriving DecidableEq, Repr
+
+/-- Whether the reading at `position` closes the innermost open
+interpolation: a `)` that none of its expression's own `(` takes. -/
+-- spec: lex.next.string.interpolation
+def closesInterpolation (stack : List Interpolation) (text : String) (position : Nat) : Bool :=
+  match stack with
+  | frame :: _ => frame.parentheses == 0 && characterIs text position (· == ')')
+  | [] => false
+
+/-- The open interpolations after `piece` is read inside them: a `(`
+counted in the innermost, a `)` that does not close it uncounted. -/
+-- spec: lex.next.string.interpolation
+def countParentheses : List Interpolation → Piece → List Interpolation
+  | frame :: outer, .token token =>
+    if token.kind == .leftParenthesis then
+      { frame with parentheses := frame.parentheses + 1 } :: outer
+    else if token.kind == .rightParenthesis then
+      { frame with parentheses := frame.parentheses - 1 } :: outer
+    else frame :: outer
+  | stack, _ => stack
+
+/-- Outside every interpolation a piece leaves none open. -/
+theorem countParentheses_nil (piece : Piece) : countParentheses [] piece = [] := by
+  cases piece <;> rfl
+
+/-- A NewspeakNext string's head at `start`, to past the `\(` of its
+first interpolation, with the interpolation it opens: a one-line string
+of either quote, or a multi-line string, its lines to the interpolation
+recorded. -/
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.string.multi-line
+inductive InterpolationHead (text : String) (start : Nat) : Nat → Interpolation → Prop
+  | single (quote : characterAt text start = some '\'')
+      (rest : NextStringHead '\'' text (start + 1) stop) :
+      InterpolationHead text start stop ⟨.quoted '\'', start, 0, []⟩
+  | double (quote : characterAt text start = some '"')
+      (notMultiLine : standsAt text start tripleQuote = false)
+      (rest : NextStringHead '"' text (start + 1) stop) :
+      InterpolationHead text start stop ⟨.quoted '"', start, 0, []⟩
+  | multiLine (opens : standsAt text start tripleQuote = true)
+      (ending : LineEnding text (start + 3) first)
+      (lines : MultiLineHeadLines text first starts stop) :
+      InterpolationHead text start stop ⟨.multiLine, start, 0, starts⟩
+
+/-- A string's text after the `)` that closes the interpolation
+`frame`, from `position`, just past the `)`, to `stop`: past the `\(`
+of the next interpolation, which leaves the string's interpolation open
+as `some` frame, its lines read so far extended, or past the string's
+closing quote or `"""`, `none`, once its lines, every one read since its
+opening, are each indented as its closing line is or blank. -/
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+inductive SegmentRead (text : String) (frame : Interpolation) :
+    Nat → Nat → Option Interpolation → Prop
+  | quotedMiddle (form : frame.form = .quoted quote)
+      (rest : NextStringHead quote text position stop) :
+      SegmentRead text frame position stop (some frame)
+  | quotedTail (form : frame.form = .quoted quote)
+      (rest : NextStringRest quote text position stop) :
+      SegmentRead text frame position stop none
+  | inlineMiddle (form : frame.form = .multiLine) (line : LineHeadRest text position stop) :
+      SegmentRead text frame position stop (some frame)
+  | linesMiddle (form : frame.form = .multiLine) (line : LineRest text position next)
+      (lines : MultiLineHeadLines text next starts stop) :
+      SegmentRead text frame position stop (some { frame with lines := frame.lines ++ starts })
+  | linesTail (form : frame.form = .multiLine) (line : LineRest text position next)
+      (lines : MultiLineLines text next starts indentation closingStart)
+      (indented : (frame.lines ++ starts).all (lineIndented text indentation) = true) :
+      SegmentRead text frame position (closingStart + byteLength (indentation ++ tripleQuote))
+        none
+
+/-- A string's text after the `)` that closes the interpolation
+`frame`, from `position`, refused at the first problem met, as the
+string would be there; or, once a multi-line string's closing line is
+read, at the first of its lines, every one read since its opening, that
+its indentation does not begin and that is not blank. -/
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.string
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+inductive SegmentRefused (text : String) (frame : Interpolation) : Nat → Refusal → Prop
+  | quoted (form : frame.form = .quoted quote)
+      (fails : NextStringFails quote true text frame.opening position refused) :
+      SegmentRefused text frame position refused
+  | lineFails (form : frame.form = .multiLine)
+      (fails : LineRestFails text frame.opening position refused) :
+      SegmentRefused text frame position refused
+  | linesFail (form : frame.form = .multiLine) (line : LineRest text position next)
+      (fails : MultiLineFails text frame.opening next refused) :
+      SegmentRefused text frame position refused
+  | unindented (form : frame.form = .multiLine) (first : LineRest text position next)
+      (lines : MultiLineLines text next starts indentation closingStart)
+      (unindented :
+        (frame.lines ++ starts).find? (fun line => !lineIndented text indentation line) =
+          some line) :
+      SegmentRefused text frame position ⟨.nextStringIndentation, line⟩
+
+/-- The kind of the token a string's text after an interpolation is: a
+middle where an interpolation follows it, a tail where the string ends. -/
+-- spec: lex.next.string.interpolation
+def segmentKind : Option Interpolation → TokenKind
+  | some _ => .stringMiddle
+  | none => .stringTail
+
+/-- The open interpolations after a string's text after the innermost
+of them: that one again where an interpolation follows, the outer ones
+where the string ends. -/
+-- spec: lex.next.string.interpolation
+def afterSegment (outer : List Interpolation) : Option Interpolation → List Interpolation
+  | some frame => frame :: outer
+  | none => outer
 
 /-! ## NewspeakNext's raw strings -/
 
@@ -1254,25 +1448,25 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
   quotes refused at the first problem met. -/
   | nextSingleQuotedString (next : dialect = .newspeakNext)
       (quote : characterAt text position = some '\'')
-      (fails : NextStringFails '\'' text position (position + 1) refused) :
+      (fails : NextStringFails '\'' true text position (position + 1) refused) :
       LexicalRefusal dialect text previous position refused
   /-- The same of a string between double quotes. -/
   | nextDoubleQuotedString (next : dialect = .newspeakNext)
       (quote : characterAt text position = some '"')
-      (fails : NextStringFails '"' text position (position + 1) refused) :
+      (fails : NextStringFails '"' true text position (position + 1) refused) :
       LexicalRefusal dialect text previous position refused
   /-- `lex.next.symbol.quoted`: in NewspeakNext, a `#'` whose string is
   refused is refused as that string is, from its quote. -/
   | nextSymbolSingleQuoted (next : dialect = .newspeakNext)
       (hash : characterAt text position = some '#')
       (quote : characterAt text (position + 1) = some '\'')
-      (fails : NextStringFails '\'' text (position + 1) (position + 2) refused) :
+      (fails : NextStringFails '\'' false text (position + 1) (position + 2) refused) :
       LexicalRefusal dialect text previous position refused
   /-- The same of a `#"`. -/
   | nextSymbolDoubleQuoted (next : dialect = .newspeakNext)
       (hash : characterAt text position = some '#')
       (quote : characterAt text (position + 1) = some '"')
-      (fails : NextStringFails '"' text (position + 1) (position + 2) refused) :
+      (fails : NextStringFails '"' false text (position + 1) (position + 2) refused) :
       LexicalRefusal dialect text previous position refused
   /-- `lex.next.string.multi-line`, `lex.next.string.indentation` and
   `lex.next.string.escape.invalid`: in NewspeakNext, a multi-line string
@@ -1289,39 +1483,87 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
 
 /-! ## The segmentation -/
 
+/-- One step of the reading at `position`, after `previous`, with the
+interpolations `stack` open: the piece read, where it stops and the
+interpolations open after it. A lexeme, the longest piece there, where
+the reading closes no interpolation and no string's head stands; in
+NewspeakNext a string's head, which opens an interpolation; or at the
+`)` that closes the innermost interpolation, the string's text after
+it, a middle or a tail. -/
+-- spec: lex.longest-token
+-- spec: lex.next.string.interpolation
+inductive Step (dialect : Dialect) (text : String) (stack : List Interpolation)
+    (previous : Option Piece) (position : Nat) : Piece → Nat → List Interpolation → Prop
+  /-- `lex.longest-token`: a lexeme, `(` and `)` counted inside an
+  interpolation. -/
+  | lexeme (notClosing : closesInterpolation stack text position = false)
+      (noHead : dialect = .newspeakNext → ∀ stop frame, ¬InterpolationHead text position stop frame)
+      (lexeme : Lexeme dialect text previous position piece next) :
+      Step dialect text stack previous position piece next (countParentheses stack piece)
+  /-- `lex.next.string.interpolation`: in NewspeakNext, a string's head,
+  which opens an interpolation. -/
+  | head (next : dialect = .newspeakNext)
+      (notClosing : closesInterpolation stack text position = false)
+      (opens : InterpolationHead text position stop frame) :
+      Step dialect text stack previous position (.token ⟨.stringHead, position, stop, joins previous⟩)
+        stop (frame :: stack)
+  /-- `lex.next.string.interpolation`: at the `)` that closes the
+  innermost interpolation, the string's text after it. -/
+  | segment (innermost : stack = frame :: outer) (closing : characterAt text position = some ')')
+      (balanced : frame.parentheses = 0) (read : SegmentRead text frame (position + 1) stop after) :
+      Step dialect text stack previous position
+        (.token ⟨segmentKind after, position, stop, joins previous⟩) stop (afterSegment outer after)
+
+/-- The refusal of the reading at `position`, after `previous`, with the
+interpolations `stack` open: a lexical refusal where the reading closes
+no interpolation and no string's head stands; at the `)` that closes the
+innermost interpolation, the refusal of the string's text after it; or,
+at the end of the text, the innermost interpolation still open, at its
+string's opening quote. -/
+-- spec: lex.longest-token
+-- spec: lex.next.string.interpolation
+inductive RefusedAt (dialect : Dialect) (text : String) (stack : List Interpolation)
+    (previous : Option Piece) (position : Nat) : Refusal → Prop
+  /-- A lexical refusal (`LexicalRefusal`). -/
+  | lexical (notClosing : closesInterpolation stack text position = false)
+      (noHead : dialect = .newspeakNext → ∀ stop frame, ¬InterpolationHead text position stop frame)
+      (refusal : LexicalRefusal dialect text previous position refused) :
+      RefusedAt dialect text stack previous position refused
+  /-- `lex.next.string.interpolation` and the string's own rules: the
+  string's text after the `)` that closes its interpolation refused. -/
+  | segment (innermost : stack = frame :: outer) (closing : characterAt text position = some ')')
+      (balanced : frame.parentheses = 0) (refusal : SegmentRefused text frame (position + 1) refused) :
+      RefusedAt dialect text stack previous position refused
+  /-- `lex.next.string.interpolation`: an interpolation the text ends
+  in, refused at its string's opening quote. -/
+  | unclosed (innermost : stack = frame :: outer) (ends : isEnd text position = true) :
+      RefusedAt dialect text stack previous position ⟨.nextStringInterpolation, frame.opening⟩
+
 /-- The pieces of `text` from `position` on, read left to right after
-`previous`: the lexemes, then the end-of-input token at the end, or the
-first refusal. -/
+`previous` with the interpolations `stack` open: the steps, then the
+end-of-input token at the end, or the first refusal. -/
 -- spec: lex.longest-token
 inductive SegmentsFrom (dialect : Dialect) (text : String) :
-    Nat → Option Piece → Except Refusal (List Piece) → Prop
-  /-- `lex.longest-token`: the reading ends at the end of the text with
-  an end-of-input token, joined when a token stands directly before
-  it. -/
+    List Interpolation → Nat → Option Piece → Except Refusal (List Piece) → Prop
+  /-- `lex.longest-token`: the reading ends at the end of the text, no
+  interpolation open, with an end-of-input token, joined when a token
+  stands directly before it. -/
   | finish (ends : isEnd text position = true) :
-      SegmentsFrom dialect text position previous
+      SegmentsFrom dialect text [] position previous
         (.ok [.token ⟨.endOfInput, position, position, joins previous⟩])
-  /-- `lex.longest-token`: a lexeme, the longest piece at the position,
-  then the pieces after it. -/
-  | read (lexeme : Lexeme dialect text previous position piece next)
-      (rest : SegmentsFrom dialect text next (some piece) (.ok pieces)) :
-      SegmentsFrom dialect text position previous (.ok (piece :: pieces))
-  /-- `lex.longest-token`: a lexeme, then a refusal after it, which ends
+  /-- `lex.longest-token`: a step, then the pieces after it. -/
+  | read (step : Step dialect text stack previous position piece next after)
+      (rest : SegmentsFrom dialect text after next (some piece) (.ok pieces)) :
+      SegmentsFrom dialect text stack position previous (.ok (piece :: pieces))
+  /-- `lex.longest-token`: a step, then a refusal after it, which ends
   the reading. -/
-  | readThenRefused (lexeme : Lexeme dialect text previous position piece next)
-      (rest : SegmentsFrom dialect text next (some piece) (.error refused)) :
-      SegmentsFrom dialect text position previous (.error refused)
-  /-- A refusal, under the rule its `LexicalRefusal` names
-  (`lex.source`, `lex.comment.block`, `lex.string.single-quoted`,
-  `lex.string.double-quoted`, `lex.assignment-refused`,
-  `lex.literal-array-refused`, `lex.symbol`,
-  `lex.next.number.separator`, `lex.next.string`,
-  `lex.next.string.escape.invalid`, `lex.next.string.one-line`,
-  `lex.next.string.multi-line`, `lex.next.string.indentation`,
-  `lex.next.string.continuation`, `lex.next.string.raw` or
-  `lex.next.string.raw.multi-line`), ends the reading. -/
-  | refuse (refusal : LexicalRefusal dialect text previous position refused) :
-      SegmentsFrom dialect text position previous (.error refused)
+  | readThenRefused (step : Step dialect text stack previous position piece next after)
+      (rest : SegmentsFrom dialect text after next (some piece) (.error refused)) :
+      SegmentsFrom dialect text stack position previous (.error refused)
+  /-- A refusal, under the rule it names (`RefusedAt`), ends the
+  reading. -/
+  | refuse (refusal : RefusedAt dialect text stack previous position refused) :
+      SegmentsFrom dialect text stack position previous (.error refused)
 
 /-- The segmentation of a whole text read in `dialect`: refused at its
 start when it is longer than a source may be, read from its start
@@ -1334,9 +1576,9 @@ inductive Segments (dialect : Dialect) (text : String) : Except Refusal (List Pi
   | tooLong (long : maximumSourceBytes < text.utf8ByteSize) :
       Segments dialect text (.error ⟨.source, 0⟩)
   /-- `lex.source` and `lex.longest-token`: a text within the bound is
-  read from its start. -/
+  read from its start, no interpolation open. -/
   | read (within : text.utf8ByteSize ≤ maximumSourceBytes)
-      (pieces : SegmentsFrom dialect text 0 none result) :
+      (pieces : SegmentsFrom dialect text [] 0 none result) :
       Segments dialect text result
 
 end FormalModel.Lexical

@@ -38,6 +38,11 @@ class NewspeakSyntaxHighlighter : SyntaxHighlighterBase() {
             Types.EVENTUAL_SEND_OPERATOR to NewspeakColors.ASSIGNMENT,
             Types.NUMBER to NewspeakColors.NUMBER,
             Types.STRING to NewspeakColors.STRING,
+            // An interpolated string's pieces are coloured as the string they
+            // are parts of; the expressions between them as what they are.
+            Types.STRING_HEAD to NewspeakColors.STRING,
+            Types.STRING_MIDDLE to NewspeakColors.STRING,
+            Types.STRING_TAIL to NewspeakColors.STRING,
             Types.SYMBOL to NewspeakColors.SYMBOL,
             Types.COMMENT to NewspeakColors.COMMENT,
             Types.LINE_COMMENT to NewspeakColors.COMMENT,

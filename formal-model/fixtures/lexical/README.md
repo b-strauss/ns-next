@@ -376,8 +376,9 @@ entry a file in their order.
   `\\` (`lex.next.string.escape.invalid`).
 - `text-190.ns`, `NewspeakNext\na '\\q'`: an unknown escape, refused at its `\\`
   (`lex.next.string.escape.invalid`).
-- `text-191.ns`, `NewspeakNext\na "b\\(c)"`: `\\(`, an unknown escape for now,
-  refused at its `\\` (`lex.next.string.escape.invalid`).
+- `text-191.ns`, `NewspeakNext\na "b\\(c)"`: an interpolation, the head
+  `"b\\(`, the identifier `c` and the tail `)"`
+  (`lex.next.string.interpolation`).
 - `text-192.ns`, `NewspeakNext\na '\\`: a `\\` the text ends after, refused at
   the `\\` before the string's own refusal (`lex.next.string.escape.invalid`).
 - `text-193.ns`, `NewspeakNext\na 'b\r\nc`: a string broken by a carriage return
@@ -476,3 +477,43 @@ entry a file in their order.
   string with `#`s and carriage returns and line feeds, a `"""` that no `#`
   follows standing in a line (`lex.next.string.raw.multi-line`,
   `lex.next.string.line-ending`).
+- `text-227.ns`, `NewspeakNext\nx: 'a \\(b) c \\((d + e) * f) g'.`: a head, a
+  middle and a tail, the parentheses inside the second interpolation counted
+  (`lex.next.string.interpolation`).
+- `text-228.ns`, `NewspeakNext\n"a\\("b\\(c)d")e"`: an interpolated string
+  inside an interpolation, each `)` closing the innermost
+  (`lex.next.string.interpolation`).
+- `text-229.ns`, `NewspeakNext\n"""\n  a \\(x) b\n  c \\(\ny) d\n  """`: a
+  multi-line string's interpolations, the line `y) d` beginning inside one
+  and not judged by the indentation (`lex.next.string.interpolation`,
+  `lex.next.string.indentation`).
+- `text-230.ns`, `NewspeakNext\n"""\n  a \\(x)\n b\n  """`: a line of the
+  text after an interpolation indented less than the closing line, refused
+  at its start, before the tokens read after it
+  (`lex.next.string.indentation`).
+- `text-231.ns`, `NewspeakNext\na '\\(b (c)`: an interpolation the text ends
+  in, refused at its string's quote (`lex.next.string.interpolation`).
+- `text-232.ns`, `NewspeakNext\n'\\("\\(x`: two interpolations the text ends
+  in, the innermost refused first (`lex.next.string.interpolation`).
+- `text-233.ns`, `NewspeakNext\na '\\(b)c`: a string the text ends in after an
+  interpolation, refused at its opening quote (`lex.next.string`).
+- `text-234.ns`, `NewspeakNext\n'\\(b)\nc'`: a line break in a one-line
+  string's text after an interpolation, refused where it stands
+  (`lex.next.string.one-line`).
+- `text-235.ns`, `NewspeakNext\nr'\\(x)' #'a\\(b)'`: a raw string, which
+  holds no interpolation, and a quoted symbol, whose `\\(` is refused as an
+  unknown escape (`lex.next.string.raw`,
+  `lex.next.string.escape.invalid`).
+- `text-236.ns`, `NewspeakNext\n'\\(x (* ( *) /// )\n)'`: a comment's
+  parentheses and a line comment inside a one-line string's interpolation,
+  none of them counted (`lex.next.string.interpolation`).
+- `text-237.ns`, `'\\(x)'`: the same characters in Newspeak3, one string
+  (`lex.string.single-quoted`).
+- `text-238.ns`, `NewspeakNext\n"""\n  \\(x)"""`: a closing `"""` after an
+  interpolation on its line, refused where it stands
+  (`lex.next.string.multi-line`).
+- `text-239.ns`, `NewspeakNext\n'a\\(x)\\q'`: an unknown escape in a string's
+  tail, refused at its `\\` (`lex.next.string.escape.invalid`).
+- `text-240.ns`, `NewspeakNext\n"""\n  a\\(x)\\\n  """`: a continuation in a
+  tail before the closing line, refused at its `\\`
+  (`lex.next.string.continuation`).

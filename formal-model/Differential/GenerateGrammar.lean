@@ -220,6 +220,9 @@ def tokenKindText : TokenKind → String
   | .singleQuotedString => "singleQuotedString"
   | .doubleQuotedString => "doubleQuotedString"
   | .symbol => "symbol"
+  | .stringHead => "stringHead"
+  | .stringMiddle => "stringMiddle"
+  | .stringTail => "stringTail"
   | .endOfInput => "end"
 
 /-- A terminal as the book writes it. -/

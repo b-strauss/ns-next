@@ -15,7 +15,11 @@ is proved against (`lex_sound`, `lex_complete`): `identifier_matches`,
 `singleQuotedString_matches`, `doubleQuotedString_matches`,
 `symbol_matches`, and NewspeakNext's `nextString_matches`,
 `multiLineString_matches`, `rawString_matches`,
-`rawMultiLineString_matches` and `nextSymbol_matches`, the one-character productions `letter`, `digit`,
+`rawMultiLineString_matches`, `nextSymbol_matches`, and the pieces of an
+interpolated string, `stringHead_matches`, `singleQuotedPart_matches`,
+`doubleQuotedPart_matches`, `linePart_matches`, `multiLinePart_matches`,
+`singleQuotedEnd_matches`, `doubleQuotedEnd_matches` and
+`multiLineEnd_matches`, the one-character productions `letter`, `digit`,
 `extendedDigit` and `lineBreak` through `CharacterLike`. Where the
 segmentation reads a production otherwise, the theorem says how: a
 decimal number's `-` is a piece of its own joined to it
@@ -3052,5 +3056,444 @@ theorem nextSymbol_matches {text : String} {start stop : Nat} :
   · rintro ⟨at_, body, longest⟩
     exact .sequenceStep (characterLike_spelled.taken (holds := (· == '#')) at_ (by simp))
       (.sequenceStep (nextSymbolBody_matches.2 ⟨body, longest⟩) .sequenceEmpty)
+
+/-! ## NewspeakNext's interpolations -/
+
+theorem production_stringHead :
+    production .stringHead =
+      .choice [.sequence [.literal ['\''], .rule .singleQuotedPart],
+        .sequence [.notFollowedBy (.literal tripleQuote), .literal ['"'], .rule .doubleQuotedPart],
+        .sequence [.literal tripleQuote, .rule .lineEnding, .rule .multiLinePart]] := rfl
+
+theorem production_linePart :
+    production .linePart = .sequence [.star lineItem, .literal ['\\', '(']] := rfl
+
+theorem production_multiLinePart :
+    production .multiLinePart = .sequence [.star (.rule .multiLineLine), .rule .linePart] := rfl
+
+theorem production_multiLineEnd :
+    production .multiLineEnd =
+      .sequence [.plus (.rule .multiLineLine), .rule .indentation, .literal tripleQuote] := rfl
+
+/-- The `\(` of an interpolation read as a literal. -/
+theorem opening_matches {text : String} {position : Nat}
+    (opens : standsAt text position interpolationOpening = true) :
+    Matches text position (.literal ['\\', '(']) (some (position + 2)) :=
+  .literalStands (spelling := ['\\', '(']) opens
+
+/-- No escape begins at the `\(` of an interpolation. -/
+theorem escape_none_at_opening {text : String} {position : Nat}
+    (opens : standsAt text position interpolationOpening = true) :
+    Matches text position (.rule .escape) none := by
+  obtain ⟨after, located⟩ := restAt_of_characterAt (opening_characters opens).1
+  cases scanning : escapeEnd ('\\' :: after) position with
+  | none => exact escapeEnd_none located scanning
+  | some scan => exact (escape_not_opening (escapeEnd_sound located scanning) opens).elim
+
+/-! ### One-line strings -/
+
+theorem nextStringHead_of_star {text : String} {quote : Char} {position middle : Nat}
+    (matched : Matches text position (.star (nextStringItem quote)) (some middle))
+    (opens : standsAt text middle interpolationOpening = true) :
+    NextStringHead quote text position (middle + 2) := by
+  generalize shape : CharacterExpression.star (nextStringItem quote) = written at matched
+  generalize outcome : (some middle : Option Nat) = result at matched
+  induction matched generalizing middle with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    exact .opening opens
+  | starStep taken _ _ restIh =>
+    cases shape
+    cases taken with
+    | choiceFirst escaped => exact .escape escaped (restIh opens rfl outcome)
+    | choiceNext _ later =>
+      obtain ⟨character, at_, plain, rfl⟩ :=
+        characterLike_nextStringCharacter.success later.choice_single
+      simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, beq_eq_false_iff_ne,
+        ne_eq] at plain
+      exact .character at_ plain.1.1 plain.1.2 plain.2 (restIh opens rfl outcome)
+  | _ => cases shape
+
+theorem star_of_nextStringHead {text : String} {quote : Char} {position stop : Nat}
+    (head : NextStringHead quote text position stop) :
+    ∃ middle, Matches text position (.star (nextStringItem quote)) (some middle) ∧
+      standsAt text middle interpolationOpening = true ∧ stop = middle + 2 := by
+  induction head with
+  | opening opens =>
+    refine ⟨_, .starStop ?_, opens, rfl⟩
+    exact .choiceNext (escape_none_at_opening opens)
+      (.choiceNext (characterLike_nextStringCharacter.absent
+        (by rw [characterIs_of (opening_characters opens).1]; simp)) .choiceEmpty)
+  | escape escaped _ restIh =>
+    obtain ⟨middle, matched, opens, rfl⟩ := restIh
+    exact ⟨middle, .starStep (.choiceFirst escaped) matched, opens, rfl⟩
+  | character at_ notQuote notCharacterBackslash notLineBreak _ restIh =>
+    obtain ⟨middle, matched, opens, rfl⟩ := restIh
+    refine ⟨middle, .starStep (.choiceNext (escape_absent at_ notCharacterBackslash)
+      (.choiceFirst (characterLike_nextStringCharacter.taken at_ ?_))) matched, opens, rfl⟩
+    simp [notQuote, notCharacterBackslash, notLineBreak]
+
+/-- `(escape | !(quote | "\\" | lineBreak) any)* "\\("`, a one-line
+string's text to the `\(` of its next interpolation, is a
+`NextStringHead`. -/
+theorem quotedPart_matches {text : String} {quote : Char} {position stop : Nat} :
+    Matches text position (quotedText quote ['\\', '(']) (some stop) ↔
+      NextStringHead quote text position stop := by
+  unfold quotedText
+  constructor
+  · intro matched
+    obtain ⟨middle, items, rest⟩ := matched.sequence_cons_some
+    obtain ⟨opens, rfl⟩ := rest.sequence_single.literal_some
+    exact nextStringHead_of_star items opens
+  · intro head
+    obtain ⟨middle, items, opens, rfl⟩ := star_of_nextStringHead head
+    exact .sequenceStep items (.sequenceStep (opening_matches opens) .sequenceEmpty)
+
+/-- `(escape | !(quote | "\\" | lineBreak) any)* quote`, a one-line
+string's text to its closing quote, is a `NextStringRest`. -/
+theorem quotedEnd_matches {text : String} {quote : Char} {position stop : Nat}
+    (notBackslash : quote ≠ '\\') :
+    Matches text position (quotedText quote [quote]) (some stop) ↔
+      NextStringRest quote text position stop := by
+  unfold quotedText
+  constructor
+  · intro matched
+    obtain ⟨middle, items, rest⟩ := matched.sequence_cons_some
+    obtain ⟨closes, rfl⟩ := rest.sequence_single.literal_some
+    have closing : characterAt text middle = some quote := standsAt_single.1 closes
+    simpa [byteLength] using nextStringRest_of_star items closing
+  · intro rest
+    obtain ⟨quoteAt, items, closes, rfl⟩ := star_of_nextStringRest notBackslash rest
+    have closing := Matches.literalStands (text := text) (standsAt_single.2 closes)
+    simp only [byteLength, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil,
+      Nat.add_zero] at closing
+    exact .sequenceStep items (.sequenceStep closing .sequenceEmpty)
+
+/-- `singleQuotedPart ← (escape | !("'" | "\\" | lineBreak) any)* "\\("`
+is a `NextStringHead` of `'`: a string's text from its opening quote or
+an interpolation's `)` to the `\(` of the next. -/
+-- spec: lex.next.string.interpolation
+theorem singleQuotedPart_matches {text : String} {position stop : Nat} :
+    Matches text position (.rule .singleQuotedPart) (some stop) ↔
+      NextStringHead '\'' text position stop := by
+  rw [Matches.rule_iff]
+  exact quotedPart_matches
+
+/-- `doubleQuotedPart ← (escape | !("\"" | "\\" | lineBreak) any)* "\\("`
+is a `NextStringHead` of `"`. -/
+-- spec: lex.next.string.interpolation
+theorem doubleQuotedPart_matches {text : String} {position stop : Nat} :
+    Matches text position (.rule .doubleQuotedPart) (some stop) ↔
+      NextStringHead '"' text position stop := by
+  rw [Matches.rule_iff]
+  exact quotedPart_matches
+
+/-- `singleQuotedEnd ← (escape | !("'" | "\\" | lineBreak) any)* "'"`
+is a `NextStringRest` of `'`: a string's text from an interpolation's
+`)` to its closing quote. -/
+-- spec: lex.next.string.interpolation
+theorem singleQuotedEnd_matches {text : String} {position stop : Nat} :
+    Matches text position (.rule .singleQuotedEnd) (some stop) ↔
+      NextStringRest '\'' text position stop := by
+  rw [Matches.rule_iff]
+  exact quotedEnd_matches (by decide)
+
+/-- `doubleQuotedEnd ← (escape | !("\"" | "\\" | lineBreak) any)* "\""`
+is a `NextStringRest` of `"`. -/
+-- spec: lex.next.string.interpolation
+theorem doubleQuotedEnd_matches {text : String} {position stop : Nat} :
+    Matches text position (.rule .doubleQuotedEnd) (some stop) ↔
+      NextStringRest '"' text position stop := by
+  rw [Matches.rule_iff]
+  exact quotedEnd_matches (by decide)
+
+/-! ### Multi-line strings -/
+
+/-- `closesAt` past a space or a tab is `closesAt` after it, and at any
+other character whether a `"""` stands there. -/
+theorem closesAt_step {text : String} {position : Nat} {character : Char} {after : List Char}
+    (located : restAt text position = some (character :: after)) :
+    closesAt text position =
+      if isIndentation character then closesAt text (position + character.utf8Size)
+      else standsAt text position tripleQuote := by
+  rw [closesAt_of_rest located, standsAt_of located]
+  cases indented : isIndentation character
+  · simp [indented]
+  · rw [closesAt_of_rest (restAt_step located)]
+    simp [indented]
+
+/-- No closing line begins at a character that is no space, no tab and
+no `"`. -/
+theorem closesAt_false_of_first {text : String} {position : Nat} {character : Char}
+    (first : characterAt text position = some character)
+    (notIndentation : isIndentation character = false) (notQuote : character ≠ '"') :
+    closesAt text position = false := by
+  obtain ⟨after, located⟩ := restAt_of_characterAt first
+  rw [closesAt_step located]
+  simp only [notIndentation, Bool.false_eq_true, ↓reduceIte]
+  exact tripleQuote_absent first notQuote
+
+/-- A line's rest is no closing line: its spaces and tabs come before a
+character that is no `"` of a `"""`. -/
+theorem LineRest.not_closing {text : String} {position stop : Nat}
+    (line : LineRest text position stop) : closesAt text position = false := by
+  induction line with
+  | ending ending =>
+    obtain ⟨character, at_, breaks⟩ := ending.first
+    have kinds : isIndentation character = false ∧ character ≠ '"' := by
+      simp only [isLineBreak, Bool.or_eq_true, beq_iff_eq] at breaks
+      rcases breaks with rfl | rfl <;> decide
+    exact closesAt_false_of_first at_ kinds.1 kinds.2
+  | continuation continued _ =>
+    exact closesAt_false_of_first continued.backslash (by decide) (by decide)
+  | escape escaped _ _ => exact closesAt_false_of_first (escape_begins escaped).1 (by decide) (by decide)
+  | character at_ _ _ notClosing _ inductionHypothesis =>
+    obtain ⟨after, located⟩ := restAt_of_characterAt at_
+    rw [closesAt_step located]
+    split
+    · exact inductionHypothesis
+    · exact notClosing
+
+/-- A line's text to the `\(` of an interpolation is no closing line. -/
+theorem LineHeadRest.not_closing {text : String} {position stop : Nat}
+    (line : LineHeadRest text position stop) : closesAt text position = false := by
+  induction line with
+  | opening opens =>
+    exact closesAt_false_of_first (opening_characters opens).1 (by decide) (by decide)
+  | escape escaped _ _ => exact closesAt_false_of_first (escape_begins escaped).1 (by decide) (by decide)
+  | character at_ _ _ notClosing _ inductionHypothesis =>
+    obtain ⟨after, located⟩ := restAt_of_characterAt at_
+    rw [closesAt_step located]
+    split
+    · exact inductionHypothesis
+    · exact notClosing
+
+/-- No plain character of a line begins at a `\`. -/
+theorem plainCharacter_none_at_backslash {text : String} {position : Nat}
+    (backslash : characterAt text position = some '\\') :
+    Matches text position plainCharacter none :=
+  .sequenceFails (.notFails (.choiceNext (.literalAbsent (tripleQuote_absent backslash (by decide)))
+    (.choiceFirst (characterLike_spelled.taken (holds := (· == '\\')) backslash (by decide)))))
+
+theorem lineHeadRest_of_star {text : String} {position middle : Nat}
+    (matched : Matches text position (.star lineItem) (some middle))
+    (opens : standsAt text middle interpolationOpening = true) :
+    LineHeadRest text position (middle + 2) := by
+  generalize shape : CharacterExpression.star lineItem = written at matched
+  generalize outcome : (some middle : Option Nat) = result at matched
+  induction matched generalizing middle with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    exact .opening opens
+  | starStep taken _ _ restIh =>
+    cases shape
+    cases taken with
+    | choiceFirst escaped => exact .escape escaped (restIh opens rfl outcome)
+    | choiceNext _ later =>
+      obtain ⟨character, at_, notBackslash, notBreak, notTriple, rfl⟩ :=
+        plainCharacter_some.1 later.choice_single
+      exact .character at_ notBackslash notBreak notTriple (restIh opens rfl outcome)
+  | _ => cases shape
+
+theorem star_of_lineHeadRest {text : String} {position stop : Nat}
+    (line : LineHeadRest text position stop) :
+    ∃ middle, Matches text position (.star lineItem) (some middle) ∧
+      standsAt text middle interpolationOpening = true ∧ stop = middle + 2 := by
+  induction line with
+  | opening opens =>
+    exact ⟨_, .starStop (.choiceNext (escape_none_at_opening opens)
+      (.choiceNext (plainCharacter_none_at_backslash (opening_characters opens).1) .choiceEmpty)),
+      opens, rfl⟩
+  | escape escaped _ restIh =>
+    obtain ⟨middle, items, opens, rfl⟩ := restIh
+    exact ⟨middle, .starStep (.choiceFirst escaped) items, opens, rfl⟩
+  | character at_ notBackslash notBreak notTriple _ restIh =>
+    obtain ⟨middle, items, opens, rfl⟩ := restIh
+    exact ⟨middle, .starStep (.choiceNext (escape_absent at_ notBackslash)
+      (.choiceFirst (plainCharacter_some.2 ⟨_, at_, notBackslash, notBreak, notTriple, rfl⟩)))
+      items, opens, rfl⟩
+
+/-- `linePart ← (escape | !("\"\"\"" | "\\" | lineBreak) any)* "\\("`,
+a multi-line string's text on one line to the `\(` of an interpolation,
+is a `LineHeadRest`. -/
+-- spec: lex.next.string.interpolation
+theorem linePart_matches {text : String} {position stop : Nat} :
+    Matches text position (.rule .linePart) (some stop) ↔ LineHeadRest text position stop := by
+  rw [Matches.rule_iff, production_linePart]
+  constructor
+  · intro matched
+    obtain ⟨middle, items, rest⟩ := matched.sequence_cons_some
+    obtain ⟨opens, rfl⟩ := rest.sequence_single.literal_some
+    exact lineHeadRest_of_star items opens
+  · intro line
+    obtain ⟨middle, items, opens, rfl⟩ := star_of_lineHeadRest line
+    exact .sequenceStep items (.sequenceStep (opening_matches opens) .sequenceEmpty)
+
+/-- No line of a multi-line string is read whole where the `\(` of an
+interpolation stands on it before its end. -/
+theorem multiLineLine_none_of_head {text : String} {position stop : Nat}
+    (head : LineHeadRest text position stop) :
+    Matches text position (.rule .multiLineLine) none := by
+  obtain ⟨middle, items, opens, rfl⟩ := star_of_lineHeadRest head
+  have backslash := (opening_characters opens).1
+  have parenthesis := (opening_characters opens).2
+  have notBreak : characterIs text middle isLineBreak = false := by
+    rw [characterIs_of backslash]; decide
+  have parenthesisNotBreak : characterIs text (middle + 1) isLineBreak = false := by
+    rw [characterIs_of parenthesis]; decide
+  have indentationStays : Matches text (middle + 1) (.rule .indentation) (some (middle + 1)) :=
+    indentation_some.2 (.stop (by rw [characterIs_of parenthesis]; decide))
+  have continuationFails : Matches text middle (.rule .continuation) none :=
+    .rule (.sequenceStep (characterLike_spelled.taken (holds := (· == '\\')) backslash (by decide))
+      (.sequenceStep indentationStays (.sequenceFails (lineEnding_none parenthesisNotBreak))))
+  rw [Matches.rule_iff, production_multiLineLine]
+  exact .sequenceStep (.notSucceeds (closingPattern_none.2 head.not_closing))
+    (.sequenceStep items (.sequenceFails
+      (.choiceNext (.sequenceFails continuationFails)
+        (.choiceNext (lineEnding_none notBreak) .choiceEmpty))))
+
+theorem headLines_of_star {text : String} {position middle stop : Nat}
+    (matched : Matches text position (.star (.rule .multiLineLine)) (some middle))
+    (head : LineHeadRest text middle stop) :
+    ∃ starts, MultiLineHeadLines text position starts stop := by
+  generalize shape : CharacterExpression.star (.rule .multiLineLine) = written at matched
+  generalize outcome : (some middle : Option Nat) = result at matched
+  induction matched generalizing middle with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    exact ⟨_, .head head.not_closing head⟩
+  | starStep taken _ _ restIh =>
+    cases shape
+    obtain ⟨notClosing, line⟩ := multiLineLine_some.1 taken
+    obtain ⟨starts, lines⟩ := restIh head rfl outcome
+    exact ⟨_, .line notClosing line lines⟩
+  | _ => cases shape
+
+theorem star_of_headLines {text : String} {position stop : Nat} {starts : List Nat}
+    (lines : MultiLineHeadLines text position starts stop) :
+    ∃ middle, Matches text position (.star (.rule .multiLineLine)) (some middle) ∧
+      LineHeadRest text middle stop := by
+  induction lines with
+  | head _ line => exact ⟨_, .starStop (multiLineLine_none_of_head line), line⟩
+  | line notClosing line _ restIh =>
+    obtain ⟨middle, matched, head⟩ := restIh
+    exact ⟨middle, .starStep (multiLineLine_some.2 ⟨notClosing, line⟩) matched, head⟩
+
+/-- `multiLinePart ← multiLineLine* linePart`, a multi-line string's
+text to the `\(` of an interpolation, its lines read whole first, is a
+`MultiLineHeadLines`. -/
+-- spec: lex.next.string.interpolation
+theorem multiLinePart_matches {text : String} {position stop : Nat} :
+    Matches text position (.rule .multiLinePart) (some stop) ↔
+      ∃ starts, MultiLineHeadLines text position starts stop := by
+  rw [Matches.rule_iff, production_multiLinePart]
+  constructor
+  · intro matched
+    obtain ⟨middle, lines, rest⟩ := matched.sequence_cons_some
+    exact headLines_of_star lines (linePart_matches.1 rest.sequence_single)
+  · rintro ⟨starts, lines⟩
+    obtain ⟨middle, matched, head⟩ := star_of_headLines lines
+    exact .sequenceStep matched (.sequenceStep (linePart_matches.2 head) .sequenceEmpty)
+
+/-- A multi-line string's text after an interpolation's `)` to the
+`\(` of the next, as `SegmentRead`'s middles read it: the rest of the
+interpolation's line, or that rest whole and the lines after it. -/
+theorem multiLinePart_iff {text : String} {position stop : Nat} :
+    (∃ starts, MultiLineHeadLines text position starts stop) ↔
+      LineHeadRest text position stop ∨
+        ∃ next starts, LineRest text position next ∧ MultiLineHeadLines text next starts stop := by
+  constructor
+  · rintro ⟨starts, lines⟩
+    cases lines with
+    | head _ line => exact .inl line
+    | line _ line rest => exact .inr ⟨_, _, line, rest⟩
+  · rintro (line | ⟨next, starts, line, rest⟩)
+    · exact ⟨_, .head line.not_closing line⟩
+    · exact ⟨_, .line line.not_closing line rest⟩
+
+/-- `multiLineEnd ← multiLineLine+ indentation "\"\"\""`, a multi-line
+string's text after an interpolation's `)` to its closing `"""`, is the
+rest of the interpolation's line, the lines after it and the closing
+line, as `SegmentRead`'s tail reads them before their indentation is
+judged. -/
+-- spec: lex.next.string.interpolation
+theorem multiLineEnd_matches {text : String} {position stop : Nat} :
+    Matches text position (.rule .multiLineEnd) (some stop) ↔
+      ∃ next starts indentation closingStart, LineRest text position next ∧
+        MultiLineLines text next starts indentation closingStart ∧
+        stop = closingStart + byteLength (indentation ++ tripleQuote) := by
+  rw [Matches.rule_iff, production_multiLineEnd]
+  constructor
+  · intro matched
+    obtain ⟨closing, lines, rest⟩ := matched.sequence_cons_some
+    cases lines with
+    | plusStep first later =>
+      obtain ⟨_, line⟩ := multiLineLine_some.1 first
+      obtain ⟨starts, indentation, read, rfl⟩ := lines_of_star later rest
+      exact ⟨_, starts, indentation, closing, line, read, rfl⟩
+  · rintro ⟨next, starts, indentation, closingStart, line, lines, rfl⟩
+    obtain ⟨indented, closes⟩ := lines.closing_data
+    exact .sequenceStep (.plusStep (multiLineLine_some.2 ⟨line.not_closing, line⟩)
+      (star_of_lines lines)) (closingPattern_some.2 ⟨indentation, indented, closes, rfl⟩)
+
+/-! ### A string's head -/
+
+/-- `stringHead ← "'" singleQuotedPart | !"\"\"\"" "\"" doubleQuotedPart
+| "\"\"\"" lineEnding multiLinePart`, a string to the `\(` of its first
+interpolation, is an `InterpolationHead`. -/
+-- spec: lex.next.string.interpolation
+theorem stringHead_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .stringHead) (some stop) ↔
+      ∃ frame, InterpolationHead text start stop frame := by
+  rw [Matches.rule_iff, production_stringHead]
+  constructor
+  · intro matched
+    cases matched with
+    | choiceFirst single =>
+      obtain ⟨middle, quote, rest⟩ := single.sequence_cons_some
+      obtain ⟨character, at_, isQuote, rfl⟩ := characterLike_spelled.success quote
+      simp only [beq_iff_eq] at isQuote
+      subst isQuote
+      exact ⟨_, .single at_ (singleQuotedPart_matches.1 rest.sequence_single)⟩
+    | choiceNext _ later =>
+      cases later with
+      | choiceFirst double =>
+        obtain ⟨middle, notTriple, rest⟩ := double.sequence_cons_some
+        obtain ⟨rfl, tripleFails⟩ := notTriple.not_stop
+        obtain ⟨afterQuote, quote, rest⟩ := rest.sequence_cons_some
+        obtain ⟨character, at_, isQuote, rfl⟩ := characterLike_spelled.success quote
+        simp only [beq_iff_eq] at isQuote
+        subst isQuote
+        cases tripleFails with
+        | literalAbsent absent =>
+          exact ⟨_, .double at_ absent (doubleQuotedPart_matches.1 rest.sequence_single)⟩
+      | choiceNext _ last =>
+        obtain ⟨afterQuotes, opening, rest⟩ := last.choice_single.sequence_cons_some
+        obtain ⟨opens, rfl⟩ := opening.literal_some
+        obtain ⟨first, ending, rest⟩ := rest.sequence_cons_some
+        obtain ⟨starts, lines⟩ := multiLinePart_matches.1 rest.sequence_single
+        exact ⟨_, .multiLine opens (lineEnding_some.1 ending) lines⟩
+  · rintro ⟨frame, head⟩
+    cases head with
+    | single quote rest =>
+      exact .choiceFirst (.sequenceStep (characterLike_spelled.taken (holds := (· == '\'')) quote
+        (by decide)) (.sequenceStep (singleQuotedPart_matches.2 rest) .sequenceEmpty))
+    | double quote notMultiLine rest =>
+      refine .choiceNext (.sequenceFails
+        (characterLike_spelled.absent (by rw [characterIs_of quote]; decide)))
+        (.choiceFirst (.sequenceStep (.notSucceeds (.literalAbsent notMultiLine))
+          (.sequenceStep (characterLike_spelled.taken (holds := (· == '"')) quote (by decide))
+            (.sequenceStep (doubleQuotedPart_matches.2 rest) .sequenceEmpty))))
+    | multiLine opens ending lines =>
+      have quote := standsAt_head (character := '"') (rest := ['"', '"']) opens
+      exact .choiceNext (.sequenceFails
+        (characterLike_spelled.absent (by rw [characterIs_of quote]; decide)))
+        (.choiceNext (.sequenceFails (.notFails (.literalStands opens)))
+          (.choiceFirst (.sequenceStep (.literalStands opens)
+            (.sequenceStep (lineEnding_some.2 ending)
+              (.sequenceStep (multiLinePart_matches.2 ⟨_, lines⟩) .sequenceEmpty)))))
 
 end FormalModel.Lexical

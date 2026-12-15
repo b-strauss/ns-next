@@ -2,16 +2,18 @@
 //! projection read long inputs (`docs/design/formal-model.md`, "The
 //! project and its gate"): the compiled `lex-file` runs over a comment
 //! nested 10,000 deep, an identifier of one mebibyte, a mebibyte of
-//! signed numbers, `-1` again and again, and a NewspeakNext multi-line
-//! string of a mebibyte, 16,384 lines, each text written here into
+//! signed numbers, `-1` again and again, a NewspeakNext multi-line
+//! string of a mebibyte, 16,384 lines, and a NewspeakNext string
+//! interpolated 10,000 deep, each text written here into
 //! `target/formal-model/`, and must answer exactly the pieces each text
 //! is; then the differential run compares `ns-syntax`'s lexer with the
-//! model's over the four, through the projection, which merges every
+//! model's over the five, through the projection, which merges every
 //! sign with its number. A lexer that recursed through the native stack
 //! in proportion to its input -- a nested comment's depth as a
 //! recursion, a scanner whose call is not in tail position, a string's
 //! lines read or judged for their indentation line by line on the
-//! stack -- overflows
+//! stack, an interpolation's string read by a call within the
+//! enclosing one's -- overflows
 //! the stack on one of them, and every run is refused after
 //! `TIME_LIMIT`, so that a lexer or a projection that takes time
 //! quadratic in its input -- a character read by walking the text from
@@ -73,6 +75,14 @@ const MULTI_LINE_LINES: usize = 1 << 14;
 /// How long each of the multi-line string's lines is with its line
 /// break: two spaces of indentation, 61 letters and a line feed.
 const MULTI_LINE_WIDTH: usize = 64;
+
+/// The text one level of the interpolated string opens: a string's
+/// quote and the `\(` that opens its interpolation.
+const INTERPOLATION_HEAD: &str = "'\\(";
+
+/// The text that closes one level of the interpolated string: the `)`
+/// that closes its interpolation and the string's closing quote.
+const INTERPOLATION_TAIL: &str = ")'";
 
 /// How many signed numbers, `-1` each, the text of signed numbers holds:
 /// a mebibyte of them.
@@ -332,6 +342,39 @@ pub fn inputs() -> Vec<LongInput> {
     let multi_line_length = multi_line.len();
     let string_start = NEXT_HEADER.len();
     let header_end = string_start - 1;
+    let interpolated = [
+        NEXT_HEADER,
+        &INTERPOLATION_HEAD.repeat(NESTING),
+        "x",
+        &INTERPOLATION_TAIL.repeat(NESTING),
+    ]
+    .concat();
+    let interpolated_length = interpolated.len();
+    let mut interpolated_pieces =
+        format!("token identifier 0 {header_end} alone\nwhitespace {header_end} {string_start}\n");
+    for level in 0..NESTING {
+        let start = string_start + level * INTERPOLATION_HEAD.len();
+        let joined = if level == 0 { "alone" } else { "joined" };
+        interpolated_pieces.push_str(&format!(
+            "token stringHead {start} {} {joined}\n",
+            start + INTERPOLATION_HEAD.len()
+        ));
+    }
+    let middle = string_start + NESTING * INTERPOLATION_HEAD.len();
+    interpolated_pieces.push_str(&format!(
+        "token identifier {middle} {} joined\n",
+        middle + 1
+    ));
+    for level in 0..NESTING {
+        let start = middle + 1 + level * INTERPOLATION_TAIL.len();
+        interpolated_pieces.push_str(&format!(
+            "token stringTail {start} {} joined\n",
+            start + INTERPOLATION_TAIL.len()
+        ));
+    }
+    interpolated_pieces.push_str(&format!(
+        "token endOfInput {interpolated_length} {interpolated_length} joined\n"
+    ));
     vec![
         LongInput {
             name: "nested-comment.ns",
@@ -363,12 +406,17 @@ pub fn inputs() -> Vec<LongInput> {
                  token endOfInput {multi_line_length} {multi_line_length} joined\n"
             ),
         },
+        LongInput {
+            name: "interpolated-string.ns",
+            text: interpolated.into_bytes(),
+            expected: interpolated_pieces,
+        },
     ]
 }
 
 /// Each text written and lexed by the compiled `lex-file` in the formal
 /// model's directory, its output compared with the pieces it has, then
-/// the four compared with `ns-syntax`'s reading by the differential
+/// the five compared with `ns-syntax`'s reading by the differential
 /// run; every run refused after `TIME_LIMIT`, and a line a text and one
 /// for the comparison saying how long each took.
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
@@ -555,7 +603,8 @@ mod tests {
                 4 * NESTING + " deep ".len(),
                 IDENTIFIER_BYTES,
                 2 * SIGNED_NUMBERS,
-                NEXT_HEADER.len() + 4 + MULTI_LINE_LINES * MULTI_LINE_WIDTH + 5
+                NEXT_HEADER.len() + 4 + MULTI_LINE_LINES * MULTI_LINE_WIDTH + 5,
+                NEXT_HEADER.len() + 5 * NESTING + 1
             ]
         );
         for input in &inputs {

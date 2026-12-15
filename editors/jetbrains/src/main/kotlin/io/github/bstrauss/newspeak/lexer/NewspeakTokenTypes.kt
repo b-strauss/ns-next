@@ -43,6 +43,12 @@ object NewspeakTokenTypes {
     @JvmField val EVENTUAL_SEND_OPERATOR = mirrored("EventualSendOperator")
     @JvmField val NUMBER = mirrored("Number")
     @JvmField val STRING = mirrored("String")
+    /** A NewspeakNext string's opening quote through its first interpolation's `\(` (`lex.next.string.interpolation`). */
+    @JvmField val STRING_HEAD = mirrored("StringHead")
+    /** An interpolation's closing `)` through the next one's `\(`. */
+    @JvmField val STRING_MIDDLE = mirrored("StringMiddle")
+    /** The last interpolation's closing `)` through the string's closing quote. */
+    @JvmField val STRING_TAIL = mirrored("StringTail")
     @JvmField val SYMBOL = mirrored("Symbol")
     /** A `(* ... *)` comment, nested ones included. The Rust lexer skips comments. */
     @JvmField val COMMENT = NewspeakTokenType("Comment", null)

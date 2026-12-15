@@ -63,6 +63,20 @@ theorem DoubleQuoted.oneCharacter_as {text : String} {start stop : Nat} {charact
     (length : start + 2 + character.utf8Size = stop) : DoubleQuoted text start stop :=
   length ▸ DoubleQuoted.oneCharacter opens inner closes
 
+/-- A Newspeak3 lexeme outside every interpolation is a step: no
+interpolation is open, and no string's head stands in Newspeak3. -/
+theorem Step.outside {text : String} {previous : Option Piece} {position next : Nat}
+    {piece : Piece} (lexeme : Lexeme .newspeak3 text previous position piece next) :
+    Step .newspeak3 text [] previous position piece next [] :=
+  Step.lexeme rfl (fun next => by cases next) lexeme
+
+/-- A Newspeak3 lexical refusal outside every interpolation is the
+reading's refusal. -/
+theorem RefusedAt.outside {text : String} {previous : Option Piece} {position : Nat}
+    {refused : Refusal} (refusal : LexicalRefusal .newspeak3 text previous position refused) :
+    RefusedAt .newspeak3 text [] previous position refused :=
+  RefusedAt.lexical rfl (fun next => by cases next) refusal
+
 /-- Evaluates the lookups of a concrete text in every hypothesis and the
 goal. -/
 syntax "evaluate_text" : tactic
@@ -229,21 +243,24 @@ macro_rules
       | (apply Candidate.doubleQuotedString <;> close_premise)
       | (apply Candidate.symbol <;> close_premise))
 
-/-- Builds the lexeme for a stated piece: its candidate, and no longer
-one. -/
+/-- Builds the step of a lexeme for a stated piece, outside every
+interpolation and in Newspeak3, where no string's head stands: its
+candidate, and no longer one. -/
 syntax "lexeme" : tactic
 macro_rules
   | `(tactic| lexeme) =>
     `(tactic| (
+      apply Step.outside
       apply Lexeme.longest
       · candidate
       · no_longer))
 
-/-- Builds a refusal at a position. -/
+/-- Builds a refusal at a position, outside every interpolation and in
+Newspeak3. -/
 syntax "refusal" : tactic
 macro_rules
   | `(tactic| refusal) =>
-    `(tactic| first
+    `(tactic| apply RefusedAt.outside <;> first
       | (apply LexicalRefusal.unexpectedCharacter <;> close_premise)
       | (apply LexicalRefusal.unterminatedComment <;> close_premise)
       | (apply LexicalRefusal.unterminatedSingleQuoted <;> close_premise)

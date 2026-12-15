@@ -433,8 +433,10 @@ two `"`, the two quotes alike: its quote, any characters but that
 quote, `\` and a line break
 ([`lex.next.string.one-line`](#r-lex.next.string.one-line)), each `\`
 beginning an escape
-([`lex.next.string.escape`](#r-lex.next.string.escape)), and its quote
-again. The rule takes the place of
+([`lex.next.string.escape`](#r-lex.next.string.escape)) or an
+interpolation
+([`lex.next.string.interpolation`](#r-lex.next.string.interpolation)),
+and its quote again. The rule takes the place of
 [`lex.string.single-quoted`](#r-lex.string.single-quoted),
 [`lex.string.double-quoted`](#r-lex.string.double-quoted) and
 [`lex.string.one-character`](#r-lex.string.one-character): a quote is
@@ -484,8 +486,10 @@ escapeDigit ← digit | "A" - "F" | "a" - "f"
 
 r[lex.next.string.escape.invalid]
 A `\` in a string that no escape of
-[`lex.next.string.escape`](#r-lex.next.string.escape) follows is
-refused where it stands, `invalid escape`: `'\q'`, `'\x41'`, `'\u41'`,
+[`lex.next.string.escape`](#r-lex.next.string.escape) follows, and that
+begins no interpolation
+([`lex.next.string.interpolation`](#r-lex.next.string.interpolation)),
+is refused where it stands, `invalid escape`: `'\q'`, `'\x41'`, `'\u41'`,
 `'\u{}'`, `'\u{G}'`, `'\u{41'`, seven digits `'\u{1234567}'`, a
 surrogate `'\u{D800}'`, a code point past the last `'\u{110000}'`, a
 `\` that the end of the source follows, and in a one-line string a `\`
@@ -509,8 +513,11 @@ followed directly by a line break
 nothing before its `"""` but spaces and tabs, its *indentation*
 ([`lex.next.string.indentation`](#r-lex.next.string.indentation)). A
 line holds any characters but a line break and `"""`, a `\` beginning
-an escape ([`lex.next.string.escape`](#r-lex.next.string.escape)) or,
-before a line break or spaces and tabs and a line break, a continuation
+an escape ([`lex.next.string.escape`](#r-lex.next.string.escape)), an
+interpolation
+([`lex.next.string.interpolation`](#r-lex.next.string.interpolation))
+or, before a line break or spaces and tabs and a line break, a
+continuation
 ([`lex.next.string.continuation`](#r-lex.next.string.continuation)),
 so that `"`, `""` and an escaped quote before two more, `\"""`, stand
 in a line freely, and only three quotes together that no `\` escapes
@@ -607,6 +614,65 @@ continuation ← "\\" indentation lineEnding
 ```
 <!-- end generated -->
 
+r[lex.next.string.interpolation]
+In NewspeakNext a string that is not raw may hold *interpolations*: in
+its text, `\(`, the tokens of an expression, and the `)` that closes
+them, a `(` among the tokens counted, so that only a `)` that matches
+none of the expression's own `(` closes the interpolation:
+`'\((a + b) * c)'`. Such a string is read as several tokens: its
+*head*, from its opening quote or `"""` through the `\(` of its first
+interpolation; the tokens of each interpolation, read as tokens are
+anywhere -- whitespace, line breaks and comments among them, a one-line
+string's interpolation included -- a string among them holding
+interpolations of its own, so that interpolations nest; and after the
+`)` that closes each interpolation, a *middle*, from that `)` through
+the `\(` of the next interpolation, or the string's *tail*, from that
+`)` through its closing quote or `"""`. `"x = \(x)!"` is the head
+`"x = \(`, the identifier `x` and the tail `)!"`, and `'\(a) and \(b)'`
+the head `'\(`, `a`, the middle `) and \(`, `b` and the tail `)'`. The
+text of a head, a middle and a tail is read as the string's text is,
+its escapes taken ([`lex.next.string.escape`](#r-lex.next.string.escape)):
+in a one-line string on the line it stands on
+([`lex.next.string.one-line`](#r-lex.next.string.one-line)), in a
+multi-line string as its lines
+([`lex.next.string.multi-line`](#r-lex.next.string.multi-line)). The
+lines of a multi-line string are the lines its text spans, across its
+interpolations, and its closing line's indentation judges every one of
+them ([`lex.next.string.indentation`](#r-lex.next.string.indentation));
+a line that begins inside an interpolation belongs to the expression
+and is not judged. After an interpolation the string's text is refused
+as it would be there, a string the end of the source reaches before its
+closing quote at that quote and under its rule: `'\(b)c` under
+[`lex.next.string`](#r-lex.next.string). An interpolation that the end
+of the source reaches before its `)` is refused at its string's opening
+quote or `"""`, ``an interpolation is not closed by a `)` before the
+end of the text``; of several such, the innermost first. A raw string
+([`lex.next.string.raw`](#r-lex.next.string.raw)) and a symbol's string
+([`lex.next.symbol.quoted`](#r-lex.next.symbol.quoted)) hold no
+interpolation: in a raw string `\(` is two characters of its text, and
+in a symbol's string a `\` that `(` follows begins no escape
+([`lex.next.string.escape.invalid`](#r-lex.next.string.escape.invalid)).
+Newspeak3 has no interpolation: there `'\(x)'` is a string of five
+characters. A head is read where a string with an interpolation begins,
+before the longest token
+([`lex.longest-token`](#r-lex.longest-token)); each production below
+reads one of the pieces, a middle and a tail from just past their `)`:
+a one-line string's by its quote, a multi-line string's lines whole
+before the line the next `\(` stands on.
+
+<!-- generated: lex.next.string.interpolation -->
+```text
+stringHead ← "'" singleQuotedPart | !"\"\"\"" "\"" doubleQuotedPart | "\"\"\"" lineEnding multiLinePart
+singleQuotedPart ← (escape | !("'" | "\\" | lineBreak) any)* "\\("
+doubleQuotedPart ← (escape | !("\"" | "\\" | lineBreak) any)* "\\("
+linePart ← (escape | !("\"\"\"" | "\\" | lineBreak) any)* "\\("
+multiLinePart ← multiLineLine* linePart
+singleQuotedEnd ← (escape | !("'" | "\\" | lineBreak) any)* "'"
+doubleQuotedEnd ← (escape | !("\"" | "\\" | lineBreak) any)* "\""
+multiLineEnd ← multiLineLine+ indentation "\"\"\""
+```
+<!-- end generated -->
+
 r[lex.next.string.raw]
 In NewspeakNext a string literal may be *raw*: `r` directly followed by
 its opening delimiter -- a `'`, or as many `#` as its text needs, none
@@ -615,7 +681,9 @@ delimiter, the same quote followed by as many `#` as the opening has:
 `r'…'`, `r"…"`, `r#"…"#`, `r##"…"##`. No `\` begins an escape in it,
 so that its value is the characters between its delimiters as they
 stand: `r'C:\temp'` is the string `'C:\\temp'`, `r'\(x)'` holds no
-interpolation, and `r'\'` is the string of one `\`. The string ends at
+interpolation
+([`lex.next.string.interpolation`](#r-lex.next.string.interpolation)),
+and `r'\'` is the string of one `\`. The string ends at
 the first `"` that the opening's number of `#` follow: `r#"say "hi""#`
 is `'say "hi"'`, `r##"a"#b"##` is `'a"#b'`, and in `r#"a"##b` the
 string is `r#"a"#` and `#b` the symbol after it. A `#` stands only

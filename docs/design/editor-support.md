@@ -1656,8 +1656,19 @@ Components:
   function by function, so the two can be reviewed side by side and no
   generator step exists (JFlex was considered and rejected for that reason).
   Every `(* … *)` comment — nested ones included — and every string is a
-  single token, so the lexer restarts in state 0 at any token boundary, which
-  the platform's incremental lexing needs. A `///` comment is one token per
+  single token, so the lexer restarts in state 0 at any token boundary outside
+  a NewspeakNext interpolation, which the platform's incremental lexing needs.
+  An interpolated string is a head, the expression's own tokens and a tail,
+  a middle between two (`r[lex.next.string.interpolation]`), all three
+  coloured as strings, and which `)` closes an interpolation depends on the
+  interpolations open before it, which the lexer keeps as a stack of its
+  own, as the Rust lexer does. A token inside one has a state from 2 up, a
+  hash of the open interpolations kept with the innermost so that it costs
+  one step at any depth, so that the editor restarts its relex only outside
+  every interpolation and stops it only at a token whose interpolations
+  the edit left as they were; a start in such a state, which the editor
+  asks only where no token in state 0 stands before the offset, lexes the
+  buffer from its start to the offset to find them again. A `///` comment is one token per
   line, of its own type `LINE_COMMENT`: this lexer -- the parser's, the
   PSI's, the TODO search's -- mirrors the Rust lexer token for token, which
   the lexer comparison holds, so it merges nothing and leaves blocks to the
@@ -1699,7 +1710,10 @@ Components:
   annotator runs only after the file is shown, so every doc comment would
   show grey first. The lexer reads whether a `///` starts its line from
   the buffer, so it restarts at any token; its state says whether a token
-  starts its line (0) or not (1), because the editor relexes an edit from
+  starts its line (0) or not (1) -- inside an interpolation it is the
+  parsing lexer's own, from 2 up, and a block read ahead of the token
+  resumes the parsing lexer with the interpolations open at its end --,
+  because the editor relexes an edit from
   two tokens before it, walked back to a token in state 0, and stops only
   at one in state 0 that matches the old tokens: a `///` typed on the line
   under a single one relexes from that line, which starts its line, not
@@ -2462,7 +2476,8 @@ The server's own tests are described under its section, above ("Testing").
   holds counts as gone; and the page lists, applies and resets the
   entries and marks one whose file is gone;
 - restart (`LexerRestartTest`) — lexing from any token boundary answers the
-  same tokens, the platform test framework's standard check;
+  same tokens, the platform test framework's standard check, inside
+  interpolations too;
 - the highlighting lexer (`NewspeakHighlightingLexerTest`) — which `///`
   lines merge into a doc comment (a block of two and of three, at the
   text's start and end, and not a single line, a block split by a blank

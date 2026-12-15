@@ -26,7 +26,10 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
  * line's first `///` typed -- relexes from that `///` line, which starts
  * its line, not from the whitespace after it, which does not; and the
  * relex never stops in the middle of a line, whose start decides whether a
- * `///` further on is a remark or a doc comment's line.
+ * `///` further on is a remark or a doc comment's line. Inside an
+ * interpolation the state is the delegate's own, from 2 up
+ * (`NewspeakLexer.stateOf`), so that the relex neither starts nor stops
+ * there, and a start in such a state is the delegate's to restore.
  */
 class NewspeakHighlightingLexer : LexerBase() {
     private val delegate = NewspeakLexer()
@@ -40,11 +43,23 @@ class NewspeakHighlightingLexer : LexerBase() {
     /** Whether the delegate has lexed past [tokenEnd], looking for a block's next line. */
     private var delegateAhead = false
 
-    /** The state is ignored: the line's start is read from the buffer, which is what the state records. */
+    /**
+     * The interpolations open at [tokenEnd] when the delegate read ahead:
+     * the ones open past a doc comment's first line, which its whitespace
+     * and further lines change nothing of.
+     */
+    private var interpolationsAtTokenEnd: List<OpenInterpolation> = emptyList()
+
+    /**
+     * [INITIAL] and [MID_LINE] are ignored: the line's start is read from the
+     * buffer, which is what they record. Any other state is the delegate's,
+     * the interpolations open at [startOffset].
+     */
     override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int) {
         this.buffer = buffer
         bufferEnd = endOffset
-        delegate.start(buffer, startOffset, endOffset, NewspeakLexer.INITIAL)
+        val delegateState = if (initialState == INITIAL || initialState == MID_LINE) NewspeakLexer.INITIAL else initialState
+        delegate.start(buffer, startOffset, endOffset, delegateState)
         locate()
     }
 
@@ -57,7 +72,7 @@ class NewspeakHighlightingLexer : LexerBase() {
 
     override fun advance() {
         if (delegateAhead) {
-            delegate.start(buffer, tokenEnd, bufferEnd, NewspeakLexer.INITIAL)
+            delegate.resume(buffer, tokenEnd, bufferEnd, interpolationsAtTokenEnd)
         } else {
             delegate.advance()
         }
@@ -71,8 +86,13 @@ class NewspeakHighlightingLexer : LexerBase() {
         tokenEnd = delegate.tokenEnd
         delegateAhead = false
         val startsItsLine = startsItsLine(tokenStart)
-        state = if (startsItsLine) INITIAL else MID_LINE
+        state = when {
+            delegate.state != NewspeakLexer.INITIAL -> delegate.state
+            startsItsLine -> INITIAL
+            else -> MID_LINE
+        }
         if (currentType != Types.LINE_COMMENT || !startsItsLine) return
+        interpolationsAtTokenEnd = delegate.interpolationsSnapshot()
         delegateAhead = true
         var lines = 1
         while (true) {

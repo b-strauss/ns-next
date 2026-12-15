@@ -6,7 +6,8 @@ import FormalModel.Lexical.Lexer
 
 At an atom's start, followed by the end of the text or by any character
 its boundary allows, the lexer's longest candidate is the atom
-(`ReadsAsItself`, `catalogue_reads_as_itself`). It is computed for each
+(`ReadsAsItself`, `catalogue_reads_as_itself`), and no string's head
+stands there, so that no interpolation opens (`headAt`). It is computed for each
 atom of the catalogue (`Generate.lean`) by unfolding the lexer's
 scanners over the atom's concrete characters, the character after it
 left symbolic where the boundary's test decides every scanner that
@@ -21,16 +22,92 @@ variable {dialect : Dialect}
 
 /-! ## One atom -/
 
-/-- At its start, followed by `rest`, the lexer's longest candidate in
-`dialect` is the atom's piece, ending where the atom ends -- after any piece before
-it, but the `-` that would make a radix number's digits a number after
-its sign. -/
-def ReadsAsItself (dialect : Dialect) (atom : Atom) (rest : List Char) : Prop :=
-  ∀ (previous : Option Piece) (previousFirst : Option Char) (position : Nat),
+/-- At its start, followed by `rest`, no string's head stands in
+`dialect`, and the lexer's longest candidate is the atom's piece, ending
+where the atom ends -- after any piece before it, but the `-` that would
+make a radix number's digits a number after its sign. -/
+structure ReadsAsItself (dialect : Dialect) (atom : Atom) (rest : List Char) : Prop where
+  noHead : ∀ position, headAt dialect (atom.spelling ++ rest) position = none
+  reads : ∀ (previous : Option Piece) (previousFirst : Option Char) (position : Nat),
     (atom.isRadix = true →
       signBefore previous previousFirst (atom.spelling ++ rest) position = false) →
     longest (candidatesAt dialect previous previousFirst (atom.spelling ++ rest) position) =
       some ⟨atom.pieceAt position (joins previous), position + bytesOf atom.spelling, rest⟩
+
+/-- `nextStringHeadEnd`'s unfolding without the hypothesis its escape's
+match names, so that `simp` reduces the match once the escape is read. -/
+theorem nextStringHeadEnd_unfold (quote : Char) (rest : List Char) (position : Nat) :
+    nextStringHeadEnd quote rest position =
+      match rest with
+      | [] => none
+      | character :: after =>
+        if character == '\\' then
+          if after.head? == some '(' then some (position + 2, after.drop 1)
+          else
+            match escapeEnd (character :: after) position with
+            | some scan => nextStringHeadEnd quote scan.2 scan.1
+            | none => none
+        else if character == quote || isLineBreak character then none
+        else nextStringHeadEnd quote after (position + character.utf8Size) := by
+  rw [nextStringHeadEnd.eq_def]
+  cases rest with
+  | nil => rfl
+  | cons character after =>
+    simp only
+    split
+    · split
+      · rfl
+      · split <;> simp_all
+    · rfl
+
+/-- `lineHeadRestEnd`'s unfolding without the hypothesis its escape's
+match names, so that `simp` reduces the match once the escape is read. -/
+theorem lineHeadRestEnd_unfold (rest : List Char) (position : Nat) :
+    lineHeadRestEnd rest position =
+      match rest with
+      | [] => none
+      | character :: after =>
+        if character == '\\' then
+          if after.head? == some '(' then some (position + 2, after.drop 1)
+          else
+            match escapeEnd (character :: after) position with
+            | some scan => lineHeadRestEnd scan.2 scan.1
+            | none => none
+        else if isLineBreak character || tripleQuote.isPrefixOf (character :: after) then none
+        else lineHeadRestEnd after (position + character.utf8Size) := by
+  rw [lineHeadRestEnd.eq_def]
+  cases rest with
+  | nil => rfl
+  | cons character after =>
+    simp only
+    split
+    · split
+      · rfl
+      · split <;> simp_all
+    · rfl
+
+/-- `multiLineHeadLinesEnd`'s unfolding without the hypothesis its
+line's match names, so that `simp` reduces the match once the line is
+read. -/
+theorem multiLineHeadLinesEnd_unfold (opening : Nat) (read : List (Nat × List Char))
+    (rest : List Char) (position : Nat) :
+    multiLineHeadLinesEnd opening read rest position =
+      if tripleQuote.isPrefixOf (rest.dropWhile isIndentation) then none
+      else
+        match lineHeadRestEnd rest position with
+        | some scan => some (((position, rest) :: read).reverse, scan)
+        | none =>
+          match lineRestEnd opening rest position with
+          | .ok scan => multiLineHeadLinesEnd opening ((position, rest) :: read) scan.2 scan.1
+          | .error _ => none := by
+  rw [multiLineHeadLinesEnd.eq_def]
+  split
+  · rfl
+  · cases lineHeadRestEnd rest position with
+    | some scan => rfl
+    | none =>
+      simp only
+      split <;> simp_all
 
 /-- `keywordsEnd`'s unfolding without the hypothesis its match names, so
 that `simp` reduces the match once the keyword is read. -/
@@ -171,13 +248,22 @@ macro "lexer_simp" : tactic => `(tactic| (
     escapeBody, evaluateExpression, production, inRange, byteLength, tripleQuote,
     multiLineStringEnd, lineEndingEnd, continuationEnd, firstUnindented, blankRest, isIndentation, List.dropWhile,
     List.takeWhile, rawPrefixHere, rawPrefixOf, rawStringEnd, rawRestEnd, rawLineRestEnd,
-    rawMultiLineStringEnd, rawClosing, hashSigns, *]))
+    rawMultiLineStringEnd, rawClosing, hashSigns, headAt, interpolationHeadEnd, *]))
 
 /-- `ReadsAsItself` of a concrete atom: the candidates computed, a
 symbol's further keywords one at a time, since `keywordsEnd` recurses by
 a measure `simp` does not unfold on its own. -/
 macro "reads_as_itself" : tactic => `(tactic| (
-  unfold ReadsAsItself
+  refine ⟨fun position => ?_, ?_⟩
+  · try cases dialect
+    all_goals first
+      | rfl
+      | lexer_simp
+    all_goals repeat (first
+      | (rw [nextStringHeadEnd_unfold]; lexer_simp)
+      | (rw [multiLineHeadLinesEnd_unfold]; lexer_simp)
+      | (rw [lineHeadRestEnd_unfold]; lexer_simp)
+      | (rw [lineRestEnd_unfold]; lexer_simp))
   intro previous previousFirst position sign
   try simp [Atom.isRadix, tokenAtom, whitespaceAtom, commentAtom, lineCommentAtom] at sign
   lexer_simp
@@ -268,6 +354,13 @@ set_option maxHeartbeats 1200000 in
 theorem numberAtoms_read_as_themselves : GroupReadsAsItself dialect numberAtoms :=
   ⟨by group_reads_at_end numberAtoms, by group_reads_before numberAtoms⟩
 
+-- The group's proof computes the lexer over each of its atoms and,
+-- before each, over every first character its boundary allows, and in
+-- NewspeakNext the scan of a string's head besides, so its work grows
+-- with the group: it needs between
+-- 200,000 and 250,000 heartbeats (measured on 2026-12-15), the default
+-- being 200,000, so the limit stands at about twice that.
+set_option maxHeartbeats 500000 in
 /-- The strings both dialects read alike, read in each: a string's
 scanner is the dialect's. -/
 theorem stringAtoms_read_as_themselves : GroupReadsAsItself dialect stringAtoms := by
@@ -324,6 +417,13 @@ by maximal munch. -/
 theorem nextBarAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextBarAtoms :=
   ⟨by group_reads_at_end nextBarAtoms, by group_reads_before nextBarAtoms⟩
 
+-- The group's proof computes the lexer over each of its atoms and,
+-- before each, over every first character its boundary allows, and the
+-- scan of a string's head besides, so its work grows with the group:
+-- it needs between
+-- 200,000 and 250,000 heartbeats (measured on 2026-12-15), the default
+-- being 200,000, so the limit stands at about twice that.
+set_option maxHeartbeats 500000 in
 /-- NewspeakNext's strings read as themselves in NewspeakNext, each
 escape read by its production. -/
 -- spec: lex.next.string

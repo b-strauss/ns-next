@@ -21,6 +21,43 @@ pub struct Lexer<'a> {
     tokens: Vec<Token>,
     comments: Vec<Comment>,
     diagnostics: Vec<Diagnostic>,
+    /// The interpolations open at the cursor, the innermost last
+    /// (`lex.next.string.interpolation`): a stack, not the call stack, so
+    /// that an interpolation nested as deep as the text likes costs no
+    /// native stack.
+    interpolations: Vec<OpenInterpolation>,
+}
+
+/// An interpolation whose `\(` has been read and whose closing `)` has
+/// not: where its string began, how many of the expression's own
+/// parentheses are open, and how the string's text goes on after the
+/// closing `)`.
+struct OpenInterpolation {
+    /// The string's first token, its opening quote through its first
+    /// `\(`, at which an interpolation the text ends in is refused.
+    head: Span,
+    /// The `(` read inside the interpolation and not yet closed: only a
+    /// `)` none of them takes closes the interpolation.
+    parentheses: usize,
+    /// The string's text after the closing `)`.
+    text: InterpolatedText,
+}
+
+/// How an interpolated string's text is read after an interpolation.
+enum InterpolatedText {
+    /// A one-line string closed by `quote`.
+    OneLine { quote: u8 },
+    /// A multi-line string, with what its lines read so far decided.
+    MultiLine(MultiLineText),
+}
+
+/// How a run of a string's text ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextEnd {
+    /// At the string's closing delimiter, or at a refusal that ends it.
+    Closed,
+    /// At the `\(` of an interpolation, past it.
+    Interpolation,
 }
 
 /// A source's tokens with its comments kept, for an editor: the parser and
@@ -93,6 +130,7 @@ impl<'a> Lexer<'a> {
             tokens: Vec::new(),
             comments: Vec::new(),
             diagnostics: Vec::new(),
+            interpolations: Vec::new(),
         }
     }
 
@@ -113,6 +151,15 @@ impl<'a> Lexer<'a> {
                 break;
             }
             self.lex_one();
+        }
+        // An interpolation the text ends in is refused at its string's
+        // head, the innermost first (`lex.next.string.interpolation`).
+        while let Some(open) = self.interpolations.pop() {
+            self.diagnostics.push(Diagnostic::refusal(
+                open.head,
+                "an interpolation is not closed by a `)` before the end of the text",
+                "lex.next.string.interpolation",
+            ));
         }
         self.push(TokenKind::EndOfInput, self.position, self.position);
         Lexed {
@@ -247,8 +294,22 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         let byte = self.bytes[self.position];
         match byte {
-            b'(' => self.single(TokenKind::LeftParenthesis),
-            b')' => self.single(TokenKind::RightParenthesis),
+            // Inside an interpolation a `(` is counted, so that only the
+            // `)` none takes closes it (`lex.next.string.interpolation`).
+            b'(' => {
+                if let Some(open) = self.interpolations.last_mut() {
+                    open.parentheses += 1;
+                }
+                self.single(TokenKind::LeftParenthesis)
+            }
+            b')' => match self.interpolations.last_mut() {
+                Some(open) if open.parentheses == 0 => self.lex_string_after_interpolation(),
+                Some(open) => {
+                    open.parentheses -= 1;
+                    self.single(TokenKind::RightParenthesis)
+                }
+                None => self.single(TokenKind::RightParenthesis),
+            },
             b'[' => self.single(TokenKind::LeftBracket),
             b']' => self.single(TokenKind::RightBracket),
             b'{' => self.single(TokenKind::LeftBrace),
@@ -329,12 +390,21 @@ impl<'a> Lexer<'a> {
             b'"' if self.dialect == Dialect::NewspeakNext
                 && self.stands_at(0, MULTI_LINE_QUOTES) =>
             {
-                self.scan_multi_line_string(start, MultiLineForm::ESCAPED);
-                self.push(TokenKind::String, start, self.position);
+                match self.scan_multi_line_string(start, MultiLineForm::ESCAPED) {
+                    (TextEnd::Interpolation, Some(text)) => {
+                        self.open_interpolation(start, InterpolatedText::MultiLine(text));
+                    }
+                    _ => self.push(TokenKind::String, start, self.position),
+                }
             }
             b'\'' | b'"' if self.dialect == Dialect::NewspeakNext => {
-                self.scan_one_line_string();
-                self.push(TokenKind::String, start, self.position);
+                self.position += 1;
+                match self.scan_one_line_text(start, byte, true) {
+                    TextEnd::Interpolation => {
+                        self.open_interpolation(start, InterpolatedText::OneLine { quote: byte });
+                    }
+                    TextEnd::Closed => self.push(TokenKind::String, start, self.position),
+                }
             }
             b'\'' => self.lex_string(),
             b'"' => self.lex_double_quoted_string(),
@@ -651,7 +721,10 @@ impl<'a> Lexer<'a> {
                 if self.dialect == Dialect::NewspeakNext
                     && !self.stands_at(0, MULTI_LINE_QUOTES) =>
             {
-                self.scan_one_line_string();
+                let opening = self.position;
+                let quote = self.bytes[opening];
+                self.position += 1;
+                self.scan_one_line_text(opening, quote, false);
             }
             Some(b'\'') => {
                 self.lex_string();
@@ -702,17 +775,18 @@ impl<'a> Lexer<'a> {
         self.push(TokenKind::Symbol, start, self.position);
     }
 
-    /// NewspeakNext's one-line string from its opening quote, `'` or `"`
-    /// alike, to past its closing one (`lex.next.string`): a quote is never
-    /// doubled, and a `\` begins an escape (`escape_at`). An escape no rule
-    /// takes is refused at its `\` and the string goes on after it; a line
-    /// break before the closing quote is refused where it stands and ends
-    /// the string past it, so that the string stands for the refused text;
-    /// a string the text ends in is refused at its opening quote.
-    fn scan_one_line_string(&mut self) {
-        let opening = self.position;
-        let quote = self.bytes[opening];
-        self.position += 1;
+    /// NewspeakNext's one-line string text from the cursor, past its
+    /// opening quote or the `)` that closed an interpolation, to past its
+    /// closing `quote` or, where `interpolates`, past the `\(` of an
+    /// interpolation (`lex.next.string`, `lex.next.string.interpolation`):
+    /// a quote is never doubled, and a `\` begins an escape (`escape_at`).
+    /// An escape no rule takes is refused at its `\` and the string goes on
+    /// after it -- a quoted symbol's `\(` among them, since a symbol does
+    /// not interpolate; a line break before the closing quote is refused
+    /// where it stands and ends the string past it, so that the string
+    /// stands for the refused text; a string the text ends in is refused
+    /// at its opening quote, `opening`.
+    fn scan_one_line_text(&mut self, opening: usize, quote: u8, interpolates: bool) -> TextEnd {
         loop {
             match self.peek() {
                 None => {
@@ -721,11 +795,15 @@ impl<'a> Lexer<'a> {
                         "unterminated string literal",
                         "lex.next.string",
                     ));
-                    return;
+                    return TextEnd::Closed;
                 }
                 Some(byte) if byte == quote => {
                     self.position += 1;
-                    return;
+                    return TextEnd::Closed;
+                }
+                Some(b'\\') if interpolates && self.peek_at(1) == Some(b'(') => {
+                    self.position += 2;
+                    return TextEnd::Interpolation;
                 }
                 Some(b'\\') => self.scan_escape(),
                 Some(b'\n' | b'\r') => {
@@ -735,12 +813,51 @@ impl<'a> Lexer<'a> {
                         "lex.next.string.one-line",
                     ));
                     self.position += 1;
-                    return;
+                    return TextEnd::Closed;
                 }
                 // Every other byte, the bytes of a character outside ASCII
                 // among them, which are none of the ASCII bytes above.
                 Some(_) => self.position += 1,
             }
+        }
+    }
+
+    /// The string's head, from `opening` to the cursor past its `\(`, and
+    /// the interpolation it opens, whose string's text goes on as `text`.
+    fn open_interpolation(&mut self, opening: usize, text: InterpolatedText) {
+        self.push(TokenKind::StringHead, opening, self.position);
+        self.interpolations.push(OpenInterpolation {
+            head: Span::from_offsets(opening, self.position),
+            parentheses: 0,
+            text,
+        });
+    }
+
+    /// The string's text from the `)` at the cursor, which closes the
+    /// innermost interpolation, to past the next interpolation's `\(`, a
+    /// middle, or past the string's closing delimiter, its tail, which
+    /// closes the interpolation's string (`lex.next.string.interpolation`).
+    /// A refusal that ends the string ends its tail.
+    fn lex_string_after_interpolation(&mut self) {
+        let start = self.position;
+        self.position += 1;
+        let Some(mut open) = self.interpolations.pop() else {
+            return;
+        };
+        let opening = open.head.start as usize;
+        let end = match &mut open.text {
+            InterpolatedText::OneLine { quote } => {
+                let quote = *quote;
+                self.scan_one_line_text(opening, quote, true)
+            }
+            InterpolatedText::MultiLine(text) => self.scan_multi_line_text(text, false),
+        };
+        match end {
+            TextEnd::Interpolation => {
+                self.push(TokenKind::StringMiddle, start, self.position);
+                self.interpolations.push(open);
+            }
+            TextEnd::Closed => self.push(TokenKind::StringTail, start, self.position),
         }
     }
 
@@ -861,88 +978,118 @@ impl<'a> Lexer<'a> {
     /// `"""` at the cursor, to past its closing delimiter
     /// (`lex.next.string.multi-line`, `lex.next.string.raw.multi-line`):
     /// `"""` and a line break, the lines, and the closing delimiter after
-    /// nothing but spaces and tabs on a line of its own. Its lines are read
-    /// once, front to back: each line that is not blank narrows the
-    /// indentation the lines share ([`Indentation`]), so that the first line
-    /// the closing line's indentation does not begin is known when the
-    /// closing delimiter is read, without a second pass over the lines
-    /// (`lex.next.string.indentation`). The refusals come in the order the
-    /// reading meets them: an escape no rule takes where it stands, then
-    /// the closing delimiter after other text on its line where it stands,
-    /// the end of the text at the opening, or, once the closing delimiter
-    /// is read, the first line indented otherwise. A raw string's `\`
-    /// begins nothing.
-    fn scan_multi_line_string(&mut self, opening: usize, form: MultiLineForm) {
+    /// nothing but spaces and tabs on a line of its own -- or, an ordinary
+    /// string's, to past the `\(` of its first interpolation, its text
+    /// then answered to be read on after the interpolation
+    /// (`lex.next.string.interpolation`). A `"""` no line break follows
+    /// is refused, and ends the string past it.
+    fn scan_multi_line_string(
+        &mut self,
+        opening: usize,
+        form: MultiLineForm,
+    ) -> (TextEnd, Option<MultiLineText>) {
         let rule = form.rule();
         self.position += MULTI_LINE_QUOTES.len();
-        let opening_span = Span::from_offsets(opening, self.position);
         let Some(length) = line_break_length(self.bytes, self.position) else {
             self.diagnostics.push(Diagnostic::refusal(
                 Span::from_offsets(opening, self.position),
                 "a multi-line string's opening `\"\"\"` is followed by a line break",
                 rule,
             ));
-            return;
+            return (TextEnd::Closed, None);
         };
-        let closing_length = MULTI_LINE_QUOTES.len() + form.hashes;
+        let mut text = MultiLineText {
+            opening: Span::from_offsets(opening, self.position),
+            form,
+            indentation: Indentation::default(),
+        };
         self.position += length;
-        let mut indentation = Indentation::default();
+        let end = self.scan_multi_line_text(&mut text, true);
+        (end, Some(text))
+    }
+
+    /// A multi-line string's text from the cursor, at the start of a line
+    /// where `at_line_start`, otherwise just past the `)` that closed an
+    /// interpolation, to past the string's closing delimiter or the next
+    /// interpolation's `\(`. Its lines are read once, front to back: each
+    /// line that is not blank and begins in the string's text -- not inside
+    /// an interpolation -- narrows the indentation the lines share
+    /// ([`Indentation`]), so that the first line the closing line's
+    /// indentation does not begin is known when the closing delimiter is
+    /// read, without a second pass over the lines
+    /// (`lex.next.string.indentation`). The refusals come in the order the
+    /// reading meets them: an escape no rule takes where it stands, then
+    /// the closing delimiter after other text on its line where it stands,
+    /// the end of the text at the opening, or, once the closing delimiter
+    /// is read, the first line indented otherwise. A raw string's `\`
+    /// begins nothing.
+    fn scan_multi_line_text(&mut self, text: &mut MultiLineText, at_line_start: bool) -> TextEnd {
+        let form = text.form;
+        let rule = form.rule();
+        let closing_length = MULTI_LINE_QUOTES.len() + form.hashes;
         // The `\\` of the continuation that ended the line before, which the
         // closing line may not follow (`lex.next.string.continuation`).
         let mut continued_at = None;
+        let mut at_line_start = at_line_start;
         loop {
-            let line_start = self.position;
-            while matches!(self.peek(), Some(b' ' | b'\t')) {
-                self.position += 1;
-            }
-            let whitespace_end = self.position;
-            if self.closing_stands(form) {
-                if let Some(backslash) = continued_at {
+            if at_line_start {
+                let line_start = self.position;
+                while matches!(self.peek(), Some(b' ' | b'\t')) {
+                    self.position += 1;
+                }
+                let whitespace_end = self.position;
+                if self.closing_stands(form) {
+                    if let Some(backslash) = continued_at {
+                        self.position += closing_length;
+                        self.diagnostics.push(Diagnostic::refusal(
+                            Span::from_offsets(backslash, backslash + 1),
+                            "a continuation ends a multi-line string's last line",
+                            "lex.next.string.continuation",
+                        ));
+                        return TextEnd::Closed;
+                    }
                     self.position += closing_length;
-                    self.diagnostics.push(Diagnostic::refusal(
-                        Span::from_offsets(backslash, backslash + 1),
-                        "a continuation ends a multi-line string's last line",
-                        "lex.next.string.continuation",
-                    ));
-                    return;
+                    let closing = &self.bytes[line_start..whitespace_end];
+                    if let Some(line) = text
+                        .indentation
+                        .first_line_not_beginning_with(self.bytes, closing)
+                    {
+                        self.diagnostics.push(Diagnostic::refusal(
+                            line,
+                            "a line of a multi-line string does not begin with the indentation \
+                             of its closing `\"\"\"`",
+                            "lex.next.string.indentation",
+                        ));
+                    }
+                    return TextEnd::Closed;
                 }
-                self.position += closing_length;
-                let closing = &self.bytes[line_start..whitespace_end];
-                if let Some(line) = indentation.first_line_not_beginning_with(self.bytes, closing) {
-                    self.diagnostics.push(Diagnostic::refusal(
-                        line,
-                        "a line of a multi-line string does not begin with the indentation \
-                         of its closing `\"\"\"`",
-                        "lex.next.string.indentation",
-                    ));
+                continued_at = None;
+                if let Some(length) = line_break_length(self.bytes, self.position) {
+                    // A blank line, which needs no indentation.
+                    self.position += length;
+                    continue;
                 }
-                return;
+                if self.position == self.bytes.len() {
+                    self.refuse_unterminated_multi_line_string(text.opening, rule);
+                    return TextEnd::Closed;
+                }
+                let first_character = self.source[whitespace_end..]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8);
+                text.indentation.record(
+                    self.bytes,
+                    Span::from_offsets(line_start, whitespace_end + first_character),
+                    whitespace_end - line_start,
+                );
             }
-            continued_at = None;
-            if let Some(length) = line_break_length(self.bytes, self.position) {
-                // A blank line, which needs no indentation.
-                self.position += length;
-                continue;
-            }
-            if self.position == self.bytes.len() {
-                self.refuse_unterminated_multi_line_string(opening_span, rule);
-                return;
-            }
-            let first_character = self.source[whitespace_end..]
-                .chars()
-                .next()
-                .map_or(0, char::len_utf8);
-            indentation.record(
-                self.bytes,
-                Span::from_offsets(line_start, whitespace_end + first_character),
-                whitespace_end - line_start,
-            );
+            at_line_start = true;
             // The rest of the line, to past its line break.
             loop {
                 match self.peek() {
                     None => {
-                        self.refuse_unterminated_multi_line_string(opening_span, rule);
-                        return;
+                        self.refuse_unterminated_multi_line_string(text.opening, rule);
+                        return TextEnd::Closed;
                     }
                     Some(b'\n' | b'\r') => {
                         self.position += line_break_length(self.bytes, self.position).unwrap_or(1);
@@ -956,7 +1103,12 @@ impl<'a> Lexer<'a> {
                             "a multi-line string's closing `\"\"\"` stands on a line of its own",
                             rule,
                         ));
-                        return;
+                        return TextEnd::Closed;
+                    }
+                    // `\(` opens an interpolation (`lex.next.string.interpolation`).
+                    Some(b'\\') if !form.raw && self.peek_at(1) == Some(b'(') => {
+                        self.position += 2;
+                        return TextEnd::Interpolation;
                     }
                     // `\\` before a line break, directly or after spaces and
                     // tabs, joins the lines (`lex.next.string.continuation`).
@@ -1029,6 +1181,15 @@ impl<'a> Lexer<'a> {
 
 /// The quotes that open and close a NewspeakNext multi-line string.
 const MULTI_LINE_QUOTES: &[u8] = b"\"\"\"";
+
+/// A multi-line string's text as far as it is read: its opening `"""`,
+/// its form, and the indentation the lines read so far share, which its
+/// closing line is judged against (`lex.next.string.indentation`).
+struct MultiLineText {
+    opening: Span,
+    form: MultiLineForm,
+    indentation: Indentation,
+}
 
 /// What a multi-line string's lines are read as: an ordinary one's, its
 /// escapes and continuations taken, or a raw one's, closed by `"""` and

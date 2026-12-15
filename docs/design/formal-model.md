@@ -680,11 +680,14 @@ named by the declarations that state it in a `-- spec:` line, about
   radix number after a sign -- as premises, a symbol's selector
   (`SymbolSelector`) Bracha's `binSel` but for `///`; `Lexeme`, a
   candidate no other at its position outstops (`lex.longest-token`);
-  `LexicalRefusal`, one constructor a lexical refusal; and `Segments
-  dialect text result`, the text read in `dialect` left to right into
-  its pieces ending with the `endOfInput` token, or its first refusal.
+  `LexicalRefusal`, one constructor a lexical refusal; `Step` and
+  `RefusedAt`, the piece or the refusal the reading meets at a position
+  with the interpolations open there; and `Segments dialect text
+  result`, the text read in `dialect` left to right into its pieces
+  ending with the `endOfInput` token, or its first refusal.
   The relations that choose among the productions -- `Candidate`,
-  `Lexeme`, `LexicalRefusal`, `SegmentsFrom` and `Segments` -- take the
+  `Lexeme`, `LexicalRefusal`, `Step`, `RefusedAt`, `SegmentsFrom` and
+  `Segments` -- take the
   dialect, and a production is named by its rule and takes none, so that
   a rule that differs by dialect is a constructor holding in its dialect
   alone and touches only its own cases of the proofs (decision 33).
@@ -749,6 +752,24 @@ named by the declarations that state it in a `-- spec:` line, about
   at the `r`, a closing delimiter after other text on its line, where
   it stands -- and the indentation judged as a multi-line string's
   (`r[lex.next.string.raw]`, `r[lex.next.string.raw.multi-line]`).
+  The interpolations are the fourth, and the one rule whose reading is
+  no longer a lexeme at a time: a string's head (`InterpolationHead`, a
+  one-line string's text or a multi-line string's lines up to the first
+  `\(`, `MultiLineHeadLines`) opens an interpolation (`Interpolation`,
+  its string's form, its opening quote, how many of its expression's own
+  `(` are open and, of a multi-line string, the lines read so far), the
+  expression's own pieces are lexemes as anywhere else, `(` and `)`
+  counted (`countParentheses`), and the `)` that no `(` takes
+  (`closesInterpolation`) reads the string's text on, to the next
+  `\(`, a middle, or to the closing delimiter, a tail (`SegmentRead`),
+  or to its refusal (`SegmentRefused`); the segmentation carries the
+  interpolations open as a stack (`SegmentsFrom dialect text stack
+  position previous result`), and an interpolation the text ends in is
+  refused at its string's opening quote (`RefusedAt.unclosed`). A
+  multi-line string's indentation is judged once its closing line is
+  read, over the lines of its text that begin outside an
+  interpolation, so that a refusal may stand before pieces read after
+  it (`r[lex.next.string.interpolation]`).
   `Positions.lean` holds the positions in
   a text and their facts, which the productions' `Matches` and the
   segmentation share.
@@ -779,7 +800,14 @@ named by the declarations that state it in a `-- spec:` line, about
   `lex_a_raw_string_keeps_its_backslashes`,
   `lex_r_alone_stays_an_identifier`,
   `lex_an_unterminated_raw_string_is_refused_at_its_opening` and their
-  neighbours). An escape
+  neighbours; `lex_an_interpolation_is_a_head_its_tokens_and_a_tail`,
+  `lex_parentheses_inside_an_interpolation_are_counted`,
+  `lex_interpolations_nest`, `lex_a_multi_line_string_interpolates`,
+  `lex_raw_strings_and_symbols_do_not_interpolate`,
+  `lex_an_unterminated_interpolation_is_refused_at_its_head` and their
+  neighbours). The scanner (`lexFrom`) carries the interpolations open
+  as a list of its own, never as calls, so that an interpolation
+  nested as deep as the text likes costs no stack. An escape
   is read by `evaluateExpression`, the book's production evaluated over
   the text's characters with a bound on its steps that
   `hasFuelFor_escapeBody` proves enough, and proved to answer what
@@ -808,7 +836,7 @@ named by the declarations that state it in a `-- spec:` line, about
   `dialectOfLanguageId` of its language id (`languageIdOf`) the dialect
   the text was read in (`parseText_languageId`).
 - **The projection** (`Projection.lean`): `projectToRust` maps the
-  model's tokens onto `ns-syntax`'s 30 kinds, whitespace and comments
+  model's tokens onto `ns-syntax`'s 33 kinds, whitespace and comments
   dropped and a sign merged with its number, by a total table
   (`kindTable_is_toRust`, `TokenKind.toRust_reaches_every_kind`,
   `TokenKind.toRust_merges_only_numbers_and_strings`), proved to hide
@@ -823,10 +851,15 @@ named by the declarations that state it in a `-- spec:` line, about
   is `lex` with the pieces before a refusal kept (`lexReading_result`),
   and the pieces it keeps are the book's: an accepted text's are its
   segmentation's (`lexReading_accepted`), a refused text's a chain of
-  lexemes from its start, each after the one before it, up to the byte
-  where the refusal holds, the chain and the refusal its segmentation
-  (`lexReading_refused`, `LexemeChain`,
-  `LexicalRefusal.stop_le_position`).
+  steps from its start, each after the one before it, and the refusal
+  the reading meets after the last, the chain and the refusal its
+  segmentation (`lexReading_refused`, `StepChain`, `RefusedAt`); a
+  refusal outside every interpolation holds at or past the chain's end
+  (`RefusedAt.stop_le_position`), and one an interpolation's string
+  meets may stand before pieces the chain read -- an interpolation the
+  text ends in at its string's head, a multi-line string's line at its
+  start -- so the differential run compares each side's pieces up to
+  the refusal.
 - **The productions as data** (`Productions.lean`,
   `ProductionsProofs.lean`, `ProductionsEquivalence.lean`; decision
   45): `CharacterExpression`, the lexical chapter's notation -- a
@@ -845,7 +878,10 @@ named by the declarations that state it in a `-- spec:` line, about
   NewspeakNext's `nextDecimalNumber_matches`, `nextRadixNumber_matches`,
   `prefixedNumber_matches`, `nextString_matches`,
   `multiLineString_matches`, `rawString_matches`,
-  `rawMultiLineString_matches`, `nextSymbol_matches` and
+  `rawMultiLineString_matches`, `stringHead_matches`,
+  `singleQuotedPart_matches`, `doubleQuotedPart_matches`,
+  `multiLinePart_matches`, `singleQuotedEnd_matches`,
+  `doubleQuotedEnd_matches`, `multiLineEnd_matches`, `nextSymbol_matches` and
   `nextBinarySelector_matches`, which reads
   the same production as `binarySelector_matches` with the bars
   munched, a separated run of digits through
@@ -947,6 +983,11 @@ token. The compiled code reads the spellings from a cursor carried
 forward (`tokensOfLoop`, the `@[csimp]` theorem
 `tokensOf_eq_tokensOfLoop`), as the projection does, so that a long
 source takes linear time.
+An interpolated string's head, middle and tail are terminals of their
+own kinds, each a shape of its own (`Grammar/Shapes.lean`), which no
+production takes yet: a text that holds one is refused under the rule
+whose derivation fails where its head stands, `ns-syntax`'s parser
+likewise (`r[lex.next.string.interpolation]`).
 
 The two splits of decision 28 are functions from a terminal to the
 terminals it is read as, or none, both a split after the token's first
@@ -2371,10 +2412,10 @@ runs:
 
 What the differential run compares is tied to the proofs too: the
 pieces `lexReading` keeps of a refused text, which `lex` drops, are
-proved to be lexemes read one after another from the text's start up
-to the byte where the compared refusal holds (`lexReading_refused`), so
-that a token or comment compared before a refusal is the book's, not
-only a final answer.
+proved to be steps read one after another from the text's start, the
+compared refusal the one the reading meets after them
+(`lexReading_refused`), so that a token or comment compared before a
+refusal is the book's, not only a final answer.
 
 A proof by evaluation is `decide +kernel`, which the kernel checks. The
 differential tests are tests, run as compiled Lean programs; theorems
@@ -2410,10 +2451,12 @@ left out -- and its `"refusals"`, each lexer diagnostic's `rule` and
 `lexReading`, which is `lex` with the pieces
 before a refusal kept (`lexReading_result`) -- what it keeps proved to
 be the book's reading, so that the tokens and comments compared before a
-refusal are the lexemes the rules give, each after the one before it,
-ending where the compared refusal holds (`lexReading_refused`,
-`lexReading_accepted`)
--- and projects the pieces onto `ns-syntax`'s
+refusal are the steps the rules give, each after the one before it,
+the compared refusal the one the reading meets after them
+(`lexReading_refused`, `lexReading_accepted`), each side's pieces
+compared up to the refusal's byte, since a refusal an interpolated
+string meets may stand before pieces read after it --
+and projects the pieces onto `ns-syntax`'s
 tokens with `projectToRust` (`formal-model/FormalModel/Lexical/Projection.lean`):
 whitespace and comments dropped, a `-` that is a number's sign merged
 with its number as `lex.number.sign` reads it, the two kinds of number
@@ -2509,7 +2552,7 @@ character deleted, doubled or swapped at a boundary between two atoms, a
 reserved word where a name stands, a `$` and a byte-order mark inserted
 at a boundary -- the characters no rule reads that the exhaustive
 alphabet leaves out -- and a string NewspeakNext refuses inserted at a
-boundary (`nearMissStrings`): an unknown escape, `\(`, a scalar value's
+boundary (`nearMissStrings`): an unknown escape, a scalar value's
 escape just past each end of its ranges, empty, of seven digits or
 without its braces, a line break in a string and in a quoted symbol, a
 `\` before a line break in a one-line string, and a `"""` that no line
@@ -2522,7 +2565,13 @@ text ends in, of either quote and with `#`s, one with fewer `#`s at its
 end than at its start, a line break in a one-line raw string, a raw
 `"""` that no line break follows, a multi-line raw string with a line
 indented less than its closing line, one whose closing delimiter
-follows other text, and `r#"""#`.
+follows other text, and `r#"""#`; and interpolations -- one, two and
+nested ones a string reads, one the text ends in, alone and inside
+another, a string the text ends in after one, a line break after one
+in a one-line string, a multi-line string's line after one indented
+less than its closing line, a closing `"""` after one on its line, an
+unknown escape after one, and a quoted symbol's `\(`, which is no
+interpolation.
 And every text up to a length over a reduced alphabet of 27
 characters, one for each class the lexical rules tell apart
 (`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,
@@ -2912,9 +2961,9 @@ The group `cargo xtask gates lean` runs, in this order: `lake build`;
 blocks held to what `lake exe generate-grammar` prints ("The book"); the
 compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep,
 an identifier of one mebibyte, a mebibyte of signed numbers, `-1`
-again and again, and a NewspeakNext multi-line string of a mebibyte in
-16,384 lines, their pieces checked, and the differential run over the
-four, every run refused after 60 seconds -- the proofs say nothing of
+again and again, a NewspeakNext multi-line string of a mebibyte in
+16,384 lines and a NewspeakNext string interpolated 10,000 deep, their
+pieces checked, and the differential run over the five, every run refused after 60 seconds -- the proofs say nothing of
 the stack or of time, and a lexer that recursed as deep as its input
 would overflow the stack on one of them, a lexer or a projection
 quadratic in its input take hours on one -- then a chain of 100,000

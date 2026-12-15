@@ -321,6 +321,13 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   closing delimiter, refused (`lex.next.string.raw`).
 - `modules/text-107.ns`, a multi-line raw string with a line indented
   less than its closing line, refused (`lex.next.string.indentation`).
+- `modules/text-108.ns`, `NewspeakNext class A = () ( m = ( ^'a\\(x)b' ) )`:
+  an interpolated string, whose tokens no production takes yet, refused
+  where its head stands (`syntax.statements`,
+  `lex.next.string.interpolation`).
+- `modules/text-109.ns`, `NewspeakNext class A = () ( m = ( ^'a\\((x`: an
+  interpolation the source ends in, refused
+  (`lex.next.string.interpolation`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -371,3 +378,6 @@ Code bodies, each read whole in the dialect its directory names
   x\\\n  """`: raw strings in a NewspeakNext code body, a one-line one
   of each quote and a multi-line one, their `\\`s their own
   (`lex.next.string.raw`, `lex.next.string.raw.multi-line`).
+- `code-bodies/NewspeakNext/body-011.ns`, `'a\\(x)b'`: an interpolated
+  string in a NewspeakNext code body, whose tokens no production takes
+  yet, refused (`syntax.code-body`, `lex.next.string.interpolation`).

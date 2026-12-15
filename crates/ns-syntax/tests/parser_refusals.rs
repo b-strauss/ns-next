@@ -1263,3 +1263,24 @@ fn a_language_id_is_read_as_its_production_says() {
         "syntax.language-id.unknown",
     );
 }
+
+/// An interpolation's tokens begin no expression the grammar derives yet:
+/// a NewspeakNext string that interpolates is refused where its head
+/// stands, under the rule that fails to derive there, as any token that
+/// begins no expression is.
+// spec: lex.next.string.interpolation
+// spec: syntax.statements
+#[test]
+fn an_interpolation_is_refused_until_the_grammar_takes_it() {
+    let source = format!("NewspeakNext\n{}", in_method(r"^ 'a\(x)b'"));
+    let Err(diagnostics) = ns_syntax::parse(&source) else {
+        panic!("{source:?} is refused");
+    };
+    let head = u32::try_from(source.find('\'').expect("the head")).expect("a u32 offset");
+    assert_eq!(diagnostics[0].span.start, head, "{diagnostics:?}");
+    assert_refused(
+        &source,
+        "expected an expression, found StringHead",
+        "syntax.statements",
+    );
+}

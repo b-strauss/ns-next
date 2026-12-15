@@ -29,12 +29,16 @@ onto `ns-syntax`'s tokens (`projectToRust`, which hides no token:
 - that every lexer diagnostic `ns-syntax` reports names its rule, the
   dump's `diagnostics` count the length of its `refusals`;
 - where the model refuses it: the first refusal, by its rule's
-  identifier and its byte, and the tokens and comments before it -- the
-  model's every token and comment before its refusal, `ns-syntax`'s
-  every one that ends at or before its first refusal. The model's reading ends at the first
-  refusal; what `ns-syntax` reads after it is its recovery, which the
-  book does not state. A token of `ns-syntax`'s that reaches past its
-  refusal is recovery too: it stands for the refused text.
+  identifier and its byte, and the tokens and comments before it --
+  each side's every one that ends at or before its first refusal. The
+  model's reading ends at the first refusal; what `ns-syntax` reads
+  after it is its recovery, which the book does not state. A token of
+  `ns-syntax`'s that reaches past its refusal is recovery too: it
+  stands for the refused text. A refusal may stand before pieces the
+  model read: an interpolation the text ends in is refused at its
+  string's head, and a line of a multi-line string at its start once
+  the closing line is read (`RefusedAt`), so that the model's pieces
+  that end past it are left out as `ns-syntax`'s are.
 
 The model's end-of-input token is dropped before the comparison, as the
 dump leaves `ns-syntax`'s out: both stand at the text's end. Each
@@ -193,6 +197,13 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
     |>.map fun (kinds, token) => (kinds, token.kind.name, token.start, token.stop)
   let rustRefused := dumped.refusals[0]?
   let modelRefused := reading.refused.map fun refused => (refused.rule.identifier, refused.position)
+  -- Where the model refuses, only its tokens and comments that end at
+  -- or before the refusal are compared, as `ns-syntax`'s are below: a
+  -- refusal at an interpolated string's head or at a line of a
+  -- multi-line string stands before pieces read after it.
+  let model := match modelRefused with
+    | some (_, position) => model.filter fun (_, _, _, stop) => stop ≤ position
+    | none => model
   -- Before a refusal only the tokens `ns-syntax` read before its own
   -- first refusal are compared; a token that reaches past it -- the
   -- symbol of a refused `#'`, the string of a refused `'` -- is its
@@ -205,7 +216,10 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
   let rustComments := match rustRefused with
     | some (_, position) => dumped.comments.toList.filter fun (_, _, stop, _) => stop ≤ position
     | none => dumped.comments.toList
-  let comments := modelComments text.toUTF8 reading.pieces
+  let comments := match modelRefused with
+    | some (_, position) =>
+      (modelComments text.toUTF8 reading.pieces).filter fun (_, _, stop, _) => stop ≤ position
+    | none => modelComments text.toUTF8 reading.pieces
   let refusalDifference :=
     if modelRefused == rustRefused then none
     else some s!"model {showRefusal modelRefused}, ns-syntax {showRefusal rustRefused}"

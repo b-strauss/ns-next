@@ -1447,6 +1447,407 @@ theorem rawStringEnd_advances {opening : Nat} {after : List Char} {scan : Scan}
         exact rest
       · cases scanned
 
+/-! ## NewspeakNext's interpolations -/
+
+-- The hypothesis `escaped` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A NewspeakNext string's text between `quote`s from `position` to
+past the `\(` of an interpolation (`NextStringHead`); none where its
+quote, a line break, the end of the text or a `\` that begins neither an
+escape nor an interpolation comes first. -/
+def nextStringHeadEnd (quote : Char) (rest : List Char) (position : Nat) : Option Scan :=
+  match rest with
+  | [] => none
+  | character :: after =>
+    if character == '\\' then
+      if after.head? == some '(' then some (position + 2, after.drop 1)
+      else
+        match escaped : escapeEnd (character :: after) position with
+        | some scan => nextStringHeadEnd quote scan.2 scan.1
+        | none => none
+    else if character == quote || isLineBreak character then none
+    else nextStringHeadEnd quote after (position + character.utf8Size)
+termination_by bytesOf rest
+decreasing_by
+  · exact (escapeEnd_advances escaped).fewer_bytes
+  · simp only [bytesOf]
+    have := Char.utf8Size_pos character
+    omega
+
+theorem opening_advances {after : List Char} {position : Nat}
+    (parenthesis : after.head? = some '(') :
+    Advances ('\\' :: after) position (position + 2) (after.drop 1) := by
+  rcases after with _ | ⟨second, more⟩
+  · cases parenthesis
+  · simp only [List.head?_cons, Option.some.injEq] at parenthesis
+    subst parenthesis
+    exact Advances.step (Consumes.step (Consumes.refl _ _))
+
+theorem nextStringHeadEnd_advances {quote : Char} {rest : List Char} {position : Nat}
+    {scan : Scan} (scanned : nextStringHeadEnd quote rest position = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  induction rest, position using nextStringHeadEnd.induct quote with
+  | case1 position => simp [nextStringHeadEnd] at scanned
+  | case2 position character after backslash parenthesis =>
+    rw [nextStringHeadEnd] at scanned
+    simp only [backslash, parenthesis, ↓reduceIte, Option.some.injEq] at scanned
+    subst scanned
+    simp only [beq_iff_eq] at backslash parenthesis
+    subst backslash
+    exact opening_advances parenthesis
+  | case3 position character after backslash notParenthesis found escaped inductionHypothesis =>
+    rw [nextStringHeadEnd] at scanned
+    simp only [backslash, notParenthesis, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      obtain ⟨consumes, _⟩ := escapeEnd_advances escaped
+      obtain ⟨more, _⟩ := inductionHypothesis scanned
+      exact ⟨consumes.trans more, by have := more.monotone; have := (escapeEnd_advances escaped).2; omega⟩
+    · cases scanned
+  | case4 position character after backslash notParenthesis escaped =>
+    rw [nextStringHeadEnd] at scanned
+    simp only [backslash, notParenthesis, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+    · cases scanned
+  | case5 position character after notBackslash ends =>
+    rw [nextStringHeadEnd] at scanned
+    simp [notBackslash, ends] at scanned
+  | case6 position character after notBackslash notEnds inductionHypothesis =>
+    rw [nextStringHeadEnd] at scanned
+    simp only [notBackslash, notEnds, ↓reduceIte, Bool.false_eq_true] at scanned
+    exact Advances.step (inductionHypothesis scanned).1
+
+-- The hypothesis `escaped` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A multi-line string's line from `position` to past the `\(` of an
+interpolation (`LineHeadRest`); none where its line break, a `"""`, the
+end of the text or a `\` that begins neither an escape nor an
+interpolation comes first. -/
+def lineHeadRestEnd (rest : List Char) (position : Nat) : Option Scan :=
+  match rest with
+  | [] => none
+  | character :: after =>
+    if character == '\\' then
+      if after.head? == some '(' then some (position + 2, after.drop 1)
+      else
+        match escaped : escapeEnd (character :: after) position with
+        | some scan => lineHeadRestEnd scan.2 scan.1
+        | none => none
+    else if isLineBreak character || tripleQuote.isPrefixOf (character :: after) then none
+    else lineHeadRestEnd after (position + character.utf8Size)
+termination_by bytesOf rest
+decreasing_by
+  · exact (escapeEnd_advances escaped).fewer_bytes
+  · simp only [bytesOf]
+    have := Char.utf8Size_pos character
+    omega
+
+theorem lineHeadRestEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
+    (scanned : lineHeadRestEnd rest position = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  induction rest, position using lineHeadRestEnd.induct with
+  | case1 position => simp [lineHeadRestEnd] at scanned
+  | case2 position character after backslash parenthesis =>
+    rw [lineHeadRestEnd] at scanned
+    simp only [backslash, parenthesis, ↓reduceIte, Option.some.injEq] at scanned
+    subst scanned
+    simp only [beq_iff_eq] at backslash parenthesis
+    subst backslash
+    exact opening_advances parenthesis
+  | case3 position character after backslash notParenthesis found escaped inductionHypothesis =>
+    rw [lineHeadRestEnd] at scanned
+    simp only [backslash, notParenthesis, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      obtain ⟨consumes, _⟩ := escapeEnd_advances escaped
+      obtain ⟨more, _⟩ := inductionHypothesis scanned
+      exact ⟨consumes.trans more, by have := more.monotone; have := (escapeEnd_advances escaped).2; omega⟩
+    · cases scanned
+  | case4 position character after backslash notParenthesis escaped =>
+    rw [lineHeadRestEnd] at scanned
+    simp only [backslash, notParenthesis, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+    · cases scanned
+  | case5 position character after notBackslash ends =>
+    rw [lineHeadRestEnd] at scanned
+    simp [notBackslash, ends] at scanned
+  | case6 position character after notBackslash notEnds inductionHypothesis =>
+    rw [lineHeadRestEnd] at scanned
+    simp only [notBackslash, notEnds, ↓reduceIte, Bool.false_eq_true] at scanned
+    exact Advances.step (inductionHypothesis scanned).1
+
+-- The hypothesis `scanned` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A multi-line string's lines opened at `opening`, from the start of
+one at `position` to past the `\(` of an interpolation
+(`MultiLineHeadLines`), `read` holding the lines before in reverse: each
+line's start with its characters from there on, and the scan past the
+`\(`; none where its closing line or a refused line comes first. The
+call is in tail position. -/
+def multiLineHeadLinesEnd (opening : Nat) (read : List (Nat × List Char)) (rest : List Char)
+    (position : Nat) : Option (List (Nat × List Char) × Scan) :=
+  if tripleQuote.isPrefixOf (rest.dropWhile isIndentation) then none
+  else
+    match lineHeadRestEnd rest position with
+    | some scan => some (((position, rest) :: read).reverse, scan)
+    | none =>
+      match scanned : lineRestEnd opening rest position with
+      | .ok scan => multiLineHeadLinesEnd opening ((position, rest) :: read) scan.2 scan.1
+      | .error _ => none
+termination_by bytesOf rest
+decreasing_by exact (lineRestEnd_advances scanned).fewer_bytes
+
+theorem multiLineHeadLinesEnd_advances {opening : Nat} {read : List (Nat × List Char)}
+    {rest : List Char} {position : Nat} {lines : List (Nat × List Char)} {scan : Scan}
+    (scanned : multiLineHeadLinesEnd opening read rest position = some (lines, scan)) :
+    Advances rest position scan.1 scan.2 := by
+  induction read, rest, position using multiLineHeadLinesEnd.induct opening with
+  | case1 read rest position closes =>
+    rw [multiLineHeadLinesEnd] at scanned
+    simp [closes] at scanned
+  | case2 read rest position notClosing found head =>
+    rw [multiLineHeadLinesEnd] at scanned
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte, head, Option.some.injEq,
+      Prod.mk.injEq] at scanned
+    obtain ⟨-, rfl⟩ := scanned
+    exact lineHeadRestEnd_advances head
+  | case3 read rest position notClosing noHead first line inductionHypothesis =>
+    rw [multiLineHeadLinesEnd] at scanned
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte, noHead] at scanned
+    split at scanned
+    · rename_i other same
+      rw [line] at same
+      cases same
+      obtain ⟨consumes, longer⟩ := lineRestEnd_advances line
+      obtain ⟨more, _⟩ := inductionHypothesis scanned
+      exact ⟨consumes.trans more, by have := more.monotone; omega⟩
+    · rename_i other same
+      rw [line] at same
+      cases same
+  | case4 read rest position notClosing noHead refused line =>
+    rw [multiLineHeadLinesEnd] at scanned
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte, noHead] at scanned
+    split at scanned
+    · rename_i other same
+      rw [line] at same
+      cases same
+    · cases scanned
+
+/-- An interpolation the lexer holds open: the interpolation, and, of a
+multi-line string, each of its lines read so far with its characters
+from its start on, which the closing line's indentation is judged
+against without walking the text again. -/
+abbrev OpenInterpolation := Interpolation × List (Nat × List Char)
+
+/-- A NewspeakNext string's head at `position`, `rest` its characters
+from there on (`InterpolationHead`): the interpolation it opens, and
+the scan past its `\(`; none where no head stands. -/
+def interpolationHeadEnd (rest : List Char) (position : Nat) : Option (OpenInterpolation × Scan) :=
+  match rest with
+  | '\'' :: after =>
+    (nextStringHeadEnd '\'' after (position + 1)).map fun scan =>
+      ((⟨.quoted '\'', position, 0, []⟩, []), scan)
+  | '"' :: after =>
+    if tripleQuote.isPrefixOf ('"' :: after) then
+      match lineEndingEnd (after.drop 2) (position + 3) with
+      | none => none
+      | some first =>
+        (multiLineHeadLinesEnd position [] first.2 first.1).map fun found =>
+          ((⟨.multiLine, position, 0, found.1.map Prod.fst⟩, found.1), found.2)
+    else
+      (nextStringHeadEnd '"' after (position + 1)).map fun scan =>
+        ((⟨.quoted '"', position, 0, []⟩, []), scan)
+  | _ => none
+
+theorem interpolationHeadEnd_advances {rest : List Char} {position : Nat}
+    {opened : OpenInterpolation} {scan : Scan}
+    (scanned : interpolationHeadEnd rest position = some (opened, scan)) :
+    Advances rest position scan.1 scan.2 := by
+  unfold interpolationHeadEnd at scanned
+  split at scanned
+  · rename_i after
+    cases found : nextStringHeadEnd '\'' after (position + 1) with
+    | none => simp [found] at scanned
+    | some other =>
+      simp only [found, Option.map_some, Option.some.injEq, Prod.mk.injEq] at scanned
+      obtain ⟨-, rfl⟩ := scanned
+      exact Advances.step (nextStringHeadEnd_advances found).1
+  · rename_i after
+    split at scanned
+    · rename_i triple
+      split at scanned
+      · cases scanned
+      · rename_i first ending
+        cases found : multiLineHeadLinesEnd position [] first.2 first.1 with
+        | none => simp [found] at scanned
+        | some other =>
+          simp only [found, Option.map_some, Option.some.injEq, Prod.mk.injEq] at scanned
+          obtain ⟨-, rfl⟩ := scanned
+          rcases after with _ | ⟨second, _ | ⟨third, more⟩⟩
+          all_goals simp only [tripleQuote, List.isPrefixOf, beq_self_eq_true, Bool.true_and,
+            Bool.false_eq_true, Bool.and_eq_true, beq_iff_eq, and_false] at triple
+          obtain ⟨rfl, rfl, -⟩ := triple
+          simp only [List.drop_succ_cons, List.drop_zero] at ending
+          have consumes := (lineEndingEnd_advances ending).1.trans
+            (multiLineHeadLinesEnd_advances found).1
+          have shift : position + '"'.utf8Size + '"'.utf8Size + '"'.utf8Size = position + 3 := rfl
+          exact Advances.step (Consumes.step (Consumes.step (shift ▸ consumes)))
+    · cases found : nextStringHeadEnd '"' after (position + 1) with
+      | none => simp [found] at scanned
+      | some other =>
+        simp only [found, Option.map_some, Option.some.injEq, Prod.mk.injEq] at scanned
+        obtain ⟨-, rfl⟩ := scanned
+        exact Advances.step (nextStringHeadEnd_advances found).1
+  · cases scanned
+
+/-- A string's text after the `)` that closes the interpolation `frame`,
+from `position`, `rest` its characters from there on, `entries` the
+lines of a multi-line string read so far (`SegmentRead`,
+`SegmentRefused`): the interpolation it leaves open, if another follows,
+and the scan past its `\(` or its closing quote, or its refusal. -/
+def segmentEnd (frame : Interpolation) (entries : List (Nat × List Char)) (rest : List Char)
+    (position : Nat) : Except Refusal (Option OpenInterpolation × Scan) :=
+  match frame.form with
+  | .quoted quote =>
+    match nextStringHeadEnd quote rest position with
+    | some scan => .ok (some (frame, entries), scan)
+    | none =>
+      match nextStringRestEnd quote frame.opening rest position with
+      | .ok scan => .ok (none, scan)
+      | .error refused => .error refused
+  | .multiLine =>
+    match lineHeadRestEnd rest position with
+    | some scan => .ok (some (frame, entries), scan)
+    | none =>
+      match lineRestEnd frame.opening rest position with
+      | .error refused => .error refused
+      | .ok first =>
+        match multiLineHeadLinesEnd frame.opening [] first.2 first.1 with
+        | some found =>
+          .ok (some ({ frame with lines := frame.lines ++ found.1.map Prod.fst },
+            entries ++ found.1), found.2)
+        | none =>
+          match multiLineLinesEnd frame.opening [] first.2 first.1 with
+          | .error refused => .error refused
+          | .ok scan =>
+            match firstUnindented scan.indentation (entries ++ scan.lines) with
+            | some line => .error ⟨.nextStringIndentation, line⟩
+            | none => .ok (none, (scan.stop, scan.after))
+
+theorem segmentEnd_consumes {frame : Interpolation} {entries : List (Nat × List Char)}
+    {rest : List Char} {position : Nat} {after : Option OpenInterpolation} {scan : Scan}
+    (scanned : segmentEnd frame entries rest position = .ok (after, scan)) :
+    Consumes rest position scan.1 scan.2 := by
+  unfold segmentEnd at scanned
+  split at scanned
+  · split at scanned
+    · rename_i found
+      simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+      obtain ⟨-, rfl⟩ := scanned
+      exact (nextStringHeadEnd_advances found).1
+    · split at scanned
+      · rename_i found
+        simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+        obtain ⟨-, rfl⟩ := scanned
+        exact (nextStringRestEnd_advances found).1
+      · cases scanned
+  · split at scanned
+    · rename_i found
+      simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+      obtain ⟨-, rfl⟩ := scanned
+      exact (lineHeadRestEnd_advances found).1
+    · split at scanned
+      · cases scanned
+      · rename_i first line
+        split at scanned
+        · rename_i found head
+          simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+          obtain ⟨-, rfl⟩ := scanned
+          exact (lineRestEnd_advances line).1.trans (multiLineHeadLinesEnd_advances head).1
+        · split at scanned
+          · cases scanned
+          · rename_i lines linesScanned
+            split at scanned
+            · cases scanned
+            · simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
+              obtain ⟨-, rfl⟩ := scanned
+              exact (lineRestEnd_advances line).1.trans (multiLineLinesEnd_consumes linesScanned)
+
+/-- At a `)` that closes the innermost open interpolation, the string's
+text after it, read, and the interpolations outside it; none where the
+reading closes no interpolation. -/
+def closingSegment (stack : List OpenInterpolation) (rest : List Char) (position : Nat) :
+    Option (Except Refusal (Option OpenInterpolation × Scan) × List OpenInterpolation) :=
+  match stack, rest with
+  | (frame, entries) :: outer, ')' :: after =>
+    if frame.parentheses == 0 then some (segmentEnd frame entries after (position + 1), outer)
+    else none
+  | _, _ => none
+
+theorem closingSegment_advances {stack outer : List OpenInterpolation} {rest : List Char}
+    {position : Nat} {after : Option OpenInterpolation} {scan : Scan}
+    (closing : closingSegment stack rest position = some (.ok (after, scan), outer)) :
+    Advances rest position scan.1 scan.2 := by
+  unfold closingSegment at closing
+  split at closing
+  · split at closing
+    · simp only [Option.some.injEq, Prod.mk.injEq] at closing
+      obtain ⟨scanned, -⟩ := closing
+      exact Advances.step (segmentEnd_consumes scanned)
+    · cases closing
+  · cases closing
+
+/-- The open interpolations after a string's text after the innermost
+(`afterSegment`). -/
+def afterSegmentOpen (outer : List OpenInterpolation) : Option OpenInterpolation →
+    List OpenInterpolation
+  | some opened => opened :: outer
+  | none => outer
+
+/-- The open interpolations after `piece` is read inside them
+(`countParentheses`). -/
+def countOpen : List OpenInterpolation → Piece → List OpenInterpolation
+  | (frame, entries) :: outer, .token token =>
+    if token.kind == .leftParenthesis then
+      ({ frame with parentheses := frame.parentheses + 1 }, entries) :: outer
+    else if token.kind == .rightParenthesis then
+      ({ frame with parentheses := frame.parentheses - 1 }, entries) :: outer
+    else (frame, entries) :: outer
+  | stack, _ => stack
+
+/-- Outside every interpolation a piece leaves none open. -/
+theorem countOpen_nil (piece : Piece) : countOpen [] piece = [] := by
+  cases piece <;> rfl
+
+/-- A string's head where the reading in `dialect` stands: only
+NewspeakNext's strings interpolate. -/
+def headAt (dialect : Dialect) (rest : List Char) (position : Nat) :
+    Option (OpenInterpolation × Scan) :=
+  match dialect with
+  | .newspeakNext => interpolationHeadEnd rest position
+  | .newspeak3 => none
+
+theorem headAt_advances {dialect : Dialect} {rest : List Char} {position : Nat}
+    {opened : OpenInterpolation} {scan : Scan}
+    (headed : headAt dialect rest position = some (opened, scan)) :
+    Advances rest position scan.1 scan.2 := by
+  cases dialect with
+  | newspeak3 => cases headed
+  | newspeakNext => exact interpolationHeadEnd_advances headed
+
 /-! ## Comments -/
 
 /-- The items of a block comment from `position` to past the `*)` that
@@ -2001,26 +2402,50 @@ def refusalAt (dialect : Dialect) (rest : List Char) (position : Nat) : Refusal 
 
 /-! ## The segmentation -/
 
--- The hypothesis `chosen` is read by `decreasing_by`, which the linter
--- for unused variables does not see.
+-- The hypotheses `closing`, `headed` and `chosen` are read by
+-- `decreasing_by`, which the linter for unused variables does not see.
 set_option linter.unusedVariables false in
 /-- The pieces in `dialect` of the text from `position`, whose characters
 are `rest`, after `previous`, whose first character is `previousFirst`,
-`read` holding the pieces before in reverse. Each step reads the longest
-candidate, or ends at the text's end or at the refusal; the call is in
-tail position, so a compiled run is a loop. -/
-def lexFrom (dialect : Dialect) (previous : Option Piece) (previousFirst : Option Char)
-    (rest : List Char) (position : Nat) (read : List Piece) : Except Refusal (List Piece) :=
+the interpolations `stack` open, `read` holding the pieces before in
+reverse. Each step reads, at a `)` that closes the innermost
+interpolation, the string's text after it; at a string's head, the head;
+and otherwise the longest candidate; or ends at the text's end or at the
+refusal. The open interpolations are a list the step carries, and the
+call is in tail position, so a compiled run is a loop however deep the
+interpolations nest. -/
+def lexFrom (dialect : Dialect) (stack : List OpenInterpolation) (previous : Option Piece)
+    (previousFirst : Option Char) (rest : List Char) (position : Nat) (read : List Piece) :
+    Except Refusal (List Piece) :=
   match rest with
-  | [] => .ok (.token ⟨.endOfInput, position, position, joins previous⟩ :: read).reverse
+  | [] =>
+    match stack with
+    | [] => .ok (.token ⟨.endOfInput, position, position, joins previous⟩ :: read).reverse
+    | (frame, _) :: _ => .error ⟨.nextStringInterpolation, frame.opening⟩
   | first :: others =>
-    match chosen :
-        longest (candidatesAt dialect previous previousFirst (first :: others) position) with
-    | some found =>
-      lexFrom dialect (some found.piece) (some first) found.after found.stop (found.piece :: read)
-    | none => .error (refusalAt dialect (first :: others) position)
+    match closing : closingSegment stack (first :: others) position with
+    | some (.ok (after, scan), outer) =>
+      let piece : Piece := .token ⟨segmentKind (after.map Prod.fst), position, scan.1, joins previous⟩
+      lexFrom dialect (afterSegmentOpen outer after) (some piece) (some first) scan.2 scan.1
+        (piece :: read)
+    | some (.error refused, _) => .error refused
+    | none =>
+      match headed : headAt dialect (first :: others) position with
+      | some (opened, scan) =>
+        let piece : Piece := .token ⟨.stringHead, position, scan.1, joins previous⟩
+        lexFrom dialect (opened :: stack) (some piece) (some first) scan.2 scan.1 (piece :: read)
+      | none =>
+        match chosen :
+            longest (candidatesAt dialect previous previousFirst (first :: others) position) with
+        | some found =>
+          lexFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
+            found.after found.stop (found.piece :: read)
+        | none => .error (refusalAt dialect (first :: others) position)
 termination_by bytesOf rest
-decreasing_by exact (candidatesAt_advance found (longest_mem chosen)).fewer_bytes
+decreasing_by
+  · exact (closingSegment_advances closing).fewer_bytes
+  · exact (headAt_advances headed).fewer_bytes
+  · exact (candidatesAt_advance found (longest_mem chosen)).fewer_bytes
 
 /-- The segmentation of `text` in `dialect` (`Segments`): refused at its
 start when it is longer than a source may be, read from its start
@@ -2029,6 +2454,6 @@ otherwise. -/
 -- spec: lex.longest-token
 def lex (dialect : Dialect) (text : String) : Except Refusal (List Piece) :=
   if maximumSourceBytes < text.utf8ByteSize then .error ⟨.source, 0⟩
-  else lexFrom dialect none none text.toList 0 []
+  else lexFrom dialect [] none none text.toList 0 []
 
 end FormalModel.Lexical

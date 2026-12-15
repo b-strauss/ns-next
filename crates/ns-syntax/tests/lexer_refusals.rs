@@ -152,7 +152,8 @@ fn the_boundary_code_points() {
 fn an_unknown_escape_is_refused() {
     assert_refused_in_newspeak_next(r"a '\q'", "lex.next.string.escape.invalid", 3);
     assert_refused_in_newspeak_next(r"a '\x41'", "lex.next.string.escape.invalid", 3);
-    assert_refused_in_newspeak_next(r#"a "b\(c)""#, "lex.next.string.escape.invalid", 4);
+    // A quoted symbol does not interpolate: its `\(` is an unknown escape.
+    assert_refused_in_newspeak_next(r#"a #"b\(c)""#, "lex.next.string.escape.invalid", 5);
     assert_refused_in_newspeak_next(r"a #'b\q'", "lex.next.string.escape.invalid", 5);
     // A backslash the text ends after, or a line break follows, begins no
     // escape either; the string's own refusal comes after the escape's.
