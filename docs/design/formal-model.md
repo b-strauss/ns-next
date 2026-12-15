@@ -303,23 +303,24 @@ debugger evaluates takes the dialect of the module its frame stands in.
 Two decisions with the user on 2026-12-11:
 
 - **The dialects' syntaxes differ, and every layer takes the dialect**
-  (decision 33): NewspeakNext's lexical structure and grammar are its
-  own ([issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
+  (decision 33): NewspeakNext's lexical structure and grammar are
+  its own ([issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
   each of its rules a `lex.next.*` or `syntax.next.*` rule beside
-  Newspeak3's, so `ns-syntax`, the dumps, the differential tests and
-  the model carry the dialect. `ns-syntax` decides it before the first
-  token (`dialect_of`), lexes and parses in it and gives it to the
-  module (`Module::dialect`), and `parse_code_body` takes the dialect
-  of the module the code stands in, which the debugger's evaluation
-  reads from the module text its frame's metadata is compiled again
-  from (`docs/design/frontend.md`, "The module header"). The model's
-  lexical structure takes the dialect -- the segmentation, the lexer,
+  Newspeak3's, so `ns-syntax`, the dumps, the differential tests and the
+  model carry the dialect. `ns-syntax` decides it before the first token
+  (`dialect_of`), lexes and parses in it and gives it to the module
+  (`Module::dialect`), and `parse_code_body` takes the dialect of the
+  module the code stands in, which the debugger's evaluation reads from
+  the module text its frame's metadata is compiled again from
+  (`docs/design/frontend.md`, "The module header"). The model's lexical
+  structure takes the dialect -- the segmentation, the lexer,
   `lexReading` and the generator, every theorem about them stated for
   every dialect ("The lexical model") -- and its grammar derives in it
   (`Derives dialect`). NewspeakNext's rules come to Rust and to the
   model together, a rule at a time; until one does, the two dialects
-  read every text alike (`lex_same_in_every_dialect`) and derive the
-  same trees.
+  read every text alike and derive the same trees. The lexer's decision
+  of the dialect rests only on the pieces before the first token, which
+  every dialect reads alike whatever its rules (`LeadsWith.inDialect`).
 - **An unknown language id is refused** (decision 34,
   `r[syntax.language-id.unknown]`): once the id means something, reading
   a misspelt one silently as Newspeak3 is worse than refusing it, and no
@@ -642,7 +643,7 @@ error, an input it refuses at least one error (decision 16).
 The book's lexical structure, `docs/spec/language/lexical-structure.md`,
 is modelled in `formal-model/FormalModel/Lexical/`, every rule of it
 named by the declarations that state it in a `-- spec:` line, about
-9,900 lines of Lean.
+10,550 lines of Lean.
 
 - **Characters and tokens** (`Characters.lean`, `Token.lean`): the
   character classes by code point, the book's tables row by row as
@@ -687,14 +688,23 @@ named by the declarations that state it in a `-- spec:` line, about
   `lake exe lex-file <path>` (`LexFile.lean`) prints a file's pieces
   one a line, read in the dialect the file decides.
 - **The dialect of a text** (`TextDialect.lean`): `dialectOfText`, the
-  decision `r[lex.next.dialect]` states and `ns_syntax::lexer::dialect_of`
-  makes -- the first token after whitespace and comments, read in
-  Newspeak3 from the pieces `lexReading` keeps, NewspeakNext where it is
-  the identifier `NewspeakNext` -- and `dialectOfText_of_lex`, the
-  decision read off an accepted text's pieces. `Grammar/Composition.lean`
-  proves it the dialect the module's language id selects wherever the
-  text lexes (`dialectOfText_agrees`), on `lex_same_in_every_dialect`,
-  which holds while no rule differs by dialect.
+  decision `r[lex.next.dialect]` states and
+  `ns_syntax::lexer::dialect_of` makes -- the whitespace and comments at
+  the text's start and its first token, read in Newspeak3 and nothing
+  past them (`firstTokenFrom`), NewspeakNext where that token is the
+  identifier `NewspeakNext` -- which `dialectOfText_eq` proves the
+  decision of the first token `lexReading` keeps. A piece that begins
+  with whitespace, `(`, `/`, a letter or `_` has the same candidates in
+  every dialect (`Candidate.inDialect`), so the whitespace, the comments
+  and the identifier a reading leads with are every dialect's
+  (`LeadsWith.inDialect`); a rule that differs by dialect touches that
+  proof only in its own constructor's case, whose first character is
+  another. `dialectOfFirstToken_of_segments` concludes that a text read
+  in the dialect it decides keeps the token that decided it, and
+  `Grammar/Composition.lean` proves that dialect the one the module's
+  language id selects (`dialectOfText_agrees`) and, of an accepted tree,
+  `dialectOfLanguageId` of its language id (`languageIdOf`) the dialect
+  the text was read in (`parseText_languageId`).
 - **The projection** (`Projection.lean`): `projectToRust` maps the
   model's tokens onto `ns-syntax`'s 30 kinds, whitespace and comments
   dropped and a sign merged with its number, by a total table
@@ -708,8 +718,8 @@ named by the declarations that state it in a `-- spec:` line, about
   (`projectToRustLoop`, made the compiled code by the `@[csimp]`
   theorem `projectToRust_eq_projectToRustLoop`), which takes no dialect,
   since no kind maps differently by dialect; `lexReading dialect text`
-  is `lex` with the pieces before a refusal kept (`lexReading_result`), and the
-  pieces it keeps are the book's: an accepted text's are its
+  is `lex` with the pieces before a refusal kept (`lexReading_result`),
+  and the pieces it keeps are the book's: an accepted text's are its
   segmentation's (`lexReading_accepted`), a refused text's a chain of
   lexemes from its start, each after the one before it, up to the byte
   where the refusal holds, the chain and the refusal its segmentation
@@ -2174,20 +2184,25 @@ theorem parseText_spec :
 theorem dialectOfText_agrees
     (segments : Segments (dialectOfText text) text (.ok pieces)) :
     moduleDialect (tokensOf text pieces) = dialectOfText text
+theorem parseText_languageId (parsed : parseText text = .parsed result)
+    (accepted : result.Accepted tree) :
+    dialectOfLanguageId (languageIdOf tree) = some (dialectOfText text)
 ```
 
 `parseText` lexes and parses a module in the dialect its lexer decides
 before its first token, as `ns-syntax` does, and `dialectOfText_agrees`
 proves that dialect the one the module's language id selects wherever
-the text lexes. A module's text is accepted with a tree exactly where
-its one segmentation's terminals have that valid tree in that dialect, refused by the lexer exactly where its
-segmentation is that refusal, and refused by the grammar only where
-those terminals have no valid tree; `RefusalExplained` is
-`parse_refusal_sound`'s conclusion of those terminals, so that the
-refusal's rule is the condition their tree breaks first where they
-derive within the limit. `parseCodeBodyText_spec` says the same of a
-code body in the dialect of its frame; both are instances of
-`parseTextWith_spec`.
+the text lexes; of an accepted tree, `parseText_languageId` says it of
+the language id the tree holds, `dialectOfLanguageId` reading its text.
+A module's text is accepted with a tree exactly where its one
+segmentation's terminals have that valid tree in that dialect, refused
+by the lexer exactly where its segmentation is that refusal, and refused
+by the grammar only where those terminals have no valid tree;
+`RefusalExplained` is `parse_refusal_sound`'s conclusion of those
+terminals, so that the refusal's rule is the condition their tree breaks
+first where they derive within the limit. `parseCodeBodyText_spec` says
+the same of a code body in the dialect of its frame; both are instances
+of `parseTextWith_spec`.
 
 ## Trust
 
@@ -2316,57 +2331,58 @@ executable `lake exe generate-lexical [--dialect <dialect>] --random
 `xtask/src/generated_texts.rs`), in three families, each text of the
 dialect `--dialect` names, `newspeak3` where it is left out, and a
 NewspeakNext text beginning with its language id and a line feed
-(`dialectHeader`), so that both lexers read it in its dialect. Random sequences of *atoms* -- a token, a run of
-whitespace or a comment, each spelled concretely -- drawn with
-Plausible's `Gen` from a catalogue of 137 that holds every kind of token
-the book names, every punctuation token, the reserved words and the
-words with tokens of their own, the words the grammar reads by their
-text and the language ids of both dialects, which the generated
-programs print, whitespace of each of the book's five
-characters, a carriage return and a line feed together among them,
-block, nested, metadata and line comments, characters outside ASCII of
-two, three and four bytes in strings and comments, and the near
+(`dialectHeader`), so that both lexers read it in its dialect. Random
+sequences of *atoms* -- a token, a run of whitespace or a comment, each
+spelled concretely -- drawn with Plausible's `Gen` from a catalogue of
+137 that holds every kind of token the book names, every punctuation
+token, the reserved words and the words with tokens of their own, the
+words the grammar reads by their text and the language ids of both
+dialects, which the generated programs print, whitespace of each of the
+book's five characters, a carriage return and a line feed together among
+them, block, nested, metadata and line comments, characters outside
+ASCII of two, three and four bytes in strings and comments, and the near
 ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||` and `|`,
-`#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each atom states by a boundary which first characters may
-follow it without changing how it is read, and `arrange` puts a space, a
-line break or an empty comment between two atoms that may not touch, so
-that two identifiers never fuse, `a` before `:` never becomes a keyword
-and `-` before a radix number never becomes its sign. Such a sequence
-prints as a text `lex` reads back, in every dialect, into exactly its
-pieces (`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
+`#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each atom states by a
+boundary which first characters may follow it without changing how it is
+read, and `arrange` puts a space, a line break or an empty comment
+between two atoms that may not touch, so that two identifiers never
+fuse, `a` before `:` never becomes a keyword and `-` before a radix
+number never becomes its sign. Such a sequence prints as a text `lex`
+reads back, in every dialect, into exactly its pieces
+(`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
 itself before whatever its boundary allows, `GenerateSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
-text stand six near misses, about which nothing is claimed: a
-character deleted, doubled or swapped at a boundary between two atoms,
-a reserved word where a name stands, and a `$` and a byte-order mark
-inserted at a boundary -- the characters no rule reads that the
-exhaustive alphabet leaves out. And every text up to a length
-over a reduced alphabet of 27 characters, one for each class the
-lexical rules tell apart (`reducedAlphabet`, each justified in its
-comment): `a`, `z`, `A`, `1`, `9`, `0`, `r`, `e`, `_`, `:`, `=`, `-`, `+`,
-`<`, `>`, `|`, `/`, `*`, `(`, `)`, `'`, `"`, `#`, `.`, a space, a line feed
-and `é`. The gate draws 10,000 random texts from a seed fresh at every
-run, which its log prints and `NS_NEXT_LEXICAL_SEED` repeats, writes
-every text of up to four characters -- 621,881 files with the near
-misses, into `target/formal-model/generated/` -- and compares them as it
-compares the sources, the dumps run in parallel, in about 100 seconds
-on the development machine. A generator whose draws fail, or a run that
-writes fewer texts than asked, fails twice over: `generate-lexical`
-exits with status 1 when it wrote fewer random texts, near misses or
-exhaustive texts than its arguments ask, and the gate counts the files
-in each directory it had written, so that a failed seed never leaves the
+text stand six near misses, about which nothing is claimed: a character
+deleted, doubled or swapped at a boundary between two atoms, a reserved
+word where a name stands, and a `$` and a byte-order mark inserted at a
+boundary -- the characters no rule reads that the exhaustive alphabet
+leaves out. And every text up to a length over a reduced alphabet of 27
+characters, one for each class the lexical rules tell apart
+(`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,
+`9`, `0`, `r`, `e`, `_`, `:`, `=`, `-`, `+`, `<`, `>`, `|`, `/`, `*`,
+`(`, `)`, `'`, `"`, `#`, `.`, a space, a line feed and `é`. The gate
+draws 10,000 random texts from a seed fresh at every run, which its log
+prints and `NS_NEXT_LEXICAL_SEED` repeats, writes every text of up to
+four characters -- 621,881 files with the near misses, into
+`target/formal-model/generated/` -- and compares them as it compares the
+sources, the dumps run in parallel, in about 100 seconds on the
+development machine. A generator whose draws fail, or a run that writes
+fewer texts than asked, fails twice over: `generate-lexical` exits with
+status 1 when it wrote fewer random texts, near misses or exhaustive
+texts than its arguments ask, and the gate counts the files in each
+directory it had written, so that a failed seed never leaves the
 exhaustive texts alone to compare. Once the generated programs are
 compared too (below), the gate runs the plugin's `lexerComparisonTest`
 once through its Gradle wrapper over both directories, which the
 variables `NS_NEXT_GENERATED_LEXER_TEXTS` and
-`NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, which hands
-them to the test as system properties, declares the directories' names
-inputs and the run never up to date nor cached, so that every fresh
-draw is compared -- not each text an input, whose fingerprints took
-longer than the comparison and exhausted Gradle's heap: the Kotlin lexer
-meets every text and every program the model met. The texts are written
-at every run and never committed; without the variable, as in the commit
-gate, the test compares the sources and the fixtures alone.
+`NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, which hands them
+to the test as system properties, declares the directories' names inputs
+and the run never up to date nor cached, so that every fresh draw is
+compared -- not each text an input, whose fingerprints took longer than
+the comparison and exhausted Gradle's heap: the Kotlin lexer meets every
+text and every program the model met. The texts are written at every run
+and never committed; without the variable, as in the commit gate, the
+test compares the sources and the fixtures alone.
 
 The last run, on 2026-12-14: the sources and the fixtures, 1,137 files,
 848,227 tokens, 24,175 comments and 38 refusals; the generated texts,
@@ -2750,14 +2766,14 @@ every push to `master`; its timeout is 65 minutes, three times the
 21.5-minute run measured on the batch's pull request with a cold Lake
 directory, rounded.
 
-The model is about 46,000 lines of Lean: 9,940 in the lexical model's 14
-modules, 34,100 in the grammar's 37 -- a fifth of them the alphabet, the
+The model is about 47,000 lines of Lean: 10,550 in the lexical model's 15
+modules, 34,200 in the grammar's 37 -- a fifth of them the alphabet, the
 abstract syntax, the relation, its conditions, the PEG table and the
 examples, the rest the interpreter, the reference parser's proofs, the
 abstract syntax and its totality, the nearest binary64 number, the
-premises' predicates and the generated programs -- and 1,940 in the root
-and the executables. It declares 13,669 constants, 6,824 of them
-theorems, the equation lemmas and induction principles Lean derives
+premises' predicates and the generated programs -- 56 in the dialects'
+module and 1,980 in the root and the executables. It declares 13,809
+constants, 6,923 of them theorems, the equation lemmas and induction principles Lean derives
 among them. On the development machine `lake build` from a clean library
 takes two to two and a half minutes, 134 seconds on 2026-12-14,
 the length of the chain of imports from `Characters.lean` through the

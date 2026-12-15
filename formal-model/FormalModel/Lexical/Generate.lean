@@ -373,6 +373,9 @@ def dialectHeader : Dialect → List Atom
   | .newspeakNext => [tokenAtom .identifier "NewspeakNext" .word, lineBreak]
 
 set_option maxRecDepth 4096 in
+/-- Every atom a dialect's header begins a text with is an atom of the
+catalogue, so that a random sequence of either dialect reads back as
+its pieces (`lex_print_arranged`). -/
 theorem dialectHeader_catalogued (dialect : Dialect) :
     ∀ atom ∈ dialectHeader dialect, atom ∈ catalogue := by
   cases dialect <;> decide +kernel

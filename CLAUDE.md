@@ -674,11 +674,12 @@ takes the dialect: the book's lexical rules as a declarative
 segmentation, `Segments dialect`, proved deterministic, and the lexer
 `lex dialect`, proved in every dialect to compute its one solution
 (`lex_sound`, `lex_complete`, `segmentation_exists_unique`), and
-`dialectOfText`, the dialect a text decides before its first token, as
-`ns-syntax`'s `dialect_of` does (`TextDialect.lean`); the lexical chapter's
-productions as data, `production`, each a `CharacterExpression` read
-as a parsing expression grammar over characters by `Matches`, and each
-proved equal to the segmentation's relation for its rule
+`dialectOfText`, the dialect a text decides before its first token,
+as `ns-syntax`'s `dialect_of` does (`TextDialect.lean`); the lexical
+chapter's productions as data, `production`, each a
+`CharacterExpression` read as a parsing expression grammar over
+characters by `Matches`, and each proved equal to the segmentation's
+relation for its rule
 (`identifier_matches` to `symbol_matches`,
 `ProductionsEquivalence.lean`; formal-model.md, decision 45);
 `projectToRust`, the
@@ -695,9 +696,9 @@ grammar's alphabet -- `GrammarToken`, a token with its spelling, and
 decision 28's two splits, `splitClosingAngle` and `splitDoubleBar`,
 each proved to cover the token it splits with what `lex` reads after
 its first character (`SplitCovers`), the rules a refusal names
-(`RefusalRule`), and the abstract
-syntax, `ns-syntax`'s AST without layout, a chain of messages one send,
-with the JSON `dump-syntax` writes and `FromJson` reads strictly
+(`RefusalRule`), and the abstract syntax, `ns-syntax`'s AST without
+layout, a chain of messages one send, with the JSON `dump-syntax`
+writes and `FromJson` reads strictly
 (formal-model.md, "The abstract syntax as JSON"), and `abstractOf`, a
 derivation tree's abstract syntax, layout changing nothing it says
 (`abstractOf_layout_free`, `Abstract.lean`), every valid tree having

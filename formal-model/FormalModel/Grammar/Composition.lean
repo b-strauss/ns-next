@@ -54,26 +54,165 @@ def parseText (text : String) : TextResult :=
 def parseCodeBodyText (dialect : Dialect) (text : String) : TextResult :=
   parseTextWith dialect .codeBody text
 
+/-- The dialect a module's terminals are derived in is the one their
+first token decides as the lexer's first token. -/
+theorem moduleDialect_tokensOf (text : String) (pieces : List Piece) :
+    moduleDialect (tokensOf text pieces) =
+      dialectOfFirstToken text (Lexical.tokensOf pieces).head? := by
+  unfold tokensOf
+  cases (Lexical.tokensOf pieces) with
+  | nil => rfl
+  | cons token later =>
+    simp only [List.map_cons, List.head?_cons, moduleDialect, selectedDialect,
+      TokenCondition.isWord, tokenOf, dialectOfFirstToken, selectsNewspeakNext]
+    rfl
+
 /-- The lexer's dialect is the one the module's language id selects
 (`r[lex.next.dialect]`): wherever the text lexes in the dialect
 `dialectOfText` decides, its terminals' first token selects that dialect
 (`moduleDialect`), so that the module the grammar reads is derived in
-the dialect it was lexed in. -/
+the dialect it was lexed in. It rests on the pieces before the first
+token being read alike in every dialect (`LeadsWith.inDialect`). -/
 -- spec: lex.next.dialect
 -- spec: syntax.dialect
 theorem dialectOfText_agrees {text : String} {pieces : List Piece}
     (segments : Segments (dialectOfText text) text (.ok pieces)) :
     moduleDialect (tokensOf text pieces) = dialectOfText text := by
-  have lexed : lex .newspeak3 text = .ok pieces := by
-    rw [← lex_same_in_every_dialect (dialectOfText text), lex_complete segments]
-  rw [dialectOfText_of_lex lexed]
-  unfold tokensOf
-  cases first : (Lexical.tokensOf pieces) with
-  | nil => rfl
-  | cons token later =>
-    simp only [List.map_cons, List.head?_cons, moduleDialect, selectedDialect,
-      TokenCondition.isWord, tokenOf, selectsNewspeakNext]
-    rfl
+  rw [moduleDialect_tokensOf]
+  exact dialectOfFirstToken_of_segments segments
+
+/-- The language id of a module's tree: the text of its `languageId`
+node's first leaf, none where the module has no language id. -/
+-- spec: syntax.language-id
+def languageIdOf : DerivationTree → Option String
+  | .node .compilationUnit _ children =>
+    match children.childAt 0 with
+    | some (.node .languageId _ idChildren) => idChildren.firstLeaf.map GrammarToken.text
+    | _ => none
+  | _ => none
+
+/-- A language id's tree has the first token it reads as its first
+leaf. -/
+theorem Derives.languageId_firstLeaf {dialect : Dialect} {identifier : GrammarToken}
+    {after rest : List GrammarToken} {tree : DerivationTree}
+    (derived : Derives dialect .languageId (identifier :: after) rest tree) :
+    ∃ alternative idChildren, tree = .node .languageId alternative idChildren ∧
+      idChildren.firstLeaf = some identifier := by
+  cases derived with
+  | languageIdWord items _ =>
+    refine ⟨_, _, rfl, ?_⟩
+    cases items with
+    | choiceFirst chosen =>
+      cases chosen with
+      | terminal matched later =>
+        cases matched
+        cases later
+        rfl
+    | choiceLater chosen =>
+      cases chosen with
+      | choiceFirst chosen =>
+        cases chosen with
+        | terminal matched later =>
+          cases matched
+          cases later
+          rfl
+      | choiceLater chosen => cases chosen
+  | languageIdName items _ =>
+    refine ⟨_, _, rfl, ?_⟩
+    cases items with
+    | terminal matched later =>
+      cases matched
+      cases later
+      rfl
+
+/-- A text the lexer reads whose first token is spelled `NewspeakNext`
+reads it as an identifier. -/
+theorem Segments.first_identifier {dialect : Dialect} {text : String} {pieces : List Piece}
+    {token : Token} (segments : Segments dialect text (.ok pieces))
+    (first : (Lexical.tokensOf pieces).head? = some token)
+    (spelled : String.ofList (charactersBetween text token.start token.stop) = "NewspeakNext") :
+    token.kind = .identifier := by
+  cases segments with
+  | read _ segmentsFrom =>
+    rcases segmentsFrom.leadsWith first with leads | empty
+    · obtain ⟨_, _, _, lexeme⟩ := leads.lexeme
+      exact lexeme.identifier_of_spelling spelled
+    · have covered := selectsNewspeakNext_covers (text := text) (token := { token with
+        kind := .identifier })
+      simp [selectsNewspeakNext, spelled] at covered
+      exact (covered empty).elim
+
+/-- An accepted module's language id selects the dialect its tree is
+derived in: a known id, the one that names it, or none for Newspeak3. -/
+-- spec: syntax.language-id
+-- spec: syntax.language-id.unknown
+-- spec: syntax.dialect
+theorem Valid.languageId_selects {dialect : Dialect} {text : String} {pieces : List Piece}
+    {tree : DerivationTree} (segments : Segments dialect text (.ok pieces))
+    (valid : Valid dialect .compilationUnit (tokensOf text pieces) tree) :
+    dialectOfLanguageId (languageIdOf tree) = some dialect := by
+  obtain ⟨_, _, _, derived, _, wellFormed⟩ := valid
+  generalize readTokens : tokensOf text pieces = tokens at derived
+  cases derived with
+  | @compilationUnitWithLanguageId _ identifier after _ _ items selects =>
+    obtain ⟨_, lidChildren, laterChildren, lidItems, _, rfl⟩ :=
+      DerivesItems.split items [.rule .languageId]
+        [.optional [.rule .classCategory], .rule .classDeclaration] rfl
+    cases lidItems with
+    | symbol languageDerived lidLater =>
+      cases lidLater
+      obtain ⟨alternative, idChildren, rfl, firstLeaf⟩ := languageDerived.languageId_firstLeaf
+      have unrefused : languageIdRefused
+          ((DerivationForest.cons (.node .languageId alternative idChildren) .nil).append
+            laterChildren) = false := by
+        cases wellFormed with
+        | intro unrefused =>
+          cases refused : languageIdRefused
+              ((DerivationForest.cons (.node .languageId alternative idChildren) .nil).append
+                laterChildren) with
+          | false => rfl
+          | true =>
+            exact (unrefused ⟨.languageIdUnknown⟩
+              (Refuses.here (by simp [localRefusals, refused]))).elim
+      have named : languageIdOf (.node .compilationUnit 0
+          ((DerivationForest.cons (.node .languageId alternative idChildren) .nil).append
+            laterChildren)) = some identifier.text := by
+        simp [languageIdOf, DerivationForest.childAt, DerivationForest.append,
+          DerivationForest.toList, firstLeaf]
+      simp only [languageIdRefused, DerivationForest.childAt, DerivationForest.append,
+        DerivationForest.toList, List.getElem?_cons_zero, firstLeaf] at unrefused
+      rw [named]
+      by_cases newspeak3 : identifier.text = "Newspeak3"
+      · rw [newspeak3, dialectOfLanguageId_newspeak3, ← selects]
+        simp [selectedDialect, TokenCondition.isWord, newspeak3]
+      · by_cases newspeakNext : identifier.text = "NewspeakNext"
+        · rw [newspeakNext, dialectOfLanguageId_newspeakNext, ← selects]
+          unfold tokensOf at readTokens
+          cases lexed : Lexical.tokensOf pieces with
+          | nil => rw [lexed] at readTokens; cases readTokens
+          | cons token later =>
+            rw [lexed, List.map_cons, List.cons.injEq] at readTokens
+            obtain ⟨rfl, _⟩ := readTokens
+            have identifierKind := Segments.first_identifier segments (by rw [lexed]; rfl)
+              (by simpa [tokenOf] using newspeakNext)
+            have spelled : String.ofList (charactersBetween text token.start token.stop) =
+                "NewspeakNext" := newspeakNext
+            simp [selectedDialect, TokenCondition.isWord, tokenOf, identifierKind, spelled]
+        · rw [dialectOfLanguageId_unknown newspeak3 newspeakNext] at unrefused
+          cases unrefused
+  | compilationUnitWithoutLanguageId items _ =>
+    cases items with
+    | optionalPresent present later =>
+      cases present with
+      | symbol categoryDerived categoryLater =>
+        cases categoryLater
+        obtain ⟨_, _, rfl⟩ := categoryDerived.node_shape
+        rfl
+    | optionalAbsent later =>
+      cases later with
+      | symbol declarationDerived _ =>
+        obtain ⟨_, _, rfl⟩ := declarationDerived.node_shape
+        rfl
 
 /-- What a grammar refusal of `tokens` from `start` under `rule` says of
 them, `parse_refusal_sound`'s conclusion: no valid tree exists, and
@@ -177,5 +316,17 @@ theorem parseCodeBodyText_spec {dialect : Dialect} {text : String} :
       ∃ pieces, Segments dialect text (.ok pieces) ∧
         RefusalExplained dialect .codeBody (tokensOf text pieces) rule) :=
   parseTextWith_spec rfl
+
+/-- An accepted module's language id selects the dialect its lexer
+decided before its first token (`r[lex.next.dialect]`), the one its text
+was read in. -/
+-- spec: lex.next.dialect
+-- spec: syntax.language-id
+-- spec: syntax.dialect
+theorem parseText_languageId {text : String} {result : ParseResult} {tree : DerivationTree}
+    (parsed : parseText text = .parsed result) (accepted : result.Accepted tree) :
+    dialectOfLanguageId (languageIdOf tree) = some (dialectOfText text) := by
+  obtain ⟨_, segments, valid⟩ := (parseText_spec.1 tree).1 ⟨result, parsed, accepted⟩
+  exact Valid.languageId_selects segments valid
 
 end FormalModel.Grammar
