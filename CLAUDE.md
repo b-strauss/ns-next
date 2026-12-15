@@ -653,21 +653,21 @@ which is the book's source and no longer its measure (`docs/design/specification
 `CLAUDE.md` and the documents under `docs/` point at a rule as `` `r[image.bound.sizing]` ``,
 and `cargo xtask spec` refuses a pointer that names no rule of the book.
 
-`formal-model/` — the formal model, a Lean 4 project no crate depends
-on (`docs/design/formal-model.md`): the grammar modelled and proved,
-held to `ns-syntax` by differential tests, the book's grammar and
-lexical productions generated from it, built in two batches, the lexer
-and the grammar, but for two proofs its plan named, every production
-reachable and productive
+`formal-model/` — the formal model, a Lean 4 project no crate depends on
+(`docs/design/formal-model.md`): the grammar modelled and proved, held
+to `ns-syntax` by differential tests, the book's grammar and lexical
+productions generated from it, built in two batches, the lexer and the
+grammar, but for two proofs its plan named, every production reachable
+and productive
 (`docs/issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md`)
 and the printer's round trip
 (`docs/issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md`);
 its later layers -- the static semantics, the dynamic semantics, the
 runtime's algorithms and a type checker, issues 425 to 428 -- follow
-NewspeakNext's own syntax (issue 421), splitting at a fast path's
-merge and hot swap (`docs/OPEN-WORK.md`, "Next"). The library
-`FormalModel`, whose root `FormalModel.lean` imports every module of
-the model, holds the dialects, `Dialect` and `dialectOfLanguageId`
+NewspeakNext's own syntax (issue 421), splitting at a fast path's merge
+and hot swap (`docs/OPEN-WORK.md`, "Next"). The library `FormalModel`,
+whose root `FormalModel.lean` imports every module of the model, holds
+the dialects, `Dialect` and `dialectOfLanguageId`
 (`FormalModel/Dialect.lean`), and the lexical structure under
 `FormalModel/Lexical/` (formal-model.md, "The lexical model"), which
 takes the dialect: the book's lexical rules as a declarative
@@ -681,34 +681,33 @@ chapter's productions as data, `production`, each a
 characters by `Matches`, and each proved equal to the segmentation's
 relation for its rule (`identifier_matches` to `symbol_matches`,
 `ProductionsEquivalence.lean`; formal-model.md, decision 45);
-`projectToRust`, the model's tokens projected onto `ns-syntax`'s,
-proved to hide no token and compiled as one pass over the text
-(`@[csimp]` `projectToRust_eq_projectToRustLoop`); `lexReading`'s
-pieces of a refused text, which the differential run compares, proved
-a chain of lexemes up to where the refusal holds
-(`lexReading_refused`); and the generated texts' catalogue of atoms,
-proved to read back as themselves (`lex_print_arranged`); and under
-`FormalModel/Grammar/` (formal-model.md, "The grammar's alphabet and
-the abstract syntax") the grammar's alphabet -- `GrammarToken`, a
-token with its spelling, and `tokensOf`, proved to keep the lexer's
-tokens (`tokensOf_covers`) -- decision 28's two splits,
-`splitClosingAngle` and `splitDoubleBar`, each proved to cover the
-token it splits with what `lex` reads after its first character in
-the module's dialect (`SplitCovers`), the rules a refusal names
-(`RefusalRule`), and the abstract syntax, `ns-syntax`'s AST without
-layout, a chain of messages one send, with the JSON `dump-syntax`
-writes and `FromJson` reads strictly (formal-model.md, "The abstract
-syntax as JSON"), and `abstractOf`, a derivation tree's abstract
-syntax, layout changing nothing it says (`abstractOf_layout_free`,
-`Abstract.lean`), every valid tree having one (`abstractOf_of_valid`,
-`AbstractTotal.lean`), and a float literal's value the nearest
-binary64 number, a tie to even (`nearestBinary64_isNearest`,
-`NearestBinary64.lean`); the grammar as a declarative relation,
-`Derives`, one constructor an alternative,
-each point where the PEG's order, a predicate or a greedy part decides
-a premise of its alternative (`Derivation.lean`), its side conditions
-on the derived tree and a valid module, `Valid` (`Conditions.lean`;
-"The grammar as a declarative relation"); the book's PEG with labeled
+`projectToRust`, the model's tokens projected onto `ns-syntax`'s, proved
+to hide no token and compiled as one pass over the text (`@[csimp]`
+`projectToRust_eq_projectToRustLoop`); `lexReading`'s pieces of a
+refused text, which the differential run compares, proved a chain of
+lexemes up to where the refusal holds (`lexReading_refused`); and the
+generated texts' catalogue of atoms, proved to read back as themselves
+(`lex_print_arranged`); and under `FormalModel/Grammar/`
+(formal-model.md, "The grammar's alphabet and the abstract syntax") the
+grammar's alphabet -- `GrammarToken`, a token with its spelling, and
+`tokensOf`, proved to keep the lexer's tokens (`tokensOf_covers`) --
+decision 28's two splits, `splitClosingAngle` and `splitDoubleBar`, each
+proved to cover the token it splits with what `lex` reads after its
+first character in the module's dialect (`SplitCovers`), the rules a
+refusal names (`RefusalRule`), and the abstract syntax, `ns-syntax`'s
+AST without layout, a chain of messages one send, with the JSON
+`dump-syntax` writes and `FromJson` reads strictly (formal-model.md,
+"The abstract syntax as JSON"), and `abstractOf`, a derivation tree's
+abstract syntax, layout changing nothing it says
+(`abstractOf_layout_free`, `Abstract.lean`), every valid tree having one
+(`abstractOf_of_valid`, `AbstractTotal.lean`), and a float literal's
+value the nearest binary64 number, a tie to even
+(`nearestBinary64_isNearest`, `NearestBinary64.lean`); the grammar as a
+declarative relation, `Derives`, one constructor an alternative, each
+point where the PEG's order, a predicate or a greedy part decides a
+premise of its alternative (`Derivation.lean`), its side conditions on
+the derived tree and a valid module, `Valid` (`Conditions.lean`; "The
+grammar as a declarative relation"); the book's PEG with labeled
 failures as data, `grammarTable` (`PegTable.lean`), its interpreter
 (`Peg.lean`) and the reference parser `parse`, the table proved
 admissible (`Admissible.lean`; "The reference parser"); the reference
@@ -717,68 +716,67 @@ parser proved sound and strongly complete for the relation
 `Levels`, `Stability`, `Brackets`, `Semantics`, `FrameLoop`,
 `Soundness`, `Completeness`, `Shapes`, `FirstFollow`, `Starts`,
 `Lockstep`, `SiteCheck`, `Points`, `Deeper` and `ClassSide`), the
-grammar unambiguous (`valid_unique`), the labels changing no
-derivation (`labels_change_no_derivation`), its refusals sound
-(`parse_refusal_sound`, `Unambiguity.lean`), and the lexer composed
-with it, `parseText` and `parseCodeBodyText` (`parseText_spec`,
+grammar unambiguous (`valid_unique`), the labels changing no derivation
+(`labels_change_no_derivation`), its refusals sound
+(`parse_refusal_sound`, `Unambiguity.lean`), and the lexer composed with
+it, `parseText` and `parseCodeBodyText` (`parseText_spec`,
 `Composition.lean`; "The reference parser's theorems"); each premise's
 predicate as the book writes it, proved to read the same declaratively
 and as the PEG (`PremisePredicate`, `Lookaheads.lean`); and the
 generated programs, each it writes proved to parse back as exactly its
 tree (`parseText_print`, `Generate.lean`, `GenerateProofs.lean`);
 `formal-model/README.md`, "The layout", names each module. Eight
-executables run it: `lake exe check-axioms` (`CheckAxioms.lean`),
-which fails naming every constant a module of the model declares --
-theorems, definitions and instances alike, whatever its namespace,
-`private` ones included -- that depends on an axiom beyond `propext`,
+executables run it: `lake exe check-axioms` (`CheckAxioms.lean`), which
+fails naming every constant a module of the model declares -- theorems,
+definitions and instances alike, whatever its namespace, `private` ones
+included -- that depends on an axiom beyond `propext`,
 `Classical.choice` and `Quot.sound`, a `sorry` or a `native_decide`
 among them, every one whose compiled code another function replaces
 (`implemented_by` or `extern`, but the `ctorIdx` Lean generates for an
 inductive type), and every file under `FormalModel/` the root does not
 import (formal-model.md, "Trust"); `lake exe lex-file <path>`
-(`LexFile.lean`), the compiled lexer, which prints a file's pieces one
-a line; `lake exe lexer-differential <dump.jsonl>`
+(`LexFile.lean`), the compiled lexer, which prints a file's pieces one a
+line; `lake exe lexer-differential <dump.jsonl>`
 (`Differential/Lexer.lean`), which compares `ns-next-analyzer
-dump-tokens`' documents with the model -- every token and every
-comment, its kind, bytes and metadata bit, where the model accepts a
-text, the first refusal by rule and byte and the tokens and comments
-before it where it refuses one -- and fails on any disagreement; and
-`lake exe generate-lexical [--dialect <dialect>] --random <count>
---seed <seed> --exhaustive <length> <out-dir>`
-(`Differential/GenerateLexical.lean`), which writes the generated texts
-of a dialect (formal-model.md, "The differential run");
-and `lake exe syntax-round-trip <dump.jsonl>`
+dump-tokens`' documents with the model -- every token and every comment,
+its kind, bytes and metadata bit, where the model accepts a text, the
+first refusal by rule and byte and the tokens and comments before it
+where it refuses one -- and fails on any disagreement; and `lake exe
+generate-lexical [--dialect <dialect>] --random <count> --seed <seed>
+--exhaustive <length> <out-dir>` (`Differential/GenerateLexical.lean`),
+which writes the generated texts of a dialect (formal-model.md, "The
+differential run"); and `lake exe syntax-round-trip <dump.jsonl>`
 (`Differential/SyntaxRoundTrip.lean`), which decodes each line
-`dump-syntax` prints with `FromJson` and writes it again with
-`ToJson`, failing on any byte that differs; and `lake exe
-syntax-differential <dump.jsonl>` (`Differential/Syntax.lean`), which
-parses each file the dump names with `parseText`, or a code body with
-`parseCodeBodyText`, and compares the abstract syntax where the model
-accepts and the rule where it refuses, and the dump's `editor` with
-decision 16's two properties, failing on any disagreement; and `lake
-exe generate-syntax --random <count> --seed <seed> --exhaustive
-<length> <out-dir>` (`Differential/GenerateSyntax.lean`), which writes
-the generated programs, each it claims parsed back as exactly its tree
+`dump-syntax` prints with `FromJson` and writes it again with `ToJson`,
+failing on any byte that differs; and `lake exe syntax-differential
+<dump.jsonl>` (`Differential/Syntax.lean`), which parses each file the
+dump names with `parseText`, or a code body with `parseCodeBodyText`,
+and compares the abstract syntax where the model accepts and the rule
+where it refuses, and the dump's `editor` with decision 16's two
+properties, failing on any disagreement; and `lake exe generate-syntax
+--random <count> --seed <seed> --exhaustive <length> <out-dir>`
+(`Differential/GenerateSyntax.lean`), which writes the generated
+programs, each it claims parsed back as exactly its tree
 (`parseText_print`); and `lake exe generate-grammar`
 (`Differential/GenerateGrammar.lean`), which prints the book's grammar
 blocks, for each rule the grammar as `Derives`'s constructors state it
 -- read off the relation by an elaborator as the module is built, each
 premise as its predicate in `Grammar/Lookaheads.lean`, proved to hold
 where the premise does read declaratively and as the PEG reads it, a
-constructor or premise it cannot print failing the build -- and the
-PEG as `grammarTable` states it, and the lexical chapter's productions
-as `production` states them (formal-model.md, "The book"). The library
-and the executables build with `warningAsError`, so a `sorry` already
-fails `lake build`. Its toolchain is pinned by `lean-toolchain` to a
-stable release, Batteries and Plausible by `lake-manifest.json` at the
-tags made for it, an upgrade a commit of its own; Lake's directory
-`.lake/` is gitignored. A declaration that states a rule names it in a
-line `-- spec: <rule>` directly above its `theorem`, `def`,
-`inductive`, `structure` or `abbrev` -- never an `example`, which no
-check sees -- attributes and modifiers allowed before the keyword and
-a line inside a block comment not read, which `cargo xtask spec` holds
-to the book as a test's `// spec:` line, the book listing the
-declaration beside the rule's tests.
+constructor or premise it cannot print failing the build -- and the PEG
+as `grammarTable` states it, and the lexical chapter's productions as
+`production` states them (formal-model.md, "The book"). The library and
+the executables build with `warningAsError`, so a `sorry` already fails
+`lake build`. Its toolchain is pinned by `lean-toolchain` to a stable
+release, Batteries and Plausible by `lake-manifest.json` at the tags
+made for it, an upgrade a commit of its own; Lake's directory `.lake/`
+is gitignored. A declaration that states a rule names it in a line `--
+spec: <rule>` directly above its `theorem`, `def`, `inductive`,
+`structure` or `abbrev` -- never an `example`, which no check sees --
+attributes and modifiers allowed before the keyword and a line inside a
+block comment not read, which `cargo xtask spec` holds to the book as a
+test's `// spec:` line, the book listing the declaration beside the
+rule's tests.
 
 `editors/jetbrains/` — the JetBrains plugin (Kotlin, Gradle wrapper inside): a
 lexer mirroring `ns-syntax`'s, compared against it token by token over every
