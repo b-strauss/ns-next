@@ -83,8 +83,11 @@ theorem lineRestEnd_unfold (opening : Nat) (rest : List Char) (position : Nat) :
           if tripleQuote.isPrefixOf (character :: after) then
             .error ⟨.nextStringMultiLine, position⟩
           else if character == '\\' then
-            match lineEndingEnd after (position + 1) with
-            | some scan => .ok scan
+            match continuationEnd after (position + 1) with
+            | some scan =>
+              if tripleQuote.isPrefixOf (scan.2.dropWhile isIndentation) then
+                .error ⟨.nextStringContinuation, position⟩
+              else .ok scan
             | none =>
               match escapeEnd (character :: after) position with
               | some scan => lineRestEnd opening scan.2 scan.1
@@ -102,7 +105,7 @@ theorem lineRestEnd_unfold (opening : Nat) (rest : List Char) (position : Nat) :
       · rfl
       · split
         · split <;> rename_i continuation
-          · simp [continuation]
+          · simp only [continuation]
           · simp only [continuation]
             split <;> simp_all
         · rfl
@@ -148,7 +151,7 @@ macro "lexer_simp" : tactic => `(tactic| (
     isMetadataText, isTagCharacter, isLineBreak, Atom.pieceAt, bytesOf, tokenAtom, whitespaceAtom,
     commentAtom, lineCommentAtom, munchesBars, isPunctuationOf, closedScan, symbolStringEnd, escapeEnd, escapeFuel,
     escapeBody, evaluateExpression, production, inRange, byteLength, tripleQuote,
-    multiLineStringEnd, lineEndingEnd, firstUnindented, blankRest, isIndentation, List.dropWhile,
+    multiLineStringEnd, lineEndingEnd, continuationEnd, firstUnindented, blankRest, isIndentation, List.dropWhile,
     List.takeWhile, *]))
 
 /-- `ReadsAsItself` of a concrete atom: the candidates computed, a

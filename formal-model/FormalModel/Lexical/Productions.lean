@@ -325,10 +325,12 @@ def production : LexicalName → CharacterExpression
       .star (.choice [.rule escape,
         .sequence [.notFollowedBy (.choice [.literal tripleQuote, .literal ['\\'], .rule lineBreak]),
           .any]]),
-      .choice [.rule continuation, .rule lineEnding]]
+      .choice [.sequence [.rule continuation,
+          .notFollowedBy (.sequence [.rule indentation, .literal tripleQuote])],
+        .rule lineEnding]]
   | indentation => .star (.choice [.literal [' '], .literal ['\t']])
   | lineEnding => .choice [.literal ['\r', '\n'], .literal ['\n'], .literal ['\r']]
-  | continuation => .sequence [.literal ['\\'], .rule lineEnding]
+  | continuation => .sequence [.literal ['\\'], .rule indentation, .rule lineEnding]
   | nextSymbol =>
     .sequence [.literal ['#'],
       .choice [.rule nextString, .plus (.rule keyword), .rule identifier, .rule symbolSelector]]

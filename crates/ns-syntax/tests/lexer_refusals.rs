@@ -288,6 +288,11 @@ fn a_backslash_before_a_line_break_joins_only_in_a_multi_line_string() {
         "\"\"\"\n  a\\\n  b\n  \"\"\"",
         "\"\"\"\r\n  a\\\r\n  b\r\n  \"\"\"",
         "\"\"\"\r  a\\\r  b\r  \"\"\"",
+        // Spaces and tabs may stand between the `\\` and the line break.
+        "\"\"\"\n  a\\ \n  b\n  \"\"\"",
+        "\"\"\"\r\n  a\\ \t\r\n  b\r\n  \"\"\"",
+        // A continuation before a blank line joins that line.
+        "\"\"\"\n  a\\\n\n  \"\"\"",
     ] {
         let (_, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
         assert!(diagnostics.is_empty(), "{source:?}: {diagnostics:?}");
@@ -295,5 +300,26 @@ fn a_backslash_before_a_line_break_joins_only_in_a_multi_line_string() {
     assert_eq!(
         refusals_in_newspeak_next("a '\\\nb'")[0],
         ("lex.next.string.escape.invalid", 3)
+    );
+    assert_eq!(
+        refusals_in_newspeak_next("a '\\ \nb'")[0],
+        ("lex.next.string.escape.invalid", 3)
+    );
+}
+
+// spec: lex.next.string.continuation
+#[test]
+fn a_continuation_before_the_closing_line_is_refused() {
+    // The last line's line break is never the string's own, so that a
+    // continuation there would join nothing: it is refused at its `\\`.
+    assert_refused_in_newspeak_next(
+        "a \"\"\"\n  b\\\n  \"\"\"",
+        "lex.next.string.continuation",
+        9,
+    );
+    assert_refused_in_newspeak_next(
+        "a \"\"\"\n  b\\  \n  \"\"\"",
+        "lex.next.string.continuation",
+        9,
     );
 }

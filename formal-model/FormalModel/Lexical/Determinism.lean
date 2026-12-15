@@ -837,12 +837,12 @@ theorem literals_stand {text : String} {position stop : Nat} :
       obtain ⟨found, member, stands⟩ := literals_stand rest
       exact ⟨found, List.mem_cons_of_mem _ member, stands⟩
 
-/-- After an escape's `\` stands a character that is no line break: an
-escape character or the `u` of `\u{…}`. -/
+/-- After an escape's `\` stands a character that is no line break, no
+space and no tab: an escape character or the `u` of `\u{…}`. -/
 theorem escape_second {text : String} {position next : Nat}
     (escaped : Matches text position (.rule .escape) (some next)) :
     ∃ character, characterAt text (position + 1) = some character ∧
-      isLineBreak character = false := by
+      isLineBreak character = false ∧ isIndentation character = false := by
   cases escaped with
   | rule inner =>
     rw [production_escape] at inner
@@ -863,24 +863,55 @@ theorem escape_second {text : String} {position next : Nat}
                 (spellings := [['n'], ['t'], ['r'], ['0'], ['\\'], ['\''], ['"']]) inner
               simp only [List.mem_cons, List.mem_nil_iff, or_false] at member
               rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-                exact ⟨_, standsAt_head stands, rfl⟩
+                exact ⟨_, standsAt_head stands, rfl, rfl⟩
           | choiceNext _ later =>
             cases later with
             | choiceFirst unicode =>
               cases unicode with
               | sequenceStep opening _ =>
                 cases opening with
-                | literalStands stands => exact ⟨_, standsAt_head stands, rfl⟩
+                | literalStands stands => exact ⟨_, standsAt_head stands, rfl, rfl⟩
             | choiceNext _ none => cases none
+
+theorem Continuation.backslash {text : String} {position next : Nat}
+    (continued : Continuation text position next) : characterAt text position = some '\\' := by
+  cases continued with
+  | intro backslash _ _ => exact backslash
+
+theorem Continuation.deterministic {text : String} {position stop otherStop : Nat}
+    (first : Continuation text position stop) (second : Continuation text position otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro _ spaces ending =>
+    cases second with
+    | intro _ otherSpaces otherEnding =>
+      cases spaces.deterministic otherSpaces
+      exact ending.deterministic otherEnding
+
+theorem Continuation.longer {text : String} {position next : Nat}
+    (continued : Continuation text position next) : position < next := by
+  cases continued with
+  | intro _ spaces ending =>
+    have := spaces.monotone
+    have := ending.longer
+    omega
 
 theorem escape_not_continuation {text : String} {position next stop : Nat}
     (escaped : Matches text position (.rule .escape) (some next))
-    (ending : LineEnding text (position + 1) stop) : False := by
-  obtain ⟨_, second, notBreak⟩ := escape_second escaped
-  obtain ⟨_, atEnding, breaks⟩ := ending.first
-  cases same_character second atEnding
-  rw [notBreak] at breaks
-  cases breaks
+    (continued : Continuation text position stop) : False := by
+  obtain ⟨_, second, notBreak, notIndentation⟩ := escape_second escaped
+  cases continued with
+  | intro _ spaces ending =>
+    cases spaces with
+    | stop _ =>
+      obtain ⟨_, atEnding, breaks⟩ := ending.first
+      cases same_character second atEnding
+      rw [notBreak] at breaks
+      cases breaks
+    | step atFirst holding _ =>
+      cases same_character second atFirst
+      rw [notIndentation] at holding
+      cases holding
 
 theorem escape_not_ending {text : String} {position next stop : Nat}
     (escaped : Matches text position (.rule .escape) (some next))
@@ -920,19 +951,20 @@ theorem LineRest.deterministic {text : String} {position stop otherStop : Nat}
   | ending ending =>
     cases second with
     | ending otherEnding => exact ending.deterministic otherEnding
-    | continuation backslash _ => exact (ending.not_backslash backslash).elim
+    | continuation continued _ => exact (ending.not_backslash continued.backslash).elim
     | escape escaped _ => exact (escape_not_ending escaped ending).elim
     | character atFirst _ notLineBreak _ _ => exact (ending.not_character atFirst notLineBreak).elim
-  | continuation backslash ending =>
+  | continuation continued _ =>
     cases second with
-    | ending otherEnding => exact (otherEnding.not_backslash backslash).elim
-    | continuation _ otherEnding => exact ending.deterministic otherEnding
-    | escape escaped _ => exact (escape_not_continuation escaped ending).elim
-    | character atFirst notBackslash _ _ _ => exact (notBackslash (same_character atFirst backslash)).elim
+    | ending otherEnding => exact (otherEnding.not_backslash continued.backslash).elim
+    | continuation otherContinued _ => exact continued.deterministic otherContinued
+    | escape escaped _ => exact (escape_not_continuation escaped continued).elim
+    | character atFirst notBackslash _ _ _ =>
+      exact (notBackslash (same_character atFirst continued.backslash)).elim
   | escape escaped _ inductionHypothesis =>
     cases second with
     | ending ending => exact (escape_not_ending escaped ending).elim
-    | continuation _ ending => exact (escape_not_continuation escaped ending).elim
+    | continuation continued _ => exact (escape_not_continuation escaped continued).elim
     | escape otherEscaped rest =>
       cases escaped.deterministic otherEscaped
       exact inductionHypothesis rest
@@ -941,7 +973,8 @@ theorem LineRest.deterministic {text : String} {position stop otherStop : Nat}
   | character atFirst notBackslash notLineBreak _ _ inductionHypothesis =>
     cases second with
     | ending ending => exact (ending.not_character atFirst notLineBreak).elim
-    | continuation backslash _ => exact (notBackslash (same_character atFirst backslash)).elim
+    | continuation continued _ =>
+      exact (notBackslash (same_character atFirst continued.backslash)).elim
     | escape escaped _ =>
       exact (notBackslash (same_character atFirst (escape_begins escaped).1)).elim
     | character atSecond _ _ _ rest =>
@@ -957,14 +990,20 @@ theorem LineRest.not_fails {text : String} {opening position stop : Nat} {refuse
     | atEnd ends => exact ending.not_end ends
     | closing stands => exact ending.not_closing stands
     | invalidEscape backslash _ _ => exact ending.not_backslash backslash
+    | lastContinuation continued _ => exact ending.not_backslash continued.backslash
     | escape escaped _ => exact escape_not_ending escaped ending
     | character atFirst _ notLineBreak _ _ => exact ending.not_character atFirst notLineBreak
-  | continuation backslash ending =>
+  | continuation continued notLast =>
+    have backslash := continued.backslash
     cases fails with
     | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
     | closing stands => cases same_character backslash (standsAt_head stands)
-    | invalidEscape _ notContinuation _ => rw [ending.breaks] at notContinuation; cases notContinuation
-    | escape escaped _ => exact escape_not_continuation escaped ending
+    | invalidEscape _ notContinuation _ => exact notContinuation ⟨_, continued⟩
+    | lastContinuation otherContinued last =>
+      cases continued.deterministic otherContinued
+      rw [last] at notLast
+      cases notLast
+    | escape escaped _ => exact escape_not_continuation escaped continued
     | character atFirst notBackslash _ _ _ => exact notBackslash (same_character atFirst backslash)
   | escape escaped _ inductionHypothesis =>
     have backslash := (escape_begins escaped).1
@@ -972,6 +1011,7 @@ theorem LineRest.not_fails {text : String} {opening position stop : Nat} {refuse
     | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
     | closing stands => cases same_character backslash (standsAt_head stands)
     | invalidEscape _ _ invalid => cases escaped.deterministic invalid
+    | lastContinuation continued _ => exact escape_not_continuation escaped continued
     | escape otherEscaped rest =>
       cases escaped.deterministic otherEscaped
       exact inductionHypothesis rest
@@ -981,6 +1021,8 @@ theorem LineRest.not_fails {text : String} {opening position stop : Nat} {refuse
     | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
     | closing stands => rw [stands] at notClosing; cases notClosing
     | invalidEscape backslash _ _ => exact notBackslash (same_character atFirst backslash)
+    | lastContinuation continued _ =>
+      exact notBackslash (same_character atFirst continued.backslash)
     | escape escaped _ => exact notBackslash (same_character atFirst (escape_begins escaped).1)
     | character atSecond _ _ _ rest =>
       cases same_character atFirst atSecond
@@ -995,6 +1037,10 @@ theorem LineRestFails.deterministic {text : String} {opening position : Nat}
     | atEnd => rfl
     | closing stands => exact (standsAt_not_end stands ends).elim
     | invalidEscape backslash _ _ => rw [isEnd_no_character ends] at backslash; cases backslash
+    | lastContinuation continued _ =>
+      have backslash := continued.backslash
+      rw [isEnd_no_character ends] at backslash
+      cases backslash
     | escape escaped _ =>
       have backslash := (escape_begins escaped).1
       rw [isEnd_no_character ends] at backslash
@@ -1005,14 +1051,27 @@ theorem LineRestFails.deterministic {text : String} {opening position : Nat}
     | atEnd ends => exact (standsAt_not_end stands ends).elim
     | closing => rfl
     | invalidEscape backslash _ _ => cases same_character backslash (standsAt_head stands)
+    | lastContinuation continued _ =>
+      cases same_character continued.backslash (standsAt_head stands)
     | escape escaped _ => cases same_character (escape_begins escaped).1 (standsAt_head stands)
     | character _ _ _ notClosing _ => rw [stands] at notClosing; cases notClosing
-  | invalidEscape backslash _ invalid =>
+  | invalidEscape backslash notContinuation invalid =>
     cases second with
     | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
     | closing stands => cases same_character backslash (standsAt_head stands)
     | invalidEscape => rfl
+    | lastContinuation continued _ => exact (notContinuation ⟨_, continued⟩).elim
     | escape escaped _ => cases escaped.deterministic invalid
+    | character atFirst notBackslash _ _ _ =>
+      exact absurd (same_character atFirst backslash) notBackslash
+  | lastContinuation continued _ =>
+    have backslash := continued.backslash
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | closing stands => cases same_character backslash (standsAt_head stands)
+    | invalidEscape _ notContinuation _ => exact (notContinuation ⟨_, continued⟩).elim
+    | lastContinuation => rfl
+    | escape escaped _ => exact (escape_not_continuation escaped continued).elim
     | character atFirst notBackslash _ _ _ =>
       exact absurd (same_character atFirst backslash) notBackslash
   | escape escaped _ inductionHypothesis =>
@@ -1021,6 +1080,7 @@ theorem LineRestFails.deterministic {text : String} {opening position : Nat}
     | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
     | closing stands => cases same_character backslash (standsAt_head stands)
     | invalidEscape _ _ invalid => cases escaped.deterministic invalid
+    | lastContinuation continued _ => exact (escape_not_continuation escaped continued).elim
     | escape otherEscaped rest =>
       cases escaped.deterministic otherEscaped
       exact inductionHypothesis rest
@@ -1031,21 +1091,25 @@ theorem LineRestFails.deterministic {text : String} {opening position : Nat}
     | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
     | closing stands => rw [stands] at notClosing; cases notClosing
     | invalidEscape backslash _ _ => exact absurd (same_character atFirst backslash) notBackslash
+    | lastContinuation continued _ =>
+      exact absurd (same_character atFirst continued.backslash) notBackslash
     | escape escaped _ =>
       exact absurd (same_character atFirst (escape_begins escaped).1) notBackslash
     | character atSecond _ _ _ rest =>
       cases same_character atFirst atSecond
       exact inductionHypothesis rest
 
-/-- A line's refusal is under a multi-line string's rule or an invalid
-escape's. -/
+/-- A line's refusal is under a multi-line string's rule, an invalid
+escape's or a continuation's. -/
 theorem LineRestFails.rule_of {text : String} {opening position : Nat} {refused : Refusal}
     (fails : LineRestFails text opening position refused) :
-    refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringEscapeInvalid := by
+    refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringEscapeInvalid ∨
+      refused.rule = .nextStringContinuation := by
   induction fails with
   | atEnd => exact Or.inl rfl
   | closing => exact Or.inl rfl
-  | invalidEscape => exact Or.inr rfl
+  | invalidEscape => exact Or.inr (Or.inl rfl)
+  | lastContinuation => exact Or.inr (Or.inr rfl)
   | escape _ _ inductionHypothesis => exact inductionHypothesis
   | character _ _ _ _ _ inductionHypothesis => exact inductionHypothesis
 
@@ -1053,7 +1117,7 @@ theorem LineRest.longer {text : String} {position stop : Nat}
     (line : LineRest text position stop) : position < stop := by
   induction line with
   | ending ending => exact ending.longer
-  | continuation _ ending => have := ending.longer; omega
+  | continuation continued _ => exact continued.longer
   | escape escaped _ inductionHypothesis => have := (escape_begins escaped).2; omega
   | character _ _ _ _ _ inductionHypothesis => omega
 
@@ -1185,7 +1249,8 @@ theorem MultiLineFails.deterministic {text : String} {opening position : Nat}
 
 theorem MultiLineFails.rule_of {text : String} {opening position : Nat} {refused : Refusal}
     (fails : MultiLineFails text opening position refused) :
-    refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringEscapeInvalid := by
+    refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringEscapeInvalid ∨
+      refused.rule = .nextStringContinuation := by
   induction fails with
   | line _ _ _ inductionHypothesis => exact inductionHypothesis
   | lineFails _ fails => exact fails.rule_of
@@ -1254,13 +1319,14 @@ escape's. -/
 theorem MultiLineRefused.rule_of {text : String} {opening : Nat} {refused : Refusal}
     (refusal : MultiLineRefused text opening refused) :
     refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringIndentation ∨
-      refused.rule = .nextStringEscapeInvalid := by
+      refused.rule = .nextStringEscapeInvalid ∨ refused.rule = .nextStringContinuation := by
   cases refusal with
   | noLineBreak => exact Or.inl rfl
   | fails _ _ fails =>
-    rcases fails.rule_of with ruled | ruled
+    rcases fails.rule_of with ruled | ruled | ruled
     · exact Or.inl ruled
-    · exact Or.inr (Or.inr ruled)
+    · exact Or.inr (Or.inr (Or.inl ruled))
+    · exact Or.inr (Or.inr (Or.inr ruled))
   | unindented => exact Or.inr (Or.inl rfl)
 
 /-- A line's refusal stands at the string's opening `"""` or past it. -/
@@ -1271,6 +1337,7 @@ theorem LineRestFails.after_opening {text : String} {opening position : Nat} {re
   | atEnd => exact Nat.le_refl _
   | closing => exact opened
   | invalidEscape => exact opened
+  | lastContinuation => exact opened
   | escape escaped _ inductionHypothesis =>
     exact inductionHypothesis (by have := (escape_begins escaped).2; omega)
   | character _ _ _ _ _ inductionHypothesis => exact inductionHypothesis (by omega)
@@ -1691,7 +1758,7 @@ def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool 
   | .numberSeparator => isDigit character
   | .nextString | .nextStringOneLine | .nextStringEscapeInvalid =>
     character == '\'' || character == '"' || character == '#'
-  | .nextStringMultiLine | .nextStringIndentation => character == '"'
+  | .nextStringMultiLine | .nextStringIndentation | .nextStringContinuation => character == '"'
 
 theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
     {position : Nat} {refused : Refusal}
@@ -1718,7 +1785,7 @@ theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
     rcases fails.rule_of with ruled | ruled | ruled <;> simp [refusalStart, ruled]
   | multiLineString _ quote refusal =>
     refine ⟨_, quote, ?_⟩
-    rcases refusal.rule_of with ruled | ruled | ruled <;> simp [refusalStart, ruled]
+    rcases refusal.rule_of with ruled | ruled | ruled | ruled <;> simp [refusalStart, ruled]
 
 theorem symbolString_not_literalArray {text : String} {position : Nat} {quote : Char}
     (quoted : characterAt text (position + 1) = some quote) (notParenthesis : quote ≠ '(')

@@ -707,8 +707,10 @@ named by the declarations that state it in a `-- spec:` line, about
   production, that the closing line's indentation begins every line but
   a blank one (`lineIndented`); its refusal (`MultiLineRefused`) is the
   first problem the reading meets -- no line break after the opening,
-  a refused escape, a `"""` after other text on its line, the text's
-  end at the opening -- and only once the closing line is read the
+  a refused escape, a `"""` after other text on its line, a
+  continuation that the closing line follows (`Continuation`, a `\`,
+  spaces and tabs and a line break), the text's end at the opening --
+  and only once the closing line is read the
   first line its indentation does not begin
   (`r[lex.next.string.multi-line]`, `r[lex.next.string.indentation]`,
   `r[lex.next.string.line-ending]`, `r[lex.next.string.continuation]`);
@@ -2430,10 +2432,11 @@ tokens, `||`, `|||`, `||=` and `||>` (`nextBarAtoms`), which it reads
 otherwise, and 19 strings and quoted symbols (`nextStringAtoms`) --
 every escape, a scalar value's escape at the ends of its ranges and in
 either case, a quote escaped in a string of either quote, `#"a b"` --
-which it reads otherwise too, and 8 multi-line strings
+which it reads otherwise too, and 9 multi-line strings
 (`nextMultiLineAtoms`) -- each of the three line breaks, an
 indentation of spaces, of a tab and of none, no line, blank lines, a
-line indented further, a continuation, quotes, escapes and characters
+line indented further, a continuation, directly and after a space and
+a tab, quotes, escapes and characters
 outside ASCII inside -- which Newspeak3 reads as one-character strings
 around other tokens (`catalogueOf`); the catalogue holds every kind of token the book names, every punctuation
 token, the reserved words and the words with tokens of their own, the
@@ -2465,8 +2468,9 @@ without its braces, a line break in a string and in a quoted symbol, a
 `\` before a line break in a one-line string, and a `"""` that no line
 break follows, a multi-line string the text ends in, one with a line
 indented less than its closing line or by a tab where it has spaces,
-one whose closing `"""` follows other text, one with an unknown escape
-and a symbol of one.
+one whose closing `"""` follows other text, one with an unknown escape,
+one whose last line ends in a continuation, a `\` before a space and a
+line break in a one-line string and a symbol of one.
 And every text up to a length over a reduced alphabet of 27
 characters, one for each class the lexical rules tell apart
 (`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,

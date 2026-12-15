@@ -598,19 +598,38 @@ inductive LineEnding (text : String) : Nat → Nat → Prop
       (alone : standsAt text position ['\r', '\n'] = false) :
       LineEnding text position (position + 1)
 
+/-- A continuation of a multi-line string's line,
+`"\\" indentation lineEnding`: a `\`, spaces and tabs and a line break,
+from the `\` at `position` to past the line break
+(`r[lex.next.string.continuation]`). -/
+-- spec: lex.next.string.continuation
+inductive Continuation (text : String) : Nat → Nat → Prop
+  | intro (backslash : characterAt text position = some '\\')
+      (spaces : Run text isIndentation (position + 1) middle)
+      (ending : LineEnding text middle next) : Continuation text position next
+
+/-- Whether the line at `position` is a multi-line string's closing
+line: spaces and tabs, then `"""`. -/
+-- spec: lex.next.string.multi-line
+def closesAt (text : String) (position : Nat) : Bool :=
+  match restAt text position with
+  | some rest => tripleQuote.isPrefixOf (rest.dropWhile isIndentation)
+  | none => false
+
 /-- A line of a multi-line string from `position` to past its line
 break, the start of the next line: escapes and any characters but a
 line break, a `\` and the first `"` of `"""`, then a line break, or a
-`\` and a line break, which join the line to the next
-(`r[lex.next.string.continuation]`). A `\` before a line break begins
-no escape, since no escape character is a line break. -/
+continuation that the closing line does not follow, which joins the
+line to the next (`r[lex.next.string.continuation]`). A `\` before
+spaces, tabs and a line break begins no escape, since no escape
+character is one of them. -/
 -- spec: lex.next.string.multi-line
 -- spec: lex.next.string.escape
 -- spec: lex.next.string.continuation
 inductive LineRest (text : String) : Nat → Nat → Prop
   | ending (ending : LineEnding text position next) : LineRest text position next
-  | continuation (backslash : characterAt text position = some '\\')
-      (ending : LineEnding text (position + 1) next) : LineRest text position next
+  | continuation (continued : Continuation text position next)
+      (notLast : closesAt text next = false) : LineRest text position next
   | escape (escaped : Matches text position (.rule .escape) (some next))
       (rest : LineRest text next stop) : LineRest text position stop
   | character (first : characterAt text position = some character)
@@ -622,20 +641,26 @@ inductive LineRest (text : String) : Nat → Nat → Prop
 /-- A line of a multi-line string opened at `opening`, from `position`
 on, refused at the first problem met: the end of the text, which
 `lex.next.string.multi-line` refuses at the opening `"""`; a `"""`
-after other text on its line, which it refuses where it stands; and a
+after other text on its line, which it refuses where it stands; a
 `\` that begins no escape and no continuation, which
-`lex.next.string.escape.invalid` refuses there. -/
+`lex.next.string.escape.invalid` refuses there; and a continuation
+that the closing line follows, which `lex.next.string.continuation`
+refuses at its `\`. -/
 -- spec: lex.next.string.multi-line
 -- spec: lex.next.string.escape.invalid
+-- spec: lex.next.string.continuation
 inductive LineRestFails (text : String) (opening : Nat) : Nat → Refusal → Prop
   | atEnd (ends : isEnd text position = true) :
       LineRestFails text opening position ⟨.nextStringMultiLine, opening⟩
   | closing (stands : standsAt text position tripleQuote = true) :
       LineRestFails text opening position ⟨.nextStringMultiLine, position⟩
   | invalidEscape (backslash : characterAt text position = some '\\')
-      (notContinuation : characterIs text (position + 1) isLineBreak = false)
+      (notContinuation : ¬∃ next, Continuation text position next)
       (invalid : Matches text position (.rule .escape) none) :
       LineRestFails text opening position ⟨.nextStringEscapeInvalid, position⟩
+  | lastContinuation (continued : Continuation text position next)
+      (last : closesAt text next = true) :
+      LineRestFails text opening position ⟨.nextStringContinuation, position⟩
   | escape (escaped : Matches text position (.rule .escape) (some next))
       (rest : LineRestFails text opening next refused) :
       LineRestFails text opening position refused
@@ -644,14 +669,6 @@ inductive LineRestFails (text : String) (opening : Nat) : Nat → Refusal → Pr
       (notClosing : standsAt text position tripleQuote = false)
       (rest : LineRestFails text opening (position + character.utf8Size) refused) :
       LineRestFails text opening position refused
-
-/-- Whether the line at `position` is a multi-line string's closing
-line: spaces and tabs, then `"""`. -/
--- spec: lex.next.string.multi-line
-def closesAt (text : String) (position : Nat) : Bool :=
-  match restAt text position with
-  | some rest => tripleQuote.isPrefixOf (rest.dropWhile isIndentation)
-  | none => false
 
 /-- A multi-line string's lines from the start of one to its closing
 line: the start of each line, the closing line's indentation, its

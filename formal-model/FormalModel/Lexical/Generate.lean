@@ -306,7 +306,8 @@ def nextStringAtoms : List Atom :=
 line feed together and a carriage return alone after the opening and
 between lines, an indentation of spaces, of a tab and of none, no line
 at all, a blank line, one of spaces and tabs the indentation does not
-begin, a line indented further, a continuation, quotes and escapes
+begin, a line indented further, a continuation, one with a space and a
+tab before its line break, quotes and escapes
 inside, and characters outside ASCII. Newspeak3 reads `"""` as a
 string of one character, so they are atoms of NewspeakNext's catalogue
 alone (`catalogueOf`); a string closed is read the same whatever follows
@@ -318,6 +319,7 @@ def nextMultiLineAtoms : List Atom :=
     tokenAtom .doubleQuotedString "\"\"\"\n\"\"\"" .anything,
     tokenAtom .doubleQuotedString "\"\"\"\n  a\n\n \t \n    b\n  \"\"\"" .anything,
     tokenAtom .doubleQuotedString "\"\"\"\n  a\\\n  b\n  \"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\r\n  a\\ \t\r\n  b\r\n  \"\"\"" .anything,
     tokenAtom .doubleQuotedString "\"\"\"\n \"a\" \\\"\"\"\n \"\"\"" .anything,
     tokenAtom .doubleQuotedString "\"\"\"\né€𝔸\\u{41}\\n\n\"\"\"" .anything]
 
@@ -365,7 +367,7 @@ theorem nextNumberAtoms_length : nextNumberAtoms.length = 12 := rfl
 `docs/design/formal-model.md` states beside the catalogue's. -/
 theorem own_atoms_length :
     newspeak3Atoms.length = 4 ∧ nextBarAtoms.length = 4 ∧ nextStringAtoms.length = 19 ∧
-      nextMultiLineAtoms.length = 8 :=
+      nextMultiLineAtoms.length = 9 :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The catalogue's atoms are atoms of every dialect's. -/
@@ -582,14 +584,17 @@ after its `\`; and a `"""` that no line break follows, directly or after
 a space, a multi-line string the text ends in, one with a line indented
 less than its closing line or by a tab where the closing line has
 spaces, one whose closing `"""` follows other text, one with an unknown
-escape, and a symbol of one. A Newspeak3 text reads most of them as
+escape, one whose last line ends in a continuation, alone or before a
+space, a `\` before a space and a line break in a one-line string, and
+a symbol of one. A Newspeak3 text reads most of them as
 strings. -/
 def nearMissStrings : List String :=
   ["'\\q'", "'\\(x)'", "'\\u{}'", "'\\u{1234567}'", "'\\u{110000}'", "'\\u{D800}'",
     "'\\u{dfff}'", "'\\u{41'", "'\\u41'", "\"a\nb\"", "'a\r\nb'", "#'\\x'", "#\"a\rb\"",
     "'a\\\nb'", "'\\", "\"\"\"a\"\"\"", "\"\"\" \n\"\"\"", "\"\"\"\n  a",
     "\"\"\"\n  a\n b\n  \"\"\"", "\"\"\"\n\ta\n  \"\"\"", "\"\"\"\n  a \"\"\"\n  \"\"\"",
-    "\"\"\"\n  \\q\n  \"\"\"", "#\"\"\"\n  a\n  \"\"\""]
+    "\"\"\"\n  \\q\n  \"\"\"", "\"\"\"\n  a\\\n  \"\"\"", "\"\"\"\n  a\\ \n\"\"\"", "'a\\ \nb'",
+    "#\"\"\"\n  a\n  \"\"\""]
 
 /-- The near misses of one sequence, each drawn afresh. The inserted
 characters are the ones the exhaustive alphabet leaves out: `$`, an

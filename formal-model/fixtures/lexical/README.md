@@ -434,3 +434,12 @@ entry a file in their order.
 - `text-212.ns`, `"""\n  a\n  """`: the same quotes in Newspeak3, two
   one-character strings `"""` around an identifier
   (`lex.string.one-character`).
+- `text-213.ns`, `NewspeakNext\na """\n  b\\\n  """`: a continuation that ends the
+  last line before the closing line, refused at its `\\`
+  (`lex.next.string.continuation`).
+- `text-214.ns`, `NewspeakNext\n"""\n  a\\ \t\n  b\n  """`: a continuation with a
+  space and a tab between its `\\` and its line break
+  (`lex.next.string.continuation`).
+- `text-215.ns`, `NewspeakNext\na '\\ \nb'`: a `\\` before a space and a line
+  break in a one-line string, refused at the `\\`
+  (`lex.next.string.escape.invalid`).

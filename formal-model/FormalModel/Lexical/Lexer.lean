@@ -940,6 +940,36 @@ theorem lineEndingEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
       · cases scanned
     · cases scanned
 
+/-- The spaces and tabs, then the line break, after a continuation's
+`\`, from `position`: past the line break (`Continuation`), none where
+something else stands. Every space and tab is one byte. -/
+def continuationEnd (rest : List Char) (position : Nat) : Option Scan :=
+  lineEndingEnd (rest.dropWhile isIndentation) (position + (rest.takeWhile isIndentation).length)
+
+theorem takeWhile_indentation_bytes : ∀ (rest : List Char),
+    bytesOf (rest.takeWhile isIndentation) = (rest.takeWhile isIndentation).length
+  | [] => rfl
+  | character :: after => by
+    simp only [List.takeWhile_cons]
+    cases indented : isIndentation character
+    · rfl
+    · have single : character.utf8Size = 1 := by
+        simp only [isIndentation, Bool.or_eq_true, beq_iff_eq] at indented
+        rcases indented with rfl | rfl <;> rfl
+      simp [bytesOf, single, takeWhile_indentation_bytes after]
+      omega
+
+theorem continuationEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
+    (scanned : continuationEnd rest position = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  unfold continuationEnd at scanned
+  obtain ⟨⟨consumed, split, stops⟩, longer⟩ := lineEndingEnd_advances scanned
+  refine ⟨⟨rest.takeWhile isIndentation ++ consumed, ?_, ?_⟩, by omega⟩
+  · rw [List.append_assoc, ← split, List.takeWhile_append_dropWhile]
+  · have counted := takeWhile_indentation_bytes rest
+    rw [stops, bytesOf_append, counted]
+    omega
+
 -- The hypothesis `escaped` is read by `decreasing_by`, which the linter
 -- for unused variables does not see.
 set_option linter.unusedVariables false in
@@ -955,8 +985,11 @@ def lineRestEnd (opening : Nat) (rest : List Char) (position : Nat) : Except Ref
     | none =>
       if tripleQuote.isPrefixOf (character :: after) then .error ⟨.nextStringMultiLine, position⟩
       else if character == '\\' then
-        match lineEndingEnd after (position + 1) with
-        | some scan => .ok scan
+        match continuationEnd after (position + 1) with
+        | some scan =>
+          if tripleQuote.isPrefixOf (scan.2.dropWhile isIndentation) then
+            .error ⟨.nextStringContinuation, position⟩
+          else .ok scan
         | none =>
           match escaped : escapeEnd (character :: after) position with
           | some scan => lineRestEnd opening scan.2 scan.1
@@ -981,15 +1014,18 @@ theorem lineRestEnd_advances {opening : Nat} {rest : List Char} {position : Nat}
   | case3 position character after noEnding closing =>
     rw [lineRestEnd, noEnding] at scanned
     simp [closing] at scanned
-  | case4 position character after noEnding notClosing backslash found ending =>
+  | case4 position character after noEnding notClosing backslash found ending closes =>
     rw [lineRestEnd, noEnding] at scanned
-    simp only [notClosing, backslash, ending, ↓reduceIte, Bool.false_eq_true,
+    simp [notClosing, backslash, ending, closes] at scanned
+  | case5 position character after noEnding notClosing backslash found ending notCloses =>
+    rw [lineRestEnd, noEnding] at scanned
+    simp only [notClosing, backslash, ending, notCloses, ↓reduceIte, Bool.false_eq_true,
       Except.ok.injEq] at scanned
     subst scanned
     simp only [beq_iff_eq] at backslash
     subst backslash
-    exact Advances.step (lineEndingEnd_advances ending).1
-  | case5 position character after noEnding notClosing backslash noContinuation found escaped
+    exact Advances.step (continuationEnd_advances ending).1
+  | case6 position character after noEnding notClosing backslash noContinuation found escaped
       inductionHypothesis =>
     rw [lineRestEnd, noEnding] at scanned
     simp only [notClosing, backslash, noContinuation, ↓reduceIte, Bool.false_eq_true] at scanned
@@ -1003,7 +1039,7 @@ theorem lineRestEnd_advances {opening : Nat} {rest : List Char} {position : Nat}
     · rename_i none
       rw [escaped] at none
       cases none
-  | case6 position character after noEnding notClosing backslash noContinuation escaped =>
+  | case7 position character after noEnding notClosing backslash noContinuation escaped =>
     rw [lineRestEnd, noEnding] at scanned
     simp only [notClosing, backslash, noContinuation, ↓reduceIte, Bool.false_eq_true] at scanned
     split at scanned
@@ -1011,7 +1047,7 @@ theorem lineRestEnd_advances {opening : Nat} {rest : List Char} {position : Nat}
       rw [escaped] at same
       cases same
     · cases scanned
-  | case7 position character after noEnding notClosing notBackslash inductionHypothesis =>
+  | case8 position character after noEnding notClosing notBackslash inductionHypothesis =>
     rw [lineRestEnd, noEnding] at scanned
     simp only [notClosing, notBackslash, ↓reduceIte, Bool.false_eq_true] at scanned
     exact Advances.step (inductionHypothesis scanned).1

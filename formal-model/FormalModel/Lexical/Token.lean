@@ -217,6 +217,9 @@ inductive RefusalRule where
   multi-line string that its closing line's indentation does not
   begin. -/
   | nextStringIndentation
+  /-- `lex.next.string.continuation`: in NewspeakNext, a continuation
+  that ends a multi-line string's last line, before its closing line. -/
+  | nextStringContinuation
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -234,6 +237,7 @@ reports a lexer diagnostic under. -/
 -- spec: lex.next.string.one-line
 -- spec: lex.next.string.multi-line
 -- spec: lex.next.string.indentation
+-- spec: lex.next.string.continuation
 def RefusalRule.identifier : RefusalRule → String
   | .source => "lex.source"
   | .blockComment => "lex.comment.block"
@@ -248,6 +252,7 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextStringOneLine => "lex.next.string.one-line"
   | .nextStringMultiLine => "lex.next.string.multi-line"
   | .nextStringIndentation => "lex.next.string.indentation"
+  | .nextStringContinuation => "lex.next.string.continuation"
 
 /-- No two rules share an identifier, so a refusal's identifier names
 its rule. -/

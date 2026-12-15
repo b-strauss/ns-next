@@ -457,7 +457,8 @@ class NewspeakLexer : LexerBase() {
      * boundary. A `"""` no line break follows is the token alone; a line's
      * leading spaces and tabs are read first, so that a `"""` after them
      * closes the string; a `"""` after other text ends it too; a `\` before
-     * a line break goes on at the next line (`lex.next.string.continuation`);
+     * spaces, tabs and a line break goes on at the next line
+     * (`lex.next.string.continuation`);
      * unterminated, it runs to the end. The Rust lexer refuses what the
      * book refuses; this one only finds the token's end the same way.
      */
@@ -490,9 +491,13 @@ class NewspeakLexer : LexerBase() {
                         position += 1
                     }
                     '\\' -> {
-                        val continuation = lineBreakLength(position + 1)
+                        var lineBreak = position + 1
+                        while (lineBreak < bufferEnd && (buffer[lineBreak] == ' ' || buffer[lineBreak] == '\t')) {
+                            lineBreak += 1
+                        }
+                        val continuation = lineBreakLength(lineBreak)
                         if (continuation != null) {
-                            position += 1 + continuation
+                            position = lineBreak + continuation
                             break
                         }
                         position += 1 + (escapeLength(position + 1) ?: 0)

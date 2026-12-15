@@ -502,7 +502,7 @@ nothing before its `"""` but spaces and tabs, its *indentation*
 ([`lex.next.string.indentation`](#r-lex.next.string.indentation)). A
 line holds any characters but a line break and `"""`, a `\` beginning
 an escape ([`lex.next.string.escape`](#r-lex.next.string.escape)) or,
-before a line break, a continuation
+before a line break or spaces and tabs and a line break, a continuation
 ([`lex.next.string.continuation`](#r-lex.next.string.continuation)),
 so that `"`, `""` and an escaped quote before two more, `\"""`, stand
 in a line freely, and only three quotes together that no `\` escapes
@@ -519,19 +519,22 @@ of these that the reading meets refuses it: an escape no rule takes
 ([`lex.next.string.escape.invalid`](#r-lex.next.string.escape.invalid));
 `"""` after other text than spaces and tabs on its line, refused where
 it stands, ``a multi-line string's closing `"""` stands on a line of
-its own``; the end of the source, refused at the opening `"""`,
+its own``; a continuation that ends the line before the closing line
+([`lex.next.string.continuation`](#r-lex.next.string.continuation));
+the end of the source, refused at the opening `"""`,
 `unterminated multi-line string literal`; and, once the closing line is
 read, a line that its indentation does not begin
 ([`lex.next.string.indentation`](#r-lex.next.string.indentation)). A
-`"""` that no line break follows directly -- another character,
-whitespace included, or the end of the source -- is refused where it
-stands, ``a multi-line string's opening `"""` is followed by a line
-break``: `"""abc"""` is refused at its first `"`.
+`"""` that no line break follows directly -- another character, a
+space or a tab included, or the end of the source -- is refused where
+it stands, ``a multi-line string's opening `"""` is followed by a line
+break``: `"""abc"""` is refused at its first `"`, and so is `"""` that
+a space and then a line break follow.
 
 <!-- generated: lex.next.string.multi-line -->
 ```text
 multiLineString ← "\"\"\"" lineEnding multiLineLine* indentation "\"\"\""
-multiLineLine ← !(indentation "\"\"\"") (escape | !("\"\"\"" | "\\" | lineBreak) any)* (continuation | lineEnding)
+multiLineLine ← !(indentation "\"\"\"") (escape | !("\"\"\"" | "\\" | lineBreak) any)* (continuation !(indentation "\"\"\"") | lineEnding)
 ```
 <!-- end generated -->
 
@@ -574,20 +577,23 @@ lineEnding ← "\r\n" | "\n" | "\r"
 <!-- end generated -->
 
 r[lex.next.string.continuation]
-In a multi-line string a `\` directly before a line break joins its
-line to the next: the `\` and the line break are not the string's own,
+In a multi-line string a `\` before a line break, directly or with
+spaces and tabs between them, joins its line to the next: the `\`, the
+spaces and tabs after it and the line break are not the string's own,
 and the next line, still a line of the string, loses the indentation
 as every line does, so that the lines `··a·\` and `··b` before a
-closing line `··"""` are the string `'a·b'`. A continuation before the
-closing line joins nothing, since the last line break is never the
-string's own. A `\` before a line break in a one-line string stays
-refused
+closing line `··"""` are the string `'a·b'`, and the lines `··a\·` and
+`··b` the string `'ab'`. A continuation that the closing line follows
+would join nothing, since the last line break is never the string's
+own, and is refused at its `\`, ``a continuation ends a multi-line
+string's last line``; one that a blank line follows joins that line. A
+`\` before a line break in a one-line string stays refused
 ([`lex.next.string.escape.invalid`](#r-lex.next.string.escape.invalid)),
-and so does a `\` that a space or a tab separates from its line break.
+with spaces and tabs between them or without.
 
 <!-- generated: lex.next.string.continuation -->
 ```text
-continuation ← "\\" lineEnding
+continuation ← "\\" indentation lineEnding
 ```
 <!-- end generated -->
 

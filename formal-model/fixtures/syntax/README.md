@@ -305,6 +305,9 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   (`lex.next.string.line-ending`, `lex.next.string.indentation`).
 - `modules/text-102.ns`, a multi-line string with a line indented less
   than its closing line, refused (`lex.next.string.indentation`).
+- `modules/text-103.ns`, a multi-line string whose continuations have
+  spaces and tabs before their line breaks, the string `'ab c'`
+  (`lex.next.string.continuation`, `semantics.literal.string`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):

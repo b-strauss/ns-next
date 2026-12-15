@@ -1226,6 +1226,55 @@ theorem lineEndingEnd_none {rest : List Char} {position : Nat}
         simpa using notBreak
     · rfl
 
+theorem run_takeWhile_indentation : ∀ (rest : List Char) {position : Nat},
+    restAt text position = some rest →
+    Run text isIndentation position (position + (rest.takeWhile isIndentation).length)
+  | [], position, located => .stop (by simp [characterIs_of_rest located])
+  | character :: after, position, located => by
+    cases indented : isIndentation character
+    · simp only [List.takeWhile_cons, indented]
+      exact .stop (by simp [characterIs_of_rest located, indented])
+    · have single : character.utf8Size = 1 := by
+        simp only [isIndentation, Bool.or_eq_true, beq_iff_eq] at indented
+        rcases indented with rfl | rfl <;> rfl
+      have rest := run_takeWhile_indentation after (restAt_step located)
+      rw [single] at rest
+      simp only [List.takeWhile_cons, indented, ↓reduceIte, List.length_cons]
+      rw [show position + ((after.takeWhile isIndentation).length + 1) =
+        position + 1 + (after.takeWhile isIndentation).length by omega]
+      exact .step (by simp [characterAt_of located]) indented (by rw [← single]; rw [single]; exact rest)
+
+theorem continuationEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (backslash : characterAt text position = some '\\')
+    (located : restAt text (position + 1) = some rest)
+    (scanned : continuationEnd rest (position + 1) = some scan) :
+    Continuation text position scan.1 ∧ restAt text scan.1 = some scan.2 := by
+  have spaces := run_takeWhile_indentation rest located
+  have dropped : restAt text (position + 1 + (rest.takeWhile isIndentation).length) =
+      some (rest.dropWhile isIndentation) :=
+    restAt_consumes located ⟨rest.takeWhile isIndentation,
+      (List.takeWhile_append_dropWhile).symm, by rw [takeWhile_indentation_bytes]⟩
+  unfold continuationEnd at scanned
+  exact ⟨.intro backslash spaces (lineEndingEnd_sound dropped scanned),
+    restAt_advances dropped (lineEndingEnd_advances scanned)⟩
+
+theorem continuationEnd_none {rest : List Char} {position : Nat}
+    (located : restAt text (position + 1) = some rest)
+    (scanned : continuationEnd rest (position + 1) = none) :
+    ¬∃ next, Continuation text position next := by
+  rintro ⟨next, continued⟩
+  cases continued with
+  | intro _ spaces ending =>
+    cases spaces.deterministic (run_takeWhile_indentation rest located)
+    have dropped : restAt text (position + 1 + (rest.takeWhile isIndentation).length) =
+        some (rest.dropWhile isIndentation) :=
+      restAt_consumes located ⟨rest.takeWhile isIndentation,
+        (List.takeWhile_append_dropWhile).symm, by rw [takeWhile_indentation_bytes]⟩
+    unfold continuationEnd at scanned
+    have notBreak := lineEndingEnd_none dropped scanned
+    rw [ending.breaks] at notBreak
+    cases notBreak
+
 theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     (located : restAt text position = some rest) :
     (∀ scan, lineRestEnd opening rest position = .ok scan → LineRest text position scan.1) ∧
@@ -1248,16 +1297,28 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
     cases scanned
     exact LineRestFails.closing (by rw [standsAt_of located]; exact closing)
-  | case4 position character after noEnding notClosing backslash found ending =>
+  | case4 position character after noEnding notClosing backslash found ending closes =>
     simp only [beq_iff_eq] at backslash
     subst backslash
     rw [lineRestEnd, noEnding]
-    simp only [notClosing, beq_self_eq_true, ending, ↓reduceIte, Bool.false_eq_true]
+    simp only [notClosing, beq_self_eq_true, ending, closes, ↓reduceIte, Bool.false_eq_true]
+    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    cases scanned
+    obtain ⟨continued, located'⟩ := continuationEnd_sound (by simp [characterAt_of located])
+      (restAt_one located rfl) ending
+    exact LineRestFails.lastContinuation continued (by simp [closesAt, located', closes])
+  | case5 position character after noEnding notClosing backslash found ending notCloses =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [lineRestEnd, noEnding]
+    simp only [notClosing, beq_self_eq_true, ending, notCloses, ↓reduceIte, Bool.false_eq_true]
     refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
     cases scanned
-    exact LineRest.continuation (by simp [characterAt_of located])
-      (lineEndingEnd_sound (restAt_one located rfl) ending)
-  | case5 position character after noEnding notClosing backslash noContinuation found escaped
+    obtain ⟨continued, located'⟩ := continuationEnd_sound (by simp [characterAt_of located])
+      (restAt_one located rfl) ending
+    exact LineRest.continuation continued
+      (by simp [closesAt, located', notCloses])
+  | case6 position character after noEnding notClosing backslash noContinuation found escaped
       inductionHypothesis =>
     simp only [beq_iff_eq] at backslash
     subst backslash
@@ -1276,7 +1337,7 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     · rename_i same
       rw [escaped] at same
       cases same
-  | case6 position character after noEnding notClosing backslash noContinuation escaped =>
+  | case7 position character after noEnding notClosing backslash noContinuation escaped =>
     simp only [beq_iff_eq] at backslash
     subst backslash
     rw [lineRestEnd, noEnding]
@@ -1288,9 +1349,9 @@ theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
     · refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
       cases scanned
       exact LineRestFails.invalidEscape (by simp [characterAt_of located])
-        (lineEndingEnd_none (restAt_one located rfl) noContinuation)
+        (continuationEnd_none (restAt_one located rfl) noContinuation)
         (escapeEnd_none located escaped)
-  | case7 position character after noEnding notClosing notBackslash inductionHypothesis =>
+  | case8 position character after noEnding notClosing notBackslash inductionHypothesis =>
     rw [lineRestEnd, noEnding]
     simp only [notClosing, notBackslash, ↓reduceIte, Bool.false_eq_true]
     have first : characterAt text position = some character := by simp [characterAt_of located]
@@ -3378,8 +3439,8 @@ theorem lex_an_unterminated_multi_line_string_is_refused_at_its_opening :
     lex .newspeakNext "a \"\"\"\n \\q" = .error ⟨.nextStringEscapeInvalid, 7⟩ := by
   decide +kernel
 
-/-- A `\` directly before a line break joins two lines of a multi-line
-string, and is refused in a one-line string. -/
+/-- A `\` before a line break, directly or after spaces and tabs, joins
+two lines of a multi-line string, and is refused in a one-line string. -/
 -- spec: lex.next.string.continuation
 -- spec: lex.next.string.escape.invalid
 theorem lex_a_backslash_before_a_line_break_joins_only_in_a_multi_line_string :
@@ -3389,7 +3450,22 @@ theorem lex_a_backslash_before_a_line_break_joins_only_in_a_multi_line_string :
       .token ⟨.doubleQuotedString, 0, 21, false⟩, .token ⟨.endOfInput, 21, 21, true⟩] ∧
     lex .newspeakNext "\"\"\"\r  a\\\r  b\r  \"\"\"" = .ok [
       .token ⟨.doubleQuotedString, 0, 18, false⟩, .token ⟨.endOfInput, 18, 18, true⟩] ∧
-    lex .newspeakNext "a '\\\nb'" = .error ⟨.nextStringEscapeInvalid, 3⟩ := by
+    lex .newspeakNext "\"\"\"\n  a\\ \n  b\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 19, false⟩, .token ⟨.endOfInput, 19, 19, true⟩] ∧
+    lex .newspeakNext "\"\"\"\r\n  a\\ \t\r\n  b\r\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 23, false⟩, .token ⟨.endOfInput, 23, 23, true⟩] ∧
+    lex .newspeakNext "a '\\\nb'" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
+    lex .newspeakNext "a '\\ \nb'" = .error ⟨.nextStringEscapeInvalid, 3⟩ := by
+  decide +kernel
+
+/-- A continuation that ends the last line, before the closing line, is
+refused at its `\`; one before a blank line joins that line. -/
+-- spec: lex.next.string.continuation
+theorem lex_a_continuation_before_the_closing_line_is_refused :
+    lex .newspeakNext "a \"\"\"\n  b\\\n  \"\"\"" = .error ⟨.nextStringContinuation, 9⟩ ∧
+    lex .newspeakNext "a \"\"\"\n  b\\  \n  \"\"\"" = .error ⟨.nextStringContinuation, 9⟩ ∧
+    lex .newspeakNext "\"\"\"\n  a\\\n\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 15, false⟩, .token ⟨.endOfInput, 15, 15, true⟩] := by
   decide +kernel
 
 /-- A text longer than a source may be is refused at its start. -/

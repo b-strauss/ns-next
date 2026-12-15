@@ -613,16 +613,25 @@ def unindented (indentation line : List Char) : List Char :=
   else if line.all isIndentation then []
   else line
 
+/-- A multi-line string's line read, its escapes taken: escaping at its
+end where a `\` that begins no escape ends it but for spaces and tabs,
+the continuation that joins it to the next line
+(`r[lex.next.string.continuation]`), which `unescapeStep` leaves
+escaping, its spaces and tabs not the string's. -/
+def lineRead (line : List Char) : EscapeState × List Char :=
+  match ((line.reverse.dropWhile isIndentation).reverse).foldl unescapeStep (.plain, []) with
+  | (.escaping, read) => (.escaping, read)
+  | _ => line.foldl unescapeStep (.plain, [])
+
 /-- A multi-line string's lines read: each line's escapes, and a line
-feed between two lines but after a line whose `\` before its line
-break joins it to the next (`r[lex.next.string.line-ending]`,
-`r[lex.next.string.continuation]`), which `unescapeStep` leaves
-escaping. -/
+feed between two lines but after a line a continuation joins to the
+next (`r[lex.next.string.line-ending]`,
+`r[lex.next.string.continuation]`). -/
 def linesValue (indentation : List Char) : List (List Char) → List Char
   | [] => []
-  | [line] => ((unindented indentation line).foldl unescapeStep (.plain, [])).2.reverse
+  | [line] => (lineRead (unindented indentation line)).2.reverse
   | line :: next :: others =>
-    match (unindented indentation line).foldl unescapeStep (.plain, []) with
+    match lineRead (unindented indentation line) with
     | (.escaping, read) => read.reverse ++ linesValue indentation (next :: others)
     | (_, read) => read.reverse ++ '\n' :: linesValue indentation (next :: others)
 
@@ -719,7 +728,9 @@ theorem multi_line_strings_have_their_values :
       stringValue .newspeakNext "\"\"\"\n  a \\\n    b\\\n  c\n  \"\"\"" = "a   bc" ∧
       stringValue .newspeakNext "\"\"\"\r\n  a \\\r\n    b\\\r\n  c\r\n  \"\"\"" = "a   bc" ∧
       stringValue .newspeakNext "\"\"\"\r  a \\\r    b\\\r  c\r  \"\"\"" = "a   bc" ∧
-      stringValue .newspeakNext "\"\"\"\n  a\\\n  \"\"\"" = "a" ∧
+      stringValue .newspeakNext "\"\"\"\n  a\\ \n  b\n  \"\"\"" = "ab" ∧
+      stringValue .newspeakNext "\"\"\"\r\n  a \\ \t\r\n    b\\\r\n  c\r\n  \"\"\"" = "a   bc" ∧
+      stringValue .newspeakNext "\"\"\"\n  a\\\\ \n  \"\"\"" = "a\\ " ∧
       stringValue .newspeakNext "\"\"\"\n  \" \"\" \\\"\"\" \\u{41}\n  \"\"\"" = "\" \"\" \"\"\" A" := by
   decide +kernel
 

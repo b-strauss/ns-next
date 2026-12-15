@@ -139,15 +139,16 @@ fn unescaped(body: &str) -> String {
 }
 
 /// `text` with each escape read appended to `value`, and whether `text`
-/// ends in a `\\` that begins no escape, which in a multi-line string's
-/// line is the `\\` that joins it to the next (`r[lex.next.string.continuation]`)
-/// and is left out of `value`.
+/// ends in a `\\` that begins no escape, but for spaces and tabs, which in
+/// a multi-line string's line is the continuation that joins it to the
+/// next (`r[lex.next.string.continuation]`), left out of `value` with
+/// those spaces and tabs.
 fn unescape_into(value: &mut String, text: &str) -> bool {
     let mut rest = text;
     while let Some(backslash) = rest.find('\\') {
         value.push_str(&rest[..backslash]);
         let after = &rest[backslash + 1..];
-        if after.is_empty() {
+        if after.bytes().all(is_indentation) {
             return true;
         }
         match escape_at(after) {
@@ -347,10 +348,17 @@ mod tests {
             let text = multi_line(&["  a \\", "    b\\", "  c"], "  ", line_break);
             assert_eq!(string_value(&text, next), "a   bc", "{line_break:?}");
         }
-        // The last line's continuation joins nothing: the last line break
-        // is the string's own never.
-        let text = multi_line(&["  a\\"], "  ", "\n");
-        assert_eq!(string_value(&text, next), "a");
+        // Spaces and tabs between the `\\` and the line break are the
+        // continuation's, and go with it.
+        for line_break in ["\n", "\r\n", "\r"] {
+            let text = multi_line(&["  a\\ ", "  b"], "  ", line_break);
+            assert_eq!(string_value(&text, next), "ab", "{line_break:?}");
+            let text = multi_line(&["  a \\ \t", "    b"], "  ", line_break);
+            assert_eq!(string_value(&text, next), "a   b", "{line_break:?}");
+        }
+        // An escaped `\\` before a space is no continuation.
+        let text = multi_line(&["  a\\\\ "], "  ", "\n");
+        assert_eq!(string_value(&text, next), "a\\ ");
     }
 
     // spec: lex.next.string.multi-line
@@ -372,5 +380,7 @@ mod tests {
         assert_eq!(string_value("\"\"\"\n  a", next), "  a");
         assert_eq!(string_value("\"\"\"\n  a\n b\n  \"\"\"", next), "a\n b");
         assert_eq!(string_value("\"\"\"\n  a \"\"\"", next), "  a \"\"\"");
+        // A continuation before the closing line joins nothing.
+        assert_eq!(string_value("\"\"\"\n  a\\\n  \"\"\"", next), "a");
     }
 }

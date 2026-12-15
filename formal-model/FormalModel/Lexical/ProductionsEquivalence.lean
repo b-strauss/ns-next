@@ -1711,8 +1711,10 @@ abbrev lineItem : CharacterExpression :=
     .sequence [.notFollowedBy (.choice [.literal tripleQuote, .literal ['\\'], .rule .lineBreak]),
       .any]]
 
-/-- A multi-line string line's end, `continuation | lineEnding`. -/
-abbrev lineEnd : CharacterExpression := .choice [.rule .continuation, .rule .lineEnding]
+/-- A multi-line string line's end,
+`continuation !(indentation "\"\"\"") | lineEnding`. -/
+abbrev lineEnd : CharacterExpression :=
+  .choice [.sequence [.rule .continuation, .notFollowedBy closingPattern], .rule .lineEnding]
 
 theorem production_multiLineLine :
     production .multiLineLine = .sequence [.notFollowedBy closingPattern, .star lineItem, lineEnd] :=
@@ -1884,19 +1886,26 @@ theorem lineEnding_none {text : String} {position : Nat}
   exact .rule (.choiceNext (.literalAbsent crlfAbsent) (.choiceNext (.literalAbsent (absent _ rfl))
     (.choiceNext (.literalAbsent (absent _ rfl)) .choiceEmpty)))
 
+/-- `continuation ← "\\" indentation lineEnding` is `Continuation`. -/
+-- spec: lex.next.string.continuation
 theorem continuation_some {text : String} {position stop : Nat} :
-    Matches text position (.rule .continuation) (some stop) ↔
-      characterAt text position = some '\\' ∧ LineEnding text (position + 1) stop := by
+    Matches text position (.rule .continuation) (some stop) ↔ Continuation text position stop := by
   rw [Matches.rule_iff]
-  show Matches text position (.sequence [.literal ['\\'], .rule .lineEnding]) (some stop) ↔ _
+  show Matches text position (.sequence [.literal ['\\'], .rule .indentation, .rule .lineEnding])
+    (some stop) ↔ _
   constructor
   · intro matched
     obtain ⟨middle, backslash, rest⟩ := matched.sequence_cons_some
     obtain ⟨stands, rfl⟩ := backslash.literal_some
-    exact ⟨standsAt_single.1 stands, lineEnding_some.1 rest.sequence_single⟩
-  · rintro ⟨backslash, ending⟩
-    exact .sequenceStep (.literalStands (standsAt_single.2 backslash))
-      (.sequenceStep (lineEnding_some.2 ending) .sequenceEmpty)
+    obtain ⟨spacesEnd, spaces, rest⟩ := rest.sequence_cons_some
+    exact .intro (standsAt_single.1 stands) (indentation_some.1 spaces)
+      (lineEnding_some.1 rest.sequence_single)
+  · intro continued
+    cases continued with
+    | intro backslash spaces ending =>
+      exact .sequenceStep (.literalStands (standsAt_single.2 backslash))
+        (.sequenceStep (indentation_some.2 spaces)
+          (.sequenceStep (lineEnding_some.2 ending) .sequenceEmpty))
 
 theorem continuation_absent {text : String} {position : Nat} {character : Char}
     (at_ : characterAt text position = some character) (notBackslash : character ≠ '\\') :
@@ -1961,16 +1970,15 @@ theorem plainCharacter_some {text : String} {position stop : Nat} :
     · rw [characterIs_of at_]
       exact notBreak
 
-/-- No escape begins at a `\` before a line break: no escape character
-is one. -/
+/-- No escape begins at a continuation's `\`: no escape character is a
+space, a tab or a line break. -/
 theorem escape_none_before_lineBreak {text : String} {position stop : Nat}
-    (backslash : characterAt text position = some '\\')
-    (ending : LineEnding text (position + 1) stop) :
+    (continued : Continuation text position stop) :
     Matches text position (.rule .escape) none := by
-  obtain ⟨after, located⟩ := restAt_of_characterAt backslash
+  obtain ⟨after, located⟩ := restAt_of_characterAt continued.backslash
   cases scanning : escapeEnd ('\\' :: after) position with
   | none => exact escapeEnd_none located scanning
-  | some scan => exact (escape_not_continuation (escapeEnd_sound located scanning) ending).elim
+  | some scan => exact (escape_not_continuation (escapeEnd_sound located scanning) continued).elim
 
 theorem lineRest_of_star {text : String} {position middle stop : Nat}
     (matched : Matches text position (.star lineItem) (some middle))
@@ -1983,8 +1991,9 @@ theorem lineRest_of_star {text : String} {position middle stop : Nat}
     cases outcome
     cases ends with
     | choiceFirst continuation =>
-      obtain ⟨backslash, ending⟩ := continuation_some.1 continuation
-      exact .continuation backslash ending
+      obtain ⟨afterContinuation, continued, rest⟩ := continuation.sequence_cons_some
+      obtain ⟨rfl, closingFails⟩ := rest.sequence_single.not_stop
+      exact .continuation (continuation_some.1 continued) (closingPattern_none.1 closingFails)
     | choiceNext _ later => exact .ending (lineEnding_some.1 later.choice_single)
   | starStep taken _ _ restIh =>
     cases shape
@@ -2014,15 +2023,17 @@ theorem star_of_lineRest {text : String} {position stop : Nat} (line : LineRest 
           (.choiceFirst (characterLike_lineBreak.taken at_ breaks)))
     exact ⟨_, .starStop (.choiceNext (escape_absent at_ notBackslash)
       (.choiceNext (.sequenceFails (.notFails excluded)) .choiceEmpty)),
-      .choiceNext (continuation_absent at_ notBackslash)
+      .choiceNext (.sequenceFails (continuation_absent at_ notBackslash))
         (.choiceFirst (lineEnding_some.2 ending))⟩
-  | continuation backslash ending =>
+  | continuation continued notLast =>
+    have backslash := continued.backslash
     have excluded : Matches text _ excludedFromLine (some (_ + '\\'.utf8Size)) :=
       .choiceNext (.literalAbsent (tripleQuote_absent backslash (by decide)))
         (.choiceFirst (characterLike_spelled.taken (holds := (· == '\\')) backslash (by decide)))
-    exact ⟨_, .starStop (.choiceNext (escape_none_before_lineBreak backslash ending)
+    exact ⟨_, .starStop (.choiceNext (escape_none_before_lineBreak continued)
       (.choiceNext (.sequenceFails (.notFails excluded)) .choiceEmpty)),
-      .choiceFirst (continuation_some.2 ⟨backslash, ending⟩)⟩
+      .choiceFirst (.sequenceStep (continuation_some.2 continued)
+        (.sequenceStep (.notSucceeds (closingPattern_none.2 notLast)) .sequenceEmpty))⟩
   | escape escaped _ restIh =>
     obtain ⟨middle, items, ends⟩ := restIh
     exact ⟨middle, .starStep (.choiceFirst escaped) items, ends⟩

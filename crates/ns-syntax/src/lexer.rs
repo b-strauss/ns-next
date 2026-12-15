@@ -796,6 +796,9 @@ impl<'a> Lexer<'a> {
         };
         self.position += length;
         let mut indentation = Indentation::default();
+        // The `\\` of the continuation that ended the line before, which the
+        // closing line may not follow (`lex.next.string.continuation`).
+        let mut continued_at = None;
         loop {
             let line_start = self.position;
             while matches!(self.peek(), Some(b' ' | b'\t')) {
@@ -803,6 +806,15 @@ impl<'a> Lexer<'a> {
             }
             let whitespace_end = self.position;
             if self.stands_at(0, MULTI_LINE_QUOTES) {
+                if let Some(backslash) = continued_at {
+                    self.position += MULTI_LINE_QUOTES.len();
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(backslash, backslash + 1),
+                        "a continuation ends a multi-line string's last line",
+                        "lex.next.string.continuation",
+                    ));
+                    return;
+                }
                 self.position += MULTI_LINE_QUOTES.len();
                 let closing = &self.bytes[line_start..whitespace_end];
                 if let Some(line) = indentation.first_line_not_beginning_with(self.bytes, closing) {
@@ -815,6 +827,7 @@ impl<'a> Lexer<'a> {
                 }
                 return;
             }
+            continued_at = None;
             if let Some(length) = line_break_length(self.bytes, self.position) {
                 // A blank line, which needs no indentation.
                 self.position += length;
@@ -854,15 +867,22 @@ impl<'a> Lexer<'a> {
                         ));
                         return;
                     }
-                    // `\\` before a line break joins the lines
-                    // (`lex.next.string.continuation`).
-                    Some(b'\\') => match line_break_length(self.bytes, self.position + 1) {
-                        Some(length) => {
-                            self.position += 1 + length;
-                            break;
+                    // `\\` before a line break, directly or after spaces and
+                    // tabs, joins the lines (`lex.next.string.continuation`).
+                    Some(b'\\') => {
+                        let mut line_break = self.position + 1;
+                        while matches!(self.bytes.get(line_break), Some(b' ' | b'\t')) {
+                            line_break += 1;
                         }
-                        None => self.scan_escape(),
-                    },
+                        match line_break_length(self.bytes, line_break) {
+                            Some(length) => {
+                                continued_at = Some(self.position);
+                                self.position = line_break + length;
+                                break;
+                            }
+                            None => self.scan_escape(),
+                        }
+                    }
                     Some(_) => self.position += 1,
                 }
             }
