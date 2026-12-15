@@ -69,7 +69,11 @@ the model is built, three and a half of them the generated inputs, and
 
 - `FormalModel.lean`, the library's root, imports every module of the
   model.
-- `FormalModel/Lexical/`, the lexical structure: the character classes
+- `FormalModel/Dialect.lean`, the dialects and the one a language id
+  selects, which both layers import.
+- `FormalModel/Lexical/`, the lexical structure, every relation and
+  function choosing among the productions taking the dialect: the
+  character classes
   (`Characters.lean`); the tokens with their adjacency bit and the pieces
   of a text (`Token.lean`); the declarative segmentation
   (`Segmentation.lean`), its determinism (`Determinism.lean`) and its
@@ -78,6 +82,8 @@ the model is built, three and a half of them the generated inputs, and
   (`LexerProofs.lean`); the projection of the model's pieces onto
   `ns-syntax`'s tokens, proved to hide no token, and `lexReading`, `lex`
   with the pieces before a refusal kept (`Projection.lean`); the
+  dialect a text decides before its first token, `dialectOfText`
+  (`TextDialect.lean`); the
   lexical chapter's productions as data, `production`, with their
   meaning, `Matches` (`Productions.lean`), the facts about reading them
   (`ProductionsProofs.lean`), and each proved equal to the
@@ -93,8 +99,8 @@ the model is built, three and a half of them the generated inputs, and
 - `FormalModel/Grammar/`, the grammar, in the order the root imports it:
   - the alphabet, the lexer's tokens with their spellings, and the two
     token splits, each proved to cover the token it splits
-    (`Alphabet.lean`); the rules a refusal names, the dialect a language
-    id selects, and the abstract syntax with its JSON (`Syntax.lean`);
+    (`Alphabet.lean`); the rules a refusal names and the abstract syntax
+    with its JSON (`Syntax.lean`);
   - the grammar as a declarative relation, `Derives`, one constructor
     an alternative, each PEG point a premise of the alternative it
     decides (`Derivation.lean`); the side conditions on a derived tree

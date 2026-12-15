@@ -3,8 +3,9 @@ import FormalModel.Lexical.Segmentation
 /-!
 # The lexer
 
-`lex` reads a text into its pieces, or the refusal that ends them, as
-the declarative segmentation (`Segmentation.lean`) states them;
+`lex` reads a text into its pieces, or the refusal that ends them, in a
+dialect, as the declarative segmentation (`Segmentation.lean`) states
+them;
 `LexerProofs.lean` proves that it computes the segmentation's one
 solution.
 
@@ -716,11 +717,15 @@ def symbolCandidates (joined : Bool) (rest : List Char) (position : Nat) : List 
       fromScan (symbolSelectorEnd after (position + 1)) (tokenFound .symbol position joined)
   | _ => []
 
-/-- Every piece the productions derive at `position`, `rest` the
-characters from there on (`Candidate`); of a symbol's keywords, only the
-longest run. -/
-def candidatesAt (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
-    (position : Nat) : List Found :=
+-- Both dialects take the same candidates so far, so that the dialect is
+-- read by no rule yet; a rule that differs by dialect reads it here, as
+-- its constructor of `Candidate` does.
+set_option linter.unusedVariables false in
+/-- Every piece the productions derive at `position` in `dialect`,
+`rest` the characters from there on (`Candidate`); of a symbol's
+keywords, only the longest run. -/
+def candidatesAt (dialect : Dialect) (previous : Option Piece) (previousFirst : Option Char)
+    (rest : List Char) (position : Nat) : List Found :=
   whitespaceCandidates rest position ++ blockCommentCandidates rest position ++
     lineCommentCandidates rest position ++ wordCandidates (joins previous) rest position ++
     selectorCandidates (joins previous) rest position ++
@@ -746,9 +751,9 @@ theorem fromScan_advances {rest : List Char} {position : Nat} {scanned : Option 
   exact advances scan scanned
 
 /-- Every candidate consumes at least one character. -/
-theorem candidatesAt_advance {previous : Option Piece} {previousFirst : Option Char}
-    {rest : List Char} {position : Nat} :
-    ∀ found ∈ candidatesAt previous previousFirst rest position,
+theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
+    {previousFirst : Option Char} {rest : List Char} {position : Nat} :
+    ∀ found ∈ candidatesAt dialect previous previousFirst rest position,
       Advances rest position found.stop found.after := by
   intro found member
   simp only [candidatesAt, List.mem_append] at member
@@ -921,9 +926,12 @@ theorem longest_none {candidates : List Found} (none : longest candidates = none
 
 /-! ## The refusal -/
 
-/-- The refusal at a position where no candidate stands, by the
-character that stands there. -/
-def refusalAt (rest : List Char) (position : Nat) : Refusal :=
+-- Both dialects refuse alike so far; a refusal that differs by dialect
+-- reads it here, as its constructor of `LexicalRefusal` does.
+set_option linter.unusedVariables false in
+/-- The refusal in `dialect` at a position where no candidate stands, by
+the character that stands there. -/
+def refusalAt (dialect : Dialect) (rest : List Char) (position : Nat) : Refusal :=
   if commentOpening.isPrefixOf rest then ⟨.blockComment, position⟩
   else if rest.head? == some '\'' then ⟨.singleQuotedString, position⟩
   else if rest.head? == some '"' then ⟨.doubleQuotedString, position⟩
@@ -938,29 +946,31 @@ def refusalAt (rest : List Char) (position : Nat) : Refusal :=
 -- The hypothesis `chosen` is read by `decreasing_by`, which the linter
 -- for unused variables does not see.
 set_option linter.unusedVariables false in
-/-- The pieces of the text from `position`, whose characters are `rest`,
-after `previous`, whose first character is `previousFirst`, `read`
-holding the pieces before in reverse. Each step reads the longest
+/-- The pieces in `dialect` of the text from `position`, whose characters
+are `rest`, after `previous`, whose first character is `previousFirst`,
+`read` holding the pieces before in reverse. Each step reads the longest
 candidate, or ends at the text's end or at the refusal; the call is in
 tail position, so a compiled run is a loop. -/
-def lexFrom (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
-    (position : Nat) (read : List Piece) : Except Refusal (List Piece) :=
+def lexFrom (dialect : Dialect) (previous : Option Piece) (previousFirst : Option Char)
+    (rest : List Char) (position : Nat) (read : List Piece) : Except Refusal (List Piece) :=
   match rest with
   | [] => .ok (.token ⟨.endOfInput, position, position, joins previous⟩ :: read).reverse
   | first :: others =>
-    match chosen : longest (candidatesAt previous previousFirst (first :: others) position) with
+    match chosen :
+        longest (candidatesAt dialect previous previousFirst (first :: others) position) with
     | some found =>
-      lexFrom (some found.piece) (some first) found.after found.stop (found.piece :: read)
-    | none => .error (refusalAt (first :: others) position)
+      lexFrom dialect (some found.piece) (some first) found.after found.stop (found.piece :: read)
+    | none => .error (refusalAt dialect (first :: others) position)
 termination_by bytesOf rest
 decreasing_by exact (candidatesAt_advance found (longest_mem chosen)).fewer_bytes
 
-/-- The segmentation of `text` (`Segments`): refused at its start when it
-is longer than a source may be, read from its start otherwise. -/
+/-- The segmentation of `text` in `dialect` (`Segments`): refused at its
+start when it is longer than a source may be, read from its start
+otherwise. -/
 -- spec: lex.source
 -- spec: lex.longest-token
-def lex (text : String) : Except Refusal (List Piece) :=
+def lex (dialect : Dialect) (text : String) : Except Refusal (List Piece) :=
   if maximumSourceBytes < text.utf8ByteSize then .error ⟨.source, 0⟩
-  else lexFrom none none text.toList 0 []
+  else lexFrom dialect none none text.toList 0 []
 
 end FormalModel.Lexical

@@ -90,11 +90,12 @@ def spaced (parts : List (TokenKind × String)) : List GrammarToken :=
   (parse .newspeak3 .codeBody (spaced [(.radixNumber, "37r1"), (.identifier, "nil")]))
   .literalNumber
 
-/-- A module's text, lexed and parsed in the dialect its language id
-selects; a text the lexer refuses answers a plain failure, which no
-check here expects. -/
+/-- A module's text, lexed in the dialect its lexer decides and parsed in
+the dialect its language id selects, the same wherever it lexes; a text
+the lexer refuses answers a plain failure, which no check here
+expects. -/
 def module (text : String) : ParseResult :=
-  match FormalModel.Lexical.lex text with
+  match FormalModel.Lexical.lex (dialectOfText text) text with
   | .ok pieces => parseModule (tokensOf text pieces)
   | .error _ => .failure
 
@@ -250,7 +251,7 @@ def tableWithoutCommitment (dialect : Dialect) : Nonterminal → PegExpression
 
 /-- A module parsed as `parse` does, over `tableWithoutCommitment`. -/
 def moduleWithoutCommitment (text : String) : ParseResult :=
-  match FormalModel.Lexical.lex text with
+  match FormalModel.Lexical.lex (dialectOfText text) text with
   | .ok pieces =>
     let tokens := tokensOf text pieces
     let table := tableWithoutCommitment (moduleDialect tokens)

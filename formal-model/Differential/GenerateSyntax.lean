@@ -32,7 +32,7 @@ whose drafts never held their claim cannot leave the comparison with
 the exhaustive sequences alone.
 -/
 
-open FormalModel.Lexical FormalModel.Grammar
+open FormalModel FormalModel.Lexical FormalModel.Grammar
 
 namespace GenerateSyntax
 

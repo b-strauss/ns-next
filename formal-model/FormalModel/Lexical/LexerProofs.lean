@@ -25,6 +25,8 @@ at or before one the lexer lists, so the longest it lists is the
 
 namespace FormalModel.Lexical
 
+variable {dialect : Dialect}
+
 /-! ## The text from a position on -/
 
 section Bridge
@@ -900,8 +902,8 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
     {rest : List Char} {position : Nat} (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst)
-    {found : Found} (member : found ∈ candidatesAt previous previousFirst rest position) :
-    Candidate text previous position found.piece found.stop := by
+    {found : Found} (member : found ∈ candidatesAt dialect previous previousFirst rest position) :
+    Candidate dialect text previous position found.piece found.stop := by
   simp only [candidatesAt, List.mem_append] at member
   rcases member with
     ((((((((whitespace | block) | line) | word) | selector) | punctuated) | number) | string) |
@@ -915,7 +917,7 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
       have metadata : isMetadataComment text position scan.1 =
           isMetadataText (takeBytes after (scan.1 - 2 - (position + 2))) := by
         simp [isMetadataComment, charactersBetween, restAt_one (restAt_one located rfl) rfl]
-      have candidate := Candidate.blockComment (previous := previous)
+      have candidate := Candidate.blockComment (dialect := dialect) (previous := previous)
         ((blockComment_sound located).1 scan scanned)
       rw [metadata] at candidate
       exact candidate
@@ -1052,40 +1054,40 @@ variable {previous : Option Piece} {previousFirst : Option Char} {rest : List Ch
   {position : Nat} {found : Found}
 
 theorem whitespace_mem (member : found ∈ whitespaceCandidates rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem blockComment_mem (member : found ∈ blockCommentCandidates rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem lineComment_mem (member : found ∈ lineCommentCandidates rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem word_mem (member : found ∈ wordCandidates (joins previous) rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem selector_mem (member : found ∈ selectorCandidates (joins previous) rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem punctuation_mem (member : found ∈ punctuationCandidates (joins previous) rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem number_mem (member : found ∈ numberCandidates (joins previous)
       (signBefore previous previousFirst rest position) rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem string_mem (member : found ∈ stringCandidates (joins previous) rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 theorem symbol_mem (member : found ∈ symbolCandidates (joins previous) rest position) :
-    found ∈ candidatesAt previous previousFirst rest position := by
+    found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
 end Families
@@ -1095,8 +1097,8 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
     {rest : List Char} {position : Nat} (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst)
-    {piece : Piece} {stop : Nat} (candidate : Candidate text previous position piece stop) :
-    ∃ found ∈ candidatesAt previous previousFirst rest position, stop ≤ found.stop := by
+    {piece : Piece} {stop : Nat} (candidate : Candidate dialect text previous position piece stop) :
+    ∃ found ∈ candidatesAt dialect previous previousFirst rest position, stop ≤ found.stop := by
   cases candidate with
   | whitespace run =>
     obtain ⟨after, scanned⟩ := nonemptyRunEnd_complete located run
@@ -1242,8 +1244,8 @@ theorem longest_lexeme {previous : Option Piece} {previousFirst : Option Char}
     (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst)
-    (chosen : longest (candidatesAt previous previousFirst rest position) = some found) :
-    Lexeme text previous position found.piece found.stop :=
+    (chosen : longest (candidatesAt dialect previous previousFirst rest position) = some found) :
+    Lexeme dialect text previous position found.piece found.stop :=
   Lexeme.longest (candidatesAt_sound located firstOfPrevious (longest_mem chosen))
     (fun _ _ candidate => by
       obtain ⟨listed, member, shorter⟩ := candidatesAt_complete located firstOfPrevious candidate
@@ -1255,8 +1257,8 @@ theorem no_candidate {previous : Option Piece} {previousFirst : Option Char}
     (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst)
-    (none : longest (candidatesAt previous previousFirst rest position) = none) :
-    ∀ piece stop, ¬ Candidate text previous position piece stop := by
+    (none : longest (candidatesAt dialect previous previousFirst rest position) = none) :
+    ∀ piece stop, ¬ Candidate dialect text previous position piece stop := by
   intro piece stop candidate
   obtain ⟨_, member, _⟩ := candidatesAt_complete located firstOfPrevious candidate
   rw [longest_none none] at member
@@ -1269,7 +1271,7 @@ theorem single_punctuation {previous : Option Piece} {position : Nat} {spelling 
     (located : restAt text position = some (character :: others))
     (listed : (spelling, kind) ∈ punctuation) (spelled : spelling.toList = [character])
     (notGivingWay : punctuationGivesWay text position spelling = false) :
-    Candidate text previous position
+    Candidate dialect text previous position
       (.token ⟨kind, position, position + spelling.toList.length, joins previous⟩)
       (position + spelling.toList.length) :=
   Candidate.punctuation listed (by rw [standsAt_of located, spelled]; simp [List.isPrefixOf])
@@ -1278,8 +1280,8 @@ theorem single_punctuation {previous : Option Piece} {position : Nat} {spelling 
 /-- Where no candidate stands, the text is refused as `refusalAt` says. -/
 theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char}
     {others : List Char} (located : restAt text position = some (first :: others))
-    (noCandidate : ∀ piece stop, ¬ Candidate text previous position piece stop) :
-    LexicalRefusal text position (refusalAt (first :: others) position) := by
+    (noCandidate : ∀ piece stop, ¬ Candidate dialect text previous position piece stop) :
+    LexicalRefusal dialect text position (refusalAt dialect (first :: others) position) := by
   have atFirst : characterAt text position = some first := by simp [characterAt_of located]
   unfold refusalAt
   split
@@ -1466,23 +1468,28 @@ def prependRead (read : List Piece) : Except Refusal (List Piece) → Except Ref
 
 /-- A token a candidate is begins where the candidate does. -/
 theorem Candidate.token_start {text : String} {previous : Option Piece} {position stop : Nat}
-    {piece : Piece} (candidate : Candidate text previous position piece stop) {token : Token}
+    {piece : Piece} (candidate : Candidate dialect text previous position piece stop)
+    {token : Token}
     (same : piece = .token token) : token.start = position := by
   cases candidate <;> cases same <;> rfl
 
 theorem lexFrom_found {previous : Option Piece} {previousFirst : Option Char} {first : Char}
     {others : List Char} {position : Nat} {read : List Piece} {found : Found}
-    (chosen : longest (candidatesAt previous previousFirst (first :: others) position) = some found) :
-    lexFrom previous previousFirst (first :: others) position read =
-      lexFrom (some found.piece) (some first) found.after found.stop (found.piece :: read) := by
+    (chosen :
+      longest (candidatesAt dialect previous previousFirst (first :: others) position) =
+        some found) :
+    lexFrom dialect previous previousFirst (first :: others) position read =
+      lexFrom dialect (some found.piece) (some first) found.after found.stop
+      (found.piece :: read) := by
   rw [lexFrom.eq_2]
   split <;> simp_all
 
 theorem lexFrom_refused {previous : Option Piece} {previousFirst : Option Char} {first : Char}
     {others : List Char} {position : Nat} {read : List Piece}
-    (none : longest (candidatesAt previous previousFirst (first :: others) position) = none) :
-    lexFrom previous previousFirst (first :: others) position read =
-      .error (refusalAt (first :: others) position) := by
+    (none :
+      longest (candidatesAt dialect previous previousFirst (first :: others) position) = none) :
+    lexFrom dialect previous previousFirst (first :: others) position read =
+      .error (refusalAt dialect (first :: others) position) := by
   rw [lexFrom.eq_2]
   split <;> simp_all
 
@@ -1493,9 +1500,10 @@ theorem lexFrom_sound {text : String} (previous : Option Piece) (previousFirst :
     (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst) :
-    ∃ result, SegmentsFrom text position previous result ∧
-      lexFrom previous previousFirst rest position read = prependRead read.reverse result := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+    ∃ result, SegmentsFrom dialect text position previous result ∧
+      lexFrom dialect previous previousFirst rest position read =
+          prependRead read.reverse result := by
+  induction previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     refine ⟨_, SegmentsFrom.finish (by simp [isEnd_of located]), ?_⟩
     simp [lexFrom, prependRead]
@@ -1527,7 +1535,7 @@ theorem lexFrom_sound {text : String} (previous : Option Piece) (previousFirst :
 -- spec: lex.source
 -- spec: lex.longest-token
 theorem lex_sound {text : String} {result : Except Refusal (List Piece)} :
-    lex text = result → Segments text result := by
+    lex dialect text = result → Segments dialect text result := by
   intro lexed
   subst lexed
   unfold lex
@@ -1544,17 +1552,18 @@ theorem lex_sound {text : String} {result : Except Refusal (List Piece)} :
 -- spec: lex.source
 -- spec: lex.longest-token
 theorem lex_complete {text : String} {result : Except Refusal (List Piece)} :
-    Segments text result → lex text = result :=
+    Segments dialect text result → lex dialect text = result :=
   fun segments => Segments.unique (lex_sound rfl) segments
 
 /-- Every text has exactly one segmentation, the one `lex` computes:
-`∃! result, Segments text result` written out, since neither Lean's core
+`∃! result, Segments dialect text result` written out, since neither Lean's core
 nor Batteries declares `∃!`. -/
 -- spec: lex.source
 -- spec: lex.longest-token
-theorem segmentation_exists_unique (text : String) :
-    ∃ result, Segments text result ∧ ∀ other, Segments text other → other = result :=
-  ⟨lex text, lex_sound rfl, fun _ segments => (lex_complete segments).symm⟩
+theorem segmentation_exists_unique (dialect : Dialect) (text : String) :
+    ∃ result, Segments dialect text result ∧
+      ∀ other, Segments dialect text other → other = result :=
+  ⟨lex dialect text, lex_sound rfl, fun _ segments => (lex_complete segments).symm⟩
 
 /-! ## The examples, computed
 
@@ -1570,7 +1579,7 @@ is not followed by `=`. -/
 -- spec: lex.keyword
 -- spec: lex.assignment-refused
 theorem lex_identifier_then_assignment :
-    lex "a:=" = .error ⟨.assignment, 1⟩ := by
+    lex .newspeak3 "a:=" = .error ⟨.assignment, 1⟩ := by
   decide +kernel
 
 /-- `x::=` is the identifier `x` and the punctuation `::=`: a setter
@@ -1578,7 +1587,8 @@ keyword's `::` is not followed by `=`. -/
 -- spec: lex.setter-keyword
 -- spec: lex.punctuation
 theorem lex_identifier_then_colon_colon_equals :
-    lex "x::=" = .ok [.token ⟨.identifier, 0, 1, false⟩, .token ⟨.colonColonEquals, 1, 4, true⟩,
+    lex .newspeak3 "x::=" = .ok [.token ⟨.identifier, 0, 1, false⟩,
+      .token ⟨.colonColonEquals, 1, 4, true⟩,
       .token ⟨.endOfInput, 4, 4, true⟩] := by
   decide +kernel
 
@@ -1588,7 +1598,7 @@ than the keyword, which a second `:` excludes. -/
 -- spec: lex.keyword
 -- spec: lex.longest-token
 theorem lex_setter_keyword :
-    lex "x:: y" = .ok [.token ⟨.setterKeyword, 0, 3, false⟩, .whitespace 3 4,
+    lex .newspeak3 "x:: y" = .ok [.token ⟨.setterKeyword, 0, 3, false⟩, .whitespace 3 4,
       .token ⟨.identifier, 4, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩] := by
   decide +kernel
 
@@ -1596,7 +1606,8 @@ theorem lex_setter_keyword :
 -- spec: lex.number.radix
 -- spec: lex.longest-token
 theorem lex_radix_number :
-    lex "16r1F" = .ok [.token ⟨.radixNumber, 0, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩] := by
+    lex .newspeak3 "16r1F" = .ok [.token ⟨.radixNumber, 0, 5, false⟩,
+      .token ⟨.endOfInput, 5, 5, true⟩] := by
   decide +kernel
 
 /-- `16rZZ` is one radix number: whether its digits are digits of its
@@ -1604,14 +1615,16 @@ radix is the grammar's check (`syntax.literal.number`), not the
 lexer's. -/
 -- spec: lex.number.radix
 theorem lex_radix_number_with_digits_past_its_radix :
-    lex "16rZZ" = .ok [.token ⟨.radixNumber, 0, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩] := by
+    lex .newspeak3 "16rZZ" = .ok [.token ⟨.radixNumber, 0, 5, false⟩,
+      .token ⟨.endOfInput, 5, 5, true⟩] := by
   decide +kernel
 
 /-- `2r` is the number `2` and the identifier `r`: no extended digit
 follows the `r`. -/
 -- spec: lex.number.radix
 theorem lex_radix_without_digits :
-    lex "2r" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 2, true⟩,
+    lex .newspeak3 "2r" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩,
+      .token ⟨.identifier, 1, 2, true⟩,
       .token ⟨.endOfInput, 2, 2, true⟩] := by
   decide +kernel
 
@@ -1619,7 +1632,8 @@ theorem lex_radix_without_digits :
 only when complete. -/
 -- spec: lex.number
 theorem lex_exponent_without_digits :
-    lex "1e" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 2, true⟩,
+    lex .newspeak3 "1e" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩,
+      .token ⟨.identifier, 1, 2, true⟩,
       .token ⟨.endOfInput, 2, 2, true⟩] := by
   decide +kernel
 
@@ -1627,7 +1641,7 @@ theorem lex_exponent_without_digits :
 only when complete. -/
 -- spec: lex.number
 theorem lex_fraction_without_digits :
-    lex "1." = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.dot, 1, 2, true⟩,
+    lex .newspeak3 "1." = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.dot, 1, 2, true⟩,
       .token ⟨.endOfInput, 2, 2, true⟩] := by
   decide +kernel
 
@@ -1636,7 +1650,7 @@ theorem lex_fraction_without_digits :
 or a negative number. -/
 -- spec: lex.number.sign
 theorem lex_sign_after_an_operand :
-    lex "3 -4" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .whitespace 1 2,
+    lex .newspeak3 "3 -4" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .whitespace 1 2,
       .token ⟨.binarySelector, 2, 3, false⟩, .token ⟨.decimalNumber, 3, 4, true⟩,
       .token ⟨.endOfInput, 4, 4, true⟩] := by
   decide +kernel
@@ -1646,14 +1660,16 @@ number never follows a number's sign. -/
 -- spec: lex.number.sign
 -- spec: lex.number.radix
 theorem lex_no_radix_after_a_sign :
-    lex "-16rFF" = .ok [.token ⟨.binarySelector, 0, 1, false⟩, .token ⟨.decimalNumber, 1, 3, true⟩,
+    lex .newspeak3 "-16rFF" = .ok [.token ⟨.binarySelector, 0, 1, false⟩,
+      .token ⟨.decimalNumber, 1, 3, true⟩,
       .token ⟨.identifier, 3, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] := by
   decide +kernel
 
 /-- `>>` is one binary selector, longer than the punctuation `>`. -/
 -- spec: lex.binary-selector
 theorem lex_two_greater_thans :
-    lex ">>" = .ok [.token ⟨.binarySelector, 0, 2, false⟩, .token ⟨.endOfInput, 2, 2, true⟩] := by
+    lex .newspeak3 ">>" = .ok [.token ⟨.binarySelector, 0, 2, false⟩,
+      .token ⟨.endOfInput, 2, 2, true⟩] := by
   decide +kernel
 
 /-- `|||` is `||` and `|`: outside a symbol, two bars are the token
@@ -1661,7 +1677,7 @@ theorem lex_two_greater_thans :
 -- spec: lex.binary-selector
 -- spec: lex.punctuation
 theorem lex_three_bars :
-    lex "|||" = .ok [.token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩,
+    lex .newspeak3 "|||" = .ok [.token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩,
       .token ⟨.endOfInput, 3, 3, true⟩] := by
   decide +kernel
 
@@ -1670,7 +1686,8 @@ theorem lex_three_bars :
 -- spec: lex.symbol
 -- spec: lex.binary-selector
 theorem lex_symbol_of_two_bars :
-    lex "#||" = .ok [.token ⟨.symbol, 0, 3, false⟩, .token ⟨.endOfInput, 3, 3, true⟩] := by
+    lex .newspeak3 "#||" = .ok [.token ⟨.symbol, 0, 3, false⟩,
+      .token ⟨.endOfInput, 3, 3, true⟩] := by
   decide +kernel
 
 /-- `#||///` is the symbol `#||` and a line comment: a symbol's binary
@@ -1678,7 +1695,7 @@ selector ends before `///` too. -/
 -- spec: lex.symbol
 -- spec: lex.comment.line
 theorem lex_symbol_of_two_bars_before_a_line_comment :
-    lex "#||///" = .ok [.token ⟨.symbol, 0, 3, false⟩, .comment 3 6 false,
+    lex .newspeak3 "#||///" = .ok [.token ⟨.symbol, 0, 3, false⟩, .comment 3 6 false,
       .token ⟨.endOfInput, 6, 6, false⟩] := by
   decide +kernel
 
@@ -1686,7 +1703,7 @@ theorem lex_symbol_of_two_bars_before_a_line_comment :
 stands. -/
 -- spec: lex.comment.line
 theorem lex_four_slashes :
-    lex "////" = .ok [.comment 0 4 false, .token ⟨.endOfInput, 4, 4, false⟩] := by
+    lex .newspeak3 "////" = .ok [.comment 0 4 false, .token ⟨.endOfInput, 4, 4, false⟩] := by
   decide +kernel
 
 /-- `""""` is the one-character string `"""` and the start of another,
@@ -1694,14 +1711,14 @@ which reaches the end unclosed. -/
 -- spec: lex.string.one-character
 -- spec: lex.string.double-quoted
 theorem lex_four_double_quotes :
-    lex "\"\"\"\"" = .error ⟨.doubleQuotedString, 3⟩ := by
+    lex .newspeak3 "\"\"\"\"" = .error ⟨.doubleQuotedString, 3⟩ := by
   decide +kernel
 
 /-- `"""" "` is the one-character string `"""` and the one-character
 string holding a space. -/
 -- spec: lex.string.one-character
 theorem lex_four_double_quotes_and_another_string :
-    lex "\"\"\"\" \"" = .ok [.token ⟨.doubleQuotedString, 0, 3, false⟩,
+    lex .newspeak3 "\"\"\"\" \"" = .ok [.token ⟨.doubleQuotedString, 0, 3, false⟩,
       .token ⟨.doubleQuotedString, 3, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] := by
   decide +kernel
 
@@ -1709,49 +1726,51 @@ theorem lex_four_double_quotes_and_another_string :
 closes, and the outer one reaches the end unclosed. -/
 -- spec: lex.comment.block
 theorem lex_nested_comment_unclosed :
-    lex "(* (* *)" = .error ⟨.blockComment, 0⟩ := by
+    lex .newspeak3 "(* (* *)" = .error ⟨.blockComment, 0⟩ := by
   decide +kernel
 
 /-- `'it''s'` is one string: a doubled quote is taken whenever it
 stands. -/
 -- spec: lex.string.single-quoted
 theorem lex_doubled_quote :
-    lex "'it''s'" = .ok [.token ⟨.singleQuotedString, 0, 7, false⟩,
+    lex .newspeak3 "'it''s'" = .ok [.token ⟨.singleQuotedString, 0, 7, false⟩,
       .token ⟨.endOfInput, 7, 7, true⟩] := by
   decide +kernel
 
 -- spec: lex.string.single-quoted
 theorem lex_single_quoted_string_unclosed :
-    lex "'abc" = .error ⟨.singleQuotedString, 0⟩ := by
+    lex .newspeak3 "'abc" = .error ⟨.singleQuotedString, 0⟩ := by
   decide +kernel
 
 -- spec: lex.string.double-quoted
 theorem lex_double_quoted_string_unclosed :
-    lex "\"abc" = .error ⟨.doubleQuotedString, 0⟩ := by
+    lex .newspeak3 "\"abc" = .error ⟨.doubleQuotedString, 0⟩ := by
   decide +kernel
 
 /-- `37r1` is one radix number: a radix past 36 is refused by the
 grammar (`syntax.literal.number`), not by the lexer. -/
 -- spec: lex.number.radix
 theorem lex_radix_past_thirty_six :
-    lex "37r1" = .ok [.token ⟨.radixNumber, 0, 4, false⟩, .token ⟨.endOfInput, 4, 4, true⟩] := by
+    lex .newspeak3 "37r1" = .ok [.token ⟨.radixNumber, 0, 4, false⟩,
+      .token ⟨.endOfInput, 4, 4, true⟩] := by
   decide +kernel
 
 /-- `2r12` is one radix number: a digit beyond the radix is refused by
 the grammar (`syntax.literal.number`), not by the lexer. -/
 -- spec: lex.number.radix
 theorem lex_digit_beyond_the_radix :
-    lex "2r12" = .ok [.token ⟨.radixNumber, 0, 4, false⟩, .token ⟨.endOfInput, 4, 4, true⟩] := by
+    lex .newspeak3 "2r12" = .ok [.token ⟨.radixNumber, 0, 4, false⟩,
+      .token ⟨.endOfInput, 4, 4, true⟩] := by
   decide +kernel
 
 -- spec: lex.assignment-refused
 theorem lex_assignment_refused :
-    lex ":=" = .error ⟨.assignment, 0⟩ := by
+    lex .newspeak3 ":=" = .error ⟨.assignment, 0⟩ := by
   decide +kernel
 
 -- spec: lex.literal-array-refused
 theorem lex_literal_array_refused :
-    lex "#(" = .error ⟨.literalArray, 0⟩ := by
+    lex .newspeak3 "#(" = .error ⟨.literalArray, 0⟩ := by
   decide +kernel
 
 /-- `#'abc` is refused as its string is, under the string's rule, at the
@@ -1759,44 +1778,45 @@ string's quote. -/
 -- spec: lex.symbol
 -- spec: lex.string.single-quoted
 theorem lex_symbol_string_unclosed :
-    lex "#'abc" = .error ⟨.singleQuotedString, 1⟩ := by
+    lex .newspeak3 "#'abc" = .error ⟨.singleQuotedString, 1⟩ := by
   decide +kernel
 
 /-- `#///` is a refused `#`: no binary selector begins at `///`. -/
 -- spec: lex.symbol
 -- spec: lex.comment.line
 theorem lex_symbol_before_a_line_comment :
-    lex "#///" = .error ⟨.symbol, 0⟩ := by
+    lex .newspeak3 "#///" = .error ⟨.symbol, 0⟩ := by
   decide +kernel
 
 /-- `$` begins no token, whitespace or comment. -/
 -- spec: lex.source
 theorem lex_dollar_refused :
-    lex "$" = .error ⟨.source, 0⟩ := by
+    lex .newspeak3 "$" = .error ⟨.source, 0⟩ := by
   decide +kernel
 
 /-- A character outside ASCII outside a comment and a string. -/
 -- spec: lex.source
 theorem lex_non_ascii_refused :
-    lex "é" = .error ⟨.source, 0⟩ := by
+    lex .newspeak3 "é" = .error ⟨.source, 0⟩ := by
   decide +kernel
 
 /-- A metadata comment: past whitespace, `:`, a tag and `:`. -/
 -- spec: lex.comment.metadata
 theorem lex_metadata_comment :
-    lex "(* :module: a *)" = .ok [.comment 0 16 true, .token ⟨.endOfInput, 16, 16, false⟩] := by
+    lex .newspeak3 "(* :module: a *)" = .ok [.comment 0 16 true,
+      .token ⟨.endOfInput, 16, 16, false⟩] := by
   decide +kernel
 
 /-- A comment nested in a comment closes before it. -/
 -- spec: lex.comment.block
 theorem lex_nested_comment :
-    lex "(*(**)*)" = .ok [.comment 0 8 false, .token ⟨.endOfInput, 8, 8, false⟩] := by
+    lex .newspeak3 "(*(**)*)" = .ok [.comment 0 8 false, .token ⟨.endOfInput, 8, 8, false⟩] := by
   decide +kernel
 
 /-- `#at:put` is `#at:` and the identifier `put`. -/
 -- spec: lex.symbol
 theorem lex_symbol_of_keywords :
-    lex "#at:put" = .ok [.token ⟨.symbol, 0, 4, false⟩, .token ⟨.identifier, 4, 7, true⟩,
+    lex .newspeak3 "#at:put" = .ok [.token ⟨.symbol, 0, 4, false⟩, .token ⟨.identifier, 4, 7, true⟩,
       .token ⟨.endOfInput, 7, 7, true⟩] := by
   decide +kernel
 
@@ -1804,7 +1824,7 @@ theorem lex_symbol_of_keywords :
 -- spec: lex.binary-selector
 -- spec: lex.comment.line
 theorem lex_selector_before_a_line_comment :
-    lex "a +/// x" = .ok [.token ⟨.identifier, 0, 1, false⟩, .whitespace 1 2,
+    lex .newspeak3 "a +/// x" = .ok [.token ⟨.identifier, 0, 1, false⟩, .whitespace 1 2,
       .token ⟨.binarySelector, 2, 3, false⟩, .comment 3 8 false,
       .token ⟨.endOfInput, 8, 8, false⟩] := by
   decide +kernel
@@ -1812,14 +1832,14 @@ theorem lex_selector_before_a_line_comment :
 /-- `class` has a token of its own; `lazy` is an identifier. -/
 -- spec: lex.unreserved-words
 theorem lex_words_with_tokens :
-    lex "class lazy" = .ok [.token ⟨.classWord, 0, 5, false⟩, .whitespace 5 6,
+    lex .newspeak3 "class lazy" = .ok [.token ⟨.classWord, 0, 5, false⟩, .whitespace 5 6,
       .token ⟨.identifier, 6, 10, false⟩, .token ⟨.endOfInput, 10, 10, true⟩] := by
   decide +kernel
 
 /-- A text longer than a source may be is refused at its start. -/
 -- spec: lex.source
 theorem lex_source_too_long {text : String} (long : maximumSourceBytes < text.utf8ByteSize) :
-    lex text = .error ⟨.source, 0⟩ :=
+    lex dialect text = .error ⟨.source, 0⟩ :=
   lex_complete (Segments.tooLong long)
 
 end FormalModel.Lexical

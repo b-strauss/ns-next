@@ -1,4 +1,4 @@
-import FormalModel.Lexical.Projection
+import FormalModel.Lexical.TextDialect
 
 /-!
 # The grammar's alphabet
@@ -85,11 +85,11 @@ theorem tokensOf_covers (text : String) (pieces : List Piece) :
     rfl
 
 /-- A reading the lexer accepts ends with the end-of-input token. -/
-theorem lexFrom_ends {previous : Option Piece} {previousFirst : Option Char}
+theorem lexFrom_ends {dialect : Dialect} {previous : Option Piece} {previousFirst : Option Char}
     {rest : List Char} {position : Nat} {read pieces : List Piece}
-    (lexed : lexFrom previous previousFirst rest position read = .ok pieces) :
+    (lexed : lexFrom dialect previous previousFirst rest position read = .ok pieces) :
     ∃ stop joined, pieces.getLast? = some (.token ⟨.endOfInput, stop, stop, joined⟩) := by
-  fun_induction lexFrom previous previousFirst rest position read with
+  fun_induction lexFrom dialect previous previousFirst rest position read with
   | case1 previous _ position read =>
     simp only [Except.ok.injEq] at lexed
     subst lexed
@@ -109,7 +109,8 @@ theorem tokensOf_getLast {pieces : List Piece} {last : Token}
 /-- The terminals of an accepted text end with the end-of-input token,
 empty and spelled by no character. -/
 -- spec: syntax.compilation-unit
-theorem tokensOf_ends {text : String} {pieces : List Piece} (lexed : lex text = .ok pieces) :
+theorem tokensOf_ends {dialect : Dialect} {text : String} {pieces : List Piece}
+    (lexed : lex dialect text = .ok pieces) :
     ∃ stop joined,
       (tokensOf text pieces).getLast? = some ⟨.endOfInput, "", stop, stop, joined⟩ := by
   unfold lex at lexed
@@ -237,10 +238,11 @@ def GrammarToken.shiftedBy (offset : Nat) (token : GrammarToken) : GrammarToken 
 
 /-- The terminals the lexer reads from a token's characters after its
 first: `lex` on them, the end-of-input token dropped, each moved to
-stand after the first character, at `start`. -/
+stand after the first character, at `start`. They are read in Newspeak3,
+the dialect whose grammar splits a token (decision 28). -/
 def restRead (start : Nat) (characters : List Char) : Option (List GrammarToken) :=
   let restText := String.ofList characters
-  match lex restText with
+  match lex .newspeak3 restText with
   | .ok pieces => some (((tokensOf restText pieces).dropLast).map (GrammarToken.shiftedBy start))
   | .error _ => none
 
@@ -252,7 +254,7 @@ and cover exactly its bytes. -/
 def SplitCovers (token first : GrammarToken) (rest : List GrammarToken) : Prop :=
   first.start = token.start ∧ first.joined = token.joined ∧ rest ≠ [] ∧
     (∀ later ∈ rest, later.joined = true) ∧
-    (∃ pieces, lex (String.ofList (token.text.toList.drop 1)) = .ok pieces ∧
+    (∃ pieces, lex .newspeak3 (String.ofList (token.text.toList.drop 1)) = .ok pieces ∧
       rest = ((tokensOf (String.ofList (token.text.toList.drop 1)) pieces).dropLast).map
         (GrammarToken.shiftedBy (token.start + 1))) ∧
     String.join ((first :: rest).map GrammarToken.text) = token.text ∧

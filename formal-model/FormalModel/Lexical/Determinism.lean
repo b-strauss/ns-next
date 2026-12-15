@@ -13,6 +13,8 @@ forced steps.
 
 namespace FormalModel.Lexical
 
+variable {dialect : Dialect}
+
 /-! ## Facts about positions -/
 
 theorem standsAt_head {text : String} {position : Nat} {character : Char} {rest : List Char}
@@ -642,7 +644,8 @@ macro_rules
 
 
 theorem Candidate.first_character {text : String} {previous : Option Piece}
-    {start stop : Nat} {piece : Piece} (candidate : Candidate text previous start piece stop) :
+    {start stop : Nat} {piece : Piece}
+    (candidate : Candidate dialect text previous start piece stop) :
     ∃ character, characterAt text start = some character ∧ pieceStart piece character = true := by
   cases candidate with
   | whitespace run => exact run.first
@@ -798,8 +801,8 @@ theorem BinarySelector.not_punctuation {text : String} {start stop : Nat} {chara
 /-- Two candidates over one span are one piece: the clauses that share
 a first character are disjoint where they would span the same text. -/
 theorem Candidate.same_span {text : String} {previous : Option Piece} {start stop otherStop : Nat}
-    {piece other : Piece} (first : Candidate text previous start piece stop)
-    (second : Candidate text previous start other otherStop) (same : stop = otherStop) :
+    {piece other : Piece} (first : Candidate dialect text previous start piece stop)
+    (second : Candidate dialect text previous start other otherStop) (same : stop = otherStop) :
     piece = other := by
   obtain ⟨character, atFirst, firstClass⟩ := first.first_character
   obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character
@@ -839,8 +842,9 @@ theorem Candidate.same_span {text : String} {previous : Option Piece} {start sto
 their stops equal, and two candidates over one span are one piece. -/
 -- spec: lex.longest-token
 theorem Lexeme.deterministic {text : String} {previous : Option Piece} {start stop otherStop : Nat}
-    {piece other : Piece} (first : Lexeme text previous start piece stop)
-    (second : Lexeme text previous start other otherStop) : piece = other ∧ stop = otherStop := by
+    {piece other : Piece} (first : Lexeme dialect text previous start piece stop)
+    (second : Lexeme dialect text previous start other otherStop) :
+    piece = other ∧ stop = otherStop := by
   cases first with
   | longest candidate noLonger =>
     cases second with
@@ -863,7 +867,7 @@ def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool 
   | .literalArray | .symbol => character == '#'
 
 theorem LexicalRefusal.first_character {text : String} {position : Nat} {refused : Refusal}
-    (refusal : LexicalRefusal text position refused) :
+    (refusal : LexicalRefusal dialect text position refused) :
     ∃ character, characterAt text position = some character ∧
       refusalStart refused position character = true := by
   cases refusal with
@@ -913,7 +917,8 @@ macro_rules
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
 theorem LexicalRefusal.deterministic {text : String} {position : Nat} {refused other : Refusal}
-    (first : LexicalRefusal text position refused) (second : LexicalRefusal text position other) :
+    (first : LexicalRefusal dialect text position refused)
+    (second : LexicalRefusal dialect text position other) :
     refused = other := by
   obtain ⟨character, atFirst, firstClass⟩ := first.first_character
   obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character
@@ -1023,8 +1028,8 @@ where no production derives a piece. -/
 -- spec: lex.symbol
 theorem Candidate.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
     {piece : Piece} {refused : Refusal}
-    (candidate : Candidate text previous start piece stop)
-    (refusal : LexicalRefusal text start refused) : False := by
+    (candidate : Candidate dialect text previous start piece stop)
+    (refusal : LexicalRefusal dialect text start refused) : False := by
   obtain ⟨character, atFirst, firstClass⟩ := candidate.first_character
   obtain ⟨otherCharacter, atSecond, secondClass⟩ := refusal.first_character
   cases same_character atFirst atSecond
@@ -1047,8 +1052,8 @@ theorem Candidate.not_refused {text : String} {previous : Option Piece} {start s
 
 theorem Lexeme.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
     {piece : Piece} {refused : Refusal}
-    (lexeme : Lexeme text previous start piece stop)
-    (refusal : LexicalRefusal text start refused) : False := by
+    (lexeme : Lexeme dialect text previous start piece stop)
+    (refusal : LexicalRefusal dialect text start refused) : False := by
   cases lexeme with
   | longest candidate _ => exact candidate.not_refused refusal
 
@@ -1056,7 +1061,7 @@ theorem Lexeme.not_refused {text : String} {previous : Option Piece} {start stop
 
 theorem Lexeme.not_at_end {text : String} {previous : Option Piece} {position next : Nat}
     {piece : Piece} (ends : isEnd text position = true)
-    (lexeme : Lexeme text previous position piece next) : False := by
+    (lexeme : Lexeme dialect text previous position piece next) : False := by
   cases lexeme with
   | longest candidate _ =>
     obtain ⟨_, atFirst, _⟩ := candidate.first_character
@@ -1065,15 +1070,15 @@ theorem Lexeme.not_at_end {text : String} {previous : Option Piece} {position ne
 
 theorem LexicalRefusal.not_at_end {text : String} {position : Nat} {refused : Refusal}
     (ends : isEnd text position = true)
-    (refusal : LexicalRefusal text position refused) : False := by
+    (refusal : LexicalRefusal dialect text position refused) : False := by
   obtain ⟨_, atFirst, _⟩ := refusal.first_character
   rw [isEnd_no_character ends] at atFirst
   cases atFirst
 
 theorem SegmentsFrom.unique {text : String} {position : Nat} {previous : Option Piece}
     {result other : Except Refusal (List Piece)}
-    (first : SegmentsFrom text position previous result)
-    (second : SegmentsFrom text position previous other) : result = other := by
+    (first : SegmentsFrom dialect text position previous result)
+    (second : SegmentsFrom dialect text position previous other) : result = other := by
   induction first generalizing other with
   | finish ends =>
     cases second with
@@ -1122,7 +1127,8 @@ ends them. -/
 -- spec: lex.longest-token
 -- spec: lex.source
 theorem Segments.unique {text : String} {result other : Except Refusal (List Piece)}
-    (first : Segments text result) (second : Segments text other) : result = other := by
+    (first : Segments dialect text result)
+    (second : Segments dialect text other) : result = other := by
   cases first with
   | tooLong long =>
     cases second with
@@ -1213,7 +1219,8 @@ theorem SymbolBody.longer {text : String} {start stop : Nat} (body : SymbolBody 
 
 /-- Every candidate covers at least one byte. -/
 theorem Candidate.longer {text : String} {previous : Option Piece} {start stop : Nat}
-    {piece : Piece} (candidate : Candidate text previous start piece stop) : start < stop := by
+    {piece : Piece}
+    (candidate : Candidate dialect text previous start piece stop) : start < stop := by
   cases candidate with
   | whitespace run => exact run.longer
   | blockComment comment =>
@@ -1244,7 +1251,7 @@ later one, so the segmentation of a text is read in at most as many
 steps as the text has bytes. -/
 -- spec: lex.longest-token
 theorem Lexeme.advances {text : String} {previous : Option Piece} {start stop : Nat}
-    {piece : Piece} (lexeme : Lexeme text previous start piece stop) : start < stop := by
+    {piece : Piece} (lexeme : Lexeme dialect text previous start piece stop) : start < stop := by
   cases lexeme with
   | longest candidate _ => exact candidate.longer
 

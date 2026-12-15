@@ -363,9 +363,23 @@ def drawAtoms : Gen (List { atom // atom ∈ catalogue }) := do
     let index ← Gen.chooseNatLt 0 catalogue.length (by decide)
     return ⟨catalogue[index.val]'index.property.2, List.getElem_mem _⟩
 
-/-- A random sequence, arranged. -/
-def randomSequence : Gen (List Atom) := do
-  return arrange ((← drawAtoms).map Subtype.val)
+/-- The atoms a text of `dialect` begins with, so that the dialect it is
+read in (`r[lex.next.dialect]`) is `dialect`: none for Newspeak3, and for
+NewspeakNext its language id and a line feed. Both are atoms of the
+catalogue, so that a sequence they begin is one `lex_print_arranged`
+speaks of. -/
+def dialectHeader : Dialect → List Atom
+  | .newspeak3 => []
+  | .newspeakNext => [tokenAtom .identifier "NewspeakNext" .word, lineBreak]
+
+set_option maxRecDepth 4096 in
+theorem dialectHeader_catalogued (dialect : Dialect) :
+    ∀ atom ∈ dialectHeader dialect, atom ∈ catalogue := by
+  cases dialect <;> decide +kernel
+
+/-- A random sequence of `dialect`, its header first, arranged. -/
+def randomSequence (dialect : Dialect) : Gen (List Atom) := do
+  return arrange (dialectHeader dialect ++ (← drawAtoms).map Subtype.val)
 
 /-! ## Near-miss mutations -/
 
@@ -473,21 +487,22 @@ structure RandomText where
   sequence : List Atom
   mutations : List Mutation
 
-/-- `count` random texts, each with its near misses. -/
-def randomTexts (count : Nat) : Gen (List RandomText) :=
+/-- `count` random texts of `dialect`, each with its near misses. -/
+def randomTexts (dialect : Dialect) (count : Nat) : Gen (List RandomText) :=
   (List.range count).mapM fun _ => do
-    let sequence ← randomSequence
+    let sequence ← randomSequence dialect
     return ⟨sequence, ← mutations sequence⟩
 
 /-- How many near misses `mutations` makes of each sequence. -/
 def mutationsPerText : Nat := 6
 
-/-- `count` random texts drawn from `seed`: the same on every platform
+/-- `count` random texts of `dialect` drawn from `seed`: the same on every platform
 and run, so that a seed the log printed repeats a failing run. A
 generator's failure is answered as the error it is, never as no texts,
 so that a run whose draws failed compares nothing silently. -/
-def randomTextsFrom (seed count : Nat) : Except String (List RandomText) :=
-  match ReaderT.run (StateT.run (randomTexts count) (ULift.up (mkStdGen seed))) ⟨maximumAtoms⟩ with
+def randomTextsFrom (dialect : Dialect) (seed count : Nat) : Except String (List RandomText) :=
+  match ReaderT.run (StateT.run (randomTexts dialect count) (ULift.up (mkStdGen seed)))
+      ⟨maximumAtoms⟩ with
   | .ok (texts, _) => .ok texts
   | .error (.genError message) => .error message
 

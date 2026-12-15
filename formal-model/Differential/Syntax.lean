@@ -37,7 +37,7 @@ at which they differ -- and any disagreement fails the run; the last
 line counts the files, the accepted and the refused.
 -/
 
-open Lean FormalModel.Grammar
+open Lean FormalModel FormalModel.Grammar
 
 namespace SyntaxDifferential
 

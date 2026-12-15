@@ -25,12 +25,13 @@ namespace FormalModel.Grammar
 
 open FormalModel.Lexical
 
-/-- A generated program's text is read by the lexer as exactly its
-atoms' pieces. -/
+/-- A generated program's text is read by the lexer, in every dialect,
+as exactly its atoms' pieces. -/
 -- spec: syntax.whitespace-free
-theorem lex_generated (program : ClaimedProgram) :
-    lex program.val.text = .ok (reading program.val.atoms) :=
-  lex_print program.val.atoms program.property.1 program.property.2.1 program.property.2.2.1
+theorem lex_generated (dialect : Dialect) (program : ClaimedProgram) :
+    lex dialect program.val.text = .ok (reading program.val.atoms) :=
+  lex_print dialect program.val.atoms program.property.1 program.property.2.1
+    program.property.2.2.1
 
 /-- Every program the generator writes parses back to itself: the module
 reading of its printed text accepts it with exactly the tree the
@@ -40,8 +41,12 @@ generator derived, not merely one of the same abstract syntax. -/
 theorem parseText_print (program : ClaimedProgram) :
     ∃ result, parseText program.val.text = .parsed result ∧ result.Accepted program.val.tree := by
   refine ⟨parseModule program.val.tokens, ?_, program.property.2.2.2⟩
-  unfold parseText
-  rw [lex_generated program]
+  have lexed := lex_generated (dialectOfText program.val.text) program
+  have agrees := dialectOfText_agrees (lex_sound lexed)
+  unfold parseText parseTextWith
+  rw [lexed]
+  unfold parseModule
+  rw [← agrees]
   rfl
 
 /-- The tree of every generated program is a valid tree of its text's

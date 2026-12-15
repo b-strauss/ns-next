@@ -23,7 +23,7 @@ source's nesting, which the nesting limit bounds, never as deep as a
 chain is long (`r[syntax.nesting-limit]`).
 
 Here too stands what a refusal names: the rule of the book
-(`RefusalRule`), and the dialect a language id selects.
+(`RefusalRule`); the dialect a language id selects is `Dialect.lean`'s.
 -/
 
 namespace FormalModel.Grammar
@@ -191,53 +191,6 @@ different tokens, both right (decision 7). -/
 structure Refusal where
   rule : RefusalRule
   deriving DecidableEq, Repr
-
-/-! ## The dialect -/
-
-/-- The dialect a module is written in, which its language id selects.
-Both derive the same trees until a production says otherwise
-(decision 33). -/
--- spec: syntax.dialect
--- spec: syntax.language-id
-inductive Dialect where
-  /-- Bracha's Newspeak3, selected by `Newspeak3` and by a module without
-  a language id. -/
-  | newspeak3
-  /-- ns-next's own dialect, selected by `NewspeakNext`. -/
-  | newspeakNext
-  deriving DecidableEq, Repr
-
-/-- The dialect a language id selects: `Newspeak3` and no id the dialect
-Newspeak3, `NewspeakNext` the dialect NewspeakNext; any other id is
-refused (decision 34). -/
--- spec: syntax.language-id
--- spec: syntax.language-id.unknown
-def dialectOfLanguageId : Option String → Except Refusal Dialect
-  | none => .ok .newspeak3
-  | some id =>
-    if id == "Newspeak3" then .ok .newspeak3
-    else if id == "NewspeakNext" then .ok .newspeakNext
-    else .error ⟨.languageIdUnknown⟩
-
--- spec: syntax.language-id
-theorem dialectOfLanguageId_none : dialectOfLanguageId none = .ok .newspeak3 := rfl
-
--- spec: syntax.language-id
-theorem dialectOfLanguageId_newspeak3 :
-    dialectOfLanguageId (some "Newspeak3") = .ok .newspeak3 := by
-  decide
-
--- spec: syntax.language-id
-theorem dialectOfLanguageId_newspeakNext :
-    dialectOfLanguageId (some "NewspeakNext") = .ok .newspeakNext := by
-  decide
-
-/-- Every other id is refused, under `syntax.language-id.unknown`. -/
--- spec: syntax.language-id.unknown
-theorem dialectOfLanguageId_unknown {id : String} (notNewspeak3 : id ≠ "Newspeak3")
-    (notNewspeakNext : id ≠ "NewspeakNext") :
-    dialectOfLanguageId (some id) = .error ⟨.languageIdUnknown⟩ := by
-  simp [dialectOfLanguageId, notNewspeak3, notNewspeakNext]
 
 /-! ## The leaves -/
 
@@ -639,7 +592,7 @@ def objectOf (fields : List (String × Json)) : Json :=
 def variantOf (kind : String) (fields : List (String × Json)) : Json :=
   Json.mkObj (("kind", Json.str kind) :: fields)
 
-def Dialect.toJson : Dialect → Json
+def _root_.FormalModel.Dialect.toJson : Dialect → Json
   | .newspeak3 => "Newspeak3"
   | .newspeakNext => "NewspeakNext"
 
@@ -975,7 +928,7 @@ def listField {α : Type} (decode : Json → Except String α) (json : Json) (na
 def unknownKind {α : Type} (type kind : String) : Except String α :=
   throw s!"no {type} is of the kind {kind}"
 
-def Dialect.fromJson (json : Json) : Except String Dialect := do
+def _root_.FormalModel.Dialect.fromJson (json : Json) : Except String Dialect := do
   match ← json.getStr? with
   | "Newspeak3" => return .newspeak3
   | "NewspeakNext" => return .newspeakNext

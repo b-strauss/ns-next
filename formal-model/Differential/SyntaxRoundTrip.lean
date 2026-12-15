@@ -19,7 +19,7 @@ the last line counts the lines, the modules, the code bodies and the
 refusals read.
 -/
 
-open Lean FormalModel.Grammar
+open Lean FormalModel FormalModel.Grammar
 
 namespace SyntaxRoundTrip
 

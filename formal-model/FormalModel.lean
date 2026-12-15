@@ -1,3 +1,4 @@
+import FormalModel.Dialect
 import FormalModel.Lexical.Characters
 import FormalModel.Lexical.Token
 import FormalModel.Lexical.Segmentation
@@ -9,6 +10,7 @@ import FormalModel.Lexical.Productions
 import FormalModel.Lexical.ProductionsProofs
 import FormalModel.Lexical.ProductionsEquivalence
 import FormalModel.Lexical.Projection
+import FormalModel.Lexical.TextDialect
 import FormalModel.Lexical.Generate
 import FormalModel.Lexical.GenerateSteps
 import FormalModel.Lexical.GenerateProofs

@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import FormalModel.Lexical.Projection
+import FormalModel.Lexical.TextDialect
 
 /-!
 # `lexer-differential`
@@ -7,21 +7,22 @@ import FormalModel.Lexical.Projection
 `lake exe lexer-differential <dump.jsonl>` holds `ns-syntax`'s lexer to
 the proved lexer `lex` (`docs/design/formal-model.md`, "The differential
 run"). It reads the lines `ns-next-analyzer dump-tokens` prints, one JSON
-document a file: the file's name, its dialect, which it does not compare
-while the model's lexer reads every text as Newspeak3, its tokens with
-their UTF-8 byte offsets (`"bytes": [start, end]`, `EndOfInput` left
-out), its comments with their kinds, bytes and metadata bits -- a block
-of `///` lines one comment a line, as the model reads them -- and its
-refusals, each lexer diagnostic's rule and byte offset. It reads the
-named file itself, a name relative to the directory it runs in, reads it
-with `lexReading` -- `lex`, the pieces before a refusal kept
-(`lexReading_result`), those pieces proved to be lexemes read one after
-another from the text's start up to where the refusal holds
-(`lexReading_refused`), an accepted text's its segmentation's
-(`lexReading_accepted`) -- projects the pieces onto `ns-syntax`'s tokens
-(`projectToRust`, which hides no token: `lexReading_projection_covers`)
-and compares:
+document a file: the file's name, the dialect `ns-syntax` decided before
+its first token, its tokens with their UTF-8 byte offsets (`"bytes":
+[start, end]`, `EndOfInput` left out), its comments with their kinds,
+bytes and metadata bits -- a block of `///` lines one comment a line, as
+the model reads them -- and its refusals, each lexer diagnostic's rule
+and byte offset. It reads the named file itself, a name relative to the
+directory it runs in, reads it in the dump's dialect with `lexReading`
+-- `lex`, the pieces before a refusal kept (`lexReading_result`), those
+pieces proved to be lexemes read one after another from the text's
+start up to where the refusal holds (`lexReading_refused`), an accepted
+text's its segmentation's (`lexReading_accepted`) -- projects the pieces
+onto `ns-syntax`'s tokens (`projectToRust`, which hides no token:
+`lexReading_projection_covers`) and compares:
 
+- the dialect: the dump's and the one the model's lexer decides from the
+  text (`dialectOfText`);
 - where the model accepts the text: every token, kind and bytes, every
   comment, kind (block or line), bytes and whether it is a metadata
   comment, and that `ns-syntax` refuses nothing;
@@ -44,17 +45,16 @@ disagreement fails the run; the last line counts the files, the tokens,
 the comments and the refusals compared.
 -/
 
-open Lean FormalModel.Lexical
+open Lean FormalModel FormalModel.Lexical
 
 namespace LexerDifferential
 
 /-- What `ns-syntax` read of one file, as the dump gives it. -/
 structure Dumped where
   file : String
-  /-- The dialect `ns-syntax` decided before the first token, `Newspeak3`
-  or `NewspeakNext`; read, and not compared, while the model's lexer reads
-  every text as Newspeak3. -/
-  dialect : String
+  /-- The dialect `ns-syntax` decided before the first token, which the
+  model reads the text in and compares with its own decision. -/
+  dialect : Dialect
   tokens : Array (String × Nat × Nat)
   refusals : Array (String × Nat)
   /-- The comments, each its kind (`Block` or `Line`), its bytes and
@@ -70,11 +70,23 @@ def readBytes (value : Json) : Except String (Nat × Nat) := do
   | [start, stop] => return (← start.getNat?, ← stop.getNat?)
   | _ => throw s!"bytes are not a pair: {value.compress}"
 
+/-- A dialect as the dump names it. -/
+def readDialect (name : String) : Except String Dialect :=
+  match name with
+  | "Newspeak3" => .ok .newspeak3
+  | "NewspeakNext" => .ok .newspeakNext
+  | other => .error s!"unknown dialect {other}"
+
+/-- A dialect's name, as the dump writes it. -/
+def dialectName : Dialect → String
+  | .newspeak3 => "Newspeak3"
+  | .newspeakNext => "NewspeakNext"
+
 /-- One line of the dump. -/
 def readDumped (line : String) : Except String Dumped := do
   let document ← Json.parse line
   let file ← document.getObjValAs? String "file"
-  let dialect ← document.getObjValAs? String "dialect"
+  let dialect ← readDialect (← document.getObjValAs? String "dialect")
   let tokens ← (← (← document.getObjVal? "tokens").getArr?).mapM fun token => do
     let kind ← token.getObjValAs? String "kind"
     let (start, stop) ← readBytes (← token.getObjVal? "bytes")
@@ -174,7 +186,7 @@ structure Outcome where
 
 /-- One file compared. -/
 def compare (dumped : Dumped) (text : String) : Outcome :=
-  let reading := lexReading text
+  let reading := lexReading dumped.dialect text
   let projected := projectToRust text reading.pieces
   let model := (modelKinds [] (tokensOf reading.pieces) projected).zip projected
     |>.filter (fun (_, token) => token.kind != .endOfInput)
@@ -204,8 +216,13 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
     if dumped.diagnostics == dumped.refusals.size then none
     else some s!"ns-syntax reported {dumped.diagnostics} lexer diagnostics, \
       {dumped.refusals.size} of them under a rule"
+  let modelDialect := dialectOfText text
+  let dialectDifference :=
+    if modelDialect == dumped.dialect then none
+    else some s!"model dialect {dialectName modelDialect}, ns-syntax {dialectName dumped.dialect}"
   let disagreements :=
-    [firstTokenDifference model rust, firstCommentDifference comments rustComments,
+    [dialectDifference, firstTokenDifference model rust,
+        firstCommentDifference comments rustComments,
       refusalDifference, unnamed].filterMap id
   { disagreements := disagreements.map (s!"{dumped.file}: " ++ ·),
     tokens := model.length,

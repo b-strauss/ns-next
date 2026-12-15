@@ -96,9 +96,7 @@ def languageIdRefused (children : DerivationForest) : Bool :=
   | some (.node .languageId _ idChildren) =>
     match idChildren.firstLeaf with
     | some identifier =>
-      match dialectOfLanguageId (some identifier.text) with
-      | .ok _ => false
-      | .error _ => true
+      (dialectOfLanguageId (some identifier.text)).isNone
     | none => false
   | _ => false
 

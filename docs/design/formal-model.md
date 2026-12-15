@@ -294,21 +294,32 @@ decided with the user the same day:
 **The language id selects the dialect**, as §8.1 says it identifies the
 language a compilation unit is written in: `Newspeak3` or no id, the
 grammar of today; `NewspeakNext`, a dialect of its own
-(`r[syntax.language-id]`, `r[syntax.dialect]`). The lexical structure is
-shared, and a code body the debugger evaluates takes the dialect of the
-module its frame stands in. Two decisions with the user on 2026-12-11:
+(`r[syntax.language-id]`, `r[syntax.dialect]`). A module's dialect is
+decided before its first token, from its characters: NewspeakNext where
+the first token after whitespace and comments is the identifier
+`NewspeakNext`, Newspeak3 otherwise (`r[lex.next.dialect]`), the
+decision the language id makes wherever the text lexes; a code body the
+debugger evaluates takes the dialect of the module its frame stands in.
+Two decisions with the user on 2026-12-11:
 
-- **Only the switch is built** (decision 33): NewspeakNext's grammar
-  is Newspeak3's until a later batch gives it productions of its own
-  ([issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
-  and the model, `ns-syntax`, the dumps and the
-  differential tests carry the dialect, so that the later batch adds
-  productions without rebuilding them. `ns-syntax` carries it: a module's
-  id decides `Module::dialect`, the parser holds it as one field that
-  nothing branches on yet, and `parse_code_body` takes the dialect of the
-  module the code stands in, which the debugger's evaluation reads from
-  the module text its frame's metadata is compiled again from
-  (`docs/design/frontend.md`, "The module header").
+- **The dialects' syntaxes differ, and every layer takes the dialect**
+  (decision 33): NewspeakNext's lexical structure and grammar are its
+  own ([issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
+  each of its rules a `lex.next.*` or `syntax.next.*` rule beside
+  Newspeak3's, so `ns-syntax`, the dumps, the differential tests and
+  the model carry the dialect. `ns-syntax` decides it before the first
+  token (`dialect_of`), lexes and parses in it and gives it to the
+  module (`Module::dialect`), and `parse_code_body` takes the dialect
+  of the module the code stands in, which the debugger's evaluation
+  reads from the module text its frame's metadata is compiled again
+  from (`docs/design/frontend.md`, "The module header"). The model's
+  lexical structure takes the dialect -- the segmentation, the lexer,
+  `lexReading` and the generator, every theorem about them stated for
+  every dialect ("The lexical model") -- and its grammar derives in it
+  (`Derives dialect`). NewspeakNext's rules come to Rust and to the
+  model together, a rule at a time; until one does, the two dialects
+  read every text alike (`lex_same_in_every_dialect`) and derive the
+  same trees.
 - **An unknown language id is refused** (decision 34,
   `r[syntax.language-id.unknown]`): once the id means something, reading
   a misspelt one silently as Newspeak3 is worse than refusing it, and no
@@ -650,22 +661,40 @@ named by the declarations that state it in a `-- spec:` line, about
   radix number after a sign -- as premises, a symbol's selector
   (`SymbolSelector`) Bracha's `binSel` but for `///`; `Lexeme`, a candidate no other at its position outstops
   (`lex.longest-token`); `LexicalRefusal`, one constructor a lexical
-  refusal; and `Segments text result`, the text read left to right
-  into its pieces ending with the `endOfInput` token, or its first
-  refusal. `Determinism.lean` proves `Lexeme.deterministic`,
+  refusal; and `Segments dialect text result`, the text read in
+  `dialect` left to right into its pieces ending with the `endOfInput`
+  token, or its first refusal. The relations that choose among the
+  productions -- `Candidate`, `Lexeme`, `LexicalRefusal`,
+  `SegmentsFrom` and `Segments` -- take the dialect, and a production
+  is named by its rule and takes none, so that a rule that differs by
+  dialect is a constructor holding in its dialect alone and touches
+  only its own cases of the proofs (decision 33); no constructor names
+  a dialect yet. `Determinism.lean` proves `Lexeme.deterministic`,
   `LexicalRefusal.deterministic`, `Lexeme.not_refused`,
   `Lexeme.advances` and `Segments.unique`; `Examples.lean` states the
-  book's near ties as named theorems -- `a:=`, `x::=`, `16rZZ`, `2r`,
+  book's near ties as named theorems of Newspeak3, whose rules they
+  pin -- `a:=`, `x::=`, `16rZZ`, `2r`,
   `1e`, `1.`, `-16rFF`, `>>`, `|||`, `#||`, `#||///`, `////`, `""""`,
   `(* (* *)`, `'it''s'`, `#'abc`, `#(` among them.
-- **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex`, one total
-  function, a scanner a production, every call a tail call, which
-  terminates by the bytes left to read without fuel;
-  `lex_sound`, `lex_complete` and `segmentation_exists_unique` --
-  every text has exactly one segmentation and `lex` computes it -- and
-  each example of `Examples.lean` computed again as `lex_<name>` by
-  `decide +kernel`. `lake exe lex-file <path>` (`LexFile.lean`) prints
-  a file's pieces one a line.
+- **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex dialect
+  text`, one total function, a scanner a production, every call a tail
+  call, which terminates by the bytes left to read without fuel, the
+  dialect handed to the candidates (`candidatesAt`) and the refusal
+  (`refusalAt`) at each step; `lex_sound`, `lex_complete` and
+  `segmentation_exists_unique` -- in every dialect every text has
+  exactly one segmentation and `lex` computes it -- and each example of
+  `Examples.lean` computed again as `lex_<name>` by `decide +kernel`.
+  `lake exe lex-file <path>` (`LexFile.lean`) prints a file's pieces
+  one a line, read in the dialect the file decides.
+- **The dialect of a text** (`TextDialect.lean`): `dialectOfText`, the
+  decision `r[lex.next.dialect]` states and `ns_syntax::lexer::dialect_of`
+  makes -- the first token after whitespace and comments, read in
+  Newspeak3 from the pieces `lexReading` keeps, NewspeakNext where it is
+  the identifier `NewspeakNext` -- and `dialectOfText_of_lex`, the
+  decision read off an accepted text's pieces. `Grammar/Composition.lean`
+  proves it the dialect the module's language id selects wherever the
+  text lexes (`dialectOfText_agrees`), on `lex_same_in_every_dialect`,
+  which holds while no rule differs by dialect.
 - **The projection** (`Projection.lean`): `projectToRust` maps the
   model's tokens onto `ns-syntax`'s 30 kinds, whitespace and comments
   dropped and a sign merged with its number, by a total table
@@ -677,8 +706,9 @@ named by the declarations that state it in a `-- spec:` line, about
   characters from a cursor it carries forward rather than through
   `characterAt`, which walks the text from its start
   (`projectToRustLoop`, made the compiled code by the `@[csimp]`
-  theorem `projectToRust_eq_projectToRustLoop`); `lexReading` is `lex`
-  with the pieces before a refusal kept (`lexReading_result`), and the
+  theorem `projectToRust_eq_projectToRustLoop`), which takes no dialect,
+  since no kind maps differently by dialect; `lexReading dialect text`
+  is `lex` with the pieces before a refusal kept (`lexReading_result`), and the
   pieces it keeps are the book's: an accepted text's are its
   segmentation's (`lexReading_accepted`), a refused text's a chain of
   lexemes from its start, each after the one before it, up to the byte
@@ -707,7 +737,9 @@ named by the declarations that state it in a `-- spec:` line, about
   (`r[lex.number.sign]`), and a symbol's ordered choice takes the
   longest body the segmentation's relation allows, as its longest
   candidate does. `lex_sound`, `lex_complete`,
-  `segmentation_exists_unique` and `Segments.unique` are unchanged.
+  `segmentation_exists_unique` and `Segments.unique` are unchanged. A
+  production states one rule and takes no dialect: a NewspeakNext rule
+  that differs is a `LexicalName` of its own, `lex.next.*`.
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
   `GenerateProofs.lean`): "The differential run", below.
 
@@ -843,9 +875,10 @@ lexical one extended, since a grammar refusal is never a lexical one --
 `lex` refuses before any grammar reads -- and the differential runs
 compare the two separately. `Refusal` holds the rule alone, positions
 not being compared (decision 7); the grammar's side conditions refuse
-through it. `Dialect` and `dialectOfLanguageId` give the dialect a
-language id selects, `syntax.language-id.unknown` refusing every other
-id (decisions 33 and 34).
+through it. `Dialect` and `dialectOfLanguageId`, in
+`FormalModel/Dialect.lean`, which both layers import, give the dialect
+a language id selects, none for every other id, which
+`syntax.language-id.unknown` refuses (decisions 33 and 34).
 
 The abstract syntax is `ns-syntax`'s AST (`crates/ns-syntax/src/ast.rs`)
 without layout, field for field: spans, comments, delimiters,
@@ -2129,20 +2162,25 @@ exists.
 theorem parseText_spec :
     (∀ tree, (∃ result, parseText text = .parsed result ∧
         result.Accepted tree) ↔
-      ∃ pieces, Segments text (.ok pieces) ∧
-        Valid (moduleDialect (tokensOf text pieces)) .compilationUnit
+      ∃ pieces, Segments (dialectOfText text) text (.ok pieces) ∧
+        Valid (dialectOfText text) .compilationUnit
           (tokensOf text pieces) tree) ∧
     (∀ refusal, parseText text = .lexRefused refusal ↔
-      Segments text (.error refusal)) ∧
+      Segments (dialectOfText text) text (.error refusal)) ∧
     (∀ rule, parseText text = .parsed (.thrown rule) →
-      ∃ pieces, Segments text (.ok pieces) ∧
-        RefusalExplained (moduleDialect (tokensOf text pieces))
-          .compilationUnit (tokensOf text pieces) rule)
+      ∃ pieces, Segments (dialectOfText text) text (.ok pieces) ∧
+        RefusalExplained (dialectOfText text) .compilationUnit
+          (tokensOf text pieces) rule)
+theorem dialectOfText_agrees
+    (segments : Segments (dialectOfText text) text (.ok pieces)) :
+    moduleDialect (tokensOf text pieces) = dialectOfText text
 ```
 
-A module's text is accepted with a tree exactly where its one
-segmentation's terminals have that valid tree in the dialect their
-language id selects, refused by the lexer exactly where its
+`parseText` lexes and parses a module in the dialect its lexer decides
+before its first token, as `ns-syntax` does, and `dialectOfText_agrees`
+proves that dialect the one the module's language id selects wherever
+the text lexes. A module's text is accepted with a tree exactly where
+its one segmentation's terminals have that valid tree in that dialect, refused by the lexer exactly where its
 segmentation is that refusal, and refused by the grammar only where
 those terminals have no valid tree; `RefusalExplained` is
 `parse_refusal_sound`'s conclusion of those terminals, so that the
@@ -2217,11 +2255,12 @@ The lexer's comparison is built. `cargo xtask gates lean` runs
 then the compiled `lexer-differential` over it
 (`formal-model/Differential/Lexer.lean`,
 `xtask/src/lexer_differential.rs`). The runner reads of each document
-the file's name, its dialect -- read and not compared, while the
-model's lexer reads every text as Newspeak3 -- its tokens' kinds and
-`"bytes": [start, end]` -- UTF-8 byte offsets, `EndOfInput` left out --
-and its `"refusals"`, each lexer diagnostic's `rule` and `bytes`; it
-lexes the file itself with `lexReading`, which is `lex` with the pieces
+the file's name, its dialect, which it compares with the one the
+model's lexer decides from the text (`dialectOfText`), its tokens'
+kinds and `"bytes": [start, end]` -- UTF-8 byte offsets, `EndOfInput`
+left out -- and its `"refusals"`, each lexer diagnostic's `rule` and
+`bytes`; it lexes the file itself in the dump's dialect with
+`lexReading`, which is `lex` with the pieces
 before a refusal kept (`lexReading_result`) -- what it keeps proved to
 be the book's reading, so that the tokens and comments compared before a
 refusal are the lexemes the rules give, each after the one before it,
@@ -2272,9 +2311,12 @@ under which rule, and an xtask test holds it to the files.
 
 Beside the sources and the fixtures the lexers are compared over
 generated texts (`formal-model/FormalModel/Lexical/Generate.lean`, the
-executable `lake exe generate-lexical --random <count> --seed <seed>
---exhaustive <length> <out-dir>`, `xtask/src/generated_texts.rs`), in
-three families. Random sequences of *atoms* -- a token, a run of
+executable `lake exe generate-lexical [--dialect <dialect>] --random
+<count> --seed <seed> --exhaustive <length> <out-dir>`,
+`xtask/src/generated_texts.rs`), in three families, each text of the
+dialect `--dialect` names, `newspeak3` where it is left out, and a
+NewspeakNext text beginning with its language id and a line feed
+(`dialectHeader`), so that both lexers read it in its dialect. Random sequences of *atoms* -- a token, a run of
 whitespace or a comment, each spelled concretely -- drawn with
 Plausible's `Gen` from a catalogue of 137 that holds every kind of token
 the book names, every punctuation token, the reserved words and the
@@ -2290,8 +2332,8 @@ follow it without changing how it is read, and `arrange` puts a space, a
 line break or an empty comment between two atoms that may not touch, so
 that two identifiers never fuse, `a` before `:` never becomes a keyword
 and `-` before a radix number never becomes its sign. Such a sequence
-prints as a text `lex` reads back into exactly its pieces
-(`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
+prints as a text `lex` reads back, in every dialect, into exactly its
+pieces (`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
 itself before whatever its boundary allows, `GenerateSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
 text stand six near misses, about which nothing is claimed: a

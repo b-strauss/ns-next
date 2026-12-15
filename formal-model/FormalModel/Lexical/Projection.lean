@@ -28,6 +28,8 @@ keeps are the book's reading: a chain of lexemes up to the refusal.
 
 namespace FormalModel.Lexical
 
+variable {dialect : Dialect}
+
 /-! ## `ns-syntax`'s token kinds -/
 
 /-- `ns-syntax`'s token kinds (`crates/ns-syntax/src/token.rs`), one
@@ -546,30 +548,31 @@ def Reading.result : Reading → Except Refusal (List Piece)
 -- for unused variables does not see.
 set_option linter.unusedVariables false in
 /-- `lexFrom`, the pieces read before a refusal kept. -/
-def readFrom (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
-    (position : Nat) (read : List Piece) : Reading :=
+def readFrom (dialect : Dialect) (previous : Option Piece) (previousFirst : Option Char)
+    (rest : List Char) (position : Nat) (read : List Piece) : Reading :=
   match rest with
   | [] => ⟨(.token ⟨.endOfInput, position, position, joins previous⟩ :: read).reverse, none⟩
   | first :: others =>
-    match chosen : longest (candidatesAt previous previousFirst (first :: others) position) with
+    match chosen :
+        longest (candidatesAt dialect previous previousFirst (first :: others) position) with
     | some found =>
-      readFrom (some found.piece) (some first) found.after found.stop (found.piece :: read)
-    | none => ⟨read.reverse, some (refusalAt (first :: others) position)⟩
+      readFrom dialect (some found.piece) (some first) found.after found.stop (found.piece :: read)
+    | none => ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩
 termination_by bytesOf rest
 decreasing_by exact (candidatesAt_advance found (longest_mem chosen)).fewer_bytes
 
 /-- `lex`, the pieces read before a refusal kept: a text past `u32`
 offsets is refused before any piece is read. -/
 -- spec: lex.source
-def lexReading (text : String) : Reading :=
+def lexReading (dialect : Dialect) (text : String) : Reading :=
   if maximumSourceBytes < text.utf8ByteSize then ⟨[], some ⟨.source, 0⟩⟩
-  else readFrom none none text.toList 0 []
+  else readFrom dialect none none text.toList 0 []
 
 theorem readFrom_result (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
     (position : Nat) (read : List Piece) :
-    (readFrom previous previousFirst rest position read).result =
-      lexFrom previous previousFirst rest position read := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+    (readFrom dialect previous previousFirst rest position read).result =
+      lexFrom dialect previous previousFirst rest position read := by
+  induction previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     simp [readFrom, lexFrom, Reading.result]
   | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
@@ -585,7 +588,8 @@ theorem readFrom_result (previous : Option Piece) (previousFirst : Option Char) 
 refuses, its pieces where `lex` accepts. -/
 -- spec: lex.source
 -- spec: lex.longest-token
-theorem lexReading_result (text : String) : (lexReading text).result = lex text := by
+theorem lexReading_result (dialect : Dialect) (text : String) :
+    (lexReading dialect text).result = lex dialect text := by
   unfold lexReading lex
   split
   · rfl
@@ -593,7 +597,8 @@ theorem lexReading_result (text : String) : (lexReading text).result = lex text 
 
 /-- Every token a candidate is ends where the candidate stops. -/
 theorem Candidate.token_stop {text : String} {previous : Option Piece} {position stop : Nat}
-    {piece : Piece} (candidate : Candidate text previous position piece stop) {token : Token}
+    {piece : Piece} (candidate : Candidate dialect text previous position piece stop)
+    {token : Token}
     (same : piece = .token token) : token.stop = stop := by
   cases candidate <;> cases same <;> rfl
 
@@ -603,9 +608,9 @@ theorem readFrom_ordered {text : String} (previous : Option Piece) (previousFirs
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst)
     (readOrdered : ∀ token ∈ tokensOf read, token.ordered) :
-    ∀ token ∈ tokensOf (readFrom previous previousFirst rest position read).pieces,
+    ∀ token ∈ tokensOf (readFrom dialect previous previousFirst rest position read).pieces,
       token.ordered := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+  induction previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     intro token member
     rw [readFrom.eq_1, mem_tokensOf_reverse, mem_tokensOf_cons] at member
@@ -653,8 +658,8 @@ theorem readFrom_ordered {text : String} (previous : Option Piece) (previousFirs
 
 /-- Every token a reading has ends at or after its start, so that the
 coverage theorem holds of every reading the run compares. -/
-theorem lexReading_ordered (text : String) :
-    ∀ token ∈ tokensOf (lexReading text).pieces, token.ordered := by
+theorem lexReading_ordered (dialect : Dialect) (text : String) :
+    ∀ token ∈ tokensOf (lexReading dialect text).pieces, token.ordered := by
   unfold lexReading
   split
   · intro token member
@@ -665,10 +670,10 @@ theorem lexReading_ordered (text : String) :
 /-- The projection of every reading hides no token
 (`projectToRust_covers`, `lexReading_ordered`). -/
 -- spec: lex.number.sign
-theorem lexReading_projection_covers (text : String) :
-    (projectToRust text (lexReading text).pieces).flatMap RustToken.bytes =
-      (tokensOf (lexReading text).pieces).flatMap Token.bytes :=
-  projectToRust_covers text _ (lexReading_ordered text)
+theorem lexReading_projection_covers (dialect : Dialect) (text : String) :
+    (projectToRust text (lexReading dialect text).pieces).flatMap RustToken.bytes =
+      (tokensOf (lexReading dialect text).pieces).flatMap Token.bytes :=
+  projectToRust_covers text _ (lexReading_ordered dialect text)
 
 /-! ## What a reading keeps
 
@@ -685,19 +690,21 @@ first after `previous` and each later one after the piece before it, so
 that each has the joined bit and the reading its rules give it after
 that piece; the last stops at `stop`. -/
 -- spec: lex.longest-token
-inductive LexemeChain (text : String) : Nat → Option Piece → List Piece → Nat → Prop
-  | nil : LexemeChain text position previous [] position
-  | cons (lexeme : Lexeme text previous position piece next)
-      (rest : LexemeChain text next (some piece) pieces stop) :
-      LexemeChain text position previous (piece :: pieces) stop
+inductive LexemeChain (dialect : Dialect)
+    (text : String) : Nat → Option Piece → List Piece → Nat → Prop
+  | nil : LexemeChain dialect text position previous [] position
+  | cons (lexeme : Lexeme dialect text previous position piece next)
+      (rest : LexemeChain dialect text next (some piece) pieces stop) :
+      LexemeChain dialect text position previous (piece :: pieces) stop
 
 /-- A chain of lexemes and a refusal where it stops are the reading
 `SegmentsFrom` states for that refusal: `readThenRefused` for each
 lexeme, then `refuse`. -/
 theorem LexemeChain.segments {text : String} {position stop : Nat} {previous : Option Piece}
-    {pieces : List Piece} {refused : Refusal} (chain : LexemeChain text position previous pieces stop)
-    (refusal : LexicalRefusal text stop refused) :
-    SegmentsFrom text position previous (.error refused) := by
+    {pieces : List Piece} {refused : Refusal}
+    (chain : LexemeChain dialect text position previous pieces stop)
+    (refusal : LexicalRefusal dialect text stop refused) :
+    SegmentsFrom dialect text position previous (.error refused) := by
   induction chain with
   | nil => exact SegmentsFrom.refuse refusal
   | cons lexeme _ inductionHypothesis =>
@@ -707,7 +714,7 @@ theorem LexemeChain.segments {text : String} {position stop : Nat} {previous : O
 a `#'` whose string is unclosed, which `lex.symbol` refuses as that
 string is, at its quote, one byte on. -/
 theorem LexicalRefusal.position_eq {text : String} {stop : Nat} {refused : Refusal}
-    (refusal : LexicalRefusal text stop refused) :
+    (refusal : LexicalRefusal dialect text stop refused) :
     refused.position = stop ∨
       (refused.rule = .singleQuotedString ∧ refused.position = stop + 1) := by
   cases refusal <;> simp
@@ -720,11 +727,13 @@ theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirs
     (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst) (refused : Refusal)
-    (refusedHere : (readFrom previous previousFirst rest position read).refused = some refused) :
-    ∃ pieces stop, (readFrom previous previousFirst rest position read).pieces =
+    (refusedHere :
+      (readFrom dialect previous previousFirst rest position read).refused = some refused) :
+    ∃ pieces stop, (readFrom dialect previous previousFirst rest position read).pieces =
         read.reverse ++ pieces ∧
-      LexemeChain text position previous pieces stop ∧ LexicalRefusal text stop refused := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+      LexemeChain dialect text position previous pieces stop ∧
+          LexicalRefusal dialect text stop refused := by
+  induction previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     simp [readFrom] at refusedHere
   | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
@@ -739,8 +748,9 @@ theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirs
         same
       rw [starts, characterAt_of located]
       rfl
-    have step : readFrom previous previousFirst (first :: others) position read =
-        readFrom (some found.piece) (some first) found.after found.stop (found.piece :: read) := by
+    have step : readFrom dialect previous previousFirst (first :: others) position read =
+        readFrom dialect (some found.piece) (some first) found.after found.stop
+        (found.piece :: read) := by
       rw [readFrom.eq_2]
       split <;> simp_all
     rw [step] at refusedHere ⊢
@@ -748,8 +758,8 @@ theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirs
       inductionHypothesis next firstOfFound refusedHere
     exact ⟨found.piece :: pieces, stop, by simp [kept], LexemeChain.cons lexeme chain, refusal⟩
   | case3 previous previousFirst position read first others none =>
-    have step : readFrom previous previousFirst (first :: others) position read =
-        ⟨read.reverse, some (refusalAt (first :: others) position)⟩ := by
+    have step : readFrom dialect previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩ := by
       rw [readFrom.eq_2]
       split <;> simp_all
     rw [step] at refusedHere ⊢
@@ -768,12 +778,12 @@ unclosed `#'`, one byte before it; and the chain with the refusal is
 the text's segmentation (`Segments`). -/
 -- spec: lex.longest-token
 -- spec: lex.source
-theorem lexReading_refused (text : String) (refused : Refusal)
-    (refusedHere : (lexReading text).refused = some refused) :
-    (maximumSourceBytes < text.utf8ByteSize ∧ (lexReading text).pieces = [] ∧
+theorem lexReading_refused (dialect : Dialect) (text : String) (refused : Refusal)
+    (refusedHere : (lexReading dialect text).refused = some refused) :
+    (maximumSourceBytes < text.utf8ByteSize ∧ (lexReading dialect text).pieces = [] ∧
         refused = ⟨.source, 0⟩) ∨
-      (∃ stop, LexemeChain text 0 none (lexReading text).pieces stop ∧
-        LexicalRefusal text stop refused ∧ Segments text (.error refused)) := by
+      (∃ stop, LexemeChain dialect text 0 none (lexReading dialect text).pieces stop ∧
+        LexicalRefusal dialect text stop refused ∧ Segments dialect text (.error refused)) := by
   unfold lexReading at refusedHere ⊢
   split
   · rename_i long
@@ -792,9 +802,9 @@ theorem lexReading_refused (text : String) (refused : Refusal)
 /-- What the differential run compares of an accepted text is its
 segmentation's pieces. -/
 -- spec: lex.longest-token
-theorem lexReading_accepted (text : String)
-    (accepted : (lexReading text).refused = none) :
-    Segments text (.ok (lexReading text).pieces) := by
+theorem lexReading_accepted (dialect : Dialect) (text : String)
+    (accepted : (lexReading dialect text).refused = none) :
+    Segments dialect text (.ok (lexReading dialect text).pieces) := by
   apply lex_sound
   rw [← lexReading_result]
   unfold Reading.result

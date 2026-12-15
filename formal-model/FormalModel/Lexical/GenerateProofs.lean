@@ -18,6 +18,8 @@ sequence (`arrange_joinable`).
 
 namespace FormalModel.Lexical
 
+variable {dialect : Dialect}
+
 /-! ## A sequence -/
 
 theorem spellingOf_cons (atom : Atom) (rest : List Atom) :
@@ -56,7 +58,7 @@ theorem lexFrom_spellingOf (atoms : List Atom) (catalogued : ∀ atom ∈ atoms,
     (position : Nat) (read : List Piece)
     (noSign : ∀ atom ∈ atoms.head?, atom.isRadix = true →
       signBefore previous previousFirst (spellingOf atoms) position = false) :
-    lexFrom previous previousFirst (spellingOf atoms) position read =
+    lexFrom dialect previous previousFirst (spellingOf atoms) position read =
       .ok (read.reverse ++ readingFrom previous position atoms) := by
   induction atoms generalizing previous previousFirst position read with
   | nil =>
@@ -69,8 +71,8 @@ theorem lexFrom_spellingOf (atoms : List Atom) (catalogued : ∀ atom ∈ atoms,
       intro radix
       rw [← spellingOf_cons]
       exact noSign atom rfl radix
-    have reads : longest (candidatesAt previous previousFirst (atom.spelling ++ spellingOf rest)
-        position) =
+    have reads : longest (candidatesAt dialect previous previousFirst
+        (atom.spelling ++ spellingOf rest) position) =
         some ⟨atom.pieceAt position (joins previous), position + bytesOf atom.spelling,
           spellingOf rest⟩ := by
       cases rest with
@@ -122,11 +124,13 @@ theorem lexFrom_spellingOf (atoms : List Atom) (catalogued : ∀ atom ∈ atoms,
     simp [readingFrom]
 
 /-- A sequence of catalogued atoms whose every two neighbours may touch,
-printed, reads as its pieces: `lex (print atoms) = .ok (reading atoms)`. -/
-theorem lex_print (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue)
+printed, reads as its pieces in every dialect:
+`lex dialect (print atoms) = .ok (reading atoms)`. -/
+theorem lex_print (dialect : Dialect) (atoms : List Atom)
+    (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue)
     (chain : chainJoinable atoms = true)
     (short : (print atoms).utf8ByteSize ≤ maximumSourceBytes) :
-    lex (print atoms) = .ok (reading atoms) := by
+    lex dialect (print atoms) = .ok (reading atoms) := by
   unfold lex
   split
   · rename_i long
@@ -218,11 +222,13 @@ theorem arrange_joinable (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, a
 
 /-- The generator's correctness: every sequence it yields -- catalogued
 atoms, arranged (`randomSequence`) -- prints as a text `lex` reads back
-into exactly its pieces, so that a failed comparison of a generated text
+in every dialect into exactly its pieces, so that a failed comparison of a generated text
 is never the generator's fault. -/
-theorem lex_print_arranged (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue)
+theorem lex_print_arranged (dialect : Dialect) (atoms : List Atom)
+    (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue)
     (short : (print (arrange atoms)).utf8ByteSize ≤ maximumSourceBytes) :
-    lex (print (arrange atoms)) = .ok (reading (arrange atoms)) :=
-  lex_print _ (arrange_catalogued atoms catalogued) (arrange_joinable atoms catalogued) short
+    lex dialect (print (arrange atoms)) = .ok (reading (arrange atoms)) :=
+  lex_print dialect _ (arrange_catalogued atoms catalogued)
+      (arrange_joinable atoms catalogued) short
 
 end FormalModel.Lexical

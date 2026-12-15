@@ -3,18 +3,22 @@ import FormalModel.Lexical.Generate
 /-!
 # `generate-lexical`
 
-`lake exe generate-lexical --random <count> --seed <seed> --exhaustive
-<length> <out-dir>` writes the generated texts the differential run
-compares (`docs/design/formal-model.md`, "The differential run"), each a
-`.ns` file of its exact bytes:
+`lake exe generate-lexical [--dialect <dialect>] --random <count> --seed
+<seed> --exhaustive <length> <out-dir>` writes the generated texts the
+differential run compares (`docs/design/formal-model.md`, "The
+differential run"), each a `.ns` file of its exact bytes, in the
+dialect `--dialect` names, `newspeak3` or `newspeakNext`, Newspeak3
+where it is left out:
 
 - `random/<n>.ns`, `count` random sequences of atoms drawn from `seed`
-  and printed, each of which `lex` reads back as its atoms
+  and printed, each beginning with its dialect's header
+  (`dialectHeader`) and each of which `lex` reads back as its atoms
   (`lex_print_arranged`), and beside each its near misses,
   `random/<n>-deleted.ns`, `-doubled`, `-swapped`, `-reserved`,
   `-dollar` and `-byte-order-mark`;
 - `exhaustive/<length>/<n>.ns`, every text of each length from 0 to
-  `length` over the reduced alphabet, numbered in the alphabet's order.
+  `length` over the reduced alphabet after its dialect's header,
+  numbered in the alphabet's order.
 
 A number is written with as many digits as the largest of its kind, so
 that the files sort in their order. The same arguments write the same
@@ -26,7 +30,7 @@ each, every exhaustive text -- so that a seed whose draws failed cannot
 leave the comparison with the exhaustive texts alone.
 -/
 
-open FormalModel.Lexical
+open FormalModel FormalModel.Lexical
 
 namespace GenerateLexical
 
@@ -43,25 +47,38 @@ def widthFor (count : Nat) : Nat :=
 def writeText (path : System.FilePath) (characters : List Char) : IO Unit :=
   IO.FS.writeBinFile path (String.ofList characters).toUTF8
 
-/-- The arguments, read: the random count, the seed, the exhaustive
-length and the directory. -/
+/-- The arguments, read: the dialect, the random count, the seed, the
+exhaustive length and the directory. -/
 structure Arguments where
+  dialect : Dialect
   random : Nat
   seed : Nat
   exhaustive : Nat
   directory : System.FilePath
 
-/-- The arguments in their one order, none where they are not. -/
+/-- A dialect as `--dialect` names it. -/
+def readDialect : String → Option Dialect
+  | "newspeak3" => some .newspeak3
+  | "newspeakNext" => some .newspeakNext
+  | _ => none
+
+/-- The arguments in their one order, the dialect first where it is
+given, none where they are not. -/
 def readArguments : List String → Option Arguments
+  | ["--dialect", dialect, "--random", random, "--seed", seed, "--exhaustive", exhaustive,
+      directory] => do
+    return { dialect := ← readDialect dialect, random := ← random.toNat?,
+             seed := ← seed.toNat?, exhaustive := ← exhaustive.toNat?, directory }
   | ["--random", random, "--seed", seed, "--exhaustive", exhaustive, directory] => do
-    return { random := ← random.toNat?, seed := ← seed.toNat?,
+    return { dialect := .newspeak3, random := ← random.toNat?, seed := ← seed.toNat?,
              exhaustive := ← exhaustive.toNat?, directory }
   | _ => none
 
 /-- The random texts and their near misses, written; how many of each.
 A generator's failure is thrown. -/
-def writeRandom (directory : System.FilePath) (seed count : Nat) : IO (Nat × Nat) := do
-  let drawn ← match randomTextsFrom seed count with
+def writeRandom (directory : System.FilePath) (dialect : Dialect) (seed count : Nat) :
+    IO (Nat × Nat) := do
+  let drawn ← match randomTextsFrom dialect seed count with
     | .ok drawn => pure drawn
     | .error message => throw (IO.userError s!"the generator failed from seed {seed}: {message}")
   let into := directory / "random"
@@ -78,9 +95,11 @@ def writeRandom (directory : System.FilePath) (seed count : Nat) : IO (Nat × Na
       nearMisses := nearMisses + 1
   return (texts, nearMisses)
 
-/-- Every text up to `length` characters over the reduced alphabet,
-written; the number of files. -/
-def writeExhaustive (directory : System.FilePath) (length : Nat) : IO Nat := do
+/-- Every text up to `length` characters over the reduced alphabet, after
+`dialect`'s header, written; the number of files. -/
+def writeExhaustive (directory : System.FilePath) (dialect : Dialect) (length : Nat) :
+    IO Nat := do
+  let header := spellingOf (dialectHeader dialect)
   let mut written := 0
   for textLength in List.range (length + 1) do
     let into := directory / "exhaustive" / toString textLength
@@ -88,7 +107,8 @@ def writeExhaustive (directory : System.FilePath) (length : Nat) : IO Nat := do
     let count := textCount reducedAlphabet textLength
     let width := widthFor count
     for index in List.range count do
-      writeText (into / s!"{padded width index}.ns") (exhaustiveText reducedAlphabet textLength index)
+      writeText (into / s!"{padded width index}.ns")
+        (header ++ exhaustiveText reducedAlphabet textLength index)
       written := written + 1
   return written
 
@@ -104,8 +124,8 @@ def main (arguments : List String) : IO UInt32 := do
   match readArguments arguments with
   | some read =>
     try
-      let (texts, nearMisses) ← writeRandom read.directory read.seed read.random
-      let exhaustive ← writeExhaustive read.directory read.exhaustive
+      let (texts, nearMisses) ← writeRandom read.directory read.dialect read.seed read.random
+      let exhaustive ← writeExhaustive read.directory read.dialect read.exhaustive
       IO.println s!"{texts} random texts and {nearMisses} near misses from seed {read.seed}, \
         {exhaustive} texts up to {read.exhaustive} characters"
       let asked := (read.random, read.random * mutationsPerText, exhaustiveCount read.exhaustive)
@@ -121,5 +141,6 @@ def main (arguments : List String) : IO UInt32 := do
       return 1
   | none =>
     IO.eprintln
-      "usage: generate-lexical --random <count> --seed <seed> --exhaustive <length> <out-dir>"
+      "usage: generate-lexical [--dialect newspeak3|newspeakNext] --random <count> --seed <seed> \
+        --exhaustive <length> <out-dir>"
     return 2

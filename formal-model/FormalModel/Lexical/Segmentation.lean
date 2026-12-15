@@ -1,3 +1,4 @@
+import FormalModel.Dialect
 import FormalModel.Lexical.Characters
 import FormalModel.Lexical.Token
 
@@ -25,6 +26,15 @@ a token ends where it begins, and a radix number never follows the `-`
 that is a number's sign. Neither is decided by the text at the position
 alone -- the `)` before a token may close a comment, the `-` before a
 digit may end the symbol `#-` -- so the relation takes the piece before.
+
+The relations that choose among the productions -- the candidates, the
+lexeme, the refusals and the segmentation -- take the dialect the text
+is read in (`Dialect`), since the two dialects' lexical structures differ
+(`docs/design/formal-model.md`, decision 33). A production is named by
+its rule and reads no dialect: a rule that differs by dialect is a
+constructor of the candidates, or of the refusals, that holds in its
+dialect alone. No constructor names a dialect so far, so that both read
+every text alike.
 -/
 
 namespace FormalModel.Lexical
@@ -521,71 +531,81 @@ they exclude. -/
 -- spec: lex.string.double-quoted
 -- spec: lex.string.one-character
 -- spec: lex.symbol
-inductive Candidate (text : String) (previous : Option Piece) : Nat → Piece → Nat → Prop
+inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece) :
+    Nat → Piece → Nat → Prop
   /-- `lex.whitespace`: a run of whitespace, kept whole. -/
   | whitespace (run : NonemptyRun text isWhitespace start stop) :
-      Candidate text previous start (.whitespace start stop) stop
+      Candidate dialect text previous start (.whitespace start stop) stop
   /-- `lex.comment.block` and `lex.comment.metadata`: a block comment,
   a metadata comment when its text says so. -/
   | blockComment (comment : BlockComment text start stop) :
-      Candidate text previous start (.comment start stop (isMetadataComment text start stop)) stop
+      Candidate dialect text previous start
+        (.comment start stop (isMetadataComment text start stop)) stop
   /-- `lex.comment.line`: a line comment. -/
   | lineComment (comment : LineComment text start stop) :
-      Candidate text previous start (.comment start stop false) stop
+      Candidate dialect text previous start (.comment start stop false) stop
   /-- `lex.identifier`, `lex.reserved-words`, `lex.unreserved-words`: an
   identifier, or the word's own token. -/
   | identifier (name : Identifier text start stop) :
-      Candidate text previous start
+      Candidate dialect text previous start
         (.token ⟨wordKind text start stop, start, stop, joins previous⟩) stop
   /-- `lex.keyword`. -/
   | keyword (keyword : Keyword text start stop) :
-      Candidate text previous start (.token ⟨.keyword, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start (.token ⟨.keyword, start, stop, joins previous⟩) stop
   /-- `lex.setter-keyword`. -/
   | setterKeyword (keyword : SetterKeyword text start stop) :
-      Candidate text previous start (.token ⟨.setterKeyword, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start
+        (.token ⟨.setterKeyword, start, stop, joins previous⟩) stop
   /-- `lex.binary-selector`: a binary selector, but where it would be
   exactly `=`, `<`, `>` or `|`, which are punctuation. -/
   | binarySelector (selector : BinarySelector text start stop)
       (first : characterAt text start = some character)
       (notPunctuation : (stop == start + 1 && isPunctuationAlone character) = false) :
-      Candidate text previous start (.token ⟨.binarySelector, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start
+        (.token ⟨.binarySelector, start, stop, joins previous⟩) stop
   /-- `lex.punctuation`: a punctuation token of the book's list, but `(`
   that opens a comment and `:` that begins the refused `:=`. -/
   | punctuation (listed : (spelling, kind) ∈ punctuation)
       (stands : standsAt text start spelling.toList = true)
       (notGivingWay : punctuationGivesWay text start spelling = false) :
-      Candidate text previous start
+      Candidate dialect text previous start
         (.token ⟨kind, start, start + spelling.toList.length, joins previous⟩)
         (start + spelling.toList.length)
   /-- `lex.number`: a decimal number without its sign (`lex.number.sign`:
   the sign is the `-` before it). -/
   | decimalNumber (number : DecimalNumber text start stop) :
-      Candidate text previous start (.token ⟨.decimalNumber, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start
+        (.token ⟨.decimalNumber, start, stop, joins previous⟩) stop
   /-- `lex.number.radix`: a radix number, which never follows a number's
   sign: `-16rFF` is `-`, `16` and `rFF`. -/
   | radixNumber (number : RadixNumber text start stop)
       (notAfterSign : isSignBefore text previous start = false) :
-      Candidate text previous start (.token ⟨.radixNumber, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start
+        (.token ⟨.radixNumber, start, stop, joins previous⟩) stop
   /-- `lex.string.single-quoted`. -/
   | singleQuotedString (quote : characterAt text start = some '\'')
       (rest : SingleQuotedRest text (start + 1) stop) :
-      Candidate text previous start (.token ⟨.singleQuotedString, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start
+        (.token ⟨.singleQuotedString, start, stop, joins previous⟩) stop
   /-- `lex.string.double-quoted` and `lex.string.one-character`. -/
   | doubleQuotedString (string : DoubleQuoted text start stop) :
-      Candidate text previous start (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start
+        (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
   /-- `lex.symbol`. -/
   | symbol (hash : characterAt text start = some '#') (body : SymbolBody text (start + 1) stop) :
-      Candidate text previous start (.token ⟨.symbol, start, stop, joins previous⟩) stop
+      Candidate dialect text previous start (.token ⟨.symbol, start, stop, joins previous⟩) stop
 
 /-- The lexeme at `start`: the longest candidate, every other candidate
 there ending at or before it. Tokens are read "each the longest token
 that begins at its position", whitespace and comments among the
 candidates so that `///` and `(*` begin comments wherever they stand. -/
 -- spec: lex.longest-token
-inductive Lexeme (text : String) (previous : Option Piece) : Nat → Piece → Nat → Prop
-  | longest (candidate : Candidate text previous start piece stop)
-      (noLonger : ∀ other otherStop, Candidate text previous start other otherStop → otherStop ≤ stop) :
-      Lexeme text previous start piece stop
+inductive Lexeme (dialect : Dialect) (text : String) (previous : Option Piece) :
+    Nat → Piece → Nat → Prop
+  | longest (candidate : Candidate dialect text previous start piece stop)
+      (noLonger : ∀ other otherStop,
+        Candidate dialect text previous start other otherStop → otherStop ≤ stop) :
+      Lexeme dialect text previous start piece stop
 
 /-! ## Refusals -/
 
@@ -613,46 +633,46 @@ its position. -/
 -- spec: lex.assignment-refused
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
-inductive LexicalRefusal (text : String) : Nat → Refusal → Prop
+inductive LexicalRefusal (dialect : Dialect) (text : String) : Nat → Refusal → Prop
   /-- `lex.source`: a character that begins no token, no whitespace and
   no comment, ASCII or not. -/
   | unexpectedCharacter (first : characterAt text position = some character)
       (unexpected : beginsSomething character = false) :
-      LexicalRefusal text position ⟨.source, position⟩
+      LexicalRefusal dialect text position ⟨.source, position⟩
   /-- `lex.comment.block`: a block comment that reaches the end
   unclosed. -/
   | unterminatedComment (opens : standsAt text position commentOpening = true)
       (unclosed : CommentUnclosed text (position + 2)) :
-      LexicalRefusal text position ⟨.blockComment, position⟩
+      LexicalRefusal dialect text position ⟨.blockComment, position⟩
   /-- `lex.string.single-quoted`: a single-quoted string that reaches the
   end unclosed. -/
   | unterminatedSingleQuoted (quote : characterAt text position = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 1)) :
-      LexicalRefusal text position ⟨.singleQuotedString, position⟩
+      LexicalRefusal dialect text position ⟨.singleQuotedString, position⟩
   /-- `lex.symbol` and `lex.string.single-quoted`: a `#'` whose string
   reaches the end unclosed is refused as that string is. -/
   | unterminatedSymbolString (hash : characterAt text position = some '#')
       (quote : characterAt text (position + 1) = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 2)) :
-      LexicalRefusal text position ⟨.singleQuotedString, position + 1⟩
+      LexicalRefusal dialect text position ⟨.singleQuotedString, position + 1⟩
   /-- `lex.string.double-quoted`: a double-quoted string that reaches the
   end unclosed; the one-character form never does. -/
   | unterminatedDoubleQuoted (quote : characterAt text position = some '"')
       (notOneCharacter : oneCharacterStringAt text position = false)
       (unclosed : DoubleQuotedUnclosed text (position + 1)) :
-      LexicalRefusal text position ⟨.doubleQuotedString, position⟩
+      LexicalRefusal dialect text position ⟨.doubleQuotedString, position⟩
   /-- `lex.assignment-refused`: `:=`. -/
   | assignment (stands : standsAt text position [':', '='] = true) :
-      LexicalRefusal text position ⟨.assignment, position⟩
+      LexicalRefusal dialect text position ⟨.assignment, position⟩
   /-- `lex.literal-array-refused`: `#(`, which the rule names rather than
   `lex.symbol`'s general refusal. -/
   | literalArray (stands : standsAt text position ['#', '('] = true) :
-      LexicalRefusal text position ⟨.literalArray, position⟩
+      LexicalRefusal dialect text position ⟨.literalArray, position⟩
   /-- `lex.symbol`: a `#` that no symbol's form follows, `(` aside. -/
   | symbolExpected (hash : characterAt text position = some '#')
       (noForm : symbolFormBegins text (position + 1) = false)
       (noParenthesis : characterIs text (position + 1) (· == '(') = false) :
-      LexicalRefusal text position ⟨.symbol, position⟩
+      LexicalRefusal dialect text position ⟨.symbol, position⟩
 
 /-! ## The segmentation -/
 
@@ -660,43 +680,45 @@ inductive LexicalRefusal (text : String) : Nat → Refusal → Prop
 `previous`: the lexemes, then the end-of-input token at the end, or the
 first refusal. -/
 -- spec: lex.longest-token
-inductive SegmentsFrom (text : String) : Nat → Option Piece → Except Refusal (List Piece) → Prop
+inductive SegmentsFrom (dialect : Dialect) (text : String) :
+    Nat → Option Piece → Except Refusal (List Piece) → Prop
   /-- `lex.longest-token`: the reading ends at the end of the text with
   an end-of-input token, joined when a token stands directly before
   it. -/
   | finish (ends : isEnd text position = true) :
-      SegmentsFrom text position previous
+      SegmentsFrom dialect text position previous
         (.ok [.token ⟨.endOfInput, position, position, joins previous⟩])
   /-- `lex.longest-token`: a lexeme, the longest piece at the position,
   then the pieces after it. -/
-  | read (lexeme : Lexeme text previous position piece next)
-      (rest : SegmentsFrom text next (some piece) (.ok pieces)) :
-      SegmentsFrom text position previous (.ok (piece :: pieces))
+  | read (lexeme : Lexeme dialect text previous position piece next)
+      (rest : SegmentsFrom dialect text next (some piece) (.ok pieces)) :
+      SegmentsFrom dialect text position previous (.ok (piece :: pieces))
   /-- `lex.longest-token`: a lexeme, then a refusal after it, which ends
   the reading. -/
-  | readThenRefused (lexeme : Lexeme text previous position piece next)
-      (rest : SegmentsFrom text next (some piece) (.error refused)) :
-      SegmentsFrom text position previous (.error refused)
+  | readThenRefused (lexeme : Lexeme dialect text previous position piece next)
+      (rest : SegmentsFrom dialect text next (some piece) (.error refused)) :
+      SegmentsFrom dialect text position previous (.error refused)
   /-- A refusal, under the rule its `LexicalRefusal` names
   (`lex.source`, `lex.comment.block`, `lex.string.single-quoted`,
   `lex.string.double-quoted`, `lex.assignment-refused`,
   `lex.literal-array-refused` or `lex.symbol`), ends the reading. -/
-  | refuse (refusal : LexicalRefusal text position refused) :
-      SegmentsFrom text position previous (.error refused)
+  | refuse (refusal : LexicalRefusal dialect text position refused) :
+      SegmentsFrom dialect text position previous (.error refused)
 
-/-- The segmentation of a whole text: refused at its start when it is
-longer than a source may be, read from its start otherwise. -/
+/-- The segmentation of a whole text read in `dialect`: refused at its
+start when it is longer than a source may be, read from its start
+otherwise. -/
 -- spec: lex.source
 -- spec: lex.longest-token
-inductive Segments (text : String) : Except Refusal (List Piece) → Prop
+inductive Segments (dialect : Dialect) (text : String) : Except Refusal (List Piece) → Prop
   /-- `lex.source`: a text past `u32` offsets is refused whole, at its
   start. -/
   | tooLong (long : maximumSourceBytes < text.utf8ByteSize) :
-      Segments text (.error ⟨.source, 0⟩)
+      Segments dialect text (.error ⟨.source, 0⟩)
   /-- `lex.source` and `lex.longest-token`: a text within the bound is
   read from its start. -/
   | read (within : text.utf8ByteSize ≤ maximumSourceBytes)
-      (pieces : SegmentsFrom text 0 none result) :
-      Segments text result
+      (pieces : SegmentsFrom dialect text 0 none result) :
+      Segments dialect text result
 
 end FormalModel.Lexical

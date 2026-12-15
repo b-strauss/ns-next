@@ -658,10 +658,7 @@ it. -/
 def readModule (children : List Fragment) : Option Fragment := do
   let declaration ← children.findSome? Fragment.classDeclaration?
   let languageId := children.findSome? Fragment.text?
-  let dialect :=
-    match dialectOfLanguageId languageId with
-    | .ok dialect => dialect
-    | .error _ => .newspeak3
+  let dialect := (dialectOfLanguageId languageId).getD .newspeak3
   return .module ⟨languageId, dialect, children.findSome? Fragment.category?, declaration⟩
 
 /-- A class declaration, with a message pattern or, in the reading

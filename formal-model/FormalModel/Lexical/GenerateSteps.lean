@@ -17,17 +17,19 @@ whole sequence on it.
 
 namespace FormalModel.Lexical
 
+variable {dialect : Dialect}
+
 /-! ## One atom -/
 
-/-- At its start, followed by `rest`, the lexer's longest candidate is
-the atom's piece, ending where the atom ends -- after any piece before
+/-- At its start, followed by `rest`, the lexer's longest candidate in
+`dialect` is the atom's piece, ending where the atom ends -- after any piece before
 it, but the `-` that would make a radix number's digits a number after
 its sign. -/
-def ReadsAsItself (atom : Atom) (rest : List Char) : Prop :=
+def ReadsAsItself (dialect : Dialect) (atom : Atom) (rest : List Char) : Prop :=
   ∀ (previous : Option Piece) (previousFirst : Option Char) (position : Nat),
     (atom.isRadix = true →
       signBefore previous previousFirst (atom.spelling ++ rest) position = false) →
-    longest (candidatesAt previous previousFirst (atom.spelling ++ rest) position) =
+    longest (candidatesAt dialect previous previousFirst (atom.spelling ++ rest) position) =
       some ⟨atom.pieceAt position (joins previous), position + bytesOf atom.spelling, rest⟩
 
 /-- `keywordsEnd`'s unfolding without the hypothesis its match names, so
@@ -110,18 +112,18 @@ macro "group_reads_before" group:ident : tactic => `(tactic| (
   and_intros
   all_goals reads_before))
 
-/-- What every group of the catalogue is proved to do: each of its atoms
-reads as itself at the text's end and before every first character of
+/-- What every group of the catalogue is proved to do in `dialect`: each
+of its atoms reads as itself at the text's end and before every first character of
 the catalogue its boundary allows. -/
-def GroupReadsAsItself (group : List Atom) : Prop :=
-  (∀ atom ∈ group, ReadsAsItself atom []) ∧
+def GroupReadsAsItself (dialect : Dialect) (group : List Atom) : Prop :=
+  (∀ atom ∈ group, ReadsAsItself dialect atom []) ∧
     ∀ atom ∈ group, ∀ character ∈ firstCharacters, atom.boundary.allows character = true →
-      ∀ after, ReadsAsItself atom (character :: after)
+      ∀ after, ReadsAsItself dialect atom (character :: after)
 
-theorem wordAtoms_read_as_themselves : GroupReadsAsItself wordAtoms :=
+theorem wordAtoms_read_as_themselves : GroupReadsAsItself dialect wordAtoms :=
   ⟨by group_reads_at_end wordAtoms, by group_reads_before wordAtoms⟩
 
-theorem keywordAtoms_read_as_themselves : GroupReadsAsItself keywordAtoms :=
+theorem keywordAtoms_read_as_themselves : GroupReadsAsItself dialect keywordAtoms :=
   ⟨by group_reads_at_end keywordAtoms, by group_reads_before keywordAtoms⟩
 
 -- The group's proof computes the lexer over each of its atoms and,
@@ -130,7 +132,7 @@ theorem keywordAtoms_read_as_themselves : GroupReadsAsItself keywordAtoms :=
 -- (measured on 2026-12-14), the default being 200,000, so the limit
 -- stands at about twice that.
 set_option maxHeartbeats 500000 in
-theorem selectorAtoms_read_as_themselves : GroupReadsAsItself selectorAtoms :=
+theorem selectorAtoms_read_as_themselves : GroupReadsAsItself dialect selectorAtoms :=
   ⟨by group_reads_at_end selectorAtoms, by group_reads_before selectorAtoms⟩
 
 -- The group's proof computes the lexer over each of its atoms and,
@@ -139,7 +141,7 @@ theorem selectorAtoms_read_as_themselves : GroupReadsAsItself selectorAtoms :=
 -- (measured on 2026-12-14), the default being 200,000, so the limit
 -- stands at about twice that.
 set_option maxHeartbeats 600000 in
-theorem punctuationAtoms_read_as_themselves : GroupReadsAsItself punctuationAtoms :=
+theorem punctuationAtoms_read_as_themselves : GroupReadsAsItself dialect punctuationAtoms :=
   ⟨by group_reads_at_end punctuationAtoms, by group_reads_before punctuationAtoms⟩
 
 -- The group's proof computes the lexer over each of its atoms and,
@@ -148,20 +150,21 @@ theorem punctuationAtoms_read_as_themselves : GroupReadsAsItself punctuationAtom
 -- (measured on 2026-12-14), the default being 200,000, so the limit
 -- stands at about twice that.
 set_option maxHeartbeats 1200000 in
-theorem numberAtoms_read_as_themselves : GroupReadsAsItself numberAtoms :=
+theorem numberAtoms_read_as_themselves : GroupReadsAsItself dialect numberAtoms :=
   ⟨by group_reads_at_end numberAtoms, by group_reads_before numberAtoms⟩
 
-theorem stringAtoms_read_as_themselves : GroupReadsAsItself stringAtoms :=
+theorem stringAtoms_read_as_themselves : GroupReadsAsItself dialect stringAtoms :=
   ⟨by group_reads_at_end stringAtoms, by group_reads_before stringAtoms⟩
 
-theorem whitespaceAtoms_read_as_themselves : GroupReadsAsItself whitespaceAtoms :=
+theorem whitespaceAtoms_read_as_themselves : GroupReadsAsItself dialect whitespaceAtoms :=
   ⟨by group_reads_at_end whitespaceAtoms, by group_reads_before whitespaceAtoms⟩
 
-theorem commentAtoms_read_as_themselves : GroupReadsAsItself commentAtoms :=
+theorem commentAtoms_read_as_themselves : GroupReadsAsItself dialect commentAtoms :=
   ⟨by group_reads_at_end commentAtoms, by group_reads_before commentAtoms⟩
 
-theorem GroupReadsAsItself.append {group other : List Atom} (first : GroupReadsAsItself group)
-    (second : GroupReadsAsItself other) : GroupReadsAsItself (group ++ other) := by
+theorem GroupReadsAsItself.append {group other : List Atom}
+    (first : GroupReadsAsItself dialect group) (second : GroupReadsAsItself dialect other) :
+    GroupReadsAsItself dialect (group ++ other) := by
   refine ⟨fun atom member => ?_, fun atom member => ?_⟩
   · rcases List.mem_append.mp member with inGroup | inOther
     · exact first.1 atom inGroup
@@ -172,7 +175,7 @@ theorem GroupReadsAsItself.append {group other : List Atom} (first : GroupReadsA
 
 /-- Every atom of the catalogue reads as itself at the text's end and
 before every first character of the catalogue its boundary allows. -/
-theorem catalogue_reads_as_itself : GroupReadsAsItself catalogue :=
+theorem catalogue_reads_as_itself : GroupReadsAsItself dialect catalogue :=
   wordAtoms_read_as_themselves.append keywordAtoms_read_as_themselves |>.append
     selectorAtoms_read_as_themselves |>.append punctuationAtoms_read_as_themselves |>.append
     numberAtoms_read_as_themselves |>.append stringAtoms_read_as_themselves |>.append

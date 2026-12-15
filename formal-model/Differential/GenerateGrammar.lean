@@ -49,7 +49,7 @@ fails naming each that differs; `cargo xtask grammar-blocks` writes them
 (`xtask/src/grammar_blocks.rs`).
 -/
 
-open Lean Elab Term Meta FormalModel.Lexical FormalModel.Grammar
+open Lean Elab Term Meta FormalModel FormalModel.Lexical FormalModel.Grammar
 
 namespace GenerateGrammar
 

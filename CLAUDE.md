@@ -667,11 +667,15 @@ runtime's algorithms and a type checker, issues 425 to 428 -- follow
 NewspeakNext's own syntax (issue 421), splitting at a fast path's merge
 and hot swap (`docs/OPEN-WORK.md`, "Next"). The library
 `FormalModel`, whose root `FormalModel.lean` imports every module of
-the model, holds the lexical structure under `FormalModel/Lexical/`
-(formal-model.md, "The lexical model"): the book's lexical rules as a
-declarative segmentation, `Segments`, proved deterministic, and the
-lexer `lex`, proved to compute its one solution (`lex_sound`,
-`lex_complete`, `segmentation_exists_unique`); the lexical chapter's
+the model, holds the dialects, `Dialect` and `dialectOfLanguageId`
+(`FormalModel/Dialect.lean`), and the lexical structure under
+`FormalModel/Lexical/` (formal-model.md, "The lexical model"), which
+takes the dialect: the book's lexical rules as a declarative
+segmentation, `Segments dialect`, proved deterministic, and the lexer
+`lex dialect`, proved in every dialect to compute its one solution
+(`lex_sound`, `lex_complete`, `segmentation_exists_unique`), and
+`dialectOfText`, the dialect a text decides before its first token, as
+`ns-syntax`'s `dialect_of` does (`TextDialect.lean`); the lexical chapter's
 productions as data, `production`, each a `CharacterExpression` read
 as a parsing expression grammar over characters by `Matches`, and each
 proved equal to the segmentation's relation for its rule
@@ -691,7 +695,7 @@ grammar's alphabet -- `GrammarToken`, a token with its spelling, and
 decision 28's two splits, `splitClosingAngle` and `splitDoubleBar`,
 each proved to cover the token it splits with what `lex` reads after
 its first character (`SplitCovers`), the rules a refusal names
-(`RefusalRule`), `Dialect` and `dialectOfLanguageId`, and the abstract
+(`RefusalRule`), and the abstract
 syntax, `ns-syntax`'s AST without layout, a chain of messages one send,
 with the JSON `dump-syntax` writes and `FromJson` reads strictly
 (formal-model.md, "The abstract syntax as JSON"), and `abstractOf`, a
