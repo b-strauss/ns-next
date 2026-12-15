@@ -925,7 +925,7 @@ impl<'a> Parser<'a> {
         let category = if self.at_kind(TokenKind::String) {
             let token = self.bump();
             Some(Category {
-                value: string_lexeme_body(self.text(token)),
+                value: crate::literal_values::string_value(self.text(token), self.dialect),
                 text: self.text(token).to_string(),
                 span: token.span,
             })
@@ -2136,13 +2136,6 @@ fn closer_of(kind: TokenKind) -> Option<TokenKind> {
         TokenKind::LeftBrace => Some(TokenKind::RightBrace),
         _ => None,
     }
-}
-
-/// Contents of a `'...'` string lexeme with `''` unescaped. Safe on a
-/// truncated lexeme (returns the input unchanged rather than panicking) via
-/// the shared [`super::lexeme_body`] helper.
-fn string_lexeme_body(raw: &str) -> String {
-    super::lexeme_body(raw).replace("''", "'")
 }
 
 #[cfg(test)]

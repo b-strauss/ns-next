@@ -9,6 +9,7 @@ pub mod comment;
 pub mod diagnostic;
 pub mod doc_comment;
 pub mod lexer;
+mod literal_values;
 pub mod metadata;
 mod parser;
 mod positions;

@@ -197,12 +197,12 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::String => Literal::String {
-                value: unescape_string(&raw),
+                value: crate::literal_values::string_value(&raw, self.dialect),
                 text: raw,
                 span: token.span,
             },
             TokenKind::Symbol => Literal::Symbol {
-                value: symbol_body(&raw),
+                value: crate::literal_values::symbol_value(&raw, self.dialect),
                 text: raw,
                 span: token.span,
             },
@@ -1060,23 +1060,4 @@ pub(super) fn through_arguments(
 pub(super) fn bare(kind: ExpressionKind) -> Expression {
     let span = kind.span();
     Expression::bare(kind, span)
-}
-
-/// A string literal's value: a single-quoted one un-doubles `''`, and a
-/// double-quoted one has no escape at all (`lexer::lex_double_quoted_string`).
-fn unescape_string(raw: &str) -> String {
-    if raw.starts_with('"') {
-        super::lexeme_body(raw).to_string()
-    } else {
-        super::lexeme_body(raw).replace("''", "'")
-    }
-}
-
-fn symbol_body(raw: &str) -> String {
-    let body = raw.trim_prefix('#');
-    if body.starts_with('\'') {
-        super::lexeme_body(body).replace("''", "'")
-    } else {
-        body.to_string()
-    }
 }
