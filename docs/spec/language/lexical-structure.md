@@ -653,9 +653,12 @@ multi-line string as its lines
 lines of a multi-line string are the lines its text spans, across its
 interpolations, and its closing line's indentation judges every one of
 them ([`lex.next.string.indentation`](#r-lex.next.string.indentation));
-a line that begins inside an interpolation belongs to the expression
-and is not judged; a multi-line string's interpolation may span lines. After an interpolation the string's text is refused
-as it would be there, a string the end of the source reaches before its
+a multi-line string's interpolation may span lines. Only the lines
+that begin in the string's text are judged by that indentation and
+stripped of it in the string's value; a line that begins inside an
+interpolation belongs to the expression and is neither judged nor
+stripped. After an interpolation the string's text is refused as it
+would be there, a string the end of the source reaches before its
 closing quote at that quote and under its rule: `'\(b)c` under
 [`lex.next.string`](#r-lex.next.string). An interpolation that the end
 of the source reaches before its `)` is refused at its string's opening

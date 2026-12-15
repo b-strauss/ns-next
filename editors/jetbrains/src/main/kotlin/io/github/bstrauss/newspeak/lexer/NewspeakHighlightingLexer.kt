@@ -48,7 +48,7 @@ class NewspeakHighlightingLexer : LexerBase() {
      * the ones open past a doc comment's first line, which its whitespace
      * and further lines change nothing of.
      */
-    private var interpolationsAtTokenEnd: List<OpenInterpolation> = emptyList()
+    private var interpolationsAtTokenEnd: OpenInterpolation? = null
 
     /**
      * [INITIAL] and [MID_LINE] are ignored: the line's start is read from the

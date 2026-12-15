@@ -3,11 +3,12 @@
 //! project and its gate"): the compiled `lex-file` runs over a comment
 //! nested 10,000 deep, an identifier of one mebibyte, a mebibyte of
 //! signed numbers, `-1` again and again, a NewspeakNext multi-line
-//! string of a mebibyte, 16,384 lines, and a NewspeakNext string
-//! interpolated 10,000 deep, each text written here into
+//! string of a mebibyte, 16,384 lines, a NewspeakNext string
+//! interpolated 10,000 deep, and a NewspeakNext multi-line string of
+//! 16,384 lines with an interpolation on each, each text written here into
 //! `target/formal-model/`, and must answer exactly the pieces each text
 //! is; then the differential run compares `ns-syntax`'s lexer with the
-//! model's over the five, through the projection, which merges every
+//! model's over the six, through the projection, which merges every
 //! sign with its number. A lexer that recursed through the native stack
 //! in proportion to its input -- a nested comment's depth as a
 //! recursion, a scanner whose call is not in tail position, a string's
@@ -18,7 +19,8 @@
 //! `TIME_LIMIT`, so that a lexer or a projection that takes time
 //! quadratic in its input -- a character read by walking the text from
 //! its start, as `signsNumber` does, or a multi-line string's lines
-//! each judged against the text from the string's start -- fails rather
+//! each judged against the text from the string's start, or the lines
+//! read so far copied at each interpolation -- fails rather
 //! than taking hours:
 //! the proofs, which say nothing of the stack or of time, are not the
 //! only thing that holds the property. The pieces stay out of the gate's
@@ -83,6 +85,13 @@ const INTERPOLATION_HEAD: &str = "'\\(";
 /// The text that closes one level of the interpolated string: the `)`
 /// that closes its interpolation and the string's closing quote.
 const INTERPOLATION_TAIL: &str = ")'";
+
+/// One line of the multi-line string with an interpolation on each: two
+/// spaces of indentation, text, an interpolation of `x` and more text.
+const INTERPOLATED_LINE: &str = "  a \\(x) b\n";
+
+/// Where `x` stands in `INTERPOLATED_LINE`, just past its `\(`.
+const INTERPOLATED_EXPRESSION: usize = 6;
 
 /// How many signed numbers, `-1` each, the text of signed numbers holds:
 /// a mebibyte of them.
@@ -375,6 +384,7 @@ pub fn inputs() -> Vec<LongInput> {
     interpolated_pieces.push_str(&format!(
         "token endOfInput {interpolated_length} {interpolated_length} joined\n"
     ));
+    let interpolated_lines = interpolated_lines();
     vec![
         LongInput {
             name: "nested-comment.ns",
@@ -411,12 +421,65 @@ pub fn inputs() -> Vec<LongInput> {
             text: interpolated.into_bytes(),
             expected: interpolated_pieces,
         },
+        interpolated_lines,
     ]
+}
+
+/// A multi-line string of `MULTI_LINE_LINES` lines, each with one
+/// interpolation: the head through the first line's `\(`, then on each
+/// line `x` and a middle from its `)` to the next line's `\(`, the last
+/// a tail through the closing `"""`. A lexer that copied the lines read
+/// so far at every interpolation took time quadratic in the lines.
+fn interpolated_lines() -> LongInput {
+    let text = [
+        NEXT_HEADER,
+        "\"\"\"\n",
+        &INTERPOLATED_LINE.repeat(MULTI_LINE_LINES),
+        "  \"\"\"",
+    ]
+    .concat();
+    let length = text.len();
+    let string_start = NEXT_HEADER.len();
+    let header_end = string_start - 1;
+    let first_line = string_start + "\"\"\"\n".len();
+    let line_start = |line: usize| first_line + line * INTERPOLATED_LINE.len();
+    let mut expected = format!(
+        "token identifier 0 {header_end} alone\nwhitespace {header_end} {string_start}\n\
+         token stringHead {string_start} {} alone\n",
+        line_start(0) + INTERPOLATED_EXPRESSION
+    );
+    for line in 0..MULTI_LINE_LINES {
+        let expression = line_start(line) + INTERPOLATED_EXPRESSION;
+        expected.push_str(&format!(
+            "token identifier {expression} {} joined\n",
+            expression + 1
+        ));
+        let segment_end = if line + 1 < MULTI_LINE_LINES {
+            line_start(line + 1) + INTERPOLATED_EXPRESSION
+        } else {
+            length
+        };
+        let kind = if line + 1 < MULTI_LINE_LINES {
+            "stringMiddle"
+        } else {
+            "stringTail"
+        };
+        expected.push_str(&format!(
+            "token {kind} {} {segment_end} joined\n",
+            expression + 1
+        ));
+    }
+    expected.push_str(&format!("token endOfInput {length} {length} joined\n"));
+    LongInput {
+        name: "interpolated-lines.ns",
+        text: text.into_bytes(),
+        expected,
+    }
 }
 
 /// Each text written and lexed by the compiled `lex-file` in the formal
 /// model's directory, its output compared with the pieces it has, then
-/// the five compared with `ns-syntax`'s reading by the differential
+/// the six compared with `ns-syntax`'s reading by the differential
 /// run; every run refused after `TIME_LIMIT`, and a line a text and one
 /// for the comparison saying how long each took.
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
@@ -604,7 +667,8 @@ mod tests {
                 IDENTIFIER_BYTES,
                 2 * SIGNED_NUMBERS,
                 NEXT_HEADER.len() + 4 + MULTI_LINE_LINES * MULTI_LINE_WIDTH + 5,
-                NEXT_HEADER.len() + 5 * NESTING + 1
+                NEXT_HEADER.len() + 5 * NESTING + 1,
+                NEXT_HEADER.len() + 4 + MULTI_LINE_LINES * INTERPOLATED_LINE.len() + 5
             ]
         );
         for input in &inputs {

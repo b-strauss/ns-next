@@ -197,14 +197,6 @@ class NewspeakLexerTest {
     }
 
     /**
-     * Raw strings of 400,000 `#`s and 400,000 quotes or closing `\"\"\"`s that
-     * no `#` follows are read in linear time: each quote looks at the chars
-     * after it until the first that is no `#`. Read so, they take a few
-     * hundredths of a second; a check that built the closing `#`s at every
-     * quote took time quadratic in the text, over a minute, which the
-     * timeout refuses.
-     */
-    /**
      * A NewspeakNext string's interpolation is the head, the expression's
      * own tokens and the tail, a middle between two; a `(` inside it is
      * counted, a string inside it interpolates in its turn, and a raw
@@ -241,6 +233,14 @@ class NewspeakLexerTest {
         assertEquals(STRING_TAIL to ")'", tokens.last())
     }
 
+    /**
+     * Raw strings of 400,000 `#`s and 400,000 quotes or closing `\"\"\"`s that
+     * no `#` follows are read in linear time: each quote looks at the chars
+     * after it until the first that is no `#`. Read so, they take a few
+     * hundredths of a second; a check that built the closing `#`s at every
+     * quote took time quadratic in the text, over a minute, which the
+     * timeout refuses.
+     */
     @Test(timeout = 10_000) fun aRawStringOfManyHashesAndQuotesIsReadInLinearTime() {
         val count = 400_000
         val hashes = "#".repeat(count)

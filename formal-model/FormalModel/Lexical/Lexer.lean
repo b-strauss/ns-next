@@ -1648,8 +1648,10 @@ theorem multiLineHeadLinesEnd_advances {opening : Nat} {read : List (Nat × List
 
 /-- An interpolation the lexer holds open: the interpolation, and, of a
 multi-line string, each of its lines read so far with its characters
-from its start on, which the closing line's indentation is judged
-against without walking the text again. -/
+from its start on, the latest first, so that a line read is added in
+one step and the lines are put in order once, at the string's closing
+line, whose indentation they are judged against without walking the
+text again. -/
 abbrev OpenInterpolation := Interpolation × List (Nat × List Char)
 
 /-- A NewspeakNext string's head at `position`, `rest` its characters
@@ -1666,7 +1668,7 @@ def interpolationHeadEnd (rest : List Char) (position : Nat) : Option (OpenInter
       | none => none
       | some first =>
         (multiLineHeadLinesEnd position [] first.2 first.1).map fun found =>
-          ((⟨.multiLine, position, 0, found.1.map Prod.fst⟩, found.1), found.2)
+          ((⟨.multiLine, position, 0, found.1.reverse.map Prod.fst⟩, found.1.reverse), found.2)
     else
       (nextStringHeadEnd '"' after (position + 1)).map fun scan =>
         ((⟨.quoted '"', position, 0, []⟩, []), scan)
@@ -1737,13 +1739,13 @@ def segmentEnd (frame : Interpolation) (entries : List (Nat × List Char)) (rest
       | .ok first =>
         match multiLineHeadLinesEnd frame.opening [] first.2 first.1 with
         | some found =>
-          .ok (some ({ frame with lines := frame.lines ++ found.1.map Prod.fst },
-            entries ++ found.1), found.2)
+          .ok (some ({ frame with lines := found.1.reverse.map Prod.fst ++ frame.lines },
+            found.1.reverse ++ entries), found.2)
         | none =>
           match multiLineLinesEnd frame.opening [] first.2 first.1 with
           | .error refused => .error refused
           | .ok scan =>
-            match firstUnindented scan.indentation (entries ++ scan.lines) with
+            match firstUnindented scan.indentation (entries.reverse ++ scan.lines) with
             | some line => .error ⟨.nextStringIndentation, line⟩
             | none => .ok (none, (scan.stop, scan.after))
 

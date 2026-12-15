@@ -14,15 +14,26 @@ enum class NewspeakDialect(val languageId: String) {
 /**
  * `OpenInterpolation`: an interpolation whose `\(` has been read and whose
  * closing `)` has not (`lex.next.string.interpolation`) -- the quote of
- * its one-line string, null for a multi-line string, and how many of the
+ * its one-line string, null for a multi-line string, how many of the
  * expression's own `(` are open, so that only a `)` none of them takes
- * closes it; [below] is the hash of the interpolations it is nested in,
- * so that the state's hash of them all takes one step whatever the depth
- * (`NewspeakLexer.stateOf`).
+ * closes it, and the interpolation it is nested in, [outer].
+ *
+ * The open interpolations are this immutable list, the innermost first:
+ * counting a parenthesis makes a new innermost frame sharing the outer
+ * ones, so that keeping the interpolations open at a token, as the
+ * highlighting lexer does where it reads ahead, takes one step at any
+ * depth, never a copy of them.
  */
-internal data class OpenInterpolation(val quote: Char?, var parentheses: Int, val below: Int) {
-    /** The hash of this interpolation and every one it is nested in. */
-    fun hash(): Int = 31 * (31 * below + (quote?.code ?: 0)) + parentheses
+internal class OpenInterpolation(val quote: Char?, val parentheses: Int, val outer: OpenInterpolation?) {
+    /**
+     * The hash of this interpolation and every one it is nested in,
+     * computed once from [outer]'s, so that the state takes one step
+     * whatever the depth (`NewspeakLexer.stateOf`).
+     */
+    val hash: Int = 31 * (31 * (outer?.hash ?: 0) + (quote?.code ?: 0)) + parentheses
+
+    /** This interpolation with [count] of its expression's `(` open. */
+    fun withParentheses(count: Int) = OpenInterpolation(quote, count, outer)
 }
 
 /**
@@ -41,11 +52,11 @@ class NewspeakLexer : LexerBase() {
     private var position = 0
 
     /**
-     * The interpolations open at the cursor, the innermost last: a stack,
-     * not the call stack, as the Rust lexer's, so that an interpolation
-     * nested as deep as the text likes costs no stack.
+     * The innermost interpolation open at the cursor, the others reached
+     * through it: a stack, not the call stack, as the Rust lexer's, so that
+     * an interpolation nested as deep as the text likes costs no stack.
      */
-    private var interpolations = ArrayList<OpenInterpolation>()
+    private var innermost: OpenInterpolation? = null
 
     /** The state at [tokenStart], [stateOf] the interpolations open there. */
     private var tokenState = INITIAL
@@ -67,7 +78,7 @@ class NewspeakLexer : LexerBase() {
      */
     override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int) {
         readBuffer(buffer, endOffset)
-        interpolations = ArrayList()
+        innermost = null
         tokenEnd = 0
         if (initialState != INITIAL) {
             while (tokenEnd < startOffset) {
@@ -84,15 +95,18 @@ class NewspeakLexer : LexerBase() {
      * [interpolationsSnapshot] answered them at a token that ends at
      * [startOffset]: the highlighting lexer's way back after it read ahead.
      */
-    internal fun resume(buffer: CharSequence, startOffset: Int, endOffset: Int, saved: List<OpenInterpolation>) {
+    internal fun resume(buffer: CharSequence, startOffset: Int, endOffset: Int, saved: OpenInterpolation?) {
         readBuffer(buffer, endOffset)
-        interpolations = ArrayList(saved.map { open -> open.copy() })
+        innermost = saved
         tokenEnd = startOffset
         advance()
     }
 
-    /** A copy of the interpolations open past the current token, for [resume]. */
-    internal fun interpolationsSnapshot(): List<OpenInterpolation> = interpolations.map { open -> open.copy() }
+    /**
+     * The interpolations open past the current token, for [resume]: the
+     * frames are immutable, so the innermost stands for them all.
+     */
+    internal fun interpolationsSnapshot(): OpenInterpolation? = innermost
 
     private fun readBuffer(buffer: CharSequence, endOffset: Int) {
         this.buffer = buffer
@@ -155,7 +169,7 @@ class NewspeakLexer : LexerBase() {
             return
         }
         position = tokenStart
-        tokenState = stateOf(interpolations)
+        tokenState = stateOf(innermost)
         val type = lexOne()
         currentType = type
         tokenEnd = position
@@ -195,16 +209,16 @@ class NewspeakLexer : LexerBase() {
             // Inside an interpolation a `(` is counted, so that only the `)`
             // none takes closes it (`lex.next.string.interpolation`).
             character == '(' -> {
-                interpolations.lastOrNull()?.let { open -> open.parentheses += 1 }
+                innermost = innermost?.let { open -> open.withParentheses(open.parentheses + 1) }
                 single(Types.LEFT_PARENTHESIS)
             }
             character == ')' -> {
-                val open = interpolations.lastOrNull()
+                val open = innermost
                 when {
                     open == null -> single(Types.RIGHT_PARENTHESIS)
-                    open.parentheses == 0 -> lexStringAfterInterpolation()
+                    open.parentheses == 0 -> lexStringAfterInterpolation(open)
                     else -> {
-                        open.parentheses -= 1
+                        innermost = open.withParentheses(open.parentheses - 1)
                         single(Types.RIGHT_PARENTHESIS)
                     }
                 }
@@ -525,7 +539,7 @@ class NewspeakLexer : LexerBase() {
      * closed by [quote] or, null, a multi-line one.
      */
     private fun openInterpolation(quote: Char?): IElementType {
-        interpolations.add(OpenInterpolation(quote, 0, interpolations.lastOrNull()?.hash() ?: 0))
+        innermost = OpenInterpolation(quote, 0, innermost)
         return Types.STRING_HEAD
     }
 
@@ -533,11 +547,12 @@ class NewspeakLexer : LexerBase() {
      * `lex_string_after_interpolation`: the string's text from the `)` at
      * the cursor, which closes the innermost interpolation, to past the next
      * interpolation's `\(`, a middle, or past the string's closing
-     * delimiter, its tail (`lex.next.string.interpolation`).
+     * delimiter, its tail (`lex.next.string.interpolation`). [open] is the
+     * innermost interpolation, which a tail closes.
      */
-    private fun lexStringAfterInterpolation(): IElementType {
+    private fun lexStringAfterInterpolation(open: OpenInterpolation): IElementType {
         position += 1
-        val open = interpolations.removeAt(interpolations.size - 1)
+        innermost = open.outer
         val quote = open.quote
         val interpolates = if (quote != null) {
             scanOneLineText(quote, interpolates = true)
@@ -545,7 +560,7 @@ class NewspeakLexer : LexerBase() {
             scanMultiLineText(atLineStart = false, raw = false, hashes = 0)
         }
         if (!interpolates) return Types.STRING_TAIL
-        interpolations.add(open)
+        innermost = open
         return Types.STRING_MIDDLE
     }
 
@@ -810,17 +825,15 @@ class NewspeakLexer : LexerBase() {
         const val INITIAL = 0
 
         /**
-         * The state of a token inside [open] interpolations: [INITIAL]
-         * outside every one, otherwise a number from 2 up, a hash of each
-         * open interpolation's string and parentheses, so that it never
-         * equals the highlighting lexer's own states, `0` and `1`. The
-         * innermost holds the hash of the ones around it, so that the state
-         * takes one step at any depth, never a walk of the stack a token.
+         * The state of a token inside the interpolations [innermost] and
+         * those around it: [INITIAL] outside every one, otherwise a number
+         * from 2 up, a hash of each open interpolation's string and
+         * parentheses, so that it never equals the highlighting lexer's own
+         * states, `0` and `1`. The innermost holds the hash of them all, so
+         * that the state takes one step at any depth.
          */
-        internal fun stateOf(open: List<OpenInterpolation>): Int {
-            val innermost = open.lastOrNull() ?: return INITIAL
-            return 2 + (innermost.hash() and 0x3FFFFFFF)
-        }
+        internal fun stateOf(innermost: OpenInterpolation?): Int =
+            if (innermost == null) INITIAL else 2 + (innermost.hash and 0x3FFFFFFF)
 
         /** The Rust lexer's `SPECIAL`, §4.2's `specialCharacter`: `-` only starts a binary selector. */
         private const val SPECIAL = "+*/\\~<>=&|@%,?!"

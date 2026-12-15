@@ -3492,11 +3492,12 @@ theorem interpolationHeadEnd_sound (rest : List Char) (position : Nat)
           obtain ⟨entries, listed, lines, entriesLocated⟩ := sound result.1 result.2 found
           simp only [List.reverse_nil, List.nil_append] at listed
           refine ⟨?_, ?_, ?_⟩
-          · rw [listed]
+          · rw [listed, List.map_reverse]
             exact InterpolationHead.multiLine opens lineEnding lines
           · rfl
           · rw [listed]
-            exact entriesLocated
+            intro entry member
+            exact entriesLocated entry (List.mem_reverse.mp member)
         | none =>
           refine ⟨fun _ _ scanned => by simp at scanned, fun _ stop frame head => ?_⟩
           cases head with
@@ -3612,16 +3613,16 @@ theorem segmentEnd_sound (frame : Interpolation) (entries : List (Nat × List Ch
           obtain ⟨added, listed, lines, addedLocated⟩ := linesSound found.1 found.2 headLines
           simp only [List.reverse_nil, List.nil_append] at listed
           refine ⟨?_, ?_⟩
-          · simp only [Option.map_some, listed]
+          · simp only [Option.map_some, listed, List.map_reverse]
             exact SegmentRead.linesMiddle form lineRest lines
           · intro opened same
             cases same
             refine ⟨by simp [linesListed, listed], ?_⟩
             intro entry member
             rcases List.mem_append.mp member with member | member
-            · exact linesLocated entry member
             · rw [listed] at member
-              exact addedLocated entry member
+              exact addedLocated entry (List.mem_reverse.mp member)
+            · exact linesLocated entry member
         | none =>
           dsimp only
           obtain ⟨closedSound, closedFails⟩ :=
@@ -3636,17 +3637,17 @@ theorem segmentEnd_sound (frame : Interpolation) (entries : List (Nat × List Ch
             dsimp only
             obtain ⟨lines, listed, read, entriesLocated, stops⟩ := closedSound scan closed
             simp only [List.reverse_nil, List.nil_append] at listed
-            have allLocated : ∀ entry ∈ entries ++ scan.lines,
+            have allLocated : ∀ entry ∈ entries.reverse ++ scan.lines,
                 restAt text entry.1 = some entry.2 := by
               intro entry member
               rcases List.mem_append.mp member with member | member
-              · exact linesLocated entry member
+              · exact linesLocated entry (List.mem_reverse.mp member)
               · rw [listed] at member
                 exact entriesLocated entry member
             have found := firstUnindented_eq (text := text) scan.indentation _ allLocated
-            have starts : (entries ++ scan.lines).map Prod.fst =
-                frame.lines ++ lines.map Prod.fst := by
-              simp [linesListed, listed]
+            have starts : (entries.reverse ++ scan.lines).map Prod.fst =
+                frame.lines.reverse ++ lines.map Prod.fst := by
+              simp [linesListed, listed, List.map_reverse]
             rw [starts] at found
             split
             · rename_i line unindented
@@ -3659,7 +3660,7 @@ theorem segmentEnd_sound (frame : Interpolation) (entries : List (Nat × List Ch
               simp only [Except.ok.injEq, Prod.mk.injEq] at scanned
               obtain ⟨rfl, rfl⟩ := scanned
               rw [found, List.find?_eq_none] at indented
-              have all : (frame.lines ++ lines.map Prod.fst).all
+              have all : (frame.lines.reverse ++ lines.map Prod.fst).all
                   (lineIndented text scan.indentation) = true := by
                 rw [List.all_eq_true]
                 intro line member

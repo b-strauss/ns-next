@@ -757,7 +757,9 @@ named by the declarations that state it in a `-- spec:` line, about
   one-line string's text or a multi-line string's lines up to the first
   `\(`, `MultiLineHeadLines`) opens an interpolation (`Interpolation`,
   its string's form, its opening quote, how many of its expression's own
-  `(` are open and, of a multi-line string, the lines read so far), the
+  `(` are open and, of a multi-line string, the lines read so far, the
+  latest first, so that the lexer adds an interpolation's lines in one
+  step and puts them in order once, at the closing line), the
   expression's own pieces are lexemes as anywhere else, `(` and `)`
   counted (`countParentheses`), and the `)` that no `(` takes
   (`closesInterpolation`) reads the string's text on, to the next
@@ -2968,8 +2970,10 @@ blocks held to what `lake exe generate-grammar` prints ("The book"); the
 compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep,
 an identifier of one mebibyte, a mebibyte of signed numbers, `-1`
 again and again, a NewspeakNext multi-line string of a mebibyte in
-16,384 lines and a NewspeakNext string interpolated 10,000 deep, their
-pieces checked, and the differential run over the five, every run refused after 60 seconds -- the proofs say nothing of
+16,384 lines, a NewspeakNext string interpolated 10,000 deep and a
+NewspeakNext multi-line string of 16,384 lines with an interpolation
+on each, their pieces checked, and the differential run over the six,
+every run refused after 60 seconds -- the proofs say nothing of
 the stack or of time, and a lexer that recursed as deep as its input
 would overflow the stack on one of them, a lexer or a projection
 quadratic in its input take hours on one -- then a chain of 100,000

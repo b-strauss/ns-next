@@ -823,8 +823,9 @@ inductive InterpolatedForm where
 /-- An interpolation open where the reading stands: the form of its
 string, the string's opening quote, how many of the expression's own
 `(` are open, and, of a multi-line string, the start of every line of
-its text read so far, which its closing line's indentation is judged
-against (`r[lex.next.string.indentation]`). -/
+its text read so far, the latest first, so that a line read is added in
+one step however many stand before it, which its closing line's
+indentation is judged against (`r[lex.next.string.indentation]`). -/
 -- spec: lex.next.string.interpolation
 structure Interpolation where
   form : InterpolatedForm
@@ -900,7 +901,7 @@ inductive InterpolationHead (text : String) (start : Nat) : Nat → Interpolatio
   | multiLine (opens : standsAt text start tripleQuote = true)
       (ending : LineEnding text (start + 3) first)
       (lines : MultiLineHeadLines text first starts stop) :
-      InterpolationHead text start stop ⟨.multiLine, start, 0, starts⟩
+      InterpolationHead text start stop ⟨.multiLine, start, 0, starts.reverse⟩
 
 /-- A string's text after the `)` that closes the interpolation
 `frame`, from `position`, just past the `)`, to `stop`: past the `\(`
@@ -923,10 +924,11 @@ inductive SegmentRead (text : String) (frame : Interpolation) :
       SegmentRead text frame position stop (some frame)
   | linesMiddle (form : frame.form = .multiLine) (line : LineRest text position next)
       (lines : MultiLineHeadLines text next starts stop) :
-      SegmentRead text frame position stop (some { frame with lines := frame.lines ++ starts })
+      SegmentRead text frame position stop
+        (some { frame with lines := starts.reverse ++ frame.lines })
   | linesTail (form : frame.form = .multiLine) (line : LineRest text position next)
       (lines : MultiLineLines text next starts indentation closingStart)
-      (indented : (frame.lines ++ starts).all (lineIndented text indentation) = true) :
+      (indented : (frame.lines.reverse ++ starts).all (lineIndented text indentation) = true) :
       SegmentRead text frame position (closingStart + byteLength (indentation ++ tripleQuote))
         none
 
@@ -952,7 +954,7 @@ inductive SegmentRefused (text : String) (frame : Interpolation) : Nat → Refus
   | unindented (form : frame.form = .multiLine) (first : LineRest text position next)
       (lines : MultiLineLines text next starts indentation closingStart)
       (unindented :
-        (frame.lines ++ starts).find? (fun line => !lineIndented text indentation line) =
+        (frame.lines.reverse ++ starts).find? (fun line => !lineIndented text indentation line) =
           some line) :
       SegmentRefused text frame position ⟨.nextStringIndentation, line⟩
 

@@ -1662,7 +1662,10 @@ Components:
   a middle between two (`r[lex.next.string.interpolation]`), all three
   coloured as strings, and which `)` closes an interpolation depends on the
   interpolations open before it, which the lexer keeps as a stack of its
-  own, as the Rust lexer does. A token inside one has a state from 2 up, a
+  own, as the Rust lexer does: an immutable list, the innermost first, a
+  counted parenthesis a new innermost frame sharing the outer ones, so
+  that the highlighting lexer keeps the interpolations open at a token
+  in one step at any depth. A token inside one has a state from 2 up, a
   hash of the open interpolations kept with the innermost so that it costs
   one step at any depth, so that the editor restarts its relex only outside
   every interpolation and stops it only at a token whose interpolations
