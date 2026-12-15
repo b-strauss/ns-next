@@ -15,112 +15,6 @@ namespace FormalModel.Lexical
 
 variable {dialect : Dialect} {separated : Bool}
 
-/-! ## Facts about positions -/
-
-theorem standsAt_head {text : String} {position : Nat} {character : Char} {rest : List Char}
-    (stands : standsAt text position (character :: rest) = true) :
-    characterAt text position = some character := by
-  unfold standsAt at stands
-  unfold characterAt
-  split at stands
-  · rename_i suffix equation
-    rw [equation]
-    cases suffix with
-    | nil => simp [List.isPrefixOf] at stands
-    | cons head tail =>
-      simp only [List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at stands
-      simp [stands.1]
-  · simp at stands
-
-theorem isEnd_no_character {text : String} {position : Nat}
-    (ends : isEnd text position = true) : characterAt text position = none := by
-  unfold isEnd at ends
-  unfold characterAt
-  split at ends
-  · rename_i equation
-    simp [equation]
-  · simp at ends
-
-theorem characterIs_of {text : String} {position : Nat} {character : Char} {holds : Char → Bool}
-    (first : characterAt text position = some character) :
-    characterIs text position holds = holds character := by
-  simp [characterIs, first]
-
-theorem standsAt_not_end {text : String} {position : Nat} {character : Char} {rest : List Char}
-    (stands : standsAt text position (character :: rest) = true)
-    (ends : isEnd text position = true) : False := by
-  have := standsAt_head stands
-  rw [isEnd_no_character ends] at this
-  cases this
-
-/-- Two characters at one position are one. -/
-theorem same_character {text : String} {position : Nat} {first second : Char}
-    (atFirst : characterAt text position = some first)
-    (atSecond : characterAt text position = some second) : first = second := by
-  rw [atFirst] at atSecond
-  cases atSecond
-  rfl
-
-/-- Past a character that begins at `position`, the characters after it
-begin. -/
-theorem suffixAt_step : ∀ (characters : List Char) (position : Nat) (character : Char)
-    (rest : List Char), suffixAt characters position = some (character :: rest) →
-    suffixAt characters (position + character.utf8Size) = some rest
-  | [], 0, _, _, equation => by simp [suffixAt] at equation
-  | [], _ + 1, _, _, equation => by simp [suffixAt] at equation
-  | head :: tail, 0, character, rest, equation => by
-    simp [suffixAt] at equation
-    obtain ⟨rfl, rfl⟩ := equation
-    have positive := Char.utf8Size_pos head
-    obtain ⟨size, sized⟩ : ∃ size, head.utf8Size = size + 1 := ⟨head.utf8Size - 1, by omega⟩
-    rw [Nat.zero_add, sized]
-    simp [suffixAt, sized]
-  | head :: tail, position + 1, character, rest, equation => by
-    simp only [suffixAt] at equation
-    split at equation
-    · cases equation
-    · have stepped := suffixAt_step tail _ character rest equation
-      have positive := Char.utf8Size_pos character
-      obtain ⟨size, sized⟩ : ∃ size, position + 1 + character.utf8Size = size + 1 :=
-        ⟨position + character.utf8Size, by omega⟩
-      rw [sized]
-      simp only [suffixAt]
-      split
-      · exfalso; omega
-      · have shift : size + 1 - head.utf8Size =
-            position + 1 - head.utf8Size + character.utf8Size := by omega
-        rw [shift]
-        exact stepped
-
-/-- Where a spelling stands, its rest stands past its first character. -/
-theorem standsAt_tail {text : String} {position : Nat} {character : Char} {rest : List Char}
-    (stands : standsAt text position (character :: rest) = true) :
-    standsAt text (position + character.utf8Size) rest = true := by
-  unfold standsAt at stands ⊢
-  unfold restAt at stands ⊢
-  split at stands
-  · rename_i suffix equation
-    cases suffix with
-    | nil => simp [List.isPrefixOf] at stands
-    | cons head tail =>
-      simp only [List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at stands
-      obtain ⟨same, prefixed⟩ := stands
-      cases same
-      rw [suffixAt_step _ _ _ _ equation]
-      exact prefixed
-  · simp at stands
-
-/-- Two spellings that stand at one position and begin alike go on
-alike. -/
-theorem standsAt_second {text : String} {position : Nat} {first second other : Char}
-    {rest otherRest : List Char}
-    (stands : standsAt text position (first :: second :: rest) = true)
-    (otherStands : standsAt text position (first :: other :: otherRest) = true) :
-    second = other := by
-  have tail := standsAt_head (standsAt_tail stands)
-  have otherTail := standsAt_head (standsAt_tail otherStands)
-  exact same_character tail otherTail
-
 /-! ## Productions -/
 
 theorem Run.deterministic {text : String} {holds : Char → Bool} {position stop otherStop : Nat}
@@ -700,6 +594,195 @@ theorem Keywords.first {text : String} {start stop : Nat} (keywords : Keywords t
   | one keyword => cases keyword with | intro name _ _ => exact ⟨_, name⟩
   | more keyword _ => cases keyword with | intro name _ _ => exact ⟨_, name⟩
 
+/-! ## NewspeakNext's strings -/
+
+/-- No dialect is both. -/
+theorem three_not_next (three : dialect = .newspeak3) (next : dialect = .newspeakNext) : False := by
+  rw [three] at next
+  cases next
+
+theorem production_escape : production .escape = .sequence [.literal ['\\'], escapeBody] := rfl
+
+/-- An escape begins with its `\` and reads past it. -/
+theorem escape_begins {text : String} {position next : Nat}
+    (escaped : Matches text position (.rule .escape) (some next)) :
+    characterAt text position = some '\\' ∧ position + 1 ≤ next := by
+  cases escaped with
+  | rule inner =>
+    rw [production_escape] at inner
+    cases inner with
+    | sequenceStep first rest =>
+      cases first with
+      | literalStands stands =>
+        have single : byteLength ['\\'] = 1 := rfl
+        have := rest.le rfl
+        exact ⟨standsAt_head stands, by omega⟩
+
+theorem NextStringRest.deterministic {quote : Char} {text : String} {position stop otherStop : Nat}
+    (notBackslash : quote ≠ '\\') (first : NextStringRest quote text position stop)
+    (second : NextStringRest quote text position otherStop) : stop = otherStop := by
+  induction first generalizing otherStop with
+  | close closes =>
+    cases second with
+    | close => rfl
+    | escape escaped _ =>
+      exact absurd (same_character closes (escape_begins escaped).1) notBackslash
+    | character atFirst notQuote _ => exact absurd (same_character closes atFirst).symm notQuote
+  | escape escaped _ inductionHypothesis =>
+    cases second with
+    | close closes =>
+      exact absurd (same_character closes (escape_begins escaped).1) notBackslash
+    | escape otherEscaped rest =>
+      cases escaped.deterministic otherEscaped
+      exact inductionHypothesis rest
+    | character atFirst _ otherNotBackslash _ =>
+      exact absurd (same_character atFirst (escape_begins escaped).1) otherNotBackslash
+  | character atFirst notQuote characterNotBackslash _ _ inductionHypothesis =>
+    cases second with
+    | close closes => exact absurd (same_character closes atFirst).symm notQuote
+    | escape escaped _ =>
+      exact absurd (same_character atFirst (escape_begins escaped).1) characterNotBackslash
+    | character atSecond _ _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem backslash_not_lineBreak : isLineBreak '\\' = false := rfl
+
+/-- A string that closes is not refused. -/
+theorem NextStringRest.not_fails {quote : Char} {text : String} {opening position stop : Nat}
+    {refused : Refusal} (notBackslash : quote ≠ '\\') (notBreak : isLineBreak quote = false)
+    (closed : NextStringRest quote text position stop)
+    (fails : NextStringFails quote text opening position refused) : False := by
+  induction closed with
+  | close closes =>
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at closes; cases closes
+    | lineBreak atFirst breaks =>
+      cases same_character closes atFirst
+      rw [notBreak] at breaks
+      cases breaks
+    | invalidEscape backslash _ => exact notBackslash (same_character closes backslash)
+    | escape escaped _ => exact notBackslash (same_character closes (escape_begins escaped).1)
+    | character atFirst notQuote _ _ _ => exact notQuote (same_character closes atFirst).symm
+  | escape escaped _ inductionHypothesis =>
+    have backslash := (escape_begins escaped).1
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | lineBreak atFirst breaks =>
+      cases same_character backslash atFirst
+      rw [backslash_not_lineBreak] at breaks
+      cases breaks
+    | invalidEscape _ invalid => cases escaped.deterministic invalid
+    | escape otherEscaped rest =>
+      cases escaped.deterministic otherEscaped
+      exact inductionHypothesis rest
+    | character atFirst _ otherNotBackslash _ _ =>
+      exact otherNotBackslash (same_character atFirst backslash)
+  | character atFirst _ characterNotBackslash notLineBreak _ inductionHypothesis =>
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | lineBreak atSecond breaks =>
+      cases same_character atFirst atSecond
+      rw [notLineBreak] at breaks
+      cases breaks
+    | invalidEscape backslash _ => exact characterNotBackslash (same_character atFirst backslash)
+    | escape escaped _ =>
+      exact characterNotBackslash (same_character atFirst (escape_begins escaped).1)
+    | character atSecond _ _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+/-- A string is refused for one reason, the first problem met. -/
+theorem NextStringFails.deterministic {quote : Char} {text : String} {opening position : Nat}
+    {refused other : Refusal} (first : NextStringFails quote text opening position refused)
+    (second : NextStringFails quote text opening position other) : refused = other := by
+  induction first generalizing other with
+  | atEnd ends =>
+    cases second with
+    | atEnd => rfl
+    | lineBreak atFirst _ => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | invalidEscape backslash _ => rw [isEnd_no_character ends] at backslash; cases backslash
+    | escape escaped _ =>
+      have backslash := (escape_begins escaped).1
+      rw [isEnd_no_character ends] at backslash
+      cases backslash
+    | character atFirst _ _ _ _ => rw [isEnd_no_character ends] at atFirst; cases atFirst
+  | lineBreak atFirst breaks =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | lineBreak => rfl
+    | invalidEscape backslash _ =>
+      cases same_character atFirst backslash
+      rw [backslash_not_lineBreak] at breaks
+      cases breaks
+    | escape escaped _ =>
+      cases same_character atFirst (escape_begins escaped).1
+      rw [backslash_not_lineBreak] at breaks
+      cases breaks
+    | character atSecond _ _ notLineBreak _ =>
+      cases same_character atFirst atSecond
+      rw [notLineBreak] at breaks
+      cases breaks
+  | invalidEscape backslash invalid =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | lineBreak atFirst breaks =>
+      cases same_character backslash atFirst
+      rw [backslash_not_lineBreak] at breaks
+      cases breaks
+    | invalidEscape => rfl
+    | escape escaped _ => cases escaped.deterministic invalid
+    | character atFirst _ notBackslash _ _ => exact absurd (same_character atFirst backslash) notBackslash
+  | escape escaped _ inductionHypothesis =>
+    have backslash := (escape_begins escaped).1
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | lineBreak atFirst breaks =>
+      cases same_character backslash atFirst
+      rw [backslash_not_lineBreak] at breaks
+      cases breaks
+    | invalidEscape _ invalid => cases escaped.deterministic invalid
+    | escape otherEscaped rest =>
+      cases escaped.deterministic otherEscaped
+      exact inductionHypothesis rest
+    | character atFirst _ notBackslash _ _ => exact absurd (same_character atFirst backslash) notBackslash
+  | character atFirst _ notBackslash notLineBreak _ inductionHypothesis =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | lineBreak atSecond breaks =>
+      cases same_character atFirst atSecond
+      rw [notLineBreak] at breaks
+      cases breaks
+    | invalidEscape backslash _ => exact absurd (same_character atFirst backslash) notBackslash
+    | escape escaped _ => exact absurd (same_character atFirst (escape_begins escaped).1) notBackslash
+    | character atSecond _ _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+/-- A string's refusal is under one of NewspeakNext's string rules. -/
+theorem NextStringFails.rule_of {quote : Char} {text : String} {opening position : Nat}
+    {refused : Refusal} (fails : NextStringFails quote text opening position refused) :
+    refused.rule = .nextString ∨ refused.rule = .nextStringOneLine ∨
+      refused.rule = .nextStringEscapeInvalid := by
+  induction fails with
+  | atEnd => exact Or.inl rfl
+  | lineBreak => exact Or.inr (Or.inl rfl)
+  | invalidEscape => exact Or.inr (Or.inr rfl)
+  | escape _ _ inductionHypothesis => exact inductionHypothesis
+  | character _ _ _ _ _ inductionHypothesis => exact inductionHypothesis
+
+/-- A string's refusal stands at its opening quote or past it. -/
+theorem NextStringFails.after_opening {quote : Char} {text : String} {opening position : Nat}
+    {refused : Refusal} (fails : NextStringFails quote text opening position refused)
+    (opened : opening ≤ position) : opening ≤ refused.position := by
+  induction fails with
+  | atEnd => exact Nat.le_refl _
+  | lineBreak => exact opened
+  | invalidEscape => exact opened
+  | escape escaped _ inductionHypothesis =>
+    exact inductionHypothesis (by have := (escape_begins escaped).2; omega)
+  | character _ _ _ _ _ inductionHypothesis => exact inductionHypothesis (by omega)
+
 /-! ## Candidates -/
 
 /-- The characters a token of `kind` may begin with: what tells two
@@ -810,8 +893,10 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
   | decimalNumber number _ => exact number.first
   | radixNumber number _ _ => exact number.first
   | prefixedNumber _ number _ => exact number.first
-  | singleQuotedString quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
-  | doubleQuotedString string =>
+  | singleQuotedString _ quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
+  | nextSingleQuotedString _ quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
+  | nextDoubleQuotedString _ quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
+  | doubleQuotedString _ string =>
     cases string with
     | oneCharacter opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
     | general opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
@@ -940,6 +1025,11 @@ theorem BinarySelector.not_punctuation {munched : Bool} {text : String} {start s
          simp [continuesSelector, characterIs_of second, isSpecialCharacter,
            specialCharacters] at goesOn)
 
+-- The case analysis meets every pair of candidates, NewspeakNext's
+-- strings among them: it needs between 200,000 and 300,000 heartbeats
+-- (measured on 2026-12-15), the default being 200,000, so the limit
+-- stands at about twice that.
+set_option maxHeartbeats 600000 in
 /-- Two candidates over one span are one piece: the clauses that share
 a first character are disjoint where they would span the same text. -/
 theorem Candidate.same_span {text : String} {previous : Option Piece} {start stop otherStop : Nat}
@@ -952,6 +1042,7 @@ theorem Candidate.same_span {text : String} {previous : Option Piece} {start sto
   cases first <;> cases second
   all_goals first
     | (subst same; rfl)
+    | exact (three_not_next ‹dialect = .newspeak3› ‹dialect = .newspeakNext›).elim
     | (exfalso; character_classes)
     | (have := punctuation_same ‹_› ‹_› ‹_› ‹_› same
        obtain ⟨rfl, rfl⟩ := this
@@ -1009,6 +1100,8 @@ def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool 
   | .assignment => character == ':'
   | .literalArray | .symbol => character == '#'
   | .numberSeparator => isDigit character
+  | .nextString | .nextStringOneLine | .nextStringEscapeInvalid =>
+    character == '\'' || character == '"' || character == '#'
 
 theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
     {position : Nat} {refused : Refusal}
@@ -1020,27 +1113,70 @@ theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
     exact ⟨_, first, by simp [refusalStart, unexpected]⟩
   | unterminatedComment opens _ =>
     exact ⟨_, standsAt_head (character := '(') (rest := ['*']) opens, by simp [refusalStart]⟩
-  | unterminatedSingleQuoted quote _ => exact ⟨_, quote, by simp [refusalStart]⟩
-  | unterminatedSymbolString hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
-  | unterminatedDoubleQuoted quote _ _ => exact ⟨_, quote, by simp [refusalStart]⟩
+  | unterminatedSingleQuoted _ quote _ => exact ⟨_, quote, by simp [refusalStart]⟩
+  | unterminatedSymbolString _ hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
+  | unterminatedDoubleQuoted _ quote _ _ => exact ⟨_, quote, by simp [refusalStart]⟩
   | assignment stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
   | literalArray stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
   | symbolExpected hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
   | numberSeparator _ number _ =>
     obtain ⟨_, atFirst, digit⟩ := number.first
     exact ⟨_, atFirst, by simp [refusalStart, digit]⟩
+  | nextSingleQuotedString _ first fails | nextDoubleQuotedString _ first fails
+  | nextSymbolSingleQuoted _ first _ fails | nextSymbolDoubleQuoted _ first _ fails =>
+    refine ⟨_, first, ?_⟩
+    rcases fails.rule_of with ruled | ruled | ruled <;> simp [refusalStart, ruled]
 
-theorem symbolString_not_literalArray {text : String} {position : Nat}
-    (quote : characterAt text (position + 1) = some '\'')
+theorem symbolString_not_literalArray {text : String} {position : Nat} {quote : Char}
+    (quoted : characterAt text (position + 1) = some quote) (notParenthesis : quote ≠ '(')
     (stands : standsAt text position ['#', '('] = true) : False := by
   have parenthesis : characterAt text (position + 1) = some '(' :=
     standsAt_head (standsAt_tail stands)
-  cases same_character quote parenthesis
+  exact notParenthesis (same_character quoted parenthesis)
 
 theorem symbolString_not_symbolExpected {text : String} {position : Nat}
     (quote : characterAt text (position + 1) = some '\'')
-    (noForm : symbolFormBegins text (position + 1) = false) : False := by
+    (noForm : symbolFormBegins dialect text (position + 1) = false) : False := by
   simp [symbolFormBegins, characterIs_of quote] at noForm
+
+theorem symbolDoubleQuoted_not_symbolExpected {text : String} {position : Nat}
+    (next : dialect = .newspeakNext) (quote : characterAt text (position + 1) = some '"')
+    (noForm : symbolFormBegins dialect text (position + 1) = false) : False := by
+  subst next
+  simp [symbolFormBegins, characterIs_of quote] at noForm
+
+/-- Where two characters stand at one position, what follows from
+their being one follows. -/
+theorem same_character_then {text : String} {position : Nat} {character quote : Char}
+    {goal : Prop} (atFirst : characterAt text position = some character)
+    (quoted : characterAt text position = some quote) (continuation : character = quote → goal) :
+    goal :=
+  continuation (same_character atFirst quoted)
+
+/-- Two different characters never stand at one position. -/
+theorem characters_differ {text : String} {position : Nat} {first second : Char}
+    (atFirst : characterAt text position = some first)
+    (atSecond : characterAt text position = some second) (differ : first ≠ second) : False :=
+  differ (same_character atFirst atSecond)
+
+/-- Closes a goal where two of a quote, a double quote and `#` stand at
+one position: at the refusal's position or one past it. -/
+syntax "quotes_clash" : tactic
+macro_rules
+  | `(tactic| quotes_clash) =>
+    `(tactic| first
+      | exact characters_differ ‹characterAt _ _ = some '\''› ‹characterAt _ _ = some '"'›
+          (by decide)
+      | exact characters_differ ‹characterAt _ _ = some '"'› ‹characterAt _ _ = some '\''›
+          (by decide)
+      | exact characters_differ ‹characterAt _ _ = some '\''› ‹characterAt _ _ = some '#'›
+          (by decide)
+      | exact characters_differ ‹characterAt _ _ = some '#'› ‹characterAt _ _ = some '\''›
+          (by decide)
+      | exact characters_differ ‹characterAt _ _ = some '"'› ‹characterAt _ _ = some '#'›
+          (by decide)
+      | exact characters_differ ‹characterAt _ _ = some '#'› ‹characterAt _ _ = some '"'›
+          (by decide))
 
 theorem literalArray_not_symbolExpected {text : String} {position : Nat}
     (stands : standsAt text position ['#', '('] = true)
@@ -1060,6 +1196,11 @@ macro_rules
         isDigit, startsBinarySelector, isSpecialCharacter, specialCharacters, beginsSomething,
         Char.le_def, Char.ext_iff, UInt32.le_iff_toNat_le, ← UInt32.toNat_inj] at * <;> omega))
 
+-- The case analysis meets every pair of refusals or of a candidate and
+-- a refusal, NewspeakNext's strings among them: it needs between
+-- 300,000 and 400,000 heartbeats (measured on 2026-12-15), the default
+-- being 200,000, so the limit stands at about twice that.
+set_option maxHeartbeats 800000 in
 /-- One position is refused for one reason. -/
 -- spec: lex.source
 -- spec: lex.literal-array-refused
@@ -1076,16 +1217,35 @@ theorem LexicalRefusal.deterministic {text : String} {previous : Option Piece} {
   all_goals first
     | rfl
     | (exfalso; omega)
+    | exact (three_not_next ‹dialect = .newspeak3› ‹dialect = .newspeakNext›).elim
     | (exfalso; refusal_classes)
-    | exact (symbolString_not_literalArray ‹_› ‹_›).elim
+    | (refine same_character_then atFirst ‹characterAt text position = some '\''› ?_
+       intro same
+       subst same
+       refusal_classes)
+    | (refine same_character_then atFirst ‹characterAt text position = some '"'› ?_
+       intro same
+       subst same
+       refusal_classes)
+    | (refine same_character_then atFirst ‹characterAt text position = some '#'› ?_
+       intro same
+       subst same
+       refusal_classes)
+    | (exfalso; quotes_clash)
+    | exact NextStringFails.deterministic ‹_› ‹_›
+    | exact (symbolString_not_literalArray ‹_› (by decide) ‹_›).elim
     | exact (symbolString_not_symbolExpected ‹_› ‹_›).elim
+    | exact (symbolDoubleQuoted_not_symbolExpected ‹_› ‹_› ‹_›).elim
     | exact (literalArray_not_symbolExpected ‹_› ‹_›).elim
 
 theorem SymbolBody.not_unclosed_string {text : String} {position stop : Nat}
-    (quote : characterAt text position = some '\'') (body : SymbolBody text position stop)
+    (three : dialect = .newspeak3)
+    (quote : characterAt text position = some '\'') (body : SymbolBody dialect text position stop)
     (unclosed : SingleQuotedUnclosed text (position + 1)) : False := by
   cases body with
-  | string _ rest => exact rest.not_unclosed unclosed
+  | string _ _ rest => exact rest.not_unclosed unclosed
+  | nextSingleQuoted next _ _ => exact three_not_next three next
+  | nextDoubleQuoted next _ _ => exact three_not_next three next
   | keywords keywords =>
     obtain ⟨_, name⟩ := keywords.first
     obtain ⟨_, atFirst, begins⟩ := name.first
@@ -1100,10 +1260,47 @@ theorem SymbolBody.not_unclosed_string {text : String} {position stop : Nat}
     cases same_character quote atFirst
     simp [startsBinarySelector, isSpecialCharacter, specialCharacters] at begins
 
+/-- In NewspeakNext, a symbol whose string is refused has no body. -/
+theorem SymbolBody.not_next_fails {quote : Char} {text : String} {position stop opening : Nat}
+    {refused : Refusal} (next : dialect = .newspeakNext)
+    (body : SymbolBody dialect text position stop)
+    (fails : NextStringFails quote text opening (position + 1) refused)
+    (quoted : characterAt text position = some quote) (isQuote : quote = '\'' ∨ quote = '"') :
+    False := by
+  rcases isQuote with rfl | rfl
+  all_goals cases body with
+    | string three _ _ => exact three_not_next three next
+    | nextSingleQuoted _ single rest =>
+      first
+        | (cases same_character quoted single; exact rest.not_fails (by decide) (by decide) fails)
+        | exact characters_differ quoted single (by decide)
+    | nextDoubleQuoted _ double rest =>
+      first
+        | (cases same_character quoted double; exact rest.not_fails (by decide) (by decide) fails)
+        | exact characters_differ quoted double (by decide)
+    | keywords keywords =>
+      obtain ⟨_, name⟩ := keywords.first
+      obtain ⟨_, atFirst, begins⟩ := name.first
+      cases same_character quoted atFirst
+      simp [isIdentifierStart, isLetter] at begins
+    | identifier name =>
+      obtain ⟨_, atFirst, begins⟩ := name.first
+      cases same_character quoted atFirst
+      simp [isIdentifierStart, isLetter] at begins
+    | selector selector =>
+      obtain ⟨_, atFirst, begins⟩ := selector.first
+      cases same_character quoted atFirst
+      simp [startsBinarySelector, isSpecialCharacter, specialCharacters] at begins
+
 theorem SymbolBody.form_begins {text : String} {position stop : Nat}
-    (body : SymbolBody text position stop) : symbolFormBegins text position = true := by
+    (body : SymbolBody dialect text position stop) :
+    symbolFormBegins dialect text position = true := by
   cases body with
-  | string quote _ => simp [symbolFormBegins, characterIs_of quote]
+  | string _ quote _ => simp [symbolFormBegins, characterIs_of quote]
+  | nextSingleQuoted _ quote _ => simp [symbolFormBegins, characterIs_of quote]
+  | nextDoubleQuoted next quote _ =>
+    subst next
+    simp [symbolFormBegins, characterIs_of quote]
   | keywords keywords =>
     obtain ⟨_, name⟩ := keywords.first
     obtain ⟨_, atFirst, begins⟩ := name.first
@@ -1117,7 +1314,7 @@ theorem SymbolBody.form_begins {text : String} {position stop : Nat}
       simp [symbolFormBegins, characterIs_of atFirst, begins, noComment]
 
 theorem SymbolBody.not_parenthesis {text : String} {position stop : Nat}
-    (body : SymbolBody text position stop)
+    (body : SymbolBody dialect text position stop)
     (parenthesis : characterAt text position = some '(') : False := by
   have begins := body.form_begins
   simp [symbolFormBegins, characterIs_of parenthesis, isIdentifierStart, isLetter,
@@ -1125,7 +1322,7 @@ theorem SymbolBody.not_parenthesis {text : String} {position stop : Nat}
 
 theorem SymbolBody.not_literalArray {text : String} {position stop : Nat}
     (stands : standsAt text position ['#', '('] = true)
-    (body : SymbolBody text (position + 1) stop) : False := by
+    (body : SymbolBody dialect text (position + 1) stop) : False := by
   have parenthesis : characterAt text (position + 1) = some '(' :=
     standsAt_head (standsAt_tail stands)
   exact body.not_parenthesis parenthesis
@@ -1157,6 +1354,14 @@ theorem punctuation_not_unterminatedComment {text : String} {start : Nat} {spell
          (standsAt_head (character := '(') (rest := ['*']) opens)
        simp at this)
 
+theorem NextStringRest.not_fails_of_quote {quote : Char} {text : String} {opening position stop : Nat}
+    {refused : Refusal} (closed : NextStringRest quote text position stop)
+    (fails : NextStringFails quote text opening position refused)
+    (isQuote : quote = '\'' ∨ quote = '"') : False := by
+  rcases isQuote with rfl | rfl
+  · exact closed.not_fails (by decide) (by decide) fails
+  · exact closed.not_fails (by decide) (by decide) fails
+
 theorem DoubleQuoted.not_unclosed {text : String} {start stop : Nat}
     (string : DoubleQuoted text start stop)
     (notOneCharacter : oneCharacterStringAt text start = false)
@@ -1166,6 +1371,11 @@ theorem DoubleQuoted.not_unclosed {text : String} {start stop : Nat}
     simp [DoubleQuoted.oneCharacter_stands inner closes] at notOneCharacter
   | general _ _ rest => exact rest.not_unclosed unclosed
 
+-- The case analysis meets every pair of refusals or of a candidate and
+-- a refusal, NewspeakNext's strings among them: it needs between
+-- 300,000 and 400,000 heartbeats (measured on 2026-12-15), the default
+-- being 200,000, so the limit stands at about twice that.
+set_option maxHeartbeats 800000 in
 /-- No candidate begins where the text is refused: every refusal stands
 where no production derives a piece. -/
 -- spec: lex.source
@@ -1185,14 +1395,45 @@ theorem Candidate.not_refused {text : String} {previous : Option Piece} {start s
   cases refusal <;> cases candidate
   all_goals first
     | omega
+    | exact three_not_next ‹dialect = .newspeak3› ‹dialect = .newspeakNext›
     | refusal_classes
+    | (refine same_character_then atFirst ‹characterAt text start = some '\''› ?_
+       intro same
+       subst same
+       refusal_classes)
+    | (refine same_character_then atFirst ‹characterAt text start = some '"'› ?_
+       intro same
+       subst same
+       refusal_classes)
+    | (refine same_character_then atFirst ‹characterAt text start = some '#'› ?_
+       intro same
+       subst same
+       refusal_classes)
+    | quotes_clash
+    | exact NextStringRest.not_fails_of_quote ‹_› ‹_› (by decide)
+    | exact SymbolBody.not_next_fails ‹_› ‹_› ‹_› ‹_› (by decide)
     | (punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
+       refusal_classes)
+    | (refine same_character_then atFirst ‹characterAt text start = some '\''› ?_
+       intro same
+       subst same
+       punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
+       refusal_classes)
+    | (refine same_character_then atFirst ‹characterAt text start = some '"'› ?_
+       intro same
+       subst same
+       punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
+       refusal_classes)
+    | (refine same_character_then atFirst ‹characterAt text start = some '#'› ?_
+       intro same
+       subst same
+       punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
        refusal_classes)
     | exact BlockComment.not_unclosed ‹_› ‹_›
     | exact punctuation_not_unterminatedComment ‹_› ‹_› ‹_› ‹_›
     | exact punctuation_not_assignment ‹_› ‹_› ‹_› ‹_›
     | exact SingleQuotedRest.not_unclosed ‹_› ‹_›
-    | exact SymbolBody.not_unclosed_string ‹_› ‹_› ‹_›
+    | exact SymbolBody.not_unclosed_string ‹_› ‹_› ‹_› ‹_›
     | exact DoubleQuoted.not_unclosed ‹_› ‹_› ‹_›
     | exact SymbolBody.not_literalArray ‹_› ‹_›
     | (have := SymbolBody.form_begins ‹_›; simp_all)
@@ -1359,10 +1600,19 @@ theorem RadixNumber.longer {text : String} {start stop : Nat}
     have := exponent.monotone
     cases sign <;> omega
 
-theorem SymbolBody.longer {text : String} {start stop : Nat} (body : SymbolBody text start stop) :
-    start < stop := by
+theorem NextStringRest.longer {quote : Char} {text : String} {position stop : Nat}
+    (rest : NextStringRest quote text position stop) : position < stop := by
+  induction rest with
+  | close => have := Char.utf8Size_pos quote; omega
+  | escape escaped _ inductionHypothesis => have := (escape_begins escaped).2; omega
+  | character _ _ _ _ _ inductionHypothesis => omega
+
+theorem SymbolBody.longer {text : String} {start stop : Nat}
+    (body : SymbolBody dialect text start stop) : start < stop := by
   cases body with
-  | string _ rest => have := rest.longer; omega
+  | string _ _ rest => have := rest.longer; omega
+  | nextSingleQuoted _ _ rest => have := rest.longer; omega
+  | nextDoubleQuoted _ _ rest => have := rest.longer; omega
   | keywords keywords => exact keywords.longer
   | identifier name => exact name.longer
   | selector selector => exact selector.longer
@@ -1390,8 +1640,10 @@ theorem Candidate.longer {text : String} {previous : Option Piece} {start stop :
   | decimalNumber number _ => exact number.longer
   | radixNumber number _ _ => exact number.longer
   | prefixedNumber _ number _ => exact number.longer
-  | singleQuotedString _ rest => have := rest.longer; omega
-  | doubleQuotedString string =>
+  | singleQuotedString _ _ rest => have := rest.longer; omega
+  | nextSingleQuotedString _ _ rest => have := rest.longer; omega
+  | nextDoubleQuotedString _ _ rest => have := rest.longer; omega
+  | doubleQuotedString _ string =>
     cases string with
     | oneCharacter => omega
     | general _ _ rest => have := rest.longer; omega

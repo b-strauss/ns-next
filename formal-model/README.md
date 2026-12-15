@@ -74,7 +74,8 @@ the model is built, three and a half of them the generated inputs, and
 - `FormalModel/Lexical/`, the lexical structure, every relation and
   function choosing among the productions taking the dialect: the
   character classes
-  (`Characters.lean`); the tokens with their adjacency bit and the pieces
+  (`Characters.lean`); the positions in a text and their facts
+  (`Positions.lean`); the tokens with their adjacency bit and the pieces
   of a text (`Token.lean`); the declarative segmentation
   (`Segmentation.lean`), its determinism (`Determinism.lean`) and its
   examples, the near ties and the refusals (`Examples.lean`); the lexer

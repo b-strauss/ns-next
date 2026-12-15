@@ -1,4 +1,5 @@
-import FormalModel.Lexical.Determinism
+import FormalModel.Lexical.Positions
+import FormalModel.Lexical.Characters
 
 /-!
 # The lexical productions as data
@@ -29,6 +30,7 @@ inductive LexicalName where
   | nextDecimalNumber | nextExponent | digits | nextRadixNumber | extendedDigits
   | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
   | binaryDigits | binaryDigit | nextBinarySelector
+  | nextString | escape | escapeCharacter | scalarDigits | surrogate | escapeDigit | nextSymbol
   deriving DecidableEq, Repr
 
 /-- The lexical chapter's parsing expressions over characters: a
@@ -80,7 +82,8 @@ def all : List LexicalName :=
     radixNumber, extendedDigit, singleQuotedString, doubleQuotedString, symbol,
     nextDecimalNumber, nextExponent, digits, nextRadixNumber, extendedDigits, prefixedNumber,
     hexadecimalDigits, hexadecimalDigit, octalDigits, octalDigit, binaryDigits, binaryDigit,
-    nextBinarySelector]
+    nextBinarySelector, nextString, escape, escapeCharacter, scalarDigits, surrogate, escapeDigit,
+    nextSymbol]
 
 /-- Every name is among them. -/
 theorem mem_all (name : LexicalName) : name ∈ all := by
@@ -124,6 +127,13 @@ def spelling : LexicalName → String
   | binaryDigits => "binaryDigits"
   | binaryDigit => "binaryDigit"
   | nextBinarySelector => "nextBinarySelector"
+  | nextString => "nextString"
+  | escape => "escape"
+  | escapeCharacter => "escapeCharacter"
+  | scalarDigits => "scalarDigits"
+  | surrogate => "surrogate"
+  | escapeDigit => "escapeDigit"
+  | nextSymbol => "nextSymbol"
 
 /-- The rule of the book whose block prints the production. -/
 def bookRule : LexicalName → String
@@ -143,8 +153,27 @@ def bookRule : LexicalName → String
   | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
   | binaryDigits | binaryDigit => "lex.next.number.prefix"
   | nextBinarySelector => "lex.next.binary-selector"
+  | nextString => "lex.next.string"
+  | escape | escapeCharacter | scalarDigits | surrogate | escapeDigit => "lex.next.string.escape"
+  | nextSymbol => "lex.next.symbol.quoted"
 
 end LexicalName
+
+/-- A NewspeakNext string between two `quote`s, on one line, its
+escapes taken: `quote (escape | !(quote | "\\" | lineBreak) any)* quote`. -/
+def quotedOnOneLine (quote : Char) : CharacterExpression :=
+  .sequence [.literal [quote],
+    .star (.choice [.rule .escape,
+      .sequence [.notFollowedBy (.choice [.literal [quote], .literal ['\\'], .rule .lineBreak]),
+        .any]]),
+    .literal [quote]]
+
+/-- What an escape reads after its `\`: one of the escaped characters,
+or `u{`, the digits of a Unicode scalar value and `}`. -/
+def escapeBody : CharacterExpression :=
+  .choice [.rule .escapeCharacter,
+    .sequence [.literal ['u', '{'], .notFollowedBy (.rule .surrogate), .rule .scalarDigits,
+      .literal ['}']]]
 
 /-- A run of the digits `digit` reads with a `_` between two of them,
 one at a time, `digit ("_"? digit)*`: NewspeakNext's digits. -/
@@ -172,6 +201,9 @@ the comment's extent being `blockComment`'s. -/
 -- spec: lex.next.number.separator
 -- spec: lex.next.number.prefix
 -- spec: lex.next.binary-selector
+-- spec: lex.next.string
+-- spec: lex.next.string.escape
+-- spec: lex.next.symbol.quoted
 def production : LexicalName → CharacterExpression
   | blockComment =>
     .sequence [.literal ['(', '*'],
@@ -245,6 +277,26 @@ def production : LexicalName → CharacterExpression
   | binaryDigits => separatedDigits (.rule binaryDigit)
   | binaryDigit => .choice [.literal ['0'], .literal ['1']]
   | nextBinarySelector => .rule symbolSelector
+  | nextString => .choice [quotedOnOneLine '\'', quotedOnOneLine '"']
+  | escape => .sequence [.literal ['\\'], escapeBody]
+  | escapeCharacter =>
+    .choice [.literal ['n'], .literal ['t'], .literal ['r'], .literal ['0'], .literal ['\\'],
+      .literal ['\''], .literal ['"']]
+  | scalarDigits =>
+    .choice [
+      .sequence [.choice [.sequence [.literal ['0'], .rule escapeDigit], .literal ['1', '0']],
+        .rule escapeDigit, .rule escapeDigit, .rule escapeDigit, .rule escapeDigit],
+      .sequence [.rule escapeDigit, .optional (.rule escapeDigit), .optional (.rule escapeDigit),
+        .optional (.rule escapeDigit), .optional (.rule escapeDigit)]]
+  | surrogate =>
+    .sequence [.optional (.literal ['0']), .optional (.literal ['0']),
+      .choice [.literal ['D'], .literal ['d']],
+      .choice [.range '8' '9', .range 'A' 'F', .range 'a' 'f'],
+      .rule escapeDigit, .rule escapeDigit, .literal ['}']]
+  | escapeDigit => .choice [.rule digit, .range 'A' 'F', .range 'a' 'f']
+  | nextSymbol =>
+    .sequence [.literal ['#'],
+      .choice [.rule nextString, .plus (.rule keyword), .rule identifier, .rule symbolSelector]]
 
 /-! ## Their meaning -/
 
@@ -309,5 +361,167 @@ inductive Matches (text : String) : Nat → CharacterExpression → Option Nat �
       Matches text position (.followedBy expression) (some position)
   | andFails (inner : Matches text position expression none) :
       Matches text position (.followedBy expression) none
+
+/-! ## One outcome -/
+
+/-- An expression has one outcome at a position: the grammar is a
+parsing expression grammar, each choice ordered and each repetition
+greedy. -/
+-- spec: lex.longest-token
+theorem Matches.deterministic {text : String} {position : Nat} {expression : CharacterExpression}
+    {result : Option Nat} (matched : Matches text position expression result) :
+    ∀ {other : Option Nat}, Matches text position expression other → result = other := by
+  induction matched with
+  | literalStands stands =>
+    intro other second
+    cases second with
+    | literalStands => rfl
+    | literalAbsent absent => rw [stands] at absent; cases absent
+  | literalAbsent absent =>
+    intro other second
+    cases second with
+    | literalStands stands => rw [stands] at absent; cases absent
+    | literalAbsent => rfl
+  | rangeTaken first within =>
+    intro other second
+    cases second with
+    | rangeTaken first' => rw [same_character first first']
+    | rangeAbsent absent => rw [characterIs_of first, within] at absent; cases absent
+  | rangeAbsent absent =>
+    intro other second
+    cases second with
+    | rangeTaken first within => rw [characterIs_of first, within] at absent; cases absent
+    | rangeAbsent => rfl
+  | anyTaken first =>
+    intro other second
+    cases second with
+    | anyTaken first' => rw [same_character first first']
+    | anyAbsent ends => rw [first] at ends; cases ends
+  | anyAbsent ends =>
+    intro other second
+    cases second with
+    | anyTaken first => rw [first] at ends; cases ends
+    | anyAbsent => rfl
+  | classTaken first holding =>
+    intro other second
+    cases second with
+    | classTaken first' => rw [same_character first first']
+    | classAbsent absent => rw [characterIs_of first, holding] at absent; cases absent
+  | classAbsent absent =>
+    intro other second
+    cases second with
+    | classTaken first holding => rw [characterIs_of first, holding] at absent; cases absent
+    | classAbsent => rfl
+  | rule _ innerIh =>
+    intro other second
+    cases second with
+    | rule inner => exact innerIh inner
+  | sequenceEmpty =>
+    intro other second
+    cases second
+    rfl
+  | sequenceFails _ firstIh =>
+    intro other second
+    cases second with
+    | sequenceFails => rfl
+    | sequenceStep first' => cases firstIh first'
+  | sequenceStep _ _ firstIh restIh =>
+    intro other second
+    cases second with
+    | sequenceFails first' => cases firstIh first'
+    | sequenceStep first' rest' =>
+      cases firstIh first'
+      exact restIh rest'
+  | choiceEmpty =>
+    intro other second
+    cases second
+    rfl
+  | choiceFirst _ firstIh =>
+    intro other second
+    cases second with
+    | choiceFirst first' => exact firstIh first'
+    | choiceNext first' => cases firstIh first'
+  | choiceNext _ _ firstIh restIh =>
+    intro other second
+    cases second with
+    | choiceFirst first' => cases firstIh first'
+    | choiceNext _ rest' => exact restIh rest'
+  | starStop _ innerIh =>
+    intro other second
+    cases second with
+    | starStop => rfl
+    | starStep inner' => cases innerIh inner'
+  | starStep _ _ innerIh restIh =>
+    intro other second
+    cases second with
+    | starStop inner' => cases innerIh inner'
+    | starStep inner' rest' =>
+      cases innerIh inner'
+      exact restIh rest'
+  | plusFails _ innerIh =>
+    intro other second
+    cases second with
+    | plusFails => rfl
+    | plusStep inner' => cases innerIh inner'
+  | plusStep _ _ innerIh restIh =>
+    intro other second
+    cases second with
+    | plusFails inner' => cases innerIh inner'
+    | plusStep inner' rest' =>
+      cases innerIh inner'
+      exact restIh rest'
+  | optionalTaken _ innerIh =>
+    intro other second
+    cases second with
+    | optionalTaken inner' => exact innerIh inner'
+    | optionalAbsent inner' => cases innerIh inner'
+  | optionalAbsent _ innerIh =>
+    intro other second
+    cases second with
+    | optionalTaken inner' => cases innerIh inner'
+    | optionalAbsent => rfl
+  | notSucceeds _ innerIh =>
+    intro other second
+    cases second with
+    | notSucceeds => rfl
+    | notFails inner' => cases innerIh inner'
+  | notFails _ innerIh =>
+    intro other second
+    cases second with
+    | notSucceeds inner' => cases innerIh inner'
+    | notFails => rfl
+  | andSucceeds _ innerIh =>
+    intro other second
+    cases second with
+    | andSucceeds => rfl
+    | andFails inner' => cases innerIh inner'
+  | andFails _ innerIh =>
+    intro other second
+    cases second with
+    | andSucceeds inner' => cases innerIh inner'
+    | andFails => rfl
+
+/-- What an expression reads it reads forward. -/
+theorem Matches.le {text : String} {position : Nat} {expression : CharacterExpression}
+    {result : Option Nat} (matched : Matches text position expression result) :
+    ∀ {stop : Nat}, result = some stop → position ≤ stop := by
+  induction matched with
+  | sequenceStep _ _ firstIh restIh =>
+    intro stop same
+    exact Nat.le_trans (firstIh rfl) (restIh same)
+  | starStep _ _ innerIh restIh =>
+    intro stop same
+    exact Nat.le_trans (innerIh rfl) (restIh same)
+  | plusStep _ _ innerIh restIh =>
+    intro stop same
+    exact Nat.le_trans (innerIh rfl) (restIh same)
+  | rule _ innerIh => exact innerIh
+  | choiceFirst _ firstIh => exact firstIh
+  | choiceNext _ _ _ restIh => exact restIh
+  | optionalTaken _ innerIh => exact innerIh
+  | _ =>
+    intro stop same
+    cases same
+    all_goals omega
 
 end FormalModel.Lexical

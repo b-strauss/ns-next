@@ -420,3 +420,84 @@ asynchronous send operator
 nextBinarySelector ← symbolSelector
 ```
 <!-- end generated -->
+
+r[lex.next.string]
+In NewspeakNext a string literal is written between two `'` or between
+two `"`, the two quotes alike: its quote, any characters but that
+quote, `\` and a line break
+([`lex.next.string.one-line`](#r-lex.next.string.one-line)), each `\`
+beginning an escape
+([`lex.next.string.escape`](#r-lex.next.string.escape)), and its quote
+again. The rule takes the place of
+[`lex.string.single-quoted`](#r-lex.string.single-quoted),
+[`lex.string.double-quoted`](#r-lex.string.double-quoted) and
+[`lex.string.one-character`](#r-lex.string.one-character): a quote is
+never doubled, so that `'it''s'` is the two strings `'it'` and `'s'`,
+the quote is written with an escape, `'it\'s'`, and the other kind of
+quote stands in a string freely, `"it's"` and `'say "hi"'`. A string is
+read from its opening quote on, and the first of these that the reading
+meets refuses it: an escape no rule takes
+([`lex.next.string.escape.invalid`](#r-lex.next.string.escape.invalid)),
+a line break
+([`lex.next.string.one-line`](#r-lex.next.string.one-line)), or the end
+of the source, where it is refused at its opening quote,
+`unterminated string literal`: `'abc` and `"it\"s`.
+
+<!-- generated: lex.next.string -->
+```text
+nextString ← "'" (escape | !("'" | "\\" | lineBreak) any)* "'" | "\"" (escape | !("\"" | "\\" | lineBreak) any)* "\""
+```
+<!-- end generated -->
+
+r[lex.next.string.escape]
+An escape is `\` and one of `n`, `t`, `r`, `0`, `\`, `'` and `"`, which
+stand for a line feed, a tab, a carriage return, the character 0, `\`,
+`'` and `"`; or `\u{`, one to six hexadecimal digits -- `0` to `9`, `A`
+to `F` and `a` to `f` -- and `}`, which stands for the character whose
+code point the digits spell, if that code point is a Unicode scalar
+value: at most `10FFFF`, and not one of the surrogates `D800` to
+`DFFF`. `'\u{41}'`, `'\u{0041}'` and `'A'` are one string, and
+`'\u{1F600}'` and `'\u{1f600}'` hold one character. A string's value is
+its characters between its quotes with each escape read as the
+character it stands for.
+
+<!-- generated: lex.next.string.escape -->
+```text
+escape ← "\\" (escapeCharacter | "u{" !surrogate scalarDigits "}")
+escapeCharacter ← "n" | "t" | "r" | "0" | "\\" | "'" | "\""
+scalarDigits ← ("0" escapeDigit | "10") escapeDigit escapeDigit escapeDigit escapeDigit | escapeDigit escapeDigit? escapeDigit? escapeDigit? escapeDigit?
+surrogate ← "0"? "0"? ("D" | "d") ("8" - "9" | "A" - "F" | "a" - "f") escapeDigit escapeDigit "}"
+escapeDigit ← digit | "A" - "F" | "a" - "f"
+```
+<!-- end generated -->
+
+r[lex.next.string.escape.invalid]
+A `\` in a string that no escape of
+[`lex.next.string.escape`](#r-lex.next.string.escape) follows is
+refused where it stands, `invalid escape`: `'\q'`, `'\x41'`, `'\u41'`,
+`'\u{}'`, `'\u{G}'`, `'\u{41'`, seven digits `'\u{1234567}'`, a
+surrogate `'\u{D800}'`, a code point past the last `'\u{110000}'`, and a
+`\` that the end of the source or a line break follows.
+
+r[lex.next.string.one-line]
+A string ends on the line it begins on: a line feed or a carriage return
+before its closing quote is refused where it stands, `a line break ends
+a one-line string before its closing quote`, so that a string broken by
+a carriage return and a line feed is refused at the carriage return.
+
+r[lex.next.symbol.quoted]
+In NewspeakNext a symbol quoted as a string is `#` followed directly by
+a string of either quote
+([`lex.next.string`](#r-lex.next.string)), its escapes applying, and
+the symbol's text is the string's value: `#'a b'` and `#"a b"` are one
+symbol, and `#'it\'s'` is the symbol `it's`. The other forms of
+[`lex.symbol`](#r-lex.symbol) stay. A `#` before a string that is
+refused is refused as that string is, at the string's quote and under
+its rule: `#'a` at its `'`, under
+[`lex.next.string`](#r-lex.next.string).
+
+<!-- generated: lex.next.symbol.quoted -->
+```text
+nextSymbol ← "#" (nextString | keyword+ | identifier | symbolSelector)
+```
+<!-- end generated -->

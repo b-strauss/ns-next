@@ -42,6 +42,34 @@ theorem keywordsEnd_unfold (rest : List Char) (position : Nat) :
   rw [keywordsEnd]
   split <;> simp_all
 
+/-- `nextStringRestEnd`'s unfolding without the hypothesis its escape's
+match names, so that `simp` reduces the match once the escape is read. -/
+theorem nextStringRestEnd_unfold (quote : Char) (opening : Nat) (rest : List Char)
+    (position : Nat) :
+    nextStringRestEnd quote opening rest position =
+      match rest with
+      | [] => .error ⟨.nextString, opening⟩
+      | character :: after =>
+        if character == quote then .ok (position + character.utf8Size, after)
+        else if isLineBreak character then .error ⟨.nextStringOneLine, position⟩
+        else if character == '\\' then
+          match escapeEnd (character :: after) position with
+          | some scan => nextStringRestEnd quote opening scan.2 scan.1
+          | none => .error ⟨.nextStringEscapeInvalid, position⟩
+        else nextStringRestEnd quote opening after (position + character.utf8Size) := by
+  rw [nextStringRestEnd.eq_def]
+  cases rest with
+  | nil => rfl
+  | cons character after =>
+    simp only
+    split
+    · rfl
+    · split
+      · rfl
+      · split
+        · split <;> simp_all
+        · rfl
+
 -- One simplification set serves every atom, and each atom uses part of
 -- it, so the linter that names a lemma one call does not use would
 -- name most of them.
@@ -63,7 +91,8 @@ macro "lexer_simp" : tactic => `(tactic| (
     fractionEnd, exponentEnd, optionalMinusEnd, singleQuotedRestEnd, doubleQuotedRestEnd,
     isExtendedDigit, commentEnd, isPunctuationAlone, isColonOrEquals, List.isPrefixOf,
     isMetadataText, isTagCharacter, isLineBreak, Atom.pieceAt, bytesOf, tokenAtom, whitespaceAtom,
-    commentAtom, lineCommentAtom, munchesBars, isPunctuationOf, *]))
+    commentAtom, lineCommentAtom, munchesBars, isPunctuationOf, closedScan, symbolStringEnd, escapeEnd, escapeFuel,
+    escapeBody, evaluateExpression, production, inRange, byteLength, *]))
 
 /-- `ReadsAsItself` of a concrete atom: the candidates computed, a
 symbol's further keywords one at a time, since `keywordsEnd` recurses by
@@ -74,6 +103,7 @@ macro "reads_as_itself" : tactic => `(tactic| (
   try simp [Atom.isRadix, tokenAtom, whitespaceAtom, commentAtom, lineCommentAtom] at sign
   lexer_simp
   all_goals repeat (rw [keywordsEnd_unfold]; lexer_simp)
+  all_goals repeat (rw [nextStringRestEnd_unfold]; lexer_simp)
   all_goals decide))
 
 /-- `ReadsAsItself` of a concrete atom before any character its boundary
@@ -155,8 +185,10 @@ set_option maxHeartbeats 1200000 in
 theorem numberAtoms_read_as_themselves : GroupReadsAsItself dialect numberAtoms :=
   ⟨by group_reads_at_end numberAtoms, by group_reads_before numberAtoms⟩
 
-theorem stringAtoms_read_as_themselves : GroupReadsAsItself dialect stringAtoms :=
-  ⟨by group_reads_at_end stringAtoms, by group_reads_before stringAtoms⟩
+/-- The strings both dialects read alike, read in each: a string's
+scanner is the dialect's. -/
+theorem stringAtoms_read_as_themselves : GroupReadsAsItself dialect stringAtoms := by
+  cases dialect <;> exact ⟨by group_reads_at_end stringAtoms, by group_reads_before stringAtoms⟩
 
 theorem whitespaceAtoms_read_as_themselves : GroupReadsAsItself dialect whitespaceAtoms :=
   ⟨by group_reads_at_end whitespaceAtoms, by group_reads_before whitespaceAtoms⟩
@@ -194,9 +226,12 @@ dialect whose texts hold them. -/
 theorem nextNumberAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextNumberAtoms :=
   ⟨by group_reads_at_end nextNumberAtoms, by group_reads_before nextNumberAtoms⟩
 
-/-- Newspeak3's own `||` and `<:` read as themselves in Newspeak3. -/
+/-- Newspeak3's own `||`, `<:` and strings read as themselves in
+Newspeak3. -/
 -- spec: lex.binary-selector
 -- spec: lex.punctuation
+-- spec: lex.string.single-quoted
+-- spec: lex.string.one-character
 theorem newspeak3Atoms_read_as_themselves : GroupReadsAsItself .newspeak3 newspeak3Atoms :=
   ⟨by group_reads_at_end newspeak3Atoms, by group_reads_before newspeak3Atoms⟩
 
@@ -206,12 +241,20 @@ by maximal munch. -/
 theorem nextBarAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextBarAtoms :=
   ⟨by group_reads_at_end nextBarAtoms, by group_reads_before nextBarAtoms⟩
 
+/-- NewspeakNext's strings read as themselves in NewspeakNext, each
+escape read by its production. -/
+-- spec: lex.next.string
+-- spec: lex.next.string.escape
+-- spec: lex.next.symbol.quoted
+theorem nextStringAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextStringAtoms :=
+  ⟨by group_reads_at_end nextStringAtoms, by group_reads_before nextStringAtoms⟩
+
 /-- Every atom of `dialect`'s catalogue reads as itself in `dialect`. -/
 theorem catalogueOf_reads_as_itself : GroupReadsAsItself dialect (catalogueOf dialect) := by
   cases dialect
   · exact catalogue_reads_as_itself.append newspeak3Atoms_read_as_themselves
-  · exact (catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
-      nextBarAtoms_read_as_themselves
+  · exact ((catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
+      nextBarAtoms_read_as_themselves).append nextStringAtoms_read_as_themselves
 
 /-- Every atom of a dialect's catalogue has characters, the first one of
 `firstCharacters`. -/

@@ -643,7 +643,7 @@ error, an input it refuses at least one error (decision 16).
 The book's lexical structure, `docs/spec/language/lexical-structure.md`,
 is modelled in `formal-model/FormalModel/Lexical/`, every rule of it
 named by the declarations that state it in a `-- spec:` line, about
-10,550 lines of Lean.
+13,950 lines of Lean.
 
 - **Characters and tokens** (`Characters.lean`, `Token.lean`): the
   character classes by code point, the book's tables row by row as
@@ -687,6 +687,20 @@ named by the declarations that state it in a `-- spec:` line, about
   punctuation `||` (`selectorIsPunctuation`), and a punctuation token
   holds a premise that its dialect has it (`isPunctuationOf`), which
   leaves NewspeakNext without `<:` (`r[lex.next.binary-selector]`).
+  The strings are the third: a NewspeakNext string of either quote
+  (`NextStringRest`, `Candidate.nextSingleQuotedString`,
+  `.nextDoubleQuotedString`, `SymbolBody.nextSingleQuoted` and
+  `.nextDoubleQuoted`) takes each escape by the book's production,
+  `Matches` of `escape` (`r[lex.next.string.escape]`), and its refusal
+  (`NextStringFails`, `LexicalRefusal.nextSingleQuotedString` to
+  `.nextSymbolDoubleQuoted`) stands at the first problem a reading from
+  its opening quote meets -- the text's end at the opening quote, a line
+  break, a `\` that begins no escape -- while Newspeak3's strings hold
+  a premise that their dialect is Newspeak3 (`r[lex.next.string]`,
+  `r[lex.next.string.escape.invalid]`, `r[lex.next.string.one-line]`,
+  `r[lex.next.symbol.quoted]`). `Positions.lean` holds the positions in
+  a text and their facts, which the productions' `Matches` and the
+  segmentation share.
   `Determinism.lean` proves
   `Lexeme.deterministic`, `LexicalRefusal.deterministic`,
   `Lexeme.not_refused`, `Lexeme.advances` and `Segments.unique`;
@@ -707,7 +721,15 @@ named by the declarations that state it in a `-- spec:` line, about
   `lex_base_prefixes`, `lex_numbers_read_by_each_dialect` and their
   neighbours; `lex_bar_runs_in_newspeakNext`,
   `lex_no_mixin_operator_in_newspeakNext` and
-  `lex_bars_read_by_newspeak3`).
+  `lex_bars_read_by_newspeak3`; `lex_strings_hold_their_escapes`,
+  `lex_the_boundary_code_points`, `lex_an_unknown_escape_is_refused`,
+  `lex_a_line_break_ends_an_ordinary_string_with_a_refusal`,
+  `lex_a_doubled_quote_is_two_strings` and their neighbours). An escape
+  is read by `evaluateExpression`, the book's production evaluated over
+  the text's characters with a bound on its steps that
+  `hasFuelFor_escapeBody` proves enough, and proved to answer what
+  `Matches` says (`evaluateExpression_sound`), so that the lexer and the
+  relation read an escape by one production.
   `lake exe lex-file <path>` (`LexFile.lean`) prints a file's pieces
   one a line, read in the dialect the file decides.
 - **The dialect of a text** (`TextDialect.lean`): `dialectOfText`, the
@@ -746,7 +768,8 @@ named by the declarations that state it in a `-- spec:` line, about
   segmentation's (`lexReading_accepted`), a refused text's a chain of
   lexemes from its start, each after the one before it, up to the byte
   where the refusal holds, the chain and the refusal its segmentation
-  (`lexReading_refused`, `LexemeChain`, `LexicalRefusal.position_eq`).
+  (`lexReading_refused`, `LexemeChain`,
+  `LexicalRefusal.stop_le_position`).
 - **The productions as data** (`Productions.lean`,
   `ProductionsProofs.lean`, `ProductionsEquivalence.lean`; decision
   45): `CharacterExpression`, the lexical chapter's notation -- a
@@ -763,7 +786,8 @@ named by the declarations that state it in a `-- spec:` line, about
   `symbolSelector_matches`, `binarySelector_matches`,
   `decimalNumber_matches`, `radixNumber_matches`,
   NewspeakNext's `nextDecimalNumber_matches`, `nextRadixNumber_matches`,
-  `prefixedNumber_matches` and `nextBinarySelector_matches`, which reads
+  `prefixedNumber_matches`, `nextString_matches`,
+  `nextSymbol_matches` and `nextBinarySelector_matches`, which reads
   the same production as `binarySelector_matches` with the bars
   munched, a separated run of digits through
   `DigitsLike` as an unseparated one,
@@ -951,9 +975,17 @@ number no farther from the value than any other, and of two as near the
 even significand -- and `nearestBinary64_isNearest` proves the bits
 below the sign bit that number and the sign bit the literal's sign, for
 every exact number of a positive radix; a string's is the text it holds,
-a single-quoted one's doubled quote read as one
-(`r[semantics.literal.string]`); a symbol's is its text, a quoted
-one's read as a string's (`r[semantics.literal.symbol]`). Each integer
+in Newspeak3 a single-quoted one's doubled quote read as one, in
+NewspeakNext each escape read as the character it names
+(`r[semantics.literal.string]`, `r[lex.next.string.escape]`); a
+symbol's is its text, a quoted one's read as a string's
+(`r[semantics.literal.symbol]`). The value of a string or a symbol
+depends on the dialect, so a tree's meaning is read in one
+(`DerivationTree.fragment`, `readNode`), and `abstractOf` reads a
+module's in the dialect its language id selects: once in Newspeak3,
+whose reading of the id is every dialect's, and where that is
+NewspeakNext again in it; a code body's in the dialect it is parsed in
+(`abstractCodeBodyOf`). Each integer
 is written in JSON as a string of lowercase hexadecimal digits without
 a leading zero after a `-` where it is negative, which no reader rounds
 and which both sides write and read from the bits, in time linear in
@@ -2372,12 +2404,15 @@ NewspeakNext text beginning with its language id and a line feed
 (`dialectHeader`), so that both lexers read it in its dialect. Random
 sequences of *atoms* -- a token, a run of whitespace or a comment, each
 spelled concretely -- drawn with Plausible's `Gen` from a catalogue of
-135 read alike in both dialects, for Newspeak3 its `||` and `<:`
-besides (`newspeak3Atoms`), and for NewspeakNext 12 numbers of its own
-(`nextNumberAtoms`) -- separators in every run of a number, each base
-prefix, `0x0` -- which Newspeak3 reads as several tokens, and `||`,
-`|||`, `||=` and `||>` (`nextBarAtoms`), which it reads otherwise
-(`catalogueOf`); the catalogue holds every kind of token the book names, every punctuation
+133 read alike in both dialects, for Newspeak3 its `||`, `<:`,
+`'it''s'` and `"""` besides (`newspeak3Atoms`), and for NewspeakNext 12
+numbers of its own (`nextNumberAtoms`) -- separators in every run of a
+number, each base prefix, `0x0` -- which Newspeak3 reads as several
+tokens, `||`, `|||`, `||=` and `||>` (`nextBarAtoms`), which it reads
+otherwise, and 19 strings and quoted symbols (`nextStringAtoms`) --
+every escape, a scalar value's escape at the ends of its ranges and in
+either case, a quote escaped in a string of either quote, `#"a b"` --
+which it reads otherwise too (`catalogueOf`); the catalogue holds every kind of token the book names, every punctuation
 token, the reserved words and the words with tokens of their own, the
 words the grammar reads by their text and the language ids of both
 dialects, which the generated programs print, whitespace of each of the
@@ -2385,7 +2420,8 @@ book's five characters, a carriage return and a line feed together among
 them, block, nested, metadata and line comments, characters outside
 ASCII of two, three and four bytes in strings and comments, and the near
 ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, in Newspeak3 `|||` as
-`||` and `|`, `#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each atom states by a
+`||` and `|`, `#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each
+atom states by a
 boundary which first characters may follow it without changing how it is
 read, and `arrange` puts a space, a line break or an empty comment
 between two atoms that may not touch, so that two identifiers never
@@ -2395,25 +2431,30 @@ reads back, in its dialect, into exactly its pieces
 (`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
 itself before whatever its boundary allows, `GenerateSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
-text stand six near misses, about which nothing is claimed: a character
-deleted, doubled or swapped at a boundary between two atoms, a reserved
-word where a name stands, and a `$` and a byte-order mark inserted at a
-boundary -- the characters no rule reads that the exhaustive alphabet
-leaves out. And every text up to a length over a reduced alphabet of 27
+text stand seven near misses, about which nothing is claimed: a
+character deleted, doubled or swapped at a boundary between two atoms, a
+reserved word where a name stands, a `$` and a byte-order mark inserted
+at a boundary -- the characters no rule reads that the exhaustive
+alphabet leaves out -- and a string NewspeakNext refuses inserted at a
+boundary (`nearMissStrings`): an unknown escape, `\(`, a scalar value's
+escape just past each end of its ranges, empty, of seven digits or
+without its braces, a line break in a string and in a quoted symbol.
+And every text up to a length over a reduced alphabet of 27
 characters, one for each class the lexical rules tell apart
 (`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,
 `9`, `0`, `r`, `e`, `_`, `:`, `=`, `-`, `+`, `<`, `>`, `|`, `/`, `*`,
 `(`, `)`, `'`, `"`, `#`, `.`, a space, a line feed and `é`, and for
-NewspeakNext the base prefixes' `x`, `o` and `b` besides
-(`reducedAlphabetOf`), 30. The gate draws 10,000 random texts of each
+NewspeakNext the base prefixes' `x`, `o` and `b` and the `\` of an
+escape besides (`reducedAlphabetOf`), 31. The gate draws 10,000 random texts of each
 dialect from a seed fresh at every run, which its log prints and
 `NS_NEXT_LEXICAL_SEED` repeats, writes every Newspeak3 text of up to
-four characters -- 621,881 files with the near misses, into
+four characters -- 631,881 files with the near misses, into
 `target/formal-model/generated/newspeak3/` -- and every NewspeakNext
-text of up to three, each after its language id -- 97,931 files, into
+text of up to three, each after its language id -- 110,784 files, into
 `target/formal-model/generated/newspeakNext/`, three characters meeting
 every near tie of a separator and a prefix, `1__`, `0x_`, `_.` and
-`0b2`, in a twentieth of four's texts -- and compares them as it compares the
+`0b2`, and an escape's, `'\'` and `'\0`, in a twentieth of four's
+texts -- and compares them as it compares the
 sources, the dumps run in parallel, in about 120 seconds on the
 development machine. A generator whose draws fail, or a run that writes
 fewer texts than asked, fails twice over: `generate-lexical` exits with
@@ -2433,13 +2474,12 @@ text and every program the model met. The texts are written at every run
 and never committed; without the variable, as in the commit gate, the
 test compares the sources and the fixtures alone.
 
-The last run, on 2026-12-15: the sources and the fixtures, 1,152 files,
-848,538 tokens, 24,188 comments and 42 refusals; the generated texts of
-both dialects, 719,812 files, 3,279,786 tokens, 291,181 comments and
-287,980 refusals, the counts of the random ones varying with the seed;
-no disagreement. The generated texts took 120 seconds on the
-development machine, their writing 75 and the model's comparison 45, and the plugin's test 11
-seconds of its run over the texts and the programs.
+The last run, on 2026-12-15: the sources and the fixtures, 1,176 files,
+848,651 tokens, 24,189 comments and 57 refusals; the generated texts of
+both dialects, 742,665 files, 3,527,742 tokens, 307,764 comments and
+302,516 refusals, the counts of the random ones varying with the seed;
+no disagreement. The generated texts took 126 seconds on the
+development machine, their writing 79 and the model's comparison 47.
 
 The grammar's comparison is built over the sources and fixtures of its
 own (decision 20). `cargo xtask gates lean` runs `ns-next-analyzer
@@ -2549,7 +2589,7 @@ one `arrange` joins, its text within the source limit, and the reference parser 
 program prints as a text `parseText` accepts with exactly the tree the
 walk built (`parseText_print`, `GenerateProofs.lean`, and with it a
 `Valid` tree in the dialect its id selects), so a failed comparison is
-never the generator's fault; about three drafts in ten fail the check,
+never the generator's fault; about half the drafts fail the check,
 most of them at a `super` or a label the walk does not look ahead for.
 Beside each program stand four near misses, about which nothing is
 claimed: a token deleted, two neighbouring tokens swapped, a name made a
@@ -2590,14 +2630,14 @@ the texts, by the plugin's `lexerComparisonTest`, to which
 `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-15: 10,000 programs from 14,199 drafts, 3,361
-headed by `Newspeak3`, 3,256 by `NewspeakNext` and 3,383 by none, and
-40,000 near misses, the 304,400 sequences, 415,280 compared, 34,768
-accepted and 380,512 refused, the counts varying with the seed; no
-disagreement. The programs took about 90 seconds on the development
-machine, their writing 47 and the model's comparison 45; the plugin's
-one run over the texts and the programs took 26 seconds, its test 20 of
-them, 11 over the texts and 8 over the programs. The runs before it
+The last run, on 2026-12-15: 10,000 programs from 19,056 drafts, 3,345
+headed by `Newspeak3`, 3,337 by `NewspeakNext` and 3,318 by none, and
+40,000 near misses, the 304,400 sequences, 415,280 compared, 34,839
+accepted and 380,441 refused, the counts varying with the seed; no
+disagreement. The programs took about 95 seconds on the development
+machine, their writing 50 and the model's comparison 46; the plugin's
+one run over the texts and the programs took 72 seconds, the build of
+the debug binary it starts 43 of them. The runs before it
 found the defects of `ns-syntax` the book's grammar named -- a refusal
 under another rule than the one its PEG meets first, a text accepted
 the grammar derives nothing from -- and one language question, decision

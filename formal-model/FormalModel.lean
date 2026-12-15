@@ -1,5 +1,6 @@
 import FormalModel.Dialect
 import FormalModel.Lexical.Characters
+import FormalModel.Lexical.Positions
 import FormalModel.Lexical.Token
 import FormalModel.Lexical.Segmentation
 import FormalModel.Lexical.Determinism

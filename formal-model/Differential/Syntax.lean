@@ -113,7 +113,7 @@ def readCodeBody (dialect : Dialect) (text : String) : ModelAnswer :=
   match parseCodeBodyText dialect text with
   | .lexRefused refusal => .refused refusal.rule.identifier
   | .parsed (.success tree _) =>
-    match abstractCodeBodyOf tree with
+    match abstractCodeBodyOf dialect tree with
     | some body => .accepted (toJson body) dialect
     | none => .withoutAbstractSyntax
   | .parsed .failure => .refused RefusalRule.codeBody.identifier

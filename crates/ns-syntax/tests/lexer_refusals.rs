@@ -124,3 +124,70 @@ fn a_misplaced_separator_is_refused_under_its_rule_at_the_numbers_start() {
     assert_refused_in_newspeak_next("a-1__0", "lex.next.number.separator", 2);
     assert_refused_in_newspeak_next("a -0b_1", "lex.next.number.separator", 3);
 }
+
+// spec: lex.next.string.escape
+// spec: lex.next.string.escape.invalid
+#[test]
+fn the_boundary_code_points() {
+    for source in [r"'\u{D7FF}'", r"'\u{E000}'", r"'\u{10FFFF}'", r"'\u{0}'"] {
+        let (_, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+    }
+    for source in [
+        r"a '\u{D800}'",
+        r"a '\u{DFFF}'",
+        r"a '\u{110000}'",
+        r"a '\u{}'",
+        r"a '\u{1234567}'",
+        r"a '\u41'",
+        r"a '\u{41'",
+        r"a '\u{G}'",
+    ] {
+        assert_refused_in_newspeak_next(source, "lex.next.string.escape.invalid", 3);
+    }
+}
+
+// spec: lex.next.string.escape.invalid
+#[test]
+fn an_unknown_escape_is_refused() {
+    assert_refused_in_newspeak_next(r"a '\q'", "lex.next.string.escape.invalid", 3);
+    assert_refused_in_newspeak_next(r"a '\x41'", "lex.next.string.escape.invalid", 3);
+    assert_refused_in_newspeak_next(r#"a "b\(c)""#, "lex.next.string.escape.invalid", 4);
+    assert_refused_in_newspeak_next(r"a #'b\q'", "lex.next.string.escape.invalid", 5);
+    // A backslash the text ends after, or a line break follows, begins no
+    // escape either; the string's own refusal comes after the escape's.
+    for source in ["a '\\", "a '\\\nb"] {
+        let (_, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+        let refusals: Vec<_> = diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.rule, diagnostic.span.start))
+            .collect();
+        assert_eq!(
+            refusals[0],
+            ("lex.next.string.escape.invalid", 3),
+            "{source:?}"
+        );
+    }
+}
+
+// spec: lex.next.string.one-line
+#[test]
+fn a_line_break_ends_an_ordinary_string_with_a_refusal() {
+    // What follows the break is read anew: `c` is an identifier.
+    assert_refused_in_newspeak_next("a 'b\nc", "lex.next.string.one-line", 4);
+    assert_refused_in_newspeak_next("a 'b\r\nc", "lex.next.string.one-line", 4);
+    assert_refused_in_newspeak_next("a \"b\rc", "lex.next.string.one-line", 4);
+    assert_refused_in_newspeak_next("a #\"b\n", "lex.next.string.one-line", 5);
+    assert_refused_in_newspeak_next("a '\n", "lex.next.string.one-line", 3);
+}
+
+// spec: lex.next.string
+// spec: lex.next.symbol.quoted
+#[test]
+fn an_unterminated_newspeaknext_string_is_refused_at_its_quote() {
+    assert_refused_in_newspeak_next("a 'b", "lex.next.string", 2);
+    assert_refused_in_newspeak_next("a \"b", "lex.next.string", 2);
+    assert_refused_in_newspeak_next(r"a 'it\'s", "lex.next.string", 2);
+    assert_refused_in_newspeak_next("a #'b", "lex.next.string", 3);
+    assert_refused_in_newspeak_next("a #\"", "lex.next.string", 3);
+}

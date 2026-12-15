@@ -12,8 +12,9 @@ is proved against (`lex_sound`, `lex_complete`): `identifier_matches`,
 `blockComment_matches`, `metadataComment_matches`,
 `symbolSelector_matches`, `binarySelector_matches`,
 `decimalNumber_matches`, `radixNumber_matches`,
-`singleQuotedString_matches`, `doubleQuotedString_matches` and
-`symbol_matches`, the one-character productions `letter`, `digit`,
+`singleQuotedString_matches`, `doubleQuotedString_matches`,
+`symbol_matches`, and NewspeakNext's `nextString_matches` and
+`nextSymbol_matches`, the one-character productions `letter`, `digit`,
 `extendedDigit` and `lineBreak` through `CharacterLike`. Where the
 segmentation reads a production otherwise, the theorem says how: a
 decimal number's `-` is a piece of its own joined to it
@@ -1518,29 +1519,162 @@ theorem identifierStart_not_selectorStart {character : Char}
     rcases selector with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl <;> cases begins
 
-/-- What follows a symbol's `#`. -/
-abbrev symbolBodyExpression : CharacterExpression :=
-  .choice [.rule .singleQuotedString, .plus (.rule .keyword), .rule .identifier,
-    .rule .symbolSelector]
+/-! ## NewspeakNext's strings -/
 
-theorem SymbolBody.string_first {text : String} {position stop : Nat}
-    (body : SymbolBody text position stop) (quote : characterAt text position = some '\'') :
-    ∃ rest, body = .string quote rest := by
-  cases body with
-  | string quote' rest => exact ⟨rest, rfl⟩
-  | keywords keywords =>
-    obtain ⟨_, name⟩ := keywords.first
-    obtain ⟨_, at_, begins⟩ := name.first
-    cases same_character quote at_
-    cases begins
-  | identifier name =>
-    obtain ⟨_, at_, begins⟩ := name.first
-    cases same_character quote at_
-    cases begins
-  | selector selector =>
-    obtain ⟨_, at_, begins⟩ := selector.first
-    cases same_character quote at_
-    simp [quote_not_selectorStart] at begins
+theorem characterLike_lineBreak {text : String} :
+    CharacterLike text (.rule .lineBreak) isLineBreak :=
+  (characterLike_rule (name := .lineBreak)
+    (characterLike_choice_cons characterLike_spelled
+      (characterLike_choice_cons characterLike_spelled characterLike_choice_nil))).congr
+    (fun character => by simp [isLineBreak])
+
+/-- A NewspeakNext string's plain character, `!(quote | "\\" | lineBreak) any`. -/
+theorem characterLike_nextStringCharacter {text : String} {quote : Char} :
+    CharacterLike text
+      (.sequence [.notFollowedBy (.choice [.literal [quote], .literal ['\\'], .rule .lineBreak]),
+        .any])
+      (fun character => !(character == quote) && !(character == '\\') && !isLineBreak character) :=
+  (characterLike_unless (characterLike_choice_cons characterLike_spelled
+    (characterLike_choice_cons characterLike_spelled
+      (characterLike_choice_cons characterLike_lineBreak characterLike_choice_nil)))).congr
+    (fun character => by simp [Bool.not_or, Bool.and_assoc])
+
+/-- A NewspeakNext string's item, `escape | !(quote | "\\" | lineBreak) any`. -/
+abbrev nextStringItem (quote : Char) : CharacterExpression :=
+  .choice [.rule .escape,
+    .sequence [.notFollowedBy (.choice [.literal [quote], .literal ['\\'], .rule .lineBreak]), .any]]
+
+/-- No escape begins at a character other than `\`. -/
+theorem escape_absent {text : String} {position : Nat} {character : Char}
+    (at_ : characterAt text position = some character) (notBackslash : character ≠ '\\') :
+    Matches text position (.rule .escape) none :=
+  .rule (production_escape ▸ .sequenceFails
+    (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notBackslash)))
+
+theorem nextStringRest_of_star {text : String} {quote : Char} {position stop : Nat}
+    (matched : Matches text position (.star (nextStringItem quote)) (some stop))
+    (closing : characterAt text stop = some quote) :
+    NextStringRest quote text position (stop + quote.utf8Size) := by
+  generalize shape : CharacterExpression.star (nextStringItem quote) = written at matched
+  generalize outcome : (some stop : Option Nat) = result at matched
+  induction matched generalizing stop with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    exact .close closing
+  | starStep taken _ _ restIh =>
+    cases shape
+    cases taken with
+    | choiceFirst escaped => exact .escape escaped (restIh closing rfl outcome)
+    | choiceNext _ later =>
+      obtain ⟨character, at_, plain, rfl⟩ :=
+        characterLike_nextStringCharacter.success later.choice_single
+      simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, beq_eq_false_iff_ne,
+        ne_eq] at plain
+      exact .character at_ plain.1.1 plain.1.2 plain.2 (restIh closing rfl outcome)
+  | _ => cases shape
+
+theorem star_of_nextStringRest {text : String} {quote : Char} {position stop : Nat}
+    (notBackslash : quote ≠ '\\') (rest : NextStringRest quote text position stop) :
+    ∃ quoteAt, Matches text position (.star (nextStringItem quote)) (some quoteAt) ∧
+      characterAt text quoteAt = some quote ∧ stop = quoteAt + quote.utf8Size := by
+  induction rest with
+  | close closes =>
+    refine ⟨_, .starStop ?_, closes, rfl⟩
+    exact .choiceNext (escape_absent closes notBackslash)
+      (.choiceNext (characterLike_nextStringCharacter.absent (by rw [characterIs_of closes]; simp))
+        .choiceEmpty)
+  | escape escaped _ restIh =>
+    obtain ⟨quoteAt, matched, closes, rfl⟩ := restIh
+    exact ⟨quoteAt, .starStep (.choiceFirst escaped) matched, closes, rfl⟩
+  | character at_ notQuote notCharacterBackslash notLineBreak _ restIh =>
+    obtain ⟨quoteAt, matched, closes, rfl⟩ := restIh
+    refine ⟨quoteAt, .starStep (.choiceNext (escape_absent at_ notCharacterBackslash)
+      (.choiceFirst (characterLike_nextStringCharacter.taken at_ ?_))) matched, closes, rfl⟩
+    simp [notQuote, notCharacterBackslash, notLineBreak]
+
+/-- `quote (escape | !(quote | "\\" | lineBreak) any)* quote` is the
+quote and a `NextStringRest` after it. -/
+theorem quotedOnOneLine_matches {text : String} {quote : Char} {start stop : Nat}
+    (notBackslash : quote ≠ '\\') (oneByte : quote.utf8Size = 1) :
+    Matches text start (quotedOnOneLine quote) (some stop) ↔
+      characterAt text start = some quote ∧ NextStringRest quote text (start + 1) stop := by
+  unfold quotedOnOneLine
+  constructor
+  · intro matched
+    obtain ⟨middle, opening, rest⟩ := matched.sequence_cons_some
+    obtain ⟨character, at_, isQuote, rfl⟩ := characterLike_spelled.success opening
+    simp only [beq_iff_eq] at isQuote
+    subst isQuote
+    obtain ⟨quoteAt, items, rest⟩ := rest.sequence_cons_some
+    obtain ⟨closing, closingAt, isQuote, rfl⟩ := characterLike_spelled.success rest.sequence_single
+    simp only [beq_iff_eq] at isQuote
+    subst isQuote
+    rw [oneByte] at items
+    exact ⟨at_, nextStringRest_of_star items closingAt⟩
+  · rintro ⟨at_, rest⟩
+    obtain ⟨quoteAt, items, closes, rfl⟩ := star_of_nextStringRest notBackslash rest
+    have opening := characterLike_spelled.taken (holds := (· == quote)) at_ (by simp)
+    rw [oneByte] at opening
+    exact .sequenceStep opening
+      (.sequenceStep items
+        (.sequenceStep (characterLike_spelled.taken (holds := (· == quote)) closes (by simp))
+          .sequenceEmpty))
+
+/-- A NewspeakNext string after its opening quote, either quote. -/
+def NextQuoted (text : String) (start stop : Nat) : Prop :=
+  (characterAt text start = some '\'' ∧ NextStringRest '\'' text (start + 1) stop) ∨
+    (characterAt text start = some '"' ∧ NextStringRest '"' text (start + 1) stop)
+
+/-- `nextString ← "'" … "'" | "\"" … "\""`, each quote's string on one
+line with its escapes taken, is a quote and a `NextStringRest` of that
+quote after it. -/
+-- spec: lex.next.string
+-- spec: lex.next.string.escape
+-- spec: lex.next.string.one-line
+theorem nextString_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .nextString) (some stop) ↔ NextQuoted text start stop := by
+  rw [Matches.rule_iff]
+  show Matches text start (.choice [quotedOnOneLine '\'', quotedOnOneLine '"']) (some stop) ↔ _
+  constructor
+  · intro matched
+    cases matched with
+    | choiceFirst single => exact .inl ((quotedOnOneLine_matches (by decide) rfl).1 single)
+    | choiceNext _ later =>
+      exact .inr ((quotedOnOneLine_matches (by decide) rfl).1 later.choice_single)
+  · rintro (single | double)
+    · exact .choiceFirst ((quotedOnOneLine_matches (by decide) rfl).2 single)
+    · refine .choiceNext ?_
+        (.choiceFirst ((quotedOnOneLine_matches (by decide) rfl).2 double))
+      unfold quotedOnOneLine
+      exact .sequenceFails
+        (characterLike_spelled.absent (by rw [characterIs_of double.1]; decide))
+
+/-- No NewspeakNext string begins at a character that is no quote. -/
+theorem nextString_absent {text : String} {position : Nat} {character : Char}
+    (at_ : characterAt text position = some character) (notQuote : character ≠ '\'')
+    (notDoubleQuote : character ≠ '"') :
+    Matches text position (.rule .nextString) none := by
+  refine .rule ?_
+  show Matches text position (.choice [quotedOnOneLine '\'', quotedOnOneLine '"']) none
+  unfold quotedOnOneLine
+  exact .choiceNext
+    (.sequenceFails (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notQuote)))
+    (.choiceNext (.sequenceFails
+      (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notDoubleQuote)))
+      .choiceEmpty)
+
+theorem NextQuoted.deterministic {text : String} {start stop otherStop : Nat}
+    (first : NextQuoted text start stop) (second : NextQuoted text start otherStop) :
+    stop = otherStop := by
+  rcases first with ⟨at_, rest⟩ | ⟨at_, rest⟩ <;>
+    rcases second with ⟨otherAt, otherRest⟩ | ⟨otherAt, otherRest⟩
+  · exact rest.deterministic (by decide) otherRest
+  · cases same_character at_ otherAt
+  · cases same_character at_ otherAt
+  · exact rest.deterministic (by decide) otherRest
+
+/-! ## Symbols -/
 
 theorem plus_keywords {text : String} {position stop : Nat}
     (matched : Matches text position (.plus (.rule .keyword)) (some stop)) :
@@ -1575,41 +1709,110 @@ theorem plus_keyword_fails {text : String} {position : Nat}
   | plusFails keywordFailed => cases keywordFailed.deterministic (keyword_matches.2 keyword)
   | plusStep _ rest => exact rest.star_some
 
-theorem quote_absent {text : String} {position : Nat} {character : Char}
-    (at_ : characterAt text position = some character) (notQuote : character ≠ '\'') :
-    Matches text position (.rule .singleQuotedString) none :=
-  .rule (.sequenceFails (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notQuote)))
 
-theorem symbolBody_matches {text : String} {position stop : Nat} :
-    Matches text position symbolBodyExpression (some stop) ↔
-      SymbolBody text position stop ∧ ∀ other, SymbolBody text position other → other ≤ stop := by
+/-- A symbol's body read through its alternatives: a quoted string as
+`Quoted` describes it, keywords, an identifier or a binary selector. -/
+def SymbolShape (Quoted : Nat → Prop) (text : String) (start stop : Nat) : Prop :=
+  Quoted stop ∨ Keywords text start stop ∨ Identifier text start stop ∨
+    SymbolSelector text start stop
+
+/-- A symbol's string in `dialect`: Newspeak3's single-quoted one,
+NewspeakNext's in either quote. -/
+def SymbolString : Dialect → String → Nat → Nat → Prop
+  | .newspeak3, text, start, stop =>
+    characterAt text start = some '\'' ∧ SingleQuotedRest text (start + 1) stop
+  | .newspeakNext, text, start, stop => NextQuoted text start stop
+
+theorem SymbolBody.shape_iff {dialect : Dialect} {text : String} {start stop : Nat} :
+    SymbolBody dialect text start stop ↔
+      SymbolShape (SymbolString dialect text start) text start stop := by
+  constructor
+  · intro body
+    cases body with
+    | string three quote rest => subst three; exact .inl ⟨quote, rest⟩
+    | nextSingleQuoted next quote rest => subst next; exact .inl (.inl ⟨quote, rest⟩)
+    | nextDoubleQuoted next quote rest => subst next; exact .inl (.inr ⟨quote, rest⟩)
+    | keywords keywords => exact .inr (.inl keywords)
+    | identifier name => exact .inr (.inr (.inl name))
+    | selector selector => exact .inr (.inr (.inr selector))
+  · rintro (string | keywords | name | selector)
+    · cases dialect with
+      | newspeak3 => exact .string rfl string.1 string.2
+      | newspeakNext =>
+        rcases string with ⟨quote, rest⟩ | ⟨quote, rest⟩
+        · exact .nextSingleQuoted rfl quote rest
+        · exact .nextDoubleQuoted rfl quote rest
+    · exact .keywords keywords
+    · exact .identifier name
+    · exact .selector selector
+
+/-- A symbol's ordered choice, its string's alternative `first` reading
+the strings `Quoted` describes, takes the longest body of
+`SymbolShape`: `keyword+` before `identifier`, which is the longer
+reading where both are, and a string, which begins with no character
+the other alternatives begin with, before both. -/
+theorem symbolShape_matches {text : String} {position : Nat} {first : CharacterExpression}
+    {Quoted : Nat → Prop}
+    (quotedMatches : ∀ stop, Matches text position first (some stop) ↔ Quoted stop)
+    (quotedDeterministic : ∀ {one other}, Quoted one → Quoted other → one = other)
+    (quotedBegins : ∀ {stop}, Quoted stop → ∃ character, characterAt text position = some character ∧
+      isIdentifierStart character = false ∧ startsBinarySelector character = false)
+    (quotedAbsent : ∀ {character}, characterAt text position = some character →
+      isIdentifierStart character = true ∨ startsBinarySelector character = true →
+      Matches text position first none)
+    {stop : Nat} :
+    Matches text position
+        (.choice [first, .plus (.rule .keyword), .rule .identifier, .rule .symbolSelector])
+        (some stop) ↔
+      SymbolShape Quoted text position stop ∧
+        ∀ other, SymbolShape Quoted text position other → other ≤ stop := by
+  have notQuotedName {other : Nat} {character : Char} (quoted : Quoted other)
+      (at_ : characterAt text position = some character)
+      (begins : isIdentifierStart character = true) : False := by
+    obtain ⟨_, quotedAt, notName, _⟩ := quotedBegins quoted
+    cases same_character at_ quotedAt
+    rw [begins] at notName
+    cases notName
+  have notQuotedSelector {other : Nat} {character : Char} (quoted : Quoted other)
+      (at_ : characterAt text position = some character)
+      (begins : startsBinarySelector character = true) : False := by
+    obtain ⟨_, quotedAt, _, notSelector⟩ := quotedBegins quoted
+    cases same_character at_ quotedAt
+    rw [begins] at notSelector
+    cases notSelector
   constructor
   · intro matched
     cases matched with
     | choiceFirst string =>
-      obtain ⟨quote, rest⟩ := singleQuotedString_matches.1 string
-      refine ⟨.string quote rest, fun other body => ?_⟩
-      obtain ⟨otherRest, rfl⟩ := body.string_first quote
-      exact Nat.le_of_eq (otherRest.deterministic rest)
+      have quoted := (quotedMatches _).1 string
+      obtain ⟨character, at_, notName, notSelector⟩ := quotedBegins quoted
+      refine ⟨.inl quoted, fun other body => ?_⟩
+      rcases body with otherQuoted | keywords | name | selector
+      · exact Nat.le_of_eq (quotedDeterministic otherQuoted quoted)
+      · obtain ⟨_, name⟩ := keywords.first
+        obtain ⟨_, nameAt, begins⟩ := name.first
+        exact (notQuotedName quoted nameAt begins).elim
+      · obtain ⟨_, nameAt, begins⟩ := name.first
+        exact (notQuotedName quoted nameAt begins).elim
+      · obtain ⟨_, selectorAt, begins⟩ := selector.first
+        exact (notQuotedSelector quoted selectorAt begins).elim
     | choiceNext stringFailed later =>
       cases later with
       | choiceFirst plus =>
         obtain ⟨keywords, longest⟩ := plus_keywords plus
         obtain ⟨_, name⟩ := keywords.first
         obtain ⟨character, at_, begins⟩ := name.first
-        refine ⟨.keywords keywords, fun other body => ?_⟩
-        cases body with
-        | string quote _ => cases same_character at_ quote; cases begins
-        | keywords otherKeywords => exact longest _ otherKeywords
-        | identifier otherName =>
-          obtain ⟨middle, keyword⟩ := keywords.keyword_first
+        refine ⟨.inr (.inl keywords), fun other body => ?_⟩
+        rcases body with quoted | otherKeywords | otherName | selector
+        · exact (notQuotedName quoted at_ begins).elim
+        · exact longest _ otherKeywords
+        · obtain ⟨middle, keyword⟩ := keywords.keyword_first
           have bound := keywords_le keywords keyword
           cases keyword with
           | intro keywordName _ _ =>
             cases keywordName.deterministic otherName
             omega
-        | selector selector =>
-          obtain ⟨_, selectorAt, selectorBegins⟩ := selector.first
+        · obtain ⟨_, selectorAt, selectorBegins⟩ := selector.first
           cases same_character at_ selectorAt
           rw [identifierStart_not_selectorStart begins] at selectorBegins
           cases selectorBegins
@@ -1618,65 +1821,50 @@ theorem symbolBody_matches {text : String} {position stop : Nat} :
         | choiceFirst identifier =>
           have name := identifier_matches.1 identifier
           obtain ⟨character, at_, begins⟩ := name.first
-          refine ⟨.identifier name, fun other body => ?_⟩
-          cases body with
-          | string quote _ => cases same_character at_ quote; cases begins
-          | keywords otherKeywords => exact (plus_keyword_fails plusFailed otherKeywords).elim
-          | identifier otherName => exact Nat.le_of_eq (otherName.deterministic name)
-          | selector selector =>
-            obtain ⟨_, selectorAt, selectorBegins⟩ := selector.first
+          refine ⟨.inr (.inr (.inl name)), fun other body => ?_⟩
+          rcases body with quoted | otherKeywords | otherName | selector
+          · exact (notQuotedName quoted at_ begins).elim
+          · exact (plus_keyword_fails plusFailed otherKeywords).elim
+          · exact Nat.le_of_eq (otherName.deterministic name)
+          · obtain ⟨_, selectorAt, selectorBegins⟩ := selector.first
             cases same_character at_ selectorAt
             rw [identifierStart_not_selectorStart begins] at selectorBegins
             cases selectorBegins
         | choiceNext identifierFailed later =>
           have selector := symbolSelector_matches.1 later.choice_single
-          refine ⟨.selector selector, fun other body => ?_⟩
-          cases body with
-          | string quote rest =>
-            cases stringFailed.deterministic (singleQuotedString_matches.2 ⟨quote, rest⟩)
-          | keywords otherKeywords => exact (plus_keyword_fails plusFailed otherKeywords).elim
-          | identifier otherName =>
-            cases identifierFailed.deterministic (identifier_matches.2 otherName)
-          | selector otherSelector => exact Nat.le_of_eq (otherSelector.deterministic selector)
+          refine ⟨.inr (.inr (.inr selector)), fun other body => ?_⟩
+          rcases body with quoted | otherKeywords | otherName | otherSelector
+          · cases stringFailed.deterministic ((quotedMatches _).2 quoted)
+          · exact (plus_keyword_fails plusFailed otherKeywords).elim
+          · cases identifierFailed.deterministic (identifier_matches.2 otherName)
+          · exact Nat.le_of_eq (otherSelector.deterministic selector)
   · rintro ⟨body, longest⟩
-    cases body with
-    | string quote rest => exact .choiceFirst (singleQuotedString_matches.2 ⟨quote, rest⟩)
-    | keywords keywords =>
-      obtain ⟨_, name⟩ := keywords.first
+    rcases body with quoted | keywords | name | selector
+    · exact .choiceFirst ((quotedMatches _).2 quoted)
+    · obtain ⟨_, name⟩ := keywords.first
       obtain ⟨character, at_, begins⟩ := name.first
-      have notQuote : character ≠ '\'' := by
-        rintro rfl
-        cases begins
-      have star := star_of_keywords keywords (fun other chain => longest other (.keywords chain))
+      have star := star_of_keywords keywords (fun other chain => longest other (.inr (.inl chain)))
       have plus : Matches text position (.plus (.rule .keyword)) (some stop) := by
         cases star with
         | starStop failed =>
           obtain ⟨_, keyword⟩ := keywords.keyword_first
           cases failed.deterministic (keyword_matches.2 keyword)
         | starStep taken rest => exact .plusStep taken rest
-      exact .choiceNext (quote_absent at_ notQuote) (.choiceFirst plus)
-    | identifier name =>
-      obtain ⟨character, at_, begins⟩ := name.first
-      have notQuote : character ≠ '\'' := by
-        rintro rfl
-        cases begins
+      exact .choiceNext (quotedAbsent at_ (.inl begins)) (.choiceFirst plus)
+    · obtain ⟨character, at_, begins⟩ := name.first
       obtain ⟨result, keywordResult⟩ := keyword_total (text := text) position
       cases result with
       | none =>
-        exact .choiceNext (quote_absent at_ notQuote)
+        exact .choiceNext (quotedAbsent at_ (.inl begins))
           (.choiceNext (.plusFails keywordResult) (.choiceFirst (identifier_matches.2 name)))
       | some later =>
         have keyword := keyword_matches.1 keywordResult
-        have bound := longest later (.keywords (.one keyword))
+        have bound := longest later (.inr (.inl (.one keyword)))
         cases keyword with
         | intro keywordName _ _ =>
           cases keywordName.deterministic name
           omega
-    | selector selector =>
-      obtain ⟨character, at_, begins⟩ := selector.first
-      have notQuote : character ≠ '\'' := by
-        rintro rfl
-        simp [quote_not_selectorStart] at begins
+    · obtain ⟨character, at_, begins⟩ := selector.first
       have notIdentifier : ∀ {other}, Identifier text position other → False := by
         intro other otherName
         obtain ⟨_, nameAt, nameBegins⟩ := otherName.first
@@ -1693,9 +1881,55 @@ theorem symbolBody_matches {text : String} {position stop : Nat} :
         cases identifierResult with
         | some later => exact (notIdentifier (identifier_matches.1 identifierMatched)).elim
         | none =>
-          exact .choiceNext (quote_absent at_ notQuote) (.choiceNext (.plusFails keywordMatched)
+          exact .choiceNext (quotedAbsent at_ (.inr begins)) (.choiceNext (.plusFails keywordMatched)
             (.choiceNext identifierMatched
               (.choiceFirst (symbolSelector_matches.2 selector))))
+
+/-- What follows a symbol's `#` in Newspeak3. -/
+abbrev symbolBodyExpression : CharacterExpression :=
+  .choice [.rule .singleQuotedString, .plus (.rule .keyword), .rule .identifier,
+    .rule .symbolSelector]
+
+/-- What follows a symbol's `#` in NewspeakNext. -/
+abbrev nextSymbolBodyExpression : CharacterExpression :=
+  .choice [.rule .nextString, .plus (.rule .keyword), .rule .identifier, .rule .symbolSelector]
+
+theorem quote_absent {text : String} {position : Nat} {character : Char}
+    (at_ : characterAt text position = some character) (notQuote : character ≠ '\'') :
+    Matches text position (.rule .singleQuotedString) none :=
+  .rule (.sequenceFails (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notQuote)))
+
+theorem symbolBody_matches {text : String} {position stop : Nat} :
+    Matches text position symbolBodyExpression (some stop) ↔
+      SymbolBody .newspeak3 text position stop ∧
+        ∀ other, SymbolBody .newspeak3 text position other → other ≤ stop := by
+  simp only [SymbolBody.shape_iff]
+  refine symbolShape_matches (fun _ => singleQuotedString_matches)
+    (fun one other => one.2.deterministic other.2)
+    (fun quoted => ⟨_, quoted.1, by decide, quote_not_selectorStart⟩)
+    (fun at_ begins => quote_absent at_ ?_)
+  rintro rfl
+  simp [quote_not_selectorStart] at begins
+  cases begins
+
+theorem nextSymbolBody_matches {text : String} {position stop : Nat} :
+    Matches text position nextSymbolBodyExpression (some stop) ↔
+      SymbolBody .newspeakNext text position stop ∧
+        ∀ other, SymbolBody .newspeakNext text position other → other ≤ stop := by
+  simp only [SymbolBody.shape_iff]
+  refine symbolShape_matches (fun _ => nextString_matches)
+    (fun one other => one.deterministic other)
+    (fun quoted => ?_)
+    (fun at_ begins => nextString_absent at_ ?_ ?_)
+  · rcases quoted with ⟨quote, _⟩ | ⟨quote, _⟩
+    · exact ⟨_, quote, by decide, by decide⟩
+    · exact ⟨_, quote, by decide, by decide⟩
+  · rintro rfl
+    revert begins
+    decide
+  · rintro rfl
+    revert begins
+    decide
 
 /-- `symbol ← "#" (singleQuotedString | keyword+ | identifier | symbolSelector)`
 is a `#` and the longest `SymbolBody` after it: the ordered choice
@@ -1704,8 +1938,8 @@ both are, as the segmentation's longest candidate does. -/
 -- spec: lex.symbol
 theorem symbol_matches {text : String} {start stop : Nat} :
     Matches text start (.rule .symbol) (some stop) ↔
-      characterAt text start = some '#' ∧ SymbolBody text (start + 1) stop ∧
-        ∀ other, SymbolBody text (start + 1) other → other ≤ stop := by
+      characterAt text start = some '#' ∧ SymbolBody .newspeak3 text (start + 1) stop ∧
+        ∀ other, SymbolBody .newspeak3 text (start + 1) other → other ≤ stop := by
   rw [Matches.rule_iff]
   constructor
   · intro matched
@@ -1717,5 +1951,25 @@ theorem symbol_matches {text : String} {start stop : Nat} :
   · rintro ⟨at_, body, longest⟩
     exact .sequenceStep (characterLike_spelled.taken (holds := (· == '#')) at_ (by simp))
       (.sequenceStep (symbolBody_matches.2 ⟨body, longest⟩) .sequenceEmpty)
+
+/-- `nextSymbol ← "#" (nextString | keyword+ | identifier | symbolSelector)`
+is a `#` and the longest NewspeakNext `SymbolBody` after it, its string
+in either quote with its escapes. -/
+-- spec: lex.next.symbol.quoted
+theorem nextSymbol_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .nextSymbol) (some stop) ↔
+      characterAt text start = some '#' ∧ SymbolBody .newspeakNext text (start + 1) stop ∧
+        ∀ other, SymbolBody .newspeakNext text (start + 1) other → other ≤ stop := by
+  rw [Matches.rule_iff]
+  constructor
+  · intro matched
+    obtain ⟨middle, hash, rest⟩ := matched.sequence_cons_some
+    obtain ⟨character, at_, isHash, rfl⟩ := characterLike_spelled.success hash
+    simp at isHash
+    subst isHash
+    exact ⟨at_, nextSymbolBody_matches.1 rest.sequence_single⟩
+  · rintro ⟨at_, body, longest⟩
+    exact .sequenceStep (characterLike_spelled.taken (holds := (· == '#')) at_ (by simp))
+      (.sequenceStep (nextSymbolBody_matches.2 ⟨body, longest⟩) .sequenceEmpty)
 
 end FormalModel.Lexical

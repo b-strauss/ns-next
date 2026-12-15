@@ -51,7 +51,7 @@ const PLUGIN_TEXTS_VARIABLE: &str = "NS_NEXT_GENERATED_LEXER_TEXTS";
 
 /// How many near misses the generator writes beside each random text:
 /// `mutationsPerText` in `Generate.lean`.
-const NEAR_MISSES_PER_TEXT: u64 = 6;
+const NEAR_MISSES_PER_TEXT: u64 = 7;
 
 /// How many characters the reduced alphabet of the exhaustive texts
 /// holds: `reducedAlphabet` in `Generate.lean`.
@@ -59,8 +59,8 @@ const REDUCED_ALPHABET: u64 = 27;
 
 /// How many characters NewspeakNext's reduced alphabet holds:
 /// `reducedAlphabetOf .newspeakNext`, the base prefixes' `x`, `o` and
-/// `b` besides.
-const NEXT_REDUCED_ALPHABET: u64 = 30;
+/// `b` and the `\` of an escape besides.
+const NEXT_REDUCED_ALPHABET: u64 = 31;
 
 /// The variable that names the seed of the random texts, so that a run's
 /// failure is repeated by setting it to the seed its log printed.

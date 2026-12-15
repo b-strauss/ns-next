@@ -211,11 +211,15 @@ def punctuationAtoms : List Atom :=
     tokenAtom .colonColonEquals "::=" .anything, tokenAtom .eventualSendOperator "<-:" .anything]
 
 /-- The tokens Newspeak3 reads where NewspeakNext reads others
-(`r[lex.next.binary-selector]`): `||`, which special characters may
-follow, `|||` being `||` and `|`, and the mixin operator `<:`. They are
-atoms of Newspeak3's catalogue alone (`catalogueOf`). -/
+(`r[lex.next.binary-selector]`, `r[lex.next.string]`): `||`, which
+special characters may follow, `|||` being `||` and `|`, the mixin
+operator `<:`, a string with a doubled quote, which NewspeakNext reads
+as two strings, and the one-character string `"""`. They are atoms of
+Newspeak3's catalogue alone (`catalogueOf`). -/
 def newspeak3Atoms : List Atom :=
-  [tokenAtom .doubleBar "||" .anything, tokenAtom .mixinOperator "<:" .anything]
+  [tokenAtom .doubleBar "||" .anything, tokenAtom .mixinOperator "<:" .anything,
+    tokenAtom .singleQuotedString "'it''s'" .singleQuoted,
+    tokenAtom .doubleQuotedString "\"\"\"" .anything]
 
 /-- NewspeakNext's bars, read by maximal munch
 (`r[lex.next.binary-selector]`): `||`, which a special character would
@@ -250,24 +254,50 @@ def nextNumberAtoms : List Atom :=
     tokenAtom .decimalNumber "0xA_B_C" .number, tokenAtom .decimalNumber "0o1_7" .number,
     tokenAtom .decimalNumber "0b1_0_1" .number, tokenAtom .decimalNumber "0x0" .number]
 
-/-- Strings, and symbols of a string. -/
+/-- Strings, and symbols of a string, that both dialects read alike: no
+doubled quote, no `\` and no line break inside. -/
 def stringAtoms : List Atom :=
   [tokenAtom .singleQuotedString "''" .singleQuoted,
     tokenAtom .singleQuotedString "'a'" .singleQuoted,
-    tokenAtom .singleQuotedString "'it''s'" .singleQuoted,
     tokenAtom .singleQuotedString "'é'" .singleQuoted,
     tokenAtom .singleQuotedString "'€'" .singleQuoted,
     tokenAtom .singleQuotedString "'𝔸é'" .singleQuoted,
     tokenAtom .singleQuotedString "'(* \" '" .singleQuoted,
     tokenAtom .doubleQuotedString "\"\"" .emptyDoubleQuoted,
     tokenAtom .doubleQuotedString "\"a\"" .anything,
-    tokenAtom .doubleQuotedString "\"\"\"" .anything,
     tokenAtom .doubleQuotedString "\"ab\"" .anything,
     tokenAtom .doubleQuotedString "\"é\"" .anything,
     tokenAtom .doubleQuotedString "\"€𝔸\"" .anything,
     tokenAtom .doubleQuotedString "\"'\"" .anything,
     tokenAtom .symbol "#'x y'" .singleQuoted, tokenAtom .symbol "#''" .singleQuoted,
     tokenAtom .symbol "#'€𝔸'" .singleQuoted]
+
+/-- NewspeakNext's strings and symbols of a string, which its texts
+alone hold (`r[lex.next.string]`, `r[lex.next.string.escape]`,
+`r[lex.next.symbol.quoted]`): every escape, a scalar value's escape at
+the ends of the ranges it allows and in either case, a quote escaped
+in a string of either quote, the other quote unescaped, and a symbol of
+a double-quoted string. Newspeak3 reads a `\` as itself and a `"` as
+a comment's quote, so they are atoms of NewspeakNext's catalogue alone
+(`catalogueOf`); a closed string is read the same whatever follows it. -/
+def nextStringAtoms : List Atom :=
+  [tokenAtom .singleQuotedString "'a\\nb'" .anything,
+    tokenAtom .singleQuotedString "'\\t\\r\\0'" .anything,
+    tokenAtom .singleQuotedString "'\\\\'" .anything,
+    tokenAtom .singleQuotedString "'it\\'s'" .anything,
+    tokenAtom .singleQuotedString "'\\\"\"'" .anything,
+    tokenAtom .singleQuotedString "'\\u{41}'" .anything,
+    tokenAtom .singleQuotedString "'\\u{0}'" .anything,
+    tokenAtom .singleQuotedString "'\\u{d7ff}'" .anything,
+    tokenAtom .singleQuotedString "'\\u{E000}'" .anything,
+    tokenAtom .singleQuotedString "'\\u{10FFFF}'" .anything,
+    tokenAtom .singleQuotedString "'\\u{00000a}'" .anything,
+    tokenAtom .doubleQuotedString "\"\\\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"it's\"" .anything,
+    tokenAtom .doubleQuotedString "\"é\\t€\"" .anything,
+    tokenAtom .doubleQuotedString "\"\\u{1F600}\"" .anything,
+    tokenAtom .symbol "#\"a b\"" .anything, tokenAtom .symbol "#\"\"" .anything,
+    tokenAtom .symbol "#'\\n'" .anything, tokenAtom .symbol "#\"\\u{41}\"" .anything]
 
 /-- Whitespace of each of the book's five characters, a carriage return
 and a line feed together among them. -/
@@ -294,14 +324,15 @@ set_option maxRecDepth 4096 in
 /-- The catalogue's size, which `docs/design/formal-model.md` states
 ("The differential run"): an atom added or removed fails this line, so
 that the document is corrected with it. -/
-theorem catalogue_length : catalogue.length = 135 := rfl
+theorem catalogue_length : catalogue.length = 133 := rfl
 
 /-- The atoms a generated sequence of `dialect` is drawn from: the
 catalogue, read alike in both dialects, and each dialect's own besides:
-Newspeak3's `||` and `<:`, NewspeakNext's numbers and bars. -/
+Newspeak3's `||`, `<:` and strings, NewspeakNext's numbers, bars and
+strings. -/
 def catalogueOf : Dialect → List Atom
   | .newspeak3 => catalogue ++ newspeak3Atoms
-  | .newspeakNext => catalogue ++ nextNumberAtoms ++ nextBarAtoms
+  | .newspeakNext => catalogue ++ nextNumberAtoms ++ nextBarAtoms ++ nextStringAtoms
 
 /-- NewspeakNext's numbers' count, which `docs/design/formal-model.md`
 states beside the catalogue's. -/
@@ -309,8 +340,9 @@ theorem nextNumberAtoms_length : nextNumberAtoms.length = 12 := rfl
 
 /-- The counts of each dialect's own atoms besides, which
 `docs/design/formal-model.md` states beside the catalogue's. -/
-theorem own_atoms_length : newspeak3Atoms.length = 2 ∧ nextBarAtoms.length = 4 :=
-  ⟨rfl, rfl⟩
+theorem own_atoms_length :
+    newspeak3Atoms.length = 4 ∧ nextBarAtoms.length = 4 ∧ nextStringAtoms.length = 19 :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- The catalogue's atoms are atoms of every dialect's. -/
 theorem catalogue_subset_catalogueOf (dialect : Dialect) :
@@ -318,7 +350,7 @@ theorem catalogue_subset_catalogueOf (dialect : Dialect) :
   intro atom member
   cases dialect
   · exact List.mem_append_left _ member
-  · exact List.mem_append_left _ (List.mem_append_left _ member)
+  · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ member))
 
 /-- The first characters of the catalogue's atoms, each once: whatever
 follows an atom in a sequence begins with one of them. -/
@@ -486,8 +518,9 @@ def isName (atom : Atom) : Bool :=
 
 /-- One near miss of a printed sequence, its file's suffix and its text:
 a character deleted, doubled or swapped at a boundary between two atoms,
-a reserved word in place of a name, or a character no rule reads -- `$`
-or a byte-order mark -- inserted between two atoms. -/
+a reserved word in place of a name, a character no rule reads -- `$`
+or a byte-order mark -- or a near miss of a NewspeakNext string
+(`nearMissStrings`) inserted between two atoms. -/
 structure Mutation where
   name : String
   text : List Char
@@ -513,6 +546,18 @@ def drawBoundary (atoms : List Atom) : Gen Nat := do
     let index ← Gen.chooseNatLt 0 (others.length + 1) (by omega)
     return (first :: others).getD index.val first
 
+/-- Strings NewspeakNext refuses, each near one it reads
+(`r[lex.next.string]`, `r[lex.next.string.escape.invalid]`,
+`r[lex.next.string.one-line]`): an unknown escape, `\(`, a scalar
+value's escape just past each end of its ranges, empty, of seven digits
+or without its braces, a line break inside a string and a symbol, a
+string the text ends in after its `\`. A Newspeak3 text reads most of
+them as strings. -/
+def nearMissStrings : List String :=
+  ["'\\q'", "'\\(x)'", "'\\u{}'", "'\\u{1234567}'", "'\\u{110000}'", "'\\u{D800}'",
+    "'\\u{dfff}'", "'\\u{41'", "'\\u41'", "\"a\nb\"", "'a\r\nb'", "#'\\x'", "#\"a\rb\"",
+    "'\\"]
+
 /-- The near misses of one sequence, each drawn afresh. The inserted
 characters are the ones the exhaustive alphabet leaves out: `$`, an
 ASCII character outside every token, and the byte-order mark, three
@@ -533,10 +578,14 @@ def mutations (atoms : List Atom) : Gen (List Mutation) := do
         if index == target then withName word atom else atom))
   let dollar ← drawBoundary atoms
   let byteOrderMark ← drawBoundary atoms
+  let stringBoundary ← drawBoundary atoms
+  let stringIndex ← Gen.chooseNatLt 0 nearMissStrings.length (by decide)
+  let string := (nearMissStrings.getD stringIndex.val "'\\q'").toList
   return [⟨"deleted", deleteAt characters deleted⟩, ⟨"doubled", doubleAt characters doubled⟩,
     ⟨"swapped", swapAt characters swapped⟩, ⟨"reserved", reserved⟩,
     ⟨"dollar", insertAt characters dollar '$'⟩,
-    ⟨"byte-order-mark", insertAt characters byteOrderMark '\uFEFF'⟩]
+    ⟨"byte-order-mark", insertAt characters byteOrderMark '\uFEFF'⟩,
+    ⟨"string", characters.take stringBoundary ++ string ++ characters.drop stringBoundary⟩]
 
 /-- A random text and its near misses: the printed sequence, then each
 mutation. -/
@@ -551,7 +600,7 @@ def randomTexts (dialect : Dialect) (count : Nat) : Gen (List RandomText) :=
     return ⟨sequence, ← mutations sequence⟩
 
 /-- How many near misses `mutations` makes of each sequence. -/
-def mutationsPerText : Nat := 6
+def mutationsPerText : Nat := 7
 
 /-- `count` random texts of `dialect` drawn from `seed`: the same on every platform
 and run, so that a seed the log printed repeats a failing run. A
@@ -640,10 +689,13 @@ def reducedAlphabet : List Char :=
 
 /-- The reduced alphabet of `dialect`'s texts: for NewspeakNext the
 letters of its base prefixes besides (`r[lex.next.number.prefix]`),
-`_` already the separator of `r[lex.next.number.separator]`. -/
+`_` already the separator of `r[lex.next.number.separator]`, and the
+`\` that begins an escape (`r[lex.next.string.escape]`), which the
+alphabet's `r`, `0`, `b` and quotes make valid escapes and refused
+ones of. -/
 def reducedAlphabetOf : Dialect → List Char
   | .newspeak3 => reducedAlphabet
-  | .newspeakNext => reducedAlphabet ++ ['x', 'o', 'b']
+  | .newspeakNext => reducedAlphabet ++ ['x', 'o', 'b', '\\']
 
 /-- How many texts of exactly `length` characters an alphabet spells. -/
 def textCount (alphabet : List Char) (length : Nat) : Nat :=

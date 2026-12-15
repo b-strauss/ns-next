@@ -611,6 +611,304 @@ theorem doubleQuotedEnd_advances {rest : List Char} {position : Nat} {scan : Sca
   · exact Advances.step (doubleQuotedRestEnd_advances scanned).1
   · cases scanned
 
+/-! ## A production, read -/
+
+/-- What `expression` reads of `rest`, the characters from `position`
+on, as `Matches` states it, in at most `fuel` steps: `some (some scan)`
+where it succeeds and stops where `scan` says, `some none` where it
+fails, and `none` where the steps run out first. Each step reads one
+constructor, so the recursion is on the steps alone; NewspeakNext's
+escapes are read by it (`escapeEnd`), whose production repeats nothing
+and so never runs out (`escapeFuel`). -/
+def evaluateExpression : Nat → CharacterExpression → List Char → Nat → Option (Option Scan)
+  | 0, _, _, _ => none
+  | fuel + 1, expression, rest, position =>
+    match expression with
+    | .literal spelling =>
+      if spelling.isPrefixOf rest then
+        some (some (position + byteLength spelling, rest.drop spelling.length))
+      else some none
+    | .range low high =>
+      match rest with
+      | character :: after =>
+        if inRange low high character then some (some (position + character.utf8Size, after))
+        else some none
+      | [] => some none
+    | .any =>
+      match rest with
+      | character :: after => some (some (position + character.utf8Size, after))
+      | [] => some none
+    | .characterClass _ holds =>
+      match rest with
+      | character :: after =>
+        if holds character then some (some (position + character.utf8Size, after))
+        else some none
+      | [] => some none
+    | .rule name => evaluateExpression fuel (production name) rest position
+    | .sequence [] => some (some (position, rest))
+    | .sequence (item :: items) =>
+      match evaluateExpression fuel item rest position with
+      | some (some scan) => evaluateExpression fuel (.sequence items) scan.2 scan.1
+      | some none => some none
+      | none => none
+    | .choice [] => some none
+    | .choice (alternative :: alternatives) =>
+      match evaluateExpression fuel alternative rest position with
+      | some (some scan) => some (some scan)
+      | some none => evaluateExpression fuel (.choice alternatives) rest position
+      | none => none
+    | .star inner =>
+      match evaluateExpression fuel inner rest position with
+      | some (some scan) => evaluateExpression fuel (.star inner) scan.2 scan.1
+      | some none => some (some (position, rest))
+      | none => none
+    | .plus inner =>
+      match evaluateExpression fuel inner rest position with
+      | some (some scan) => evaluateExpression fuel (.star inner) scan.2 scan.1
+      | some none => some none
+      | none => none
+    | .optional inner =>
+      match evaluateExpression fuel inner rest position with
+      | some (some scan) => some (some scan)
+      | some none => some (some (position, rest))
+      | none => none
+    | .notFollowedBy inner =>
+      match evaluateExpression fuel inner rest position with
+      | some (some _) => some none
+      | some none => some (some (position, rest))
+      | none => none
+    | .followedBy inner =>
+      match evaluateExpression fuel inner rest position with
+      | some (some _) => some (some (position, rest))
+      | some none => some none
+      | none => none
+
+/-- Whether `fuel` steps read `expression` to its outcome on every text:
+it repeats nothing, and its productions unfold within the steps. -/
+def hasFuelFor : Nat → CharacterExpression → Bool
+  | 0, _ => false
+  | fuel + 1, expression =>
+    match expression with
+    | .literal _ | .range _ _ | .any | .characterClass _ _ => true
+    | .rule name => hasFuelFor fuel (production name)
+    | .sequence [] | .choice [] => true
+    | .sequence (item :: items) => hasFuelFor fuel item && hasFuelFor fuel (.sequence items)
+    | .choice (alternative :: alternatives) =>
+      hasFuelFor fuel alternative && hasFuelFor fuel (.choice alternatives)
+    | .star _ | .plus _ => false
+    | .optional inner | .notFollowedBy inner | .followedBy inner => hasFuelFor fuel inner
+
+theorem bytesOf_eq_byteLength (spelling : List Char) : bytesOf spelling = byteLength spelling := by
+  induction spelling with
+  | nil => rfl
+  | cons character others inductionHypothesis =>
+    simp [bytesOf, byteLength, inductionHypothesis] at *
+
+theorem evaluateExpression_consumes : ∀ (fuel : Nat) (expression : CharacterExpression)
+    (rest : List Char) (position : Nat) (scan : Scan),
+    evaluateExpression fuel expression rest position = some (some scan) →
+      Consumes rest position scan.1 scan.2
+  | 0, _, _, _, _, evaluated => by simp [evaluateExpression] at evaluated
+  | fuel + 1, expression, rest, position, scan, evaluated => by
+    have inner := evaluateExpression_consumes fuel
+    cases expression with
+    | literal spelling =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i prefixed
+        cases evaluated
+        have whole := List.prefix_iff_eq_append.mp (List.isPrefixOf_iff_prefix.mp prefixed)
+        exact ⟨spelling, whole.symm, by rw [bytesOf_eq_byteLength]⟩
+      · cases evaluated
+    | range low high =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · split at evaluated
+        · cases evaluated
+          exact (Consumes.refl _ _).step
+        · cases evaluated
+      · cases evaluated
+    | any =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · cases evaluated
+        exact (Consumes.refl _ _).step
+      · cases evaluated
+    | characterClass name holds =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · split at evaluated
+        · cases evaluated
+          exact (Consumes.refl _ _).step
+        · cases evaluated
+      · cases evaluated
+    | rule name => exact inner _ _ _ _ evaluated
+    | sequence items =>
+      cases items with
+      | nil =>
+        simp only [evaluateExpression] at evaluated
+        cases evaluated
+        exact Consumes.refl _ _
+      | cons item items =>
+        simp only [evaluateExpression] at evaluated
+        split at evaluated
+        · rename_i middle first
+          exact (inner _ _ _ _ first).trans (inner _ _ _ _ evaluated)
+        · cases evaluated
+        · cases evaluated
+    | choice alternatives =>
+      cases alternatives with
+      | nil => simp [evaluateExpression] at evaluated
+      | cons alternative alternatives =>
+        simp only [evaluateExpression] at evaluated
+        split at evaluated
+        · rename_i taken first
+          cases evaluated
+          exact inner _ _ _ _ first
+        · exact inner _ _ _ _ evaluated
+        · cases evaluated
+    | star expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i middle first
+        exact (inner _ _ _ _ first).trans (inner _ _ _ _ evaluated)
+      · cases evaluated
+        exact Consumes.refl _ _
+      · cases evaluated
+    | plus expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i middle first
+        exact (inner _ _ _ _ first).trans (inner _ _ _ _ evaluated)
+      · cases evaluated
+      · cases evaluated
+    | optional expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i taken first
+        cases evaluated
+        exact inner _ _ _ _ first
+      · cases evaluated
+        exact Consumes.refl _ _
+      · cases evaluated
+    | notFollowedBy expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · cases evaluated
+      · cases evaluated
+        exact Consumes.refl _ _
+      · cases evaluated
+    | followedBy expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · cases evaluated
+        exact Consumes.refl _ _
+      · cases evaluated
+      · cases evaluated
+
+/-! ## NewspeakNext's strings -/
+
+/-- The steps that read an escape after its `\` to its outcome
+(`hasFuelFor_escapeBody`). -/
+def escapeFuel : Nat := 24
+
+/-- An escape from its `\` (`r[lex.next.string.escape]`), its production
+read after the `\`; none where no escape stands. -/
+def escapeEnd : List Char → Nat → Option Scan
+  | '\\' :: after, position =>
+    match evaluateExpression escapeFuel escapeBody after (position + 1) with
+    | some (some scan) => some scan
+    | _ => none
+  | _, _ => none
+
+theorem escapeEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
+    (scanned : escapeEnd rest position = some scan) : Advances rest position scan.1 scan.2 := by
+  unfold escapeEnd at scanned
+  split at scanned
+  · rename_i after
+    split at scanned
+    · rename_i read evaluated
+      cases scanned
+      exact Advances.step (evaluateExpression_consumes _ _ _ _ _ evaluated)
+    · cases scanned
+  · cases scanned
+
+-- The hypothesis `escaped` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A NewspeakNext string after its opening `quote`, opened at
+`opening`: past its closing quote (`NextStringRest`), or the refusal of
+the first problem met (`NextStringFails`). -/
+def nextStringRestEnd (quote : Char) (opening : Nat) (rest : List Char) (position : Nat) :
+    Except Refusal Scan :=
+  match rest with
+  | [] => .error ⟨.nextString, opening⟩
+  | character :: after =>
+    if character == quote then .ok (position + character.utf8Size, after)
+    else if isLineBreak character then .error ⟨.nextStringOneLine, position⟩
+    else if character == '\\' then
+      match escaped : escapeEnd (character :: after) position with
+      | some scan => nextStringRestEnd quote opening scan.2 scan.1
+      | none => .error ⟨.nextStringEscapeInvalid, position⟩
+    else nextStringRestEnd quote opening after (position + character.utf8Size)
+termination_by bytesOf rest
+decreasing_by
+  · exact (escapeEnd_advances escaped).fewer_bytes
+  · simp only [bytesOf]
+    have := Char.utf8Size_pos character
+    omega
+
+/-- The scan of a string that closes, none of one refused. -/
+def closedScan : Except Refusal Scan → Option Scan
+  | .ok scan => some scan
+  | .error _ => none
+
+/-- The refusal of a string refused; `otherwise` of one that closes. -/
+def refusalOf (otherwise : Refusal) : Except Refusal Scan → Refusal
+  | .ok _ => otherwise
+  | .error refused => refused
+
+theorem nextStringRestEnd_advances {quote : Char} {opening : Nat} {rest : List Char}
+    {position : Nat} {scan : Scan} (scanned : nextStringRestEnd quote opening rest position = .ok scan) :
+    Advances rest position scan.1 scan.2 := by
+  induction rest, position using nextStringRestEnd.induct quote with
+  | case1 position => simp [nextStringRestEnd] at scanned
+  | case2 position character after closes =>
+    rw [nextStringRestEnd] at scanned
+    simp only [closes, ↓reduceIte, Except.ok.injEq] at scanned
+    subst scanned
+    simp only [beq_iff_eq] at closes
+    exact Advances.step (Consumes.refl _ _)
+  | case3 position character after notQuote breaks =>
+    rw [nextStringRestEnd] at scanned
+    simp [notQuote, breaks] at scanned
+  | case4 position character after notQuote notBreak backslash found escaped
+      inductionHypothesis =>
+    rw [nextStringRestEnd] at scanned
+    simp only [notQuote, notBreak, backslash, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      obtain ⟨consumes, longer⟩ := escapeEnd_advances escaped
+      obtain ⟨more, _⟩ := inductionHypothesis scanned
+      exact ⟨consumes.trans more, by have := more.monotone; omega⟩
+    · rename_i none
+      rw [escaped] at none
+      cases none
+  | case5 position character after notQuote notBreak backslash escaped =>
+    rw [nextStringRestEnd] at scanned
+    simp only [notQuote, notBreak, backslash, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i found same
+      rw [escaped] at same
+      cases same
+    · cases scanned
+  | case6 position character after notQuote notBreak notBackslash inductionHypothesis =>
+    rw [nextStringRestEnd] at scanned
+    simp only [notQuote, notBreak, notBackslash, ↓reduceIte, Bool.false_eq_true] at scanned
+    exact Advances.step (inductionHypothesis scanned).1
+
 /-! ## Comments -/
 
 /-- The items of a block comment from `position` to past the `*)` that
@@ -799,26 +1097,54 @@ def numberCandidates (dialect : Dialect) (joined sign : Bool) (rest : List Char)
         misplacedRest rest found.after position found.stop then []
   else numberReadings dialect joined sign rest position
 
-/-- A single-quoted and a double-quoted string
-(`Candidate.singleQuotedString`, `.doubleQuotedString`). -/
-def stringCandidates (joined : Bool) (rest : List Char) (position : Nat) : List Found :=
-  (match rest with
-    | '\'' :: after =>
+/-- A single-quoted and a double-quoted string of `dialect`
+(`Candidate.singleQuotedString`, `.doubleQuotedString`, and in
+NewspeakNext `.nextSingleQuotedString`, `.nextDoubleQuotedString`). -/
+def stringCandidates (dialect : Dialect) (joined : Bool) (rest : List Char) (position : Nat) :
+    List Found :=
+  -- The first character before the dialect, so that a text whose first
+  -- character opens no string has no candidate here in either dialect.
+  match rest with
+  | '\'' :: after =>
+    match dialect with
+    | .newspeak3 =>
       fromScan (singleQuotedRestEnd after (position + 1))
         (tokenFound .singleQuotedString position joined)
-    | _ => []) ++
-    fromScan (doubleQuotedEnd rest position) (tokenFound .doubleQuotedString position joined)
+    | .newspeakNext =>
+      fromScan (closedScan (nextStringRestEnd '\'' position after (position + 1)))
+        (tokenFound .singleQuotedString position joined)
+  | '"' :: after =>
+    match dialect with
+    | .newspeak3 =>
+      fromScan (doubleQuotedEnd ('"' :: after) position)
+        (tokenFound .doubleQuotedString position joined)
+    | .newspeakNext =>
+      fromScan (closedScan (nextStringRestEnd '"' position after (position + 1)))
+        (tokenFound .doubleQuotedString position joined)
+  | _ => []
 
-/-- A symbol, by each of its body's forms (`Candidate.symbol`,
+/-- A symbol's string in `dialect`, from its quote at `position`
+(`SymbolBody.string`, `.nextSingleQuoted`, `.nextDoubleQuoted`). -/
+def symbolStringEnd (dialect : Dialect) (rest : List Char) (position : Nat) : Option Scan :=
+  match rest with
+  | '\'' :: afterQuote =>
+    match dialect with
+    | .newspeak3 => singleQuotedRestEnd afterQuote (position + 1)
+    | .newspeakNext => closedScan (nextStringRestEnd '\'' position afterQuote (position + 1))
+  | '"' :: afterQuote =>
+    match dialect with
+    | .newspeak3 => none
+    | .newspeakNext => closedScan (nextStringRestEnd '"' position afterQuote (position + 1))
+  | _ => none
+
+/-- A symbol, by each of its body's forms in `dialect` (`Candidate.symbol`,
 `SymbolBody`): a string, keywords, an identifier, a symbol's binary
 selector. -/
-def symbolCandidates (joined : Bool) (rest : List Char) (position : Nat) : List Found :=
+def symbolCandidates (dialect : Dialect) (joined : Bool) (rest : List Char) (position : Nat) :
+    List Found :=
   match rest with
   | '#' :: after =>
-    (match after with
-      | '\'' :: afterQuote =>
-        fromScan (singleQuotedRestEnd afterQuote (position + 2)) (tokenFound .symbol position joined)
-      | _ => []) ++
+    fromScan (symbolStringEnd dialect after (position + 1)) (tokenFound .symbol position joined) ++
       fromScan ((keywordEnd after (position + 1)).map fun first => keywordsEnd first.2 first.1)
         (tokenFound .symbol position joined) ++
       fromScan (identifierEnd after (position + 1)) (tokenFound .symbol position joined) ++
@@ -836,8 +1162,30 @@ def candidatesAt (dialect : Dialect) (previous : Option Piece) (previousFirst : 
     punctuationCandidates dialect (joins previous) rest position ++
     numberCandidates dialect (joins previous) (signBefore previous previousFirst rest position)
       rest position ++
-    stringCandidates (joins previous) rest position ++
-    symbolCandidates (joins previous) rest position
+    stringCandidates dialect (joins previous) rest position ++
+    symbolCandidates dialect (joins previous) rest position
+
+theorem closedScan_advances {quote : Char} {opening : Nat} {rest : List Char} {position : Nat}
+    {scan : Scan} (scanned : closedScan (nextStringRestEnd quote opening rest position) = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  unfold closedScan at scanned
+  split at scanned
+  · rename_i found same
+    cases scanned
+    exact nextStringRestEnd_advances same
+  · cases scanned
+
+theorem symbolStringEnd_advances {dialect : Dialect} {rest : List Char} {position : Nat}
+    {scan : Scan} (scanned : symbolStringEnd dialect rest position = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  unfold symbolStringEnd at scanned
+  split at scanned
+  all_goals (try split at scanned)
+  · exact Advances.step (singleQuotedRestEnd_advances scanned).1
+  · exact Advances.step (closedScan_advances scanned).1
+  · cases scanned
+  · exact Advances.step (closedScan_advances scanned).1
+  · cases scanned
 
 theorem mem_fromScan {found : Found} {scanned : Option Scan} {make : Scan → Found} :
     found ∈ fromScan scanned make ↔ ∃ scan, scanned = some scan ∧ found = make scan := by
@@ -939,13 +1287,17 @@ theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
       rw [bytesOf_of_ascii spelling.toList ascii]
     · cases made
   · exact numberCandidates_advance found number
-  · simp only [stringCandidates, List.mem_append] at string
-    rcases string with single | double
-    · split at single
-      · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ single
-        exact Advances.step (singleQuotedRestEnd_advances scanned).1
-      · cases single
-    · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => doubleQuotedEnd_advances) _ double
+  · unfold stringCandidates at string
+    split at string
+    all_goals (try split at string)
+    · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
+      exact Advances.step (singleQuotedRestEnd_advances scanned).1
+    · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
+      exact Advances.step (closedScan_advances scanned).1
+    · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => doubleQuotedEnd_advances) _ string
+    · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
+      exact Advances.step (closedScan_advances scanned).1
+    · cases string
   · unfold symbolCandidates at symbol
     split at symbol
     · rename_i after
@@ -954,10 +1306,8 @@ theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
           Advances ('#' :: after) position stop left :=
         Advances.step advances.1
       rcases symbol with ((string | keywords) | name) | selector
-      · split at string
-        · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
-          exact hash (Advances.step (singleQuotedRestEnd_advances scanned).1)
-        · cases string
+      · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩)
+          (fun _ scanned => hash (symbolStringEnd_advances scanned)) _ string
       · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ keywords
         obtain ⟨first, firstScanned, rfl⟩ := Option.map_eq_some_iff.mp scanned
         obtain ⟨consumes, longer⟩ := keywordEnd_advances firstScanned
@@ -1052,6 +1402,16 @@ separator no digit takes follows one of its numbers. -/
 def refusalAt (dialect : Dialect) (rest : List Char) (position : Nat) : Refusal :=
   if separates dialect && rest.head?.any isDigit then ⟨.numberSeparator, position⟩
   else if commentOpening.isPrefixOf rest then ⟨.blockComment, position⟩
+  else if dialect == .newspeakNext && rest.head? == some '\'' then
+    refusalOf ⟨.source, position⟩ (nextStringRestEnd '\'' position rest.tail (position + 1))
+  else if dialect == .newspeakNext && rest.head? == some '"' then
+    refusalOf ⟨.source, position⟩ (nextStringRestEnd '"' position rest.tail (position + 1))
+  else if dialect == .newspeakNext && ['#', '\''].isPrefixOf rest then
+    refusalOf ⟨.source, position⟩
+      (nextStringRestEnd '\'' (position + 1) (rest.drop 2) (position + 2))
+  else if dialect == .newspeakNext && ['#', '"'].isPrefixOf rest then
+    refusalOf ⟨.source, position⟩
+      (nextStringRestEnd '"' (position + 1) (rest.drop 2) (position + 2))
   else if rest.head? == some '\'' then ⟨.singleQuotedString, position⟩
   else if rest.head? == some '"' then ⟨.doubleQuotedString, position⟩
   else if ['#', '\''].isPrefixOf rest then ⟨.singleQuotedString, position + 1⟩

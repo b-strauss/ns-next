@@ -711,14 +711,21 @@ theorem LexemeChain.segments {text : String} {position stop : Nat}
   | cons lexeme _ inductionHypothesis =>
     exact SegmentsFrom.readThenRefused lexeme (inductionHypothesis refusal)
 
-/-- A refusal stands at the byte where the refused text begins, but for
-a `#'` whose string is unclosed, which `lex.symbol` refuses as that
-string is, at its quote, one byte on. -/
-theorem LexicalRefusal.position_eq {text : String} {previous : Option Piece} {stop : Nat}
+/-- A refusal stands at the byte where the refused text begins or past
+it: at a `#'` whose string is unclosed, which `lex.symbol` refuses as
+that string is, at its quote, one byte on, and in NewspeakNext at the
+first problem of a string (`NextStringFails`), its opening quote or the
+line break or the `\` that refuses it. -/
+theorem LexicalRefusal.stop_le_position {text : String} {previous : Option Piece} {stop : Nat}
     {refused : Refusal} (refusal : LexicalRefusal dialect text previous stop refused) :
-    refused.position = stop ∨
-      (refused.rule = .singleQuotedString ∧ refused.position = stop + 1) := by
-  cases refusal <;> simp
+    stop ≤ refused.position := by
+  cases refusal with
+  | nextSingleQuotedString _ _ fails | nextDoubleQuotedString _ _ fails =>
+    exact fails.after_opening (by omega)
+  | nextSymbolSingleQuoted _ _ _ fails | nextSymbolDoubleQuoted _ _ _ fails =>
+    have := fails.after_opening (by omega)
+    omega
+  | _ => simp
 
 /-- A refused `readFrom` keeps, after what it had read, lexemes read one
 after another from `position`, and the refusal holds where the last of
@@ -775,9 +782,9 @@ reading of it: a text past `u32` offsets is refused at its start with
 no piece kept; any other is read, from its start, into lexemes one
 after another -- each after the piece before it, so with its joined
 bit -- up to the byte where the refusal holds (`LexicalRefusal`), which
-`LexicalRefusal.position_eq` places at the refusal's byte or, for an
-unclosed `#'`, one byte before it; and the chain with the refusal is
-the text's segmentation (`Segments`). -/
+`LexicalRefusal.stop_le_position` places at the refusal's byte or
+before it; and the chain with the refusal is the text's segmentation
+(`Segments`). -/
 -- spec: lex.longest-token
 -- spec: lex.source
 theorem lexReading_refused (dialect : Dialect) (text : String) (refused : Refusal)

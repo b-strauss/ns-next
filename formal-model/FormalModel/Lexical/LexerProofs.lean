@@ -861,6 +861,346 @@ theorem doubleQuotedEnd_complete {rest : List Char} {position stop : Nat}
     obtain ⟨notOneCharacter, unclosed⟩ := doubleQuotedEnd_none located scanned
     exact derived.not_unclosed notOneCharacter unclosed
 
+/-! ## A production, read -/
+
+/-- What `evaluateExpression` answers is what the expression reads, as
+`Matches` states it. -/
+theorem evaluateExpression_sound : ∀ (fuel : Nat) (expression : CharacterExpression)
+    (rest : List Char) (position : Nat) (result : Option Scan),
+    restAt text position = some rest →
+    evaluateExpression fuel expression rest position = some result →
+      Matches text position expression (result.map Prod.fst)
+  | 0, _, _, _, _, _, evaluated => by simp [evaluateExpression] at evaluated
+  | fuel + 1, expression, rest, position, result, located, evaluated => by
+    have inner := evaluateExpression_sound fuel
+    have continued {expression : CharacterExpression} {scan : Scan}
+        (first : evaluateExpression fuel expression rest position = some (some scan)) :
+        restAt text scan.1 = some scan.2 :=
+      restAt_consumes located (evaluateExpression_consumes _ _ _ _ _ first)
+    cases expression with
+    | literal spelling =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i prefixed
+        cases evaluated
+        exact Matches.literalStands (by rw [standsAt_of located]; exact prefixed)
+      · rename_i absent
+        cases evaluated
+        exact Matches.literalAbsent (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr absent)
+    | range low high =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i character after
+        split at evaluated
+        · rename_i within
+          cases evaluated
+          exact Matches.rangeTaken (by simp [characterAt_of located]) within
+        · rename_i outside
+          cases evaluated
+          exact Matches.rangeAbsent (by simp [characterIs_of_rest located, outside])
+      · cases evaluated
+        exact Matches.rangeAbsent (by simp [characterIs_of_rest located])
+    | any =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · cases evaluated
+        exact Matches.anyTaken (by simp [characterAt_of located])
+      · cases evaluated
+        exact Matches.anyAbsent (by simp [characterAt_of located])
+    | characterClass name holds =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i character after
+        split at evaluated
+        · rename_i holding
+          cases evaluated
+          exact Matches.classTaken (by simp [characterAt_of located]) holding
+        · rename_i failing
+          cases evaluated
+          exact Matches.classAbsent (by simp [characterIs_of_rest located, failing])
+      · cases evaluated
+        exact Matches.classAbsent (by simp [characterIs_of_rest located])
+    | rule name => exact Matches.rule (inner _ _ _ _ located evaluated)
+    | sequence items =>
+      cases items with
+      | nil =>
+        simp only [evaluateExpression] at evaluated
+        cases evaluated
+        exact Matches.sequenceEmpty
+      | cons item items =>
+        simp only [evaluateExpression] at evaluated
+        split at evaluated
+        · rename_i scan first
+          exact Matches.sequenceStep (inner _ _ _ _ located first)
+            (inner _ _ _ _ (continued first) evaluated)
+        · rename_i first
+          cases evaluated
+          exact Matches.sequenceFails (inner _ _ _ _ located first)
+        · cases evaluated
+    | choice alternatives =>
+      cases alternatives with
+      | nil =>
+        simp only [evaluateExpression] at evaluated
+        cases evaluated
+        exact Matches.choiceEmpty
+      | cons alternative alternatives =>
+        simp only [evaluateExpression] at evaluated
+        split at evaluated
+        · rename_i scan first
+          cases evaluated
+          exact Matches.choiceFirst (inner _ _ _ _ located first)
+        · rename_i first
+          exact Matches.choiceNext (inner _ _ _ _ located first)
+            (inner _ _ _ _ located evaluated)
+        · cases evaluated
+    | star expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i scan first
+        exact Matches.starStep (inner _ _ _ _ located first)
+          (inner _ _ _ _ (continued first) evaluated)
+      · rename_i first
+        cases evaluated
+        exact Matches.starStop (inner _ _ _ _ located first)
+      · cases evaluated
+    | plus expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i scan first
+        exact Matches.plusStep (inner _ _ _ _ located first)
+          (inner _ _ _ _ (continued first) evaluated)
+      · rename_i first
+        cases evaluated
+        exact Matches.plusFails (inner _ _ _ _ located first)
+      · cases evaluated
+    | optional expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i scan first
+        cases evaluated
+        exact Matches.optionalTaken (inner _ _ _ _ located first)
+      · rename_i first
+        cases evaluated
+        exact Matches.optionalAbsent (inner _ _ _ _ located first)
+      · cases evaluated
+    | notFollowedBy expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i scan first
+        cases evaluated
+        exact Matches.notFails (inner _ _ _ _ located first)
+      · rename_i first
+        cases evaluated
+        exact Matches.notSucceeds (inner _ _ _ _ located first)
+      · cases evaluated
+    | followedBy expression =>
+      simp only [evaluateExpression] at evaluated
+      split at evaluated
+      · rename_i scan first
+        cases evaluated
+        exact Matches.andSucceeds (inner _ _ _ _ located first)
+      · rename_i first
+        cases evaluated
+        exact Matches.andFails (inner _ _ _ _ located first)
+      · cases evaluated
+
+/-- With the steps `hasFuelFor` asks, `evaluateExpression` reads an
+expression to its outcome. -/
+theorem evaluateExpression_total : ∀ (fuel : Nat) (expression : CharacterExpression)
+    (rest : List Char) (position : Nat), hasFuelFor fuel expression = true →
+      ∃ result, evaluateExpression fuel expression rest position = some result
+  | 0, _, _, _, enough => by simp [hasFuelFor] at enough
+  | fuel + 1, expression, rest, position, enough => by
+    have inner := evaluateExpression_total fuel
+    cases expression with
+    | literal => simp only [evaluateExpression]; split <;> simp
+    | range => simp only [evaluateExpression]; split <;> (try split) <;> simp
+    | any => simp only [evaluateExpression]; split <;> simp
+    | characterClass => simp only [evaluateExpression]; split <;> (try split) <;> simp
+    | rule name => exact inner _ _ _ (by simpa [hasFuelFor] using enough)
+    | sequence items =>
+      cases items with
+      | nil => simp [evaluateExpression]
+      | cons item items =>
+        simp only [hasFuelFor, Bool.and_eq_true] at enough
+        simp only [evaluateExpression]
+        obtain ⟨first, firstEvaluated⟩ := inner item rest position enough.1
+        rw [firstEvaluated]
+        rcases first with _ | scan
+        · simp
+        · exact inner _ _ _ enough.2
+    | choice alternatives =>
+      cases alternatives with
+      | nil => simp [evaluateExpression]
+      | cons alternative alternatives =>
+        simp only [hasFuelFor, Bool.and_eq_true] at enough
+        simp only [evaluateExpression]
+        obtain ⟨first, firstEvaluated⟩ := inner alternative rest position enough.1
+        rw [firstEvaluated]
+        rcases first with _ | scan
+        · exact inner _ _ _ enough.2
+        · simp
+    | star | plus => simp [hasFuelFor] at enough
+    | optional expression | notFollowedBy expression | followedBy expression =>
+      simp only [hasFuelFor] at enough
+      simp only [evaluateExpression]
+      obtain ⟨first, firstEvaluated⟩ := inner expression rest position enough
+      rw [firstEvaluated]
+      rcases first with _ | scan <;> simp
+
+/-! ## NewspeakNext's strings -/
+
+theorem hasFuelFor_escapeBody : hasFuelFor escapeFuel escapeBody = true := by decide
+
+/-- An escape the lexer reads is one, the book's production. -/
+theorem escapeEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest) (scanned : escapeEnd rest position = some scan) :
+    Matches text position (.rule .escape) (some scan.1) := by
+  unfold escapeEnd at scanned
+  split at scanned
+  · rename_i after
+    split at scanned
+    · rename_i read evaluated
+      cases scanned
+      have body := evaluateExpression_sound _ _ _ _ _ (restAt_one located rfl) evaluated
+      rw [show position + 1 = position + byteLength ['\\'] from rfl] at body
+      exact Matches.rule (production_escape ▸ Matches.sequenceStep
+        (Matches.literalStands (by simp [standsAt_of located, List.isPrefixOf]))
+        (Matches.sequenceStep body Matches.sequenceEmpty))
+    · cases scanned
+  · cases scanned
+
+/-- Where the lexer reads no escape after a `\`, the book's production
+fails there. -/
+theorem escapeEnd_none {after : List Char} {position : Nat}
+    (located : restAt text position = some ('\\' :: after))
+    (scanned : escapeEnd ('\\' :: after) position = none) :
+    Matches text position (.rule .escape) none := by
+  obtain ⟨result, evaluated⟩ :=
+    evaluateExpression_total escapeFuel escapeBody after (position + 1) hasFuelFor_escapeBody
+  simp only [escapeEnd, evaluated] at scanned
+  rcases result with _ | scan
+  · have body := evaluateExpression_sound _ _ _ _ _ (restAt_one located rfl) evaluated
+    rw [show position + 1 = position + byteLength ['\\'] from rfl] at body
+    exact Matches.rule (production_escape ▸ Matches.sequenceStep
+      (Matches.literalStands (by simp [standsAt_of located, List.isPrefixOf]))
+      (Matches.sequenceFails body))
+  · cases scanned
+
+/-- What the lexer reads of a NewspeakNext string is what the relations
+derive: the string where it closes, its refusal where it does not. -/
+theorem nextStringRestEnd_sound (quote : Char) (opening : Nat) (rest : List Char)
+    (position : Nat) (located : restAt text position = some rest) :
+    (∀ scan, nextStringRestEnd quote opening rest position = .ok scan →
+      NextStringRest quote text position scan.1) ∧
+    (∀ refused, nextStringRestEnd quote opening rest position = .error refused →
+      NextStringFails quote text opening position refused) := by
+  induction rest, position using nextStringRestEnd.induct quote with
+  | case1 position =>
+    refine ⟨fun _ scanned => by simp [nextStringRestEnd] at scanned, fun refused scanned => ?_⟩
+    simp only [nextStringRestEnd, Except.error.injEq] at scanned
+    subst scanned
+    exact NextStringFails.atEnd (by simp [isEnd_of located])
+  | case2 position character after closes =>
+    simp only [beq_iff_eq] at closes
+    subst closes
+    rw [nextStringRestEnd]
+    simp only [beq_self_eq_true, ↓reduceIte]
+    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    cases scanned
+    exact NextStringRest.close (by simp [characterAt_of located])
+  | case3 position character after notQuote breaks =>
+    rw [nextStringRestEnd]
+    simp only [notQuote, breaks, ↓reduceIte, Bool.false_eq_true]
+    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    cases scanned
+    exact NextStringFails.lineBreak (by simp [characterAt_of located]) breaks
+  | case4 position character after notQuote notBreak backslash found escaped
+      inductionHypothesis =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [nextStringRestEnd]
+    simp only [notQuote, notBreak, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      obtain ⟨sound, fails⟩ :=
+        inductionHypothesis (restAt_advances located (escapeEnd_advances escaped))
+      exact ⟨fun scan scanned => NextStringRest.escape (escapeEnd_sound located escaped)
+          (sound scan scanned),
+        fun refused scanned => NextStringFails.escape (escapeEnd_sound located escaped)
+          (fails refused scanned)⟩
+    · rename_i same
+      rw [escaped] at same
+      cases same
+  | case5 position character after notQuote notBreak backslash escaped =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [nextStringRestEnd]
+    simp only [notQuote, notBreak, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+    · refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+      cases scanned
+      exact NextStringFails.invalidEscape (by simp [characterAt_of located])
+        (escapeEnd_none located escaped)
+  | case6 position character after notQuote notBreak notBackslash inductionHypothesis =>
+    rw [nextStringRestEnd]
+    simp only [notQuote, notBreak, notBackslash, ↓reduceIte, Bool.false_eq_true]
+    have first : characterAt text position = some character := by simp [characterAt_of located]
+    simp only [beq_iff_eq] at notQuote notBackslash
+    simp only [Bool.not_eq_true] at notBreak
+    obtain ⟨sound, fails⟩ := inductionHypothesis (restAt_step located)
+    exact ⟨fun scan scanned => NextStringRest.character first notQuote notBackslash notBreak
+        (sound scan scanned),
+      fun refused scanned => NextStringFails.character first notQuote notBackslash notBreak
+        (fails refused scanned)⟩
+
+theorem nextStringRestEnd_complete {quote : Char} {opening : Nat} {rest : List Char}
+    {position stop : Nat} (notBackslash : quote ≠ '\\') (notBreak : isLineBreak quote = false)
+    (located : restAt text position = some rest)
+    (string : NextStringRest quote text position stop) :
+    ∃ after, nextStringRestEnd quote opening rest position = .ok (stop, after) := by
+  obtain ⟨sound, fails⟩ := nextStringRestEnd_sound quote opening rest position located
+  cases scanning : nextStringRestEnd quote opening rest position with
+  | error refused => exact (string.not_fails notBackslash notBreak (fails refused scanning)).elim
+  | ok scan =>
+    obtain ⟨scanStop, scanAfter⟩ := scan
+    have same : scanStop = stop := (sound _ scanning).deterministic notBackslash string
+    subst same
+    exact ⟨scanAfter, rfl⟩
+
+theorem closedScan_sound {quote : Char} {opening : Nat} {rest : List Char} {position : Nat}
+    {scan : Scan} (located : restAt text position = some rest)
+    (scanned : closedScan (nextStringRestEnd quote opening rest position) = some scan) :
+    NextStringRest quote text position scan.1 := by
+  unfold closedScan at scanned
+  split at scanned
+  · rename_i found same
+    cases scanned
+    exact (nextStringRestEnd_sound quote opening rest position located).1 _ same
+  · cases scanned
+
+/-- A symbol's string the lexer reads in `dialect` is a symbol's body. -/
+theorem symbolStringEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : symbolStringEnd dialect rest position = some scan) :
+    SymbolBody dialect text position scan.1 := by
+  unfold symbolStringEnd at scanned
+  split at scanned
+  all_goals (try split at scanned)
+  · exact SymbolBody.string rfl (by simp [characterAt_of located])
+      ((singleQuotedRestEnd_sound _ _ (restAt_one located rfl)).1 scan scanned)
+  · exact SymbolBody.nextSingleQuoted rfl (by simp [characterAt_of located])
+      (closedScan_sound (restAt_one located rfl) scanned)
+  · cases scanned
+  · exact SymbolBody.nextDoubleQuoted rfl (by simp [characterAt_of located])
+      (closedScan_sound (restAt_one located rfl) scanned)
+  · cases scanned
+
 /-! ## Comments -/
 
 /-- A comment's items from `position` to past the `*)` that closes the
@@ -1234,16 +1574,21 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
         (by rw [← givesWay_eq located]; exact stands.1.2) stands.2
     · cases made
   · exact numberCandidates_sound located firstOfPrevious number
-  · simp only [stringCandidates, List.mem_append] at string
-    rcases string with single | double
-    · split at single
-      · rename_i after
-        obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp single
-        exact Candidate.singleQuotedString (by simp [characterAt_of located])
-          ((singleQuotedRestEnd_sound after _ (restAt_one located rfl)).1 scan scanned)
-      · cases single
-    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp double
-      exact Candidate.doubleQuotedString (doubleQuotedEnd_sound located scanned)
+  · simp only [stringCandidates] at string
+    split at string
+    all_goals (try split at string)
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+      exact Candidate.singleQuotedString rfl (by simp [characterAt_of located])
+        ((singleQuotedRestEnd_sound _ _ (restAt_one located rfl)).1 scan scanned)
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+      exact Candidate.nextSingleQuotedString rfl (by simp [characterAt_of located])
+        (closedScan_sound (restAt_one located rfl) scanned)
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+      exact Candidate.doubleQuotedString rfl (doubleQuotedEnd_sound located scanned)
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+      exact Candidate.nextDoubleQuotedString rfl (by simp [characterAt_of located])
+        (closedScan_sound (restAt_one located rfl) scanned)
+    · cases string
   · unfold symbolCandidates at symbol
     split at symbol
     · rename_i after
@@ -1251,12 +1596,8 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
       have afterHash := restAt_one located rfl
       simp only [List.mem_append] at symbol
       rcases symbol with ((string | keywords) | name) | selector
-      · split at string
-        · rename_i afterQuote
-          obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
-          exact Candidate.symbol hash (SymbolBody.string (by simp [characterAt_of afterHash])
-            ((singleQuotedRestEnd_sound afterQuote _ (restAt_one afterHash rfl)).1 scan scanned))
-        · cases string
+      · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+        exact Candidate.symbol hash (symbolStringEnd_sound afterHash scanned)
       · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp keywords
         obtain ⟨first, firstScanned, rfl⟩ := Option.map_eq_some_iff.mp scanned
         have keyword := keywordEnd_sound afterHash firstScanned
@@ -1343,11 +1684,11 @@ theorem number_mem (member : found ∈ numberCandidates dialect (joins previous)
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
-theorem string_mem (member : found ∈ stringCandidates (joins previous) rest position) :
+theorem string_mem (member : found ∈ stringCandidates dialect (joins previous) rest position) :
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
-theorem symbol_mem (member : found ∈ symbolCandidates (joins previous) rest position) :
+theorem symbol_mem (member : found ∈ symbolCandidates dialect (joins previous) rest position) :
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
@@ -1447,32 +1788,76 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
     rw [signBefore_eq located firstOfPrevious]
     exact numberCandidates_keep located placed
       (by simp [numberReadings, scanned, fromScan, separates_eq_true.mpr next])
-  | singleQuotedString quote string =>
+  | singleQuotedString three quote string =>
+    subst three
     obtain ⟨after, rfl⟩ := rest_of_characterAt located quote
     obtain ⟨left, scanned⟩ := singleQuotedRestEnd_complete (restAt_one located rfl) string
     exact ⟨_, string_mem (by
-      simp only [stringCandidates, List.mem_append]
-      exact Or.inl (mem_fromScan_of
-        (make := tokenFound .singleQuotedString position (joins previous)) scanned)),
+      simp only [stringCandidates]
+      exact mem_fromScan_of
+        (make := tokenFound .singleQuotedString position (joins previous)) scanned),
       Nat.le_refl stop⟩
-  | doubleQuotedString string =>
+  | doubleQuotedString three string =>
+    subst three
     obtain ⟨after, scanned⟩ := doubleQuotedEnd_complete located string
+    have opens : characterAt text position = some '"' := by
+      cases string with
+      | oneCharacter opens _ _ | general opens _ _ => exact opens
+    obtain ⟨afterQuote, rfl⟩ := rest_of_characterAt located opens
     exact ⟨_, string_mem (by
-      simp only [stringCandidates, List.mem_append]
-      exact Or.inr (mem_fromScan_of
-        (make := tokenFound .doubleQuotedString position (joins previous)) scanned)),
+      simp only [stringCandidates]
+      exact mem_fromScan_of
+        (make := tokenFound .doubleQuotedString position (joins previous)) scanned),
       Nat.le_refl stop⟩
+  | nextSingleQuotedString next quote string =>
+    subst next
+    obtain ⟨after, rfl⟩ := rest_of_characterAt located quote
+    obtain ⟨left, scanned⟩ := nextStringRestEnd_complete (opening := position) (by decide)
+      (by decide) (restAt_one located rfl) string
+    exact ⟨_, string_mem (by
+      simp only [stringCandidates]
+      exact mem_fromScan_of (scan := (stop, left))
+        (make := tokenFound .singleQuotedString position (joins previous))
+        (by simp [closedScan, scanned])), Nat.le_refl stop⟩
+  | nextDoubleQuotedString next quote string =>
+    subst next
+    obtain ⟨after, rfl⟩ := rest_of_characterAt located quote
+    obtain ⟨left, scanned⟩ := nextStringRestEnd_complete (opening := position) (by decide)
+      (by decide) (restAt_one located rfl) string
+    exact ⟨_, string_mem (by
+      simp only [stringCandidates]
+      exact mem_fromScan_of (scan := (stop, left))
+        (make := tokenFound .doubleQuotedString position (joins previous))
+        (by simp [closedScan, scanned])), Nat.le_refl stop⟩
   | symbol hash body =>
     obtain ⟨after, rfl⟩ := rest_of_characterAt located hash
     have afterHash := restAt_one located rfl
-    cases body with
-    | string quote string =>
-      obtain ⟨afterQuote, rfl⟩ := rest_of_characterAt afterHash quote
-      obtain ⟨left, scanned⟩ := singleQuotedRestEnd_complete (restAt_one afterHash rfl) string
-      exact ⟨_, symbol_mem (by
+    have stringMember {left : List Char}
+        (scanned : symbolStringEnd dialect after (position + 1) = some (stop, left)) :
+        ∃ found ∈ candidatesAt dialect previous previousFirst ('#' :: after) position,
+          stop ≤ found.stop :=
+      ⟨_, symbol_mem (by
         simp only [symbolCandidates, List.mem_append]
         exact Or.inl (Or.inl (Or.inl (mem_fromScan_of
           (make := tokenFound .symbol position (joins previous)) scanned)))), Nat.le_refl stop⟩
+    cases body with
+    | string three quote string =>
+      subst three
+      obtain ⟨afterQuote, rfl⟩ := rest_of_characterAt afterHash quote
+      obtain ⟨left, scanned⟩ := singleQuotedRestEnd_complete (restAt_one afterHash rfl) string
+      exact stringMember (left := left) (by simp [symbolStringEnd, scanned])
+    | nextSingleQuoted next quote string =>
+      subst next
+      obtain ⟨afterQuote, rfl⟩ := rest_of_characterAt afterHash quote
+      obtain ⟨left, scanned⟩ := nextStringRestEnd_complete (opening := position + 1) (by decide)
+        (by decide) (restAt_one afterHash rfl) string
+      exact stringMember (left := left) (by simp [symbolStringEnd, closedScan, scanned])
+    | nextDoubleQuoted next quote string =>
+      subst next
+      obtain ⟨afterQuote, rfl⟩ := rest_of_characterAt afterHash quote
+      obtain ⟨left, scanned⟩ := nextStringRestEnd_complete (opening := position + 1) (by decide)
+        (by decide) (restAt_one afterHash rfl) string
+      exact stringMember (left := left) (by simp [symbolStringEnd, closedScan, scanned])
     | keywords keywords =>
       have longest := keywordsEnd_longest afterHash keywords
       have firstKeyword : ∃ firstStop, Keyword text (position + 1) firstStop := by
@@ -1550,6 +1935,27 @@ theorem single_punctuation {previous : Option Piece} {position : Nat} {spelling 
   Candidate.punctuation listed (by rw [standsAt_of located, spelled]; simp [List.isPrefixOf])
     notGivingWay (by simp [isPunctuationOf, notMixin])
 
+/-- A position the NewspeakNext rules do not read is read by
+Newspeak3's. -/
+theorem newspeak3_of_not_next {condition : Bool}
+    (notNext : ¬ (dialect == .newspeakNext && condition) = true) (holds : condition = true) :
+    dialect = .newspeak3 := by
+  cases dialect <;> simp_all
+
+/-- Where no NewspeakNext string closes after its quote, the lexer's
+refusal of it is the relation's. -/
+theorem nextStringRefused {quote : Char} {previous : Option Piece} {position opening start : Nat}
+    {after : List Char} (located : restAt text start = some after)
+    (noString : ∀ stop, NextStringRest quote text start stop → False)
+    (refuse : ∀ refused, NextStringFails quote text opening start refused →
+      LexicalRefusal dialect text previous position refused) :
+    LexicalRefusal dialect text previous position
+      (refusalOf ⟨.source, position⟩ (nextStringRestEnd quote opening after start)) := by
+  obtain ⟨sound, fails⟩ := nextStringRestEnd_sound quote opening after start located
+  cases scanning : nextStringRestEnd quote opening after start with
+  | ok scan => exact (noString _ (sound scan scanning)).elim
+  | error refused => exact refuse refused (fails refused scanning)
+
 /-- Where no candidate stands, the text is refused as `refusalAt` says. -/
 theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char}
     {others : List Char} (located : restAt text position = some (first :: others))
@@ -1558,11 +1964,13 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
       (refusalAt dialect (first :: others) position) := by
   have atFirst : characterAt text position = some first := by simp [characterAt_of located]
   unfold refusalAt
-  split
+  -- `split` would simplify every branch of the chain under the first
+  -- condition at once, past `simp`'s steps.
+  by_cases digitHere : (separates dialect && (first :: others).head?.any isDigit) = true
   · -- A digit in NewspeakNext: a separator no digit takes follows one of
     -- its numbers, or they would be placed and the decimal number a
     -- candidate.
-    rename_i digitHere
+    simp only [digitHere, ↓reduceIte]
     simp only [Bool.and_eq_true, List.head?_cons, Option.any_some] at digitHere
     obtain ⟨separating, digit⟩ := digitHere
     have next := separates_eq_true.mp separating
@@ -1577,6 +1985,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
         fun _ stop reading => ?_)).elim
       rw [Bool.eq_false_iff]
       exact fun misplaced => misplacedOne ⟨stop, reading, misplaced⟩
+  simp only [digitHere, Bool.false_eq_true, ↓reduceIte]
   split
   · -- `(*`: the comment reaches the end unclosed.
     rename_i opens
@@ -1589,40 +1998,86 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
       exact (noCandidate _ _
         (Candidate.blockComment ((blockComment_sound located).1 scan scanning))).elim
   split
-  · -- `'`: the string reaches the end unclosed.
-    rename_i quote
-    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
-    subst quote
-    refine LexicalRefusal.unterminatedSingleQuoted atFirst ?_
-    cases scanning : singleQuotedRestEnd others (position + 1) with
-    | none => exact (singleQuotedRestEnd_sound others _ (restAt_one located rfl)).2 scanning
-    | some scan =>
-      exact (noCandidate _ _ (Candidate.singleQuotedString atFirst
-        ((singleQuotedRestEnd_sound others _ (restAt_one located rfl)).1 scan scanning))).elim
+  · -- `'` in NewspeakNext: the string is refused at its first problem.
+    rename_i quoteHere
+    simp only [Bool.and_eq_true, beq_iff_eq, List.head?_cons, Option.some.injEq] at quoteHere
+    obtain ⟨next, rfl⟩ := quoteHere
+    exact nextStringRefused (restAt_one located rfl)
+      (fun _ string => noCandidate _ _ (Candidate.nextSingleQuotedString next atFirst string))
+      (fun _ fails => LexicalRefusal.nextSingleQuotedString next atFirst fails)
   split
-  · -- `"`: the string reaches the end unclosed.
-    rename_i quote
-    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
-    subst quote
-    cases scanning : doubleQuotedEnd ('"' :: others) position with
-    | none =>
-      obtain ⟨notOneCharacter, unclosed⟩ := doubleQuotedEnd_none located scanning
-      exact LexicalRefusal.unterminatedDoubleQuoted atFirst notOneCharacter unclosed
-    | some scan =>
-      exact (noCandidate _ _
-        (Candidate.doubleQuotedString (doubleQuotedEnd_sound located scanning))).elim
+  · -- `"` in NewspeakNext: the same.
+    rename_i quoteHere
+    simp only [Bool.and_eq_true, beq_iff_eq, List.head?_cons, Option.some.injEq] at quoteHere
+    obtain ⟨next, rfl⟩ := quoteHere
+    exact nextStringRefused (restAt_one located rfl)
+      (fun _ string => noCandidate _ _ (Candidate.nextDoubleQuotedString next atFirst string))
+      (fun _ fails => LexicalRefusal.nextDoubleQuotedString next atFirst fails)
   split
-  · -- `#'`: the symbol's string reaches the end unclosed.
+  · -- `#'` in NewspeakNext: the symbol's string is refused at its first
+    -- problem.
     rename_i stands
+    simp only [Bool.and_eq_true, beq_iff_eq] at stands
+    obtain ⟨next, stands⟩ := stands
     obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
     cases equation
     have afterHash := restAt_one located rfl
     have quote : characterAt text (position + 1) = some '\'' := by simp [characterAt_of afterHash]
-    refine LexicalRefusal.unterminatedSymbolString atFirst quote ?_
+    exact nextStringRefused (restAt_one afterHash rfl)
+      (fun _ string => noCandidate _ _
+        (Candidate.symbol atFirst (SymbolBody.nextSingleQuoted next quote string)))
+      (fun _ fails => LexicalRefusal.nextSymbolSingleQuoted next atFirst quote fails)
+  split
+  · -- `#"` in NewspeakNext: the same.
+    rename_i stands
+    simp only [Bool.and_eq_true, beq_iff_eq] at stands
+    obtain ⟨next, stands⟩ := stands
+    obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
+    cases equation
+    have afterHash := restAt_one located rfl
+    have quote : characterAt text (position + 1) = some '"' := by simp [characterAt_of afterHash]
+    exact nextStringRefused (restAt_one afterHash rfl)
+      (fun _ string => noCandidate _ _
+        (Candidate.symbol atFirst (SymbolBody.nextDoubleQuoted next quote string)))
+      (fun _ fails => LexicalRefusal.nextSymbolDoubleQuoted next atFirst quote fails)
+  split
+  · -- `'`: the string reaches the end unclosed.
+    rename_i notNext _ _ _ quote
+    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
+    subst quote
+    have three := newspeak3_of_not_next notNext (by simp)
+    refine LexicalRefusal.unterminatedSingleQuoted three atFirst ?_
+    cases scanning : singleQuotedRestEnd others (position + 1) with
+    | none => exact (singleQuotedRestEnd_sound others _ (restAt_one located rfl)).2 scanning
+    | some scan =>
+      exact (noCandidate _ _ (Candidate.singleQuotedString three atFirst
+        ((singleQuotedRestEnd_sound others _ (restAt_one located rfl)).1 scan scanning))).elim
+  split
+  · -- `"`: the string reaches the end unclosed.
+    rename_i notNext _ _ _ quote
+    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
+    subst quote
+    have three := newspeak3_of_not_next notNext (by simp)
+    cases scanning : doubleQuotedEnd ('"' :: others) position with
+    | none =>
+      obtain ⟨notOneCharacter, unclosed⟩ := doubleQuotedEnd_none located scanning
+      exact LexicalRefusal.unterminatedDoubleQuoted three atFirst notOneCharacter unclosed
+    | some scan =>
+      exact (noCandidate _ _
+        (Candidate.doubleQuotedString three (doubleQuotedEnd_sound located scanning))).elim
+  split
+  · -- `#'`: the symbol's string reaches the end unclosed.
+    rename_i notNext _ _ _ stands
+    have three := newspeak3_of_not_next notNext stands
+    obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
+    cases equation
+    have afterHash := restAt_one located rfl
+    have quote : characterAt text (position + 1) = some '\'' := by simp [characterAt_of afterHash]
+    refine LexicalRefusal.unterminatedSymbolString three atFirst quote ?_
     cases scanning : singleQuotedRestEnd after (position + 2) with
     | none => exact (singleQuotedRestEnd_sound after _ (restAt_one afterHash rfl)).2 scanning
     | some scan =>
-      exact (noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.string quote
+      exact (noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.string three quote
         ((singleQuotedRestEnd_sound after _ (restAt_one afterHash rfl)).1 scan scanning)))).elim
   split
   · -- `#(`.
@@ -1630,7 +2085,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     exact LexicalRefusal.literalArray (by rwa [standsAt_of located])
   split
   · -- `#` that no symbol's form follows.
-    rename_i notString notArray hash
+    rename_i notNextDouble _ _ notString notArray hash
     simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at hash
     subst hash
     have afterHash := restAt_one located rfl
@@ -1645,10 +2100,13 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
         simp only [List.head?_cons, Option.any_some] at begins
         have nextAt : characterAt text (position + 1) = some next := by
           simp [characterAt_of afterHash]
-        rcases begins with (quote | identifier) | ⟨starts, noComment⟩
+        rcases begins with ((quote | ⟨isNext, doubleQuote⟩) | identifier) | ⟨starts, noComment⟩
         · simp only [beq_iff_eq] at quote
           subst quote
           simp [List.isPrefixOf] at notString
+        · simp only [beq_iff_eq] at isNext doubleQuote
+          subst doubleQuote
+          simp [isNext, List.isPrefixOf] at notNextDouble
         · exact noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.identifier
             (Identifier.intro nextAt identifier
               (runEnd_sound isIdentifierPart after (restAt_step afterHash)))))
@@ -1668,7 +2126,8 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     rename_i stands
     exact LexicalRefusal.assignment (by rwa [standsAt_of located])
   · -- Any other character that begins nothing.
-    rename_i notNumber notComment notQuote notDoubleQuote notString notArray notHash notAssignment
+    rename_i notComment _ _ _ _ notQuote notDoubleQuote notString notArray notHash notAssignment
+    have notNumber := digitHere
     refine LexicalRefusal.unexpectedCharacter atFirst ?_
     rw [Bool.eq_false_iff]
     intro begins
@@ -2323,6 +2782,111 @@ theorem lex_bars_read_by_newspeak3 :
       .token ⟨.mixinOperator, 11, 13, false⟩, .whitespace 13 14,
       .token ⟨.identifier, 14, 15, false⟩, .whitespace 15 16,
       .token ⟨.binarySelector, 16, 19, false⟩, .token ⟨.endOfInput, 19, 19, true⟩] := by
+  decide +kernel
+
+/-! ### NewspeakNext's strings
+
+The examples of `crates/ns-syntax/tests/dialects.rs` and
+`lexer_refusals.rs` for `r[lex.next.string]`, its escapes and
+`r[lex.next.symbol.quoted]`, computed by `lex` in the kernel. -/
+
+/-- Whether `lex` reads `source` in `dialect` as one token of `kind`. -/
+abbrev ReadsAsOneToken (dialect : Dialect) (kind : TokenKind) (source : String) : Prop :=
+  lex dialect source = .ok [.token ⟨kind, 0, source.utf8ByteSize, false⟩,
+    .token ⟨.endOfInput, source.utf8ByteSize, source.utf8ByteSize, true⟩]
+
+/-- NewspeakNext's strings, of either quote, hold their escapes and end
+at their own quote; the other quote stands in them freely. -/
+-- spec: lex.next.string
+-- spec: lex.next.string.escape
+theorem lex_strings_hold_their_escapes :
+    ∀ entry ∈ [(TokenKind.singleQuotedString, "'\\n'"), (.doubleQuotedString, "\"\\t\""),
+        (.singleQuotedString, "'\\0'"), (.singleQuotedString, "'\\\\'"),
+        (.singleQuotedString, "'it\\'s'"), (.doubleQuotedString, "\"say \\\"hi\\\"\""),
+        (.singleQuotedString, "'\\u{41}'"), (.singleQuotedString, "'\\u{1F600}'"),
+        (.singleQuotedString, "'\\u{1f600}'"), (.singleQuotedString, "'\"'"),
+        (.doubleQuotedString, "\"'\""), (.singleQuotedString, "'é𝔸'"),
+        (.singleQuotedString, "''"), (.doubleQuotedString, "\"\"")],
+      ReadsAsOneToken .newspeakNext entry.1 entry.2 := by
+  decide +kernel
+
+/-- A scalar value's escape takes every value up to `10FFFF` but the
+surrogates, of one to six digits closed by `}`: the ends of the ranges
+are taken, and past them the escape is refused at its `\`. -/
+-- spec: lex.next.string.escape
+-- spec: lex.next.string.escape.invalid
+theorem lex_the_boundary_code_points :
+    (∀ source ∈ ["'\\u{D7FF}'", "'\\u{E000}'", "'\\u{10FFFF}'", "'\\u{0}'"],
+      ReadsAsOneToken .newspeakNext .singleQuotedString source) ∧
+    ∀ source ∈ ["a '\\u{D800}'", "a '\\u{DFFF}'", "a '\\u{110000}'", "a '\\u{}'",
+        "a '\\u{1234567}'", "a '\\u41'", "a '\\u{41'", "a '\\u{G}'"],
+      lex .newspeakNext source = .error ⟨.nextStringEscapeInvalid, 3⟩ := by
+  decide +kernel
+
+/-- A `\` that begins none of the escapes is refused at the `\`, `\(`
+among them, in a string and in a quoted symbol, and so is one the text
+ends after or a line break follows, before the string's own refusal. -/
+-- spec: lex.next.string.escape.invalid
+theorem lex_an_unknown_escape_is_refused :
+    lex .newspeakNext "a '\\q'" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
+      lex .newspeakNext "a '\\x41'" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
+      lex .newspeakNext "a \"b\\(c)\"" = .error ⟨.nextStringEscapeInvalid, 4⟩ ∧
+      lex .newspeakNext "a #'b\\q'" = .error ⟨.nextStringEscapeInvalid, 5⟩ ∧
+      lex .newspeakNext "a '\\" = .error ⟨.nextStringEscapeInvalid, 3⟩ ∧
+      lex .newspeakNext "a '\\\nb" = .error ⟨.nextStringEscapeInvalid, 3⟩ := by
+  decide +kernel
+
+/-- A line break ends an ordinary string with a refusal where it stands,
+at the carriage return of a carriage return and a line feed. -/
+-- spec: lex.next.string.one-line
+theorem lex_a_line_break_ends_an_ordinary_string_with_a_refusal :
+    lex .newspeakNext "a 'b\nc" = .error ⟨.nextStringOneLine, 4⟩ ∧
+      lex .newspeakNext "a 'b\r\nc" = .error ⟨.nextStringOneLine, 4⟩ ∧
+      lex .newspeakNext "a \"b\rc" = .error ⟨.nextStringOneLine, 4⟩ ∧
+      lex .newspeakNext "a #\"b\n" = .error ⟨.nextStringOneLine, 5⟩ ∧
+      lex .newspeakNext "a '\n" = .error ⟨.nextStringOneLine, 3⟩ := by
+  decide +kernel
+
+/-- A string the text ends in is refused at its opening quote, a quoted
+symbol's at the quote after its `#`. -/
+-- spec: lex.next.string
+-- spec: lex.next.symbol.quoted
+theorem lex_an_unterminated_string_is_refused_at_its_quote :
+    lex .newspeakNext "a 'b" = .error ⟨.nextString, 2⟩ ∧
+      lex .newspeakNext "a \"b" = .error ⟨.nextString, 2⟩ ∧
+      lex .newspeakNext "a 'it\\'s" = .error ⟨.nextString, 2⟩ ∧
+      lex .newspeakNext "a #'b" = .error ⟨.nextString, 3⟩ ∧
+      lex .newspeakNext "a #\"" = .error ⟨.nextString, 3⟩ := by
+  decide +kernel
+
+/-- No quote is doubled in NewspeakNext: `'it''s'` is two strings, and
+`"""` the empty string `""` before a `"` that begins another; Newspeak3
+reads them as ever. -/
+-- spec: lex.next.string
+-- spec: lex.string.single-quoted
+-- spec: lex.string.one-character
+theorem lex_a_doubled_quote_is_two_strings :
+    lex .newspeakNext "'it''s'" = .ok [.token ⟨.singleQuotedString, 0, 4, false⟩,
+      .token ⟨.singleQuotedString, 4, 7, true⟩, .token ⟨.endOfInput, 7, 7, true⟩] ∧
+    lex .newspeakNext "\"a\"\"b\"" = .ok [.token ⟨.doubleQuotedString, 0, 3, false⟩,
+      .token ⟨.doubleQuotedString, 3, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] ∧
+    lex .newspeakNext "\"\"\" x\"" = .ok [.token ⟨.doubleQuotedString, 0, 2, false⟩,
+      .token ⟨.doubleQuotedString, 2, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] ∧
+    lex .newspeak3 "'it''s' \"\"\" \"a\"\"b\"" = .ok [
+      .token ⟨.singleQuotedString, 0, 7, false⟩, .whitespace 7 8,
+      .token ⟨.doubleQuotedString, 8, 11, false⟩, .whitespace 11 12,
+      .token ⟨.doubleQuotedString, 12, 15, false⟩, .token ⟨.doubleQuotedString, 15, 18, true⟩,
+      .token ⟨.endOfInput, 18, 18, true⟩] := by
+  decide +kernel
+
+/-- A quoted symbol is `#` and a one-line string of either quote, its
+escapes applying; Newspeak3 has no `#"`. -/
+-- spec: lex.next.symbol.quoted
+-- spec: lex.symbol
+theorem lex_a_quoted_symbol_takes_either_quote :
+    (∀ source ∈ ["#'a b'", "#\"a b\"", "#'it\\'s'", "#\"\\u{41}\""],
+      ReadsAsOneToken .newspeakNext .symbol source) ∧
+    lex .newspeak3 "#\"a b\"" = .error ⟨.symbol, 0⟩ := by
   decide +kernel
 
 /-- A text longer than a source may be is refused at its start. -/

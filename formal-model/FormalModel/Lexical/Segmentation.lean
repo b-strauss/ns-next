@@ -1,6 +1,6 @@
 import FormalModel.Dialect
-import FormalModel.Lexical.Characters
 import FormalModel.Lexical.Token
+import FormalModel.Lexical.Productions
 
 /-!
 # The lexical structure as a declarative segmentation
@@ -36,61 +36,16 @@ production, it takes what differs as a parameter, as a number's digits
 take whether a `_` may separate them (`separates`), and a rule of one
 dialect alone is a constructor of the candidates, or of the refusals,
 that names its dialect -- NewspeakNext's base prefixes and its refusal
-of a separator no digit takes. A refusal needs the piece before too:
-whether a number is refused depends on whether a radix number may
-follow, which a sign before it decides.
+of a separator no digit takes, each dialect's strings and their
+refusals, and a symbol's string (`SymbolBody`), which takes the
+dialect. NewspeakNext's strings read an escape by the book's production
+itself, `Matches` of `escape` (`Productions.lean`), so that the
+segmentation and the productions read it alike. A refusal needs the
+piece before too: whether a number is refused depends on whether a radix
+number may follow, which a sign before it decides.
 -/
 
 namespace FormalModel.Lexical
-
-/-! ## Positions in a text -/
-
-/-- The characters of `characters` from the byte offset `position` on,
-none when no character begins at that offset: past the end or inside a
-character's encoding. -/
-def suffixAt : List Char → Nat → Option (List Char)
-  | characters, 0 => some characters
-  | [], _ + 1 => none
-  | character :: rest, position + 1 =>
-    if position + 1 < character.utf8Size then none
-    else suffixAt rest (position + 1 - character.utf8Size)
-
-/-- The characters of `text` from the byte offset `position` on. -/
-def restAt (text : String) (position : Nat) : Option (List Char) :=
-  suffixAt text.toList position
-
-/-- The character that begins at the byte offset `position` of `text`. -/
-def characterAt (text : String) (position : Nat) : Option Char :=
-  (restAt text position).bind List.head?
-
-/-- Whether a character that `holds` begins at `position`. -/
-def characterIs (text : String) (position : Nat) (holds : Char → Bool) : Bool :=
-  (characterAt text position).any holds
-
-/-- Whether `spelling` stands in `text` from `position` on. -/
-def standsAt (text : String) (position : Nat) (spelling : List Char) : Bool :=
-  match restAt text position with
-  | some rest => spelling.isPrefixOf rest
-  | none => false
-
-/-- Whether `position` is the end of `text`. -/
-def isEnd (text : String) (position : Nat) : Bool :=
-  match restAt text position with
-  | some [] => true
-  | _ => false
-
-/-- The first characters of `characters` that make up `bytes` bytes. -/
-def takeBytes : List Char → Nat → List Char
-  | [], _ => []
-  | character :: rest, bytes =>
-    if bytes = 0 then [] else character :: takeBytes rest (bytes - character.utf8Size)
-
-/-- The characters of `text` between the byte offsets `start` and
-`stop`. -/
-def charactersBetween (text : String) (start stop : Nat) : List Char :=
-  match restAt text start with
-  | some rest => takeBytes rest (stop - start)
-  | none => []
 
 /-! ## Repetitions -/
 
@@ -577,6 +532,52 @@ inductive DoubleQuoted (text : String) : Nat → Nat → Prop
       (rest : DoubleQuotedRest text (start + 1) stop) :
       DoubleQuoted text start stop
 
+/-! ## NewspeakNext's strings -/
+
+/-- A NewspeakNext string after its opening `quote`, to past its closing
+one, on one line: `(escape | !(quote | "\\" | lineBreak) any)* quote`.
+An escape, the book's production (`r[lex.next.string.escape]`), is taken
+wherever it stands, so a quote never closes the string after a `\`
+that escapes it. -/
+-- spec: lex.next.string
+-- spec: lex.next.string.escape
+-- spec: lex.next.string.one-line
+inductive NextStringRest (quote : Char) (text : String) : Nat → Nat → Prop
+  | close (closes : characterAt text position = some quote) :
+      NextStringRest quote text position (position + quote.utf8Size)
+  | escape (escaped : Matches text position (.rule .escape) (some next))
+      (rest : NextStringRest quote text next stop) :
+      NextStringRest quote text position stop
+  | character (first : characterAt text position = some character) (notQuote : character ≠ quote)
+      (notBackslash : character ≠ '\\') (notLineBreak : isLineBreak character = false)
+      (rest : NextStringRest quote text (position + character.utf8Size) stop) :
+      NextStringRest quote text position stop
+
+/-- A NewspeakNext string after its opening `quote`, opened at
+`opening`, refused at the first problem met: the end of the text, which
+`lex.next.string` refuses at its opening quote; a line break, which
+`lex.next.string.one-line` refuses where it stands; and a `\` that
+begins no escape, which `lex.next.string.escape.invalid` refuses there. -/
+-- spec: lex.next.string
+-- spec: lex.next.string.escape.invalid
+-- spec: lex.next.string.one-line
+inductive NextStringFails (quote : Char) (text : String) (opening : Nat) : Nat → Refusal → Prop
+  | atEnd (ends : isEnd text position = true) :
+      NextStringFails quote text opening position ⟨.nextString, opening⟩
+  | lineBreak (first : characterAt text position = some character)
+      (breaks : isLineBreak character = true) :
+      NextStringFails quote text opening position ⟨.nextStringOneLine, position⟩
+  | invalidEscape (backslash : characterAt text position = some '\\')
+      (invalid : Matches text position (.rule .escape) none) :
+      NextStringFails quote text opening position ⟨.nextStringEscapeInvalid, position⟩
+  | escape (escaped : Matches text position (.rule .escape) (some next))
+      (rest : NextStringFails quote text opening next refused) :
+      NextStringFails quote text opening position refused
+  | character (first : characterAt text position = some character) (notQuote : character ≠ quote)
+      (notBackslash : character ≠ '\\') (notLineBreak : isLineBreak character = false)
+      (rest : NextStringFails quote text opening (position + character.utf8Size) refused) :
+      NextStringFails quote text opening position refused
+
 /-! ## Symbols -/
 
 /-- One or more keywords, `keyword+`. -/
@@ -586,23 +587,35 @@ inductive Keywords (text : String) : Nat → Nat → Prop
   | more (keyword : Keyword text start middle) (rest : Keywords text middle stop) :
       Keywords text start stop
 
-/-- What follows a symbol's `#`:
-`singleQuotedString | keyword+ | identifier | symbolSelector`. -/
+/-- What follows a symbol's `#` in `dialect`:
+`singleQuotedString | keyword+ | identifier | symbolSelector`, a
+NewspeakNext string in NewspeakNext (`lex.next.symbol.quoted`). -/
 -- spec: lex.symbol
-inductive SymbolBody (text : String) : Nat → Nat → Prop
-  | string (quote : characterAt text start = some '\'')
+-- spec: lex.next.symbol.quoted
+inductive SymbolBody (dialect : Dialect) (text : String) : Nat → Nat → Prop
+  | string (three : dialect = .newspeak3) (quote : characterAt text start = some '\'')
       (rest : SingleQuotedRest text (start + 1) stop) :
-      SymbolBody text start stop
-  | keywords (keywords : Keywords text start stop) : SymbolBody text start stop
-  | identifier (name : Identifier text start stop) : SymbolBody text start stop
-  | selector (selector : SymbolSelector text start stop) : SymbolBody text start stop
+      SymbolBody dialect text start stop
+  | nextSingleQuoted (next : dialect = .newspeakNext) (quote : characterAt text start = some '\'')
+      (rest : NextStringRest '\'' text (start + 1) stop) :
+      SymbolBody dialect text start stop
+  | nextDoubleQuoted (next : dialect = .newspeakNext) (quote : characterAt text start = some '"')
+      (rest : NextStringRest '"' text (start + 1) stop) :
+      SymbolBody dialect text start stop
+  | keywords (keywords : Keywords text start stop) : SymbolBody dialect text start stop
+  | identifier (name : Identifier text start stop) : SymbolBody dialect text start stop
+  | selector (selector : SymbolSelector text start stop) : SymbolBody dialect text start stop
 
-/-- Whether one of a symbol's forms can begin at `position`, just after
-its `#`: a quote, a character an identifier begins with, or the start of
-a symbol's binary selector, which `///` is not. -/
+/-- Whether one of a symbol's forms can begin at `position` in
+`dialect`, just after its `#`: a quote -- in NewspeakNext either quote --,
+a character an identifier begins with, or the start of a symbol's binary
+selector, which `///` is not. -/
 -- spec: lex.symbol
-def symbolFormBegins (text : String) (position : Nat) : Bool :=
-  characterIs text position (· == '\'') || characterIs text position isIdentifierStart ||
+-- spec: lex.next.symbol.quoted
+def symbolFormBegins (dialect : Dialect) (text : String) (position : Nat) : Bool :=
+  characterIs text position (· == '\'') ||
+    (dialect == .newspeakNext && characterIs text position (· == '"')) ||
+    characterIs text position isIdentifierStart ||
     (characterIs text position startsBinarySelector && !standsAt text position lineCommentOpening)
 
 /-! ## Candidates and lexemes -/
@@ -650,7 +663,9 @@ they exclude. -/
 -- spec: lex.string.single-quoted
 -- spec: lex.string.double-quoted
 -- spec: lex.string.one-character
+-- spec: lex.next.string
 -- spec: lex.symbol
+-- spec: lex.next.symbol.quoted
 inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece) :
     Nat → Piece → Nat → Prop
   /-- `lex.whitespace`: a run of whitespace, kept whole. -/
@@ -716,17 +731,34 @@ inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece
       (placed : NumberPlaced dialect text (isSignBefore text previous start) start) :
       Candidate dialect text previous start
         (.token ⟨.decimalNumber, start, stop, joins previous⟩) stop
-  /-- `lex.string.single-quoted`. -/
-  | singleQuotedString (quote : characterAt text start = some '\'')
+  /-- `lex.string.single-quoted`: in Newspeak3, a single-quoted
+  string. -/
+  | singleQuotedString (three : dialect = .newspeak3) (quote : characterAt text start = some '\'')
       (rest : SingleQuotedRest text (start + 1) stop) :
       Candidate dialect text previous start
         (.token ⟨.singleQuotedString, start, stop, joins previous⟩) stop
-  /-- `lex.string.double-quoted` and `lex.string.one-character`. -/
-  | doubleQuotedString (string : DoubleQuoted text start stop) :
+  /-- `lex.string.double-quoted` and `lex.string.one-character`: in
+  Newspeak3, a double-quoted string. -/
+  | doubleQuotedString (three : dialect = .newspeak3) (string : DoubleQuoted text start stop) :
       Candidate dialect text previous start
         (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
-  /-- `lex.symbol`. -/
-  | symbol (hash : characterAt text start = some '#') (body : SymbolBody text (start + 1) stop) :
+  /-- `lex.next.string`: in NewspeakNext, a string between single
+  quotes. -/
+  | nextSingleQuotedString (next : dialect = .newspeakNext)
+      (quote : characterAt text start = some '\'')
+      (rest : NextStringRest '\'' text (start + 1) stop) :
+      Candidate dialect text previous start
+        (.token ⟨.singleQuotedString, start, stop, joins previous⟩) stop
+  /-- `lex.next.string`: in NewspeakNext, a string between double
+  quotes. -/
+  | nextDoubleQuotedString (next : dialect = .newspeakNext)
+      (quote : characterAt text start = some '"')
+      (rest : NextStringRest '"' text (start + 1) stop) :
+      Candidate dialect text previous start
+        (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
+  /-- `lex.symbol` and `lex.next.symbol.quoted`. -/
+  | symbol (hash : characterAt text start = some '#')
+      (body : SymbolBody dialect text (start + 1) stop) :
       Candidate dialect text previous start (.token ⟨.symbol, start, stop, joins previous⟩) stop
 
 /-- The lexeme at `start`: the longest candidate, every other candidate
@@ -768,6 +800,10 @@ naming its rule and its position. -/
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
 -- spec: lex.next.number.separator
+-- spec: lex.next.string
+-- spec: lex.next.string.escape.invalid
+-- spec: lex.next.string.one-line
+-- spec: lex.next.symbol.quoted
 inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option Piece) :
     Nat → Refusal → Prop
   /-- `lex.source`: a character that begins no token, no whitespace and
@@ -780,20 +816,23 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
   | unterminatedComment (opens : standsAt text position commentOpening = true)
       (unclosed : CommentUnclosed text (position + 2)) :
       LexicalRefusal dialect text previous position ⟨.blockComment, position⟩
-  /-- `lex.string.single-quoted`: a single-quoted string that reaches the
-  end unclosed. -/
-  | unterminatedSingleQuoted (quote : characterAt text position = some '\'')
+  /-- `lex.string.single-quoted`: in Newspeak3, a single-quoted string
+  that reaches the end unclosed. -/
+  | unterminatedSingleQuoted (three : dialect = .newspeak3)
+      (quote : characterAt text position = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 1)) :
       LexicalRefusal dialect text previous position ⟨.singleQuotedString, position⟩
-  /-- `lex.symbol` and `lex.string.single-quoted`: a `#'` whose string
-  reaches the end unclosed is refused as that string is. -/
-  | unterminatedSymbolString (hash : characterAt text position = some '#')
+  /-- `lex.symbol` and `lex.string.single-quoted`: in Newspeak3, a `#'`
+  whose string reaches the end unclosed is refused as that string is. -/
+  | unterminatedSymbolString (three : dialect = .newspeak3)
+      (hash : characterAt text position = some '#')
       (quote : characterAt text (position + 1) = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 2)) :
       LexicalRefusal dialect text previous position ⟨.singleQuotedString, position + 1⟩
-  /-- `lex.string.double-quoted`: a double-quoted string that reaches the
-  end unclosed; the one-character form never does. -/
-  | unterminatedDoubleQuoted (quote : characterAt text position = some '"')
+  /-- `lex.string.double-quoted`: in Newspeak3, a double-quoted string
+  that reaches the end unclosed; the one-character form never does. -/
+  | unterminatedDoubleQuoted (three : dialect = .newspeak3)
+      (quote : characterAt text position = some '"')
       (notOneCharacter : oneCharacterStringAt text position = false)
       (unclosed : DoubleQuotedUnclosed text (position + 1)) :
       LexicalRefusal dialect text previous position ⟨.doubleQuotedString, position⟩
@@ -806,7 +845,7 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
       LexicalRefusal dialect text previous position ⟨.literalArray, position⟩
   /-- `lex.symbol`: a `#` that no symbol's form follows, `(` aside. -/
   | symbolExpected (hash : characterAt text position = some '#')
-      (noForm : symbolFormBegins text (position + 1) = false)
+      (noForm : symbolFormBegins dialect text (position + 1) = false)
       (noParenthesis : characterIs text (position + 1) (· == '(') = false) :
       LexicalRefusal dialect text previous position ⟨.symbol, position⟩
   /-- `lex.next.number.separator`: in NewspeakNext, a number a separator
@@ -815,6 +854,31 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
       (number : NumberReading text (isSignBefore text previous position) position stop)
       (misplaced : misplacedAfter text position stop = true) :
       LexicalRefusal dialect text previous position ⟨.numberSeparator, position⟩
+  /-- `lex.next.string`, `lex.next.string.escape.invalid` and
+  `lex.next.string.one-line`: in NewspeakNext, a string between single
+  quotes refused at the first problem met. -/
+  | nextSingleQuotedString (next : dialect = .newspeakNext)
+      (quote : characterAt text position = some '\'')
+      (fails : NextStringFails '\'' text position (position + 1) refused) :
+      LexicalRefusal dialect text previous position refused
+  /-- The same of a string between double quotes. -/
+  | nextDoubleQuotedString (next : dialect = .newspeakNext)
+      (quote : characterAt text position = some '"')
+      (fails : NextStringFails '"' text position (position + 1) refused) :
+      LexicalRefusal dialect text previous position refused
+  /-- `lex.next.symbol.quoted`: in NewspeakNext, a `#'` whose string is
+  refused is refused as that string is, from its quote. -/
+  | nextSymbolSingleQuoted (next : dialect = .newspeakNext)
+      (hash : characterAt text position = some '#')
+      (quote : characterAt text (position + 1) = some '\'')
+      (fails : NextStringFails '\'' text (position + 1) (position + 2) refused) :
+      LexicalRefusal dialect text previous position refused
+  /-- The same of a `#"`. -/
+  | nextSymbolDoubleQuoted (next : dialect = .newspeakNext)
+      (hash : characterAt text position = some '#')
+      (quote : characterAt text (position + 1) = some '"')
+      (fails : NextStringFails '"' text (position + 1) (position + 2) refused) :
+      LexicalRefusal dialect text previous position refused
 
 /-! ## The segmentation -/
 
@@ -843,8 +907,10 @@ inductive SegmentsFrom (dialect : Dialect) (text : String) :
   /-- A refusal, under the rule its `LexicalRefusal` names
   (`lex.source`, `lex.comment.block`, `lex.string.single-quoted`,
   `lex.string.double-quoted`, `lex.assignment-refused`,
-  `lex.literal-array-refused`, `lex.symbol` or
-  `lex.next.number.separator`), ends the reading. -/
+  `lex.literal-array-refused`, `lex.symbol`,
+  `lex.next.number.separator`, `lex.next.string`,
+  `lex.next.string.escape.invalid` or `lex.next.string.one-line`), ends
+  the reading. -/
   | refuse (refusal : LexicalRefusal dialect text previous position refused) :
       SegmentsFrom dialect text position previous (.error refused)
 

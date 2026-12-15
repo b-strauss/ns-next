@@ -178,6 +178,10 @@ class NewspeakLexer : LexerBase() {
             }
             character == '_' || isAsciiLetter(character) -> lexWord()
             isAsciiDigit(character) -> lexNumber()
+            (character == '\'' || character == '"') && dialect == NewspeakDialect.NEWSPEAK_NEXT -> {
+                scanOneLineString()
+                Types.STRING
+            }
             character == '\'' -> lexString()
             character == '"' -> lexDoubleQuotedString()
             character == '-' && peek(1)?.let { next -> isAsciiDigit(next) } == true -> lexNumber()
@@ -397,10 +401,60 @@ class NewspeakLexer : LexerBase() {
         return Types.STRING
     }
 
+    /**
+     * `scan_one_line_string`: NewspeakNext's one-line string from its opening
+     * quote, `'` or `"` alike (`lex.next.string`). A `\` and the escape after
+     * it are taken together, and a `\` that begins no escape alone; a line
+     * break ends the string past it; unterminated, it runs to the end.
+     */
+    private fun scanOneLineString() {
+        val quote = buffer[position]
+        position += 1
+        while (true) {
+            when (peek()) {
+                null -> return
+                quote -> {
+                    position += 1
+                    return
+                }
+                '\\' -> position += 1 + (escapeLength(position + 1) ?: 0)
+                '\n', '\r' -> {
+                    position += 1
+                    return
+                }
+                else -> position += 1
+            }
+        }
+    }
+
+    /**
+     * `escape_at`: the chars the escape at [index], just after its `\`, takes,
+     * null where none stands (`lex.next.string.escape`): `n`, `t`, `r`, `0`,
+     * `\`, `'` or `"`, or `u{…}` of one to six hexadecimal digits of either
+     * case naming a Unicode scalar value.
+     */
+    private fun escapeLength(index: Int): Int? {
+        val letter = if (index < bufferEnd) buffer[index] else return null
+        if (letter in "ntr0\\'\"") return 1
+        if (letter != 'u' || index + 1 >= bufferEnd || buffer[index + 1] != '{') return null
+        val digitsStart = index + 2
+        var digitsEnd = digitsStart
+        while (digitsEnd < bufferEnd && isEscapeDigit(buffer[digitsEnd])) digitsEnd += 1
+        val count = digitsEnd - digitsStart
+        if (count == 0 || count > MAXIMUM_ESCAPE_DIGITS || digitsEnd >= bufferEnd || buffer[digitsEnd] != '}') {
+            return null
+        }
+        val value = buffer.subSequence(digitsStart, digitsEnd).toString().toInt(16)
+        if (value > MAXIMUM_CODE_POINT || value in SURROGATES) return null
+        return "u{".length + count + "}".length
+    }
+
     private fun lexSymbol(): IElementType {
         position += 1
         val next = peek()
         when {
+            // `lex.next.symbol.quoted`: `#` and a one-line string of either quote.
+            (next == '\'' || next == '"') && dialect == NewspeakDialect.NEWSPEAK_NEXT -> scanOneLineString()
             next == '\'' -> lexString()
             next != null && (next == '_' || isAsciiLetter(next)) -> {
                 eatWord()
@@ -462,6 +516,19 @@ class NewspeakLexer : LexerBase() {
 
         /** A digit after `0x`: a digit or `A` to `F` (`r[lex.next.number.prefix]`). */
         private fun isHexadecimalDigit(character: Char) = isAsciiDigit(character) || character in 'A'..'F'
+
+        /** A digit of a `\u{…}` escape, of either case (`r[lex.next.string.escape]`). */
+        private fun isEscapeDigit(character: Char) =
+            isAsciiDigit(character) || character in 'A'..'F' || character in 'a'..'f'
+
+        /** The most digits a `\u{…}` escape holds. */
+        private const val MAXIMUM_ESCAPE_DIGITS = 6
+
+        /** The largest Unicode scalar value. */
+        private const val MAXIMUM_CODE_POINT = 0x10FFFF
+
+        /** The surrogates, which are no Unicode scalar value. */
+        private val SURROGATES = 0xD800..0xDFFF
 
         /** A digit after `0o`. */
         private fun isOctalDigit(character: Char) = character in '0'..'7'

@@ -240,9 +240,24 @@ theorem Candidate.inDialect {other : Dialect} {text : String} {previous : Option
     cases same_character first atFirst
     simp only [beginsTriviaOrWord] at begins
     character_classes
-  | singleQuotedString quote rest => exact .singleQuotedString quote rest
-  | doubleQuotedString string => exact .doubleQuotedString string
-  | symbol hash body => exact .symbol hash body
+  | singleQuotedString _ quote _ | nextSingleQuotedString _ quote _ =>
+    exfalso
+    cases same_character first quote
+    simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
+  | nextDoubleQuotedString _ quote _ =>
+    exfalso
+    cases same_character first quote
+    simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
+  | doubleQuotedString _ string =>
+    exfalso
+    cases string with
+    | oneCharacter quote _ _ | general quote _ _ =>
+      cases same_character first quote
+      simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
+  | symbol hash _ =>
+    exfalso
+    cases same_character first hash
+    simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
 
 /-- At a position whose character begins whitespace, a comment or a
 word, every dialect reads the same lexeme. -/

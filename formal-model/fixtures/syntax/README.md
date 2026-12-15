@@ -285,6 +285,15 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-096.ns`, `NewspeakNext class A = () ( m = ( ^[:x <A>|| t
   | t] ) )`: the closing `>` split off `>||` and the `||` it leaves split
   again, in NewspeakNext (`syntax.closing-angle`, `syntax.vertical-bar`).
+- `modules/text-097.ns`, a NewspeakNext method answering a tuple of
+  strings and symbols with escapes, of either quote: their values are
+  the characters the escapes name (`lex.next.string.escape`,
+  `lex.next.symbol.quoted`, `semantics.literal.string`).
+- `modules/text-098.ns`, `class A = () ( m = ( ^{'a\n'. 'it''s'. "\"} )
+  )`: the same in Newspeak3, a `\` read as itself and a doubled quote
+  as one (`lex.string.single-quoted`, `lex.string.one-character`).
+- `modules/text-099.ns`, `NewspeakNext class A = () ( m = ( ^'\q' ) )`:
+  an unknown escape, refused (`lex.next.string.escape.invalid`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -323,3 +332,7 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-007.ns`, `[:x ||| x]`: the selector
   `|||` where the bar after the parameters is expected, refused
   (`lex.next.binary-selector`, `syntax.vertical-bar`, `syntax.block`).
+- `code-bodies/NewspeakNext/body-008.ns`, `'it\'s' , "\u{41}\t" , #"a
+  b"`: strings and a quoted symbol with escapes in a NewspeakNext code
+  body, valued by their escapes (`lex.next.string.escape`,
+  `lex.next.symbol.quoted`).

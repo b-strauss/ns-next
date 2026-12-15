@@ -200,6 +200,15 @@ inductive RefusalRule where
   /-- `lex.next.number.separator`: in NewspeakNext, a number a `_` no
   digit takes follows. -/
   | numberSeparator
+  /-- `lex.next.string`: in NewspeakNext, a string that reaches the end
+  of the text before its closing quote. -/
+  | nextString
+  /-- `lex.next.string.escape.invalid`: in NewspeakNext, a `\` in a
+  string that begins none of its escapes. -/
+  | nextStringEscapeInvalid
+  /-- `lex.next.string.one-line`: in NewspeakNext, a line break in a
+  string before its closing quote. -/
+  | nextStringOneLine
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -212,6 +221,9 @@ reports a lexer diagnostic under. -/
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
 -- spec: lex.next.number.separator
+-- spec: lex.next.string
+-- spec: lex.next.string.escape.invalid
+-- spec: lex.next.string.one-line
 def RefusalRule.identifier : RefusalRule → String
   | .source => "lex.source"
   | .blockComment => "lex.comment.block"
@@ -221,6 +233,9 @@ def RefusalRule.identifier : RefusalRule → String
   | .literalArray => "lex.literal-array-refused"
   | .symbol => "lex.symbol"
   | .numberSeparator => "lex.next.number.separator"
+  | .nextString => "lex.next.string"
+  | .nextStringEscapeInvalid => "lex.next.string.escape.invalid"
+  | .nextStringOneLine => "lex.next.string.one-line"
 
 /-- No two rules share an identifier, so a refusal's identifier names
 its rule. -/

@@ -5,10 +5,11 @@ modules (`docs/design/formal-model.md`, "The differential run"): the
 near ties the book decides, every lexical refusal, and characters no
 module holds. Each file is the text's exact bytes (`.gitattributes`),
 formatted by no one. Below, each is written with `\n`, `\r`, `\t`,
-`\xNN` and `\u{NNNN}` for the characters a page does not show, and
-says what it pins and under which rule of the book. A new fixture takes
-the next number and a line here: `xtask/src/lexer_differential.rs`
-holds this list to the files, one entry a file in their order.
+`\xNN` and `\u{NNNN}` for the characters a page does not show and `\\`
+for a backslash, and says what it pins and under which rule of the book.
+A new fixture takes the next number and a line here:
+`xtask/src/lexer_differential.rs` holds this list to the files, one
+entry a file in their order.
 
 - `text-001.ns`, `a:=`: `:=` after an identifier, refused at the colon
   (`lex.assignment-refused`).
@@ -358,3 +359,43 @@ holds this list to the files, one entry a file in their order.
 - `text-184.ns`, `||| ||= |> | | || A <: B >||| {:x |-1}`: the same runs in
   Newspeak3, `||` read before a selector and `<:` the mixin operator
   (`lex.binary-selector`, `lex.punctuation`).
+- `text-185.ns`,
+  `NewspeakNext\n'\\n' "\\t" '\\0' '\\\\' 'it\\'s' "say \\"hi\\"" '\\u{41}' '\\u{1F600}' '\\u{1f600}' '"' "'" 'é𝔸' '' ""`:
+  every escape in strings of either quote, a scalar value's escape in either
+  case, the other quote unescaped and characters of two and four bytes: one
+  string each (`lex.next.string`, `lex.next.string.escape`).
+- `text-186.ns`,
+  `NewspeakNext\n'\\u{D7FF}' '\\u{E000}' '\\u{10FFFF}' '\\u{0}' '\\u{00000a}'`:
+  a scalar value's escape at the ends of the ranges it takes and of six digits:
+  one string each (`lex.next.string.escape`).
+- `text-187.ns`, `NewspeakNext\na '\\u{D800}'`: a surrogate's escape, refused at
+  its `\\` (`lex.next.string.escape.invalid`).
+- `text-188.ns`, `NewspeakNext\na '\\u{110000}'`: a code point past the last,
+  refused at its `\\` (`lex.next.string.escape.invalid`).
+- `text-189.ns`, `NewspeakNext\na '\\u{1234567}'`: seven digits, refused at the
+  `\\` (`lex.next.string.escape.invalid`).
+- `text-190.ns`, `NewspeakNext\na '\\q'`: an unknown escape, refused at its `\\`
+  (`lex.next.string.escape.invalid`).
+- `text-191.ns`, `NewspeakNext\na "b\\(c)"`: `\\(`, an unknown escape for now,
+  refused at its `\\` (`lex.next.string.escape.invalid`).
+- `text-192.ns`, `NewspeakNext\na '\\`: a `\\` the text ends after, refused at
+  the `\\` before the string's own refusal (`lex.next.string.escape.invalid`).
+- `text-193.ns`, `NewspeakNext\na 'b\r\nc`: a string broken by a carriage return
+  and a line feed, refused at the carriage return (`lex.next.string.one-line`).
+- `text-194.ns`, `NewspeakNext\na #"b\n`: a quoted symbol broken by a line feed,
+  refused at it (`lex.next.string.one-line`, `lex.next.symbol.quoted`).
+- `text-195.ns`, `NewspeakNext\na 'it\\'s`: a string the text ends in after an
+  escaped quote, refused at its opening quote (`lex.next.string`).
+- `text-196.ns`, `NewspeakNext\n'it''s' "a""b" """ x"`: no quote doubled: two
+  strings each time (`lex.next.string`).
+- `text-197.ns`, `NewspeakNext\n#'a b' #"a b" #'it\\'s' #"\\u{41}"`: quoted
+  symbols of either quote with escapes, one symbol each
+  (`lex.next.symbol.quoted`).
+- `text-198.ns`, `NewspeakNext\na #'b`: a quoted symbol the text ends in,
+  refused at its quote (`lex.next.string`, `lex.next.symbol.quoted`).
+- `text-199.ns`, `'it''s' """ "a""b" '\\q' "\\"`: the same in Newspeak3: a
+  doubled quote, the one-character string `"""`, a `\\` read as itself, nothing
+  refused (`lex.string.single-quoted`, `lex.string.double-quoted`,
+  `lex.string.one-character`).
+- `text-200.ns`, `#"a b"`: a symbol of a double-quoted string in Newspeak3,
+  refused at the `#` (`lex.symbol`).

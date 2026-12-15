@@ -322,6 +322,10 @@ impl<'a> Lexer<'a> {
             }
             _ if byte == b'_' || byte.is_ascii_alphabetic() => self.lex_word(),
             _ if byte.is_ascii_digit() => self.lex_number(),
+            b'\'' | b'"' if self.dialect == Dialect::NewspeakNext => {
+                self.scan_one_line_string();
+                self.push(TokenKind::String, start, self.position);
+            }
             b'\'' => self.lex_string(),
             b'"' => self.lex_double_quoted_string(),
             // §4.2's `decimalNum → ["-"] digits ...`: a `-` against a digit is
@@ -628,6 +632,11 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         self.position += 1; // '#'
         match self.peek() {
+            // NewspeakNext's quoted symbol, `#` and a one-line string of
+            // either quote, its escapes applying (`lex.next.symbol.quoted`).
+            Some(b'\'' | b'"') if self.dialect == Dialect::NewspeakNext => {
+                self.scan_one_line_string();
+            }
             Some(b'\'') => {
                 self.lex_string();
                 self.tokens.pop(); // replace String token with Symbol span
@@ -675,6 +684,67 @@ impl<'a> Lexer<'a> {
             }
         }
         self.push(TokenKind::Symbol, start, self.position);
+    }
+
+    /// NewspeakNext's one-line string from its opening quote, `'` or `"`
+    /// alike, to past its closing one (`lex.next.string`): a quote is never
+    /// doubled, and a `\` begins an escape (`escape_at`). An escape no rule
+    /// takes is refused at its `\` and the string goes on after it; a line
+    /// break before the closing quote is refused where it stands and ends
+    /// the string past it, so that the string stands for the refused text;
+    /// a string the text ends in is refused at its opening quote.
+    fn scan_one_line_string(&mut self) {
+        let opening = self.position;
+        let quote = self.bytes[opening];
+        self.position += 1;
+        loop {
+            match self.peek() {
+                None => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(opening, self.position),
+                        "unterminated string literal",
+                        "lex.next.string",
+                    ));
+                    return;
+                }
+                Some(byte) if byte == quote => {
+                    self.position += 1;
+                    return;
+                }
+                Some(b'\\') => {
+                    let backslash = self.position;
+                    match crate::literal_values::escape_at(&self.source[backslash + 1..]) {
+                        Some((_, length)) => self.position += 1 + length,
+                        None => {
+                            self.position += 1;
+                            let escaped = self.source[self.position..]
+                                .chars()
+                                .next()
+                                .map_or(0, char::len_utf8);
+                            self.diagnostics.push(Diagnostic::refusal(
+                                Span::from_offsets(backslash, self.position + escaped),
+                                "invalid escape: a string's escapes are `\\n`, `\\t`, `\\r`, \
+                                 `\\0`, `\\\\`, `\\'`, `\\\"` and `\\u{…}` of one to six \
+                                 hexadecimal digits naming a Unicode scalar value",
+                                "lex.next.string.escape.invalid",
+                            ));
+                        }
+                    }
+                }
+                Some(b'\n' | b'\r') => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(self.position, self.position + 1),
+                        "a line break ends a one-line string before its closing quote",
+                        "lex.next.string.one-line",
+                    ));
+                    self.position += 1;
+                    return;
+                }
+                // Every other byte, the bytes of a character outside ASCII
+                // among them, which are none of the ASCII bytes above.
+                Some(_) => self.position += 1,
+            }
+        }
     }
 
     /// A double-quoted string literal (§5.1.5), which has no escape: it ends

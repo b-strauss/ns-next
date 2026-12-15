@@ -275,7 +275,7 @@ fn a_refused_text_takes_the_lexers_dialect() {
 // spec: lex.next.dialect
 #[test]
 fn a_text_of_newspeak3_lexemes_lexes_alike_in_both_dialects() {
-    let source = "x: 1 + 2.5e3. ^ #at:put: , 'it''s' , \"a\" | y ::= 16rFF |";
+    let source = "x: 1 + 2.5e3. ^ #at:put: , 'its' , \"a\" | y ::= 16rFF |";
     assert_eq!(
         kinds_in(Dialect::Newspeak3, source),
         kinds_in(Dialect::NewspeakNext, source)
@@ -534,4 +534,100 @@ fn the_bar_is_read_by_maximal_munch_in_newspeaknext() {
             (BinarySelector, ">||"),
         ]
     );
+}
+
+/// NewspeakNext's strings, of either quote, hold their escapes and end
+/// at their own quote; the other quote stands in them freely.
+// spec: lex.next.string
+// spec: lex.next.string.escape
+#[test]
+fn newspeaknext_strings_hold_their_escapes() {
+    use TokenKind::String;
+    for source in [
+        r"'\n'",
+        r#""\t""#,
+        r"'\0'",
+        r"'\\'",
+        r"'it\'s'",
+        r#""say \"hi\"""#,
+        r"'\u{41}'",
+        r"'\u{1F600}'",
+        r"'\u{1f600}'",
+        r#"'"'"#,
+        r#""'""#,
+        r"'é𝔸'",
+        "''",
+        "\"\"",
+    ] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(String, source)],
+            "{source}"
+        );
+    }
+}
+
+/// No quote is doubled in NewspeakNext: `'it''s'` is two strings, and
+/// `"""` is the empty string `""` before a `"` that begins another.
+// spec: lex.next.string
+#[test]
+fn a_doubled_quote_is_two_strings_in_newspeaknext() {
+    use TokenKind::String;
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "'it''s'"),
+        [(String, "'it'"), (String, "'s'")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "\"a\"\"b\""),
+        [(String, "\"a\""), (String, "\"b\"")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "\"\"\" x\""),
+        [(String, "\"\""), (String, "\" x\"")]
+    );
+    // Newspeak3 reads them as ever.
+    assert_eq!(
+        kinds_in(Dialect::Newspeak3, "'it''s' \"\"\" \"a\"\"b\""),
+        [
+            (String, "'it''s'"),
+            (String, "\"\"\""),
+            (String, "\"a\""),
+            (String, "\"b\""),
+        ]
+    );
+}
+
+/// A quoted symbol is `#` and a one-line string of either quote, its
+/// escapes applying; Newspeak3 has no `#"`.
+// spec: lex.next.symbol.quoted
+// spec: lex.symbol
+#[test]
+fn a_quoted_symbol_takes_either_quote_in_newspeaknext() {
+    use TokenKind::Symbol;
+    for source in ["#'a b'", "#\"a b\"", r"#'it\'s'", r#"#"\u{41}""#] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(Symbol, source)],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        refusals_in(Dialect::Newspeak3, "#\"a b\""),
+        [("lex.symbol", 0)]
+    );
+}
+
+/// A NewspeakNext code body gives its literals the values their escapes
+/// spell.
+// spec: lex.next.string.escape
+// spec: lex.next.symbol.quoted
+#[test]
+fn a_newspeaknext_module_values_its_escapes() {
+    let body =
+        ns_syntax::parse_code_body(r#"'it\'s' , "\u{41}\t" , #"a b""#, Dialect::NewspeakNext)
+            .expect("parses");
+    let text = format!("{body:?}");
+    assert!(text.contains("value: \"it's\""), "{text}");
+    assert!(text.contains("value: \"A\\t\""), "{text}");
+    assert!(text.contains("value: \"a b\""), "{text}");
 }
