@@ -909,6 +909,234 @@ theorem nextStringRestEnd_advances {quote : Char} {opening : Nat} {rest : List C
     simp only [notQuote, notBreak, notBackslash, ↓reduceIte, Bool.false_eq_true] at scanned
     exact Advances.step (inductionHypothesis scanned).1
 
+/-! ## NewspeakNext's multi-line strings -/
+
+/-- A line break from `position` (`LineEnding`): a carriage return and a
+line feed together, either alone; none where no line break stands. -/
+def lineEndingEnd (rest : List Char) (position : Nat) : Option Scan :=
+  if ['\r', '\n'].isPrefixOf rest then some (position + 2, rest.drop 2)
+  else
+    match rest with
+    | character :: after => if isLineBreak character then some (position + 1, after) else none
+    | [] => none
+
+theorem lineEndingEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
+    (scanned : lineEndingEnd rest position = some scan) : Advances rest position scan.1 scan.2 := by
+  unfold lineEndingEnd at scanned
+  split at scanned
+  · rename_i stands
+    cases scanned
+    have split := List.prefix_iff_eq_append.mp (List.isPrefixOf_iff_prefix.mp stands)
+    exact ⟨⟨['\r', '\n'], split.symm, by simp [bytesOf]; rfl⟩, by omega⟩
+  · split at scanned
+    · split at scanned
+      · cases scanned
+        rename_i breaks
+        have one : ∀ character, isLineBreak character = true → character.utf8Size = 1 := by
+          intro character breaks
+          simp only [isLineBreak, Bool.or_eq_true, beq_iff_eq] at breaks
+          rcases breaks with rfl | rfl <;> rfl
+        exact ⟨⟨[_], rfl, by simp [bytesOf, one _ breaks]⟩, by omega⟩
+      · cases scanned
+    · cases scanned
+
+-- The hypothesis `escaped` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A line of a multi-line string opened at `opening`, from `position`
+to past its line break (`LineRest`), or the refusal of the first problem
+met in it (`LineRestFails`). -/
+def lineRestEnd (opening : Nat) (rest : List Char) (position : Nat) : Except Refusal Scan :=
+  match rest with
+  | [] => .error ⟨.nextStringMultiLine, opening⟩
+  | character :: after =>
+    match lineEndingEnd (character :: after) position with
+    | some scan => .ok scan
+    | none =>
+      if tripleQuote.isPrefixOf (character :: after) then .error ⟨.nextStringMultiLine, position⟩
+      else if character == '\\' then
+        match lineEndingEnd after (position + 1) with
+        | some scan => .ok scan
+        | none =>
+          match escaped : escapeEnd (character :: after) position with
+          | some scan => lineRestEnd opening scan.2 scan.1
+          | none => .error ⟨.nextStringEscapeInvalid, position⟩
+      else lineRestEnd opening after (position + character.utf8Size)
+termination_by bytesOf rest
+decreasing_by
+  · exact (escapeEnd_advances escaped).fewer_bytes
+  · simp only [bytesOf]
+    have := Char.utf8Size_pos character
+    omega
+
+theorem lineRestEnd_advances {opening : Nat} {rest : List Char} {position : Nat} {scan : Scan}
+    (scanned : lineRestEnd opening rest position = .ok scan) :
+    Advances rest position scan.1 scan.2 := by
+  induction rest, position using lineRestEnd.induct with
+  | case1 position => simp [lineRestEnd] at scanned
+  | case2 position character after found ending =>
+    rw [lineRestEnd, ending] at scanned
+    cases scanned
+    exact lineEndingEnd_advances ending
+  | case3 position character after noEnding closing =>
+    rw [lineRestEnd, noEnding] at scanned
+    simp [closing] at scanned
+  | case4 position character after noEnding notClosing backslash found ending =>
+    rw [lineRestEnd, noEnding] at scanned
+    simp only [notClosing, backslash, ending, ↓reduceIte, Bool.false_eq_true,
+      Except.ok.injEq] at scanned
+    subst scanned
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    exact Advances.step (lineEndingEnd_advances ending).1
+  | case5 position character after noEnding notClosing backslash noContinuation found escaped
+      inductionHypothesis =>
+    rw [lineRestEnd, noEnding] at scanned
+    simp only [notClosing, backslash, noContinuation, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      obtain ⟨consumes, longer⟩ := escapeEnd_advances escaped
+      obtain ⟨more, _⟩ := inductionHypothesis scanned
+      exact ⟨consumes.trans more, by have := more.monotone; omega⟩
+    · rename_i none
+      rw [escaped] at none
+      cases none
+  | case6 position character after noEnding notClosing backslash noContinuation escaped =>
+    rw [lineRestEnd, noEnding] at scanned
+    simp only [notClosing, backslash, noContinuation, ↓reduceIte, Bool.false_eq_true] at scanned
+    split at scanned
+    · rename_i found same
+      rw [escaped] at same
+      cases same
+    · cases scanned
+  | case7 position character after noEnding notClosing notBackslash inductionHypothesis =>
+    rw [lineRestEnd, noEnding] at scanned
+    simp only [notClosing, notBackslash, ↓reduceIte, Bool.false_eq_true] at scanned
+    exact Advances.step (inductionHypothesis scanned).1
+
+/-- A multi-line string's lines read up to its closing line: each line's
+start with its characters from there on, in order, the closing line's
+indentation, start and stop, and the characters after it. -/
+structure MultiLineScan where
+  lines : List (Nat × List Char)
+  indentation : List Char
+  closingStart : Nat
+  stop : Nat
+  after : List Char
+
+-- The hypothesis `scanned` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- A multi-line string's lines opened at `opening`, from the start of
+one at `position` to past the closing `"""` (`MultiLineLines`), `read`
+holding the lines before in reverse, or the refusal of the first problem
+met in a line (`MultiLineFails`). The call is in tail position, so a
+string of many lines needs no stack. -/
+def multiLineLinesEnd (opening : Nat) (read : List (Nat × List Char)) (rest : List Char)
+    (position : Nat) : Except Refusal MultiLineScan :=
+  if tripleQuote.isPrefixOf (rest.dropWhile isIndentation) then
+    .ok ⟨read.reverse, rest.takeWhile isIndentation, position,
+      position + byteLength (rest.takeWhile isIndentation ++ tripleQuote),
+      (rest.dropWhile isIndentation).drop 3⟩
+  else
+    match scanned : lineRestEnd opening rest position with
+    | .ok scan => multiLineLinesEnd opening ((position, rest) :: read) scan.2 scan.1
+    | .error refused => .error refused
+termination_by bytesOf rest
+decreasing_by exact (lineRestEnd_advances scanned).fewer_bytes
+
+/-- The first of `lines` that `indentation` does not begin and that is
+not blank (`lineIndented`). -/
+def firstUnindented (indentation : List Char) : List (Nat × List Char) → Option Nat
+  | [] => none
+  | (line, rest) :: others =>
+    if blankRest rest || indentation.isPrefixOf rest then firstUnindented indentation others
+    else some line
+
+/-- A NewspeakNext multi-line string opened at `opening`, `after` the
+characters past its `"""`: past its closing `"""` (`MultiLineString`),
+or its refusal (`MultiLineRefused`). -/
+def multiLineStringEnd (opening : Nat) (after : List Char) : Except Refusal Scan :=
+  match lineEndingEnd after (opening + 3) with
+  | none => .error ⟨.nextStringMultiLine, opening⟩
+  | some first =>
+    match multiLineLinesEnd opening [] first.2 first.1 with
+    | .error refused => .error refused
+    | .ok scan =>
+      match firstUnindented scan.indentation scan.lines with
+      | some line => .error ⟨.nextStringIndentation, line⟩
+      | none => .ok (scan.stop, scan.after)
+
+theorem takeWhile_dropWhile_closing {rest : List Char}
+    (closes : tripleQuote.isPrefixOf (rest.dropWhile isIndentation) = true) :
+    rest = (rest.takeWhile isIndentation ++ tripleQuote) ++ (rest.dropWhile isIndentation).drop 3 := by
+  have split := List.prefix_iff_eq_append.mp (List.isPrefixOf_iff_prefix.mp closes)
+  conv => lhs; rw [← List.takeWhile_append_dropWhile (p := isIndentation) (l := rest)]
+  rw [List.append_assoc]
+  congr 1
+  exact split.symm
+
+theorem multiLineLinesEnd_consumes {opening : Nat} {read : List (Nat × List Char)}
+    {rest : List Char} {position : Nat} {scan : MultiLineScan}
+    (scanned : multiLineLinesEnd opening read rest position = .ok scan) :
+    Consumes rest position scan.stop scan.after := by
+  induction read, rest, position using multiLineLinesEnd.induct opening with
+  | case1 read rest position closes =>
+    rw [multiLineLinesEnd] at scanned
+    simp only [closes, ↓reduceIte, Except.ok.injEq] at scanned
+    subst scanned
+    exact ⟨_, takeWhile_dropWhile_closing closes, by simp [bytesOf_eq_byteLength]⟩
+  | case2 read rest position notClosing scan found inductionHypothesis =>
+    rw [multiLineLinesEnd] at scanned
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte] at scanned
+    split at scanned
+    · rename_i other same
+      rw [found] at same
+      cases same
+      exact (lineRestEnd_advances found).1.trans (inductionHypothesis scanned)
+    · rename_i other same
+      rw [found] at same
+      cases same
+  | case3 read rest position notClosing refused found =>
+    rw [multiLineLinesEnd] at scanned
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte] at scanned
+    split at scanned
+    · rename_i other same
+      rw [found] at same
+      cases same
+    · cases scanned
+
+theorem multiLineStringEnd_advances {opening : Nat} {after : List Char} {scan : Scan}
+    (scanned : multiLineStringEnd opening after = .ok scan) :
+    Advances ('"' :: '"' :: '"' :: after) opening scan.1 scan.2 := by
+  unfold multiLineStringEnd at scanned
+  split at scanned
+  · cases scanned
+  · rename_i first ending
+    split at scanned
+    · cases scanned
+    · rename_i lines linesScanned
+      split at scanned
+      · cases scanned
+      · cases scanned
+        have consumes := (lineEndingEnd_advances ending).1.trans
+          (multiLineLinesEnd_consumes linesScanned)
+        have shift : opening + '"'.utf8Size + '"'.utf8Size + '"'.utf8Size = opening + 3 := rfl
+        exact Advances.step (Consumes.step (Consumes.step (shift ▸ consumes)))
+
+theorem multiLineStringEnd_advances_of {opening : Nat} {after : List Char} {scan : Scan}
+    (triple : tripleQuote.isPrefixOf ('"' :: after) = true)
+    (scanned : multiLineStringEnd opening (after.drop 2) = .ok scan) :
+    Advances ('"' :: after) opening scan.1 scan.2 := by
+  rcases after with _ | ⟨second, _ | ⟨third, more⟩⟩
+  all_goals simp only [tripleQuote, List.isPrefixOf, beq_self_eq_true, Bool.true_and,
+    Bool.false_eq_true, Bool.and_eq_true, beq_iff_eq, and_false] at triple
+  obtain ⟨rfl, rfl, -⟩ := triple
+  simp only [List.drop_succ_cons, List.drop_zero] at scanned
+  exact multiLineStringEnd_advances scanned
+
 /-! ## Comments -/
 
 /-- The items of a block comment from `position` to past the `*)` that
@@ -1119,8 +1347,12 @@ def stringCandidates (dialect : Dialect) (joined : Bool) (rest : List Char) (pos
       fromScan (doubleQuotedEnd ('"' :: after) position)
         (tokenFound .doubleQuotedString position joined)
     | .newspeakNext =>
-      fromScan (closedScan (nextStringRestEnd '"' position after (position + 1)))
-        (tokenFound .doubleQuotedString position joined)
+      if tripleQuote.isPrefixOf ('"' :: after) then
+        fromScan (closedScan (multiLineStringEnd position (after.drop 2)))
+          (tokenFound .doubleQuotedString position joined)
+      else
+        fromScan (closedScan (nextStringRestEnd '"' position after (position + 1)))
+          (tokenFound .doubleQuotedString position joined)
   | _ => []
 
 /-- A symbol's string in `dialect`, from its quote at `position`
@@ -1134,7 +1366,9 @@ def symbolStringEnd (dialect : Dialect) (rest : List Char) (position : Nat) : Op
   | '"' :: afterQuote =>
     match dialect with
     | .newspeak3 => none
-    | .newspeakNext => closedScan (nextStringRestEnd '"' position afterQuote (position + 1))
+    | .newspeakNext =>
+      if tripleQuote.isPrefixOf ('"' :: afterQuote) then none
+      else closedScan (nextStringRestEnd '"' position afterQuote (position + 1))
   | _ => none
 
 /-- A symbol, by each of its body's forms in `dialect` (`Candidate.symbol`,
@@ -1184,7 +1418,9 @@ theorem symbolStringEnd_advances {dialect : Dialect} {rest : List Char} {positio
   · exact Advances.step (singleQuotedRestEnd_advances scanned).1
   · exact Advances.step (closedScan_advances scanned).1
   · cases scanned
-  · exact Advances.step (closedScan_advances scanned).1
+  · split at scanned
+    · cases scanned
+    · exact Advances.step (closedScan_advances scanned).1
   · cases scanned
 
 theorem mem_fromScan {found : Found} {scanned : Option Scan} {make : Scan → Found} :
@@ -1295,8 +1531,17 @@ theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
     · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
       exact Advances.step (closedScan_advances scanned).1
     · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun _ => doubleQuotedEnd_advances) _ string
-    · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
-      exact Advances.step (closedScan_advances scanned).1
+    · split at string
+      · rename_i triple
+        refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
+        unfold closedScan at scanned
+        split at scanned
+        · rename_i found same
+          cases scanned
+          exact multiLineStringEnd_advances_of triple same
+        · cases scanned
+      · refine fromScan_advances (fun _ => ⟨rfl, rfl⟩) (fun scan scanned => ?_) _ string
+        exact Advances.step (closedScan_advances scanned).1
     · cases string
   · unfold symbolCandidates at symbol
     split at symbol
@@ -1404,11 +1649,14 @@ def refusalAt (dialect : Dialect) (rest : List Char) (position : Nat) : Refusal 
   else if commentOpening.isPrefixOf rest then ⟨.blockComment, position⟩
   else if dialect == .newspeakNext && rest.head? == some '\'' then
     refusalOf ⟨.source, position⟩ (nextStringRestEnd '\'' position rest.tail (position + 1))
+  else if dialect == .newspeakNext && tripleQuote.isPrefixOf rest then
+    refusalOf ⟨.source, position⟩ (multiLineStringEnd position (rest.drop 3))
   else if dialect == .newspeakNext && rest.head? == some '"' then
     refusalOf ⟨.source, position⟩ (nextStringRestEnd '"' position rest.tail (position + 1))
   else if dialect == .newspeakNext && ['#', '\''].isPrefixOf rest then
     refusalOf ⟨.source, position⟩
       (nextStringRestEnd '\'' (position + 1) (rest.drop 2) (position + 2))
+  else if dialect == .newspeakNext && ('#' :: tripleQuote).isPrefixOf rest then ⟨.symbol, position⟩
   else if dialect == .newspeakNext && ['#', '"'].isPrefixOf rest then
     refusalOf ⟨.source, position⟩
       (nextStringRestEnd '"' (position + 1) (rest.drop 2) (position + 2))

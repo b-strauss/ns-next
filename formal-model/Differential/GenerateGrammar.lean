@@ -726,6 +726,7 @@ def escaped (character : Char) : String :=
   match character with
   | '\n' => "\\n"
   | '\r' => "\\r"
+  | '\t' => "\\t"
   | '"' => "\\\""
   | '\\' => "\\\\"
   | other => other.toString

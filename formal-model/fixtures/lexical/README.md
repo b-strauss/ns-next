@@ -387,7 +387,9 @@ entry a file in their order.
 - `text-195.ns`, `NewspeakNext\na 'it\\'s`: a string the text ends in after an
   escaped quote, refused at its opening quote (`lex.next.string`).
 - `text-196.ns`, `NewspeakNext\n'it''s' "a""b" """ x"`: no quote doubled: two
-  strings each time (`lex.next.string`).
+  strings each time, and `"""` before a space an opening no line break
+  follows, refused at its first `"` (`lex.next.string`,
+  `lex.next.string.multi-line`).
 - `text-197.ns`, `NewspeakNext\n#'a b' #"a b" #'it\\'s' #"\\u{41}"`: quoted
   symbols of either quote with escapes, one symbol each
   (`lex.next.symbol.quoted`).
@@ -399,3 +401,36 @@ entry a file in their order.
   `lex.string.one-character`).
 - `text-200.ns`, `#"a b"`: a symbol of a double-quoted string in Newspeak3,
   refused at the `#` (`lex.symbol`).
+- `text-201.ns`, `NewspeakNext\nx: """\n  a\n    b\n  """. y`: a multi-line
+  string, one token from its opening `"""` to its closing one, between a
+  keyword and a `.` (`lex.next.string.multi-line`).
+- `text-202.ns`, `NewspeakNext\r\nx: """\r\n\ta\r\n\r\n\t"""\r\n`: the same with
+  carriage returns and line feeds, an indentation of a tab and an empty
+  line (`lex.next.string.line-ending`, `lex.next.string.indentation`).
+- `text-203.ns`, `NewspeakNext\r"""\r  a\\\r  b\r  """`: carriage returns alone,
+  and a continuation (`lex.next.string.line-ending`,
+  `lex.next.string.continuation`).
+- `text-204.ns`, `NewspeakNext\n"""abc"""`: an opening no line break follows,
+  refused at its first `"` (`lex.next.string.multi-line`).
+- `text-205.ns`, `NewspeakNext\na """\n  b`: a multi-line string the text ends
+  in, refused at its opening (`lex.next.string.multi-line`).
+- `text-206.ns`, `NewspeakNext\na """\n    a\n  b\n    """`: a line indented
+  less than the closing line, refused at its start
+  (`lex.next.string.indentation`).
+- `text-207.ns`, `NewspeakNext\na """\n  b """ c`: a closing `"""` after other
+  text on its line, refused where it stands (`lex.next.string.multi-line`).
+- `text-208.ns`, `NewspeakNext\na #"""\n  b\n  """`: `#` before `"""`, refused
+  at the `#` (`lex.symbol`, `lex.next.symbol.quoted`).
+- `text-209.ns`, `NewspeakNext\n"""\n  " "" \\""" \\u{41}\n  """`: quotes and an
+  escaped quote before two more inside a multi-line string, and an
+  escape (`lex.next.string.multi-line`, `lex.next.string.escape`).
+- `text-210.ns`, `NewspeakNext\n"""\n\ta\n  """`: a line indented by a tab
+  where the closing line has spaces, refused at its start
+  (`lex.next.string.indentation`).
+- `text-211.ns`, `NewspeakNext\n"""\n b\n  \\q\n  """`: an unknown escape and a
+  line indented less, the escape refused first, the indentation judged
+  only once the closing line is read (`lex.next.string.escape.invalid`,
+  `lex.next.string.indentation`).
+- `text-212.ns`, `"""\n  a\n  """`: the same quotes in Newspeak3, two
+  one-character strings `"""` around an identifier
+  (`lex.string.one-character`).

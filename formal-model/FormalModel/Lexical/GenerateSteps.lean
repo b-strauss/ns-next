@@ -70,6 +70,61 @@ theorem nextStringRestEnd_unfold (quote : Char) (opening : Nat) (rest : List Cha
         · split <;> simp_all
         · rfl
 
+/-- `lineRestEnd`'s unfolding without the hypothesis its escape's match
+names, so that `simp` reduces the match once the escape is read. -/
+theorem lineRestEnd_unfold (opening : Nat) (rest : List Char) (position : Nat) :
+    lineRestEnd opening rest position =
+      match rest with
+      | [] => .error ⟨.nextStringMultiLine, opening⟩
+      | character :: after =>
+        match lineEndingEnd (character :: after) position with
+        | some scan => .ok scan
+        | none =>
+          if tripleQuote.isPrefixOf (character :: after) then
+            .error ⟨.nextStringMultiLine, position⟩
+          else if character == '\\' then
+            match lineEndingEnd after (position + 1) with
+            | some scan => .ok scan
+            | none =>
+              match escapeEnd (character :: after) position with
+              | some scan => lineRestEnd opening scan.2 scan.1
+              | none => .error ⟨.nextStringEscapeInvalid, position⟩
+          else lineRestEnd opening after (position + character.utf8Size) := by
+  rw [lineRestEnd.eq_def]
+  cases rest with
+  | nil => rfl
+  | cons character after =>
+    simp only
+    split <;> rename_i ending
+    · simp [ending]
+    · simp only [ending]
+      split
+      · rfl
+      · split
+        · split <;> rename_i continuation
+          · simp [continuation]
+          · simp only [continuation]
+            split <;> simp_all
+        · rfl
+
+/-- `multiLineLinesEnd`'s unfolding without the hypothesis its line's
+match names, so that `simp` reduces the match once the line is read. -/
+theorem multiLineLinesEnd_unfold (opening : Nat) (read : List (Nat × List Char))
+    (rest : List Char) (position : Nat) :
+    multiLineLinesEnd opening read rest position =
+      if tripleQuote.isPrefixOf (rest.dropWhile isIndentation) then
+        .ok ⟨read.reverse, rest.takeWhile isIndentation, position,
+          position + byteLength (rest.takeWhile isIndentation ++ tripleQuote),
+          (rest.dropWhile isIndentation).drop 3⟩
+      else
+        match lineRestEnd opening rest position with
+        | .ok scan => multiLineLinesEnd opening ((position, rest) :: read) scan.2 scan.1
+        | .error refused => .error refused := by
+  rw [multiLineLinesEnd.eq_def]
+  split
+  · rfl
+  · split <;> simp_all
+
 -- One simplification set serves every atom, and each atom uses part of
 -- it, so the linter that names a lemma one call does not use would
 -- name most of them.
@@ -92,7 +147,9 @@ macro "lexer_simp" : tactic => `(tactic| (
     isExtendedDigit, commentEnd, isPunctuationAlone, isColonOrEquals, List.isPrefixOf,
     isMetadataText, isTagCharacter, isLineBreak, Atom.pieceAt, bytesOf, tokenAtom, whitespaceAtom,
     commentAtom, lineCommentAtom, munchesBars, isPunctuationOf, closedScan, symbolStringEnd, escapeEnd, escapeFuel,
-    escapeBody, evaluateExpression, production, inRange, byteLength, *]))
+    escapeBody, evaluateExpression, production, inRange, byteLength, tripleQuote,
+    multiLineStringEnd, lineEndingEnd, firstUnindented, blankRest, isIndentation, List.dropWhile,
+    List.takeWhile, *]))
 
 /-- `ReadsAsItself` of a concrete atom: the candidates computed, a
 symbol's further keywords one at a time, since `keywordsEnd` recurses by
@@ -104,6 +161,9 @@ macro "reads_as_itself" : tactic => `(tactic| (
   lexer_simp
   all_goals repeat (rw [keywordsEnd_unfold]; lexer_simp)
   all_goals repeat (rw [nextStringRestEnd_unfold]; lexer_simp)
+  all_goals repeat (first
+    | (rw [lineRestEnd_unfold]; lexer_simp)
+    | (rw [multiLineLinesEnd_unfold]; lexer_simp))
   all_goals decide))
 
 /-- `ReadsAsItself` of a concrete atom before any character its boundary
@@ -249,12 +309,23 @@ escape read by its production. -/
 theorem nextStringAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextStringAtoms :=
   ⟨by group_reads_at_end nextStringAtoms, by group_reads_before nextStringAtoms⟩
 
+/-- NewspeakNext's multi-line strings read as themselves in
+NewspeakNext, each line's indentation removed by its closing line's. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+-- spec: lex.next.string.continuation
+theorem nextMultiLineAtoms_read_as_themselves :
+    GroupReadsAsItself .newspeakNext nextMultiLineAtoms :=
+  ⟨by group_reads_at_end nextMultiLineAtoms, by group_reads_before nextMultiLineAtoms⟩
+
 /-- Every atom of `dialect`'s catalogue reads as itself in `dialect`. -/
 theorem catalogueOf_reads_as_itself : GroupReadsAsItself dialect (catalogueOf dialect) := by
   cases dialect
   · exact catalogue_reads_as_itself.append newspeak3Atoms_read_as_themselves
-  · exact ((catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
-      nextBarAtoms_read_as_themselves).append nextStringAtoms_read_as_themselves
+  · exact (((catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
+      nextBarAtoms_read_as_themselves).append nextStringAtoms_read_as_themselves).append
+      nextMultiLineAtoms_read_as_themselves
 
 /-- Every atom of a dialect's catalogue has characters, the first one of
 `firstCharacters`. -/

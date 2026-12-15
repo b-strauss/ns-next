@@ -569,8 +569,9 @@ fn newspeaknext_strings_hold_their_escapes() {
 }
 
 /// No quote is doubled in NewspeakNext: `'it''s'` is two strings, and
-/// `"""` is the empty string `""` before a `"` that begins another.
+/// `""` is the empty string wherever no third `"` follows it.
 // spec: lex.next.string
+// spec: lex.next.string.multi-line
 #[test]
 fn a_doubled_quote_is_two_strings_in_newspeaknext() {
     use TokenKind::String;
@@ -583,8 +584,13 @@ fn a_doubled_quote_is_two_strings_in_newspeaknext() {
         [(String, "\"a\""), (String, "\"b\"")]
     );
     assert_eq!(
-        kinds_in(Dialect::NewspeakNext, "\"\"\" x\""),
-        [(String, "\"\""), (String, "\" x\"")]
+        kinds_in(Dialect::NewspeakNext, "\"\"x '' \"\""),
+        [
+            (String, "\"\""),
+            (TokenKind::Identifier, "x"),
+            (String, "''"),
+            (String, "\"\""),
+        ]
     );
     // Newspeak3 reads them as ever.
     assert_eq!(
@@ -663,4 +669,81 @@ fn literal_of(source: &str) -> Literal {
         }) => literal.clone(),
         _ => panic!("a literal expected in {source}"),
     }
+}
+
+/// A multi-line string is one token from its opening `"""` to its
+/// closing one, whatever the lines between hold.
+// spec: lex.next.string.multi-line
+#[test]
+fn a_multi_line_string_is_one_token() {
+    use TokenKind::String;
+    for source in [
+        "\"\"\"\n  a\n  \"\"\"",
+        "\"\"\"\r\n  a\r\n  \"\"\"",
+        "\"\"\"\r  a\r  \"\"\"",
+        "\"\"\"\n\"\"\"",
+        "\"\"\"\n  'a' \"b\" \"\"c\"\" \\\"\"\"\n  \"\"\"",
+    ] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(String, source)],
+            "{source:?}"
+        );
+    }
+    let source = "x: \"\"\"\n  a\n  \"\"\". y";
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, source),
+        [
+            (TokenKind::Keyword, "x:"),
+            (String, "\"\"\"\n  a\n  \"\"\""),
+            (TokenKind::Dot, "."),
+            (TokenKind::Identifier, "y"),
+        ]
+    );
+}
+
+/// `"`, `""` and an escaped quote before two more stand in a multi-line
+/// string freely; only three quotes together end it.
+// spec: lex.next.string.multi-line
+#[test]
+fn quotes_stand_freely_inside() {
+    let source = indoc! {r#"
+        """
+          say "hi", "" and \"""
+          """"#};
+    assert_eq!(
+        literal_of(source),
+        Literal::String {
+            value: "say \"hi\", \"\" and \"\"\"".to_string(),
+            text: source.to_string(),
+            span: Span::from_offsets(0, source.len()),
+        }
+    );
+}
+
+/// The closing `"""` stands on a line of its own; three quotes after
+/// other text on their line are refused where they stand.
+// spec: lex.next.string.multi-line
+#[test]
+fn the_closing_quotes_stand_on_a_line_of_their_own() {
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "a \"\"\"\n  b\"\"\""),
+        [("lex.next.string.multi-line", 9)]
+    );
+}
+
+/// `#` before `"""` names no symbol: a quoted symbol's string is a
+/// one-line string.
+// spec: lex.next.symbol.quoted
+// spec: lex.symbol
+#[test]
+fn a_quoted_symbol_is_never_multi_line() {
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "a #\"\"\"\n  b\n  \"\"\""),
+        [("lex.symbol", 2)]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "#\"\" x"),
+        [(TokenKind::Symbol, "#\"\""), (TokenKind::Identifier, "x")]
+    );
 }

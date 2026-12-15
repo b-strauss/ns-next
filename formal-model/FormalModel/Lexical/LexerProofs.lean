@@ -1184,6 +1184,311 @@ theorem closedScan_sound {quote : Char} {opening : Nat} {rest : List Char} {posi
     exact (nextStringRestEnd_sound quote opening rest position located).1 _ same
   · cases scanned
 
+/-! ## NewspeakNext's multi-line strings -/
+
+theorem lineBreak_cases {character : Char} (breaks : isLineBreak character = true) :
+    character = '\n' ∨ character = '\r' := by
+  simpa [isLineBreak] using breaks
+
+theorem lineEndingEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest) (scanned : lineEndingEnd rest position = some scan) :
+    LineEnding text position scan.1 := by
+  unfold lineEndingEnd at scanned
+  split at scanned
+  · rename_i stands
+    cases scanned
+    exact LineEnding.carriageReturnLineFeed (by rw [standsAt_of located]; exact stands)
+  · rename_i alone
+    split at scanned
+    · rename_i character after
+      split at scanned
+      · rename_i breaks
+        cases scanned
+        have first : characterAt text position = some character := by simp [characterAt_of located]
+        rcases lineBreak_cases breaks with rfl | rfl
+        · exact LineEnding.lineFeed first
+        · exact LineEnding.carriageReturn first
+            (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr alone)
+      · cases scanned
+    · cases scanned
+
+theorem lineEndingEnd_none {rest : List Char} {position : Nat}
+    (located : restAt text position = some rest) (scanned : lineEndingEnd rest position = none) :
+    characterIs text position isLineBreak = false := by
+  rw [characterIs_of_rest located]
+  unfold lineEndingEnd at scanned
+  split at scanned
+  · cases scanned
+  · split at scanned
+    · split at scanned
+      · cases scanned
+      · rename_i notBreak
+        simpa using notBreak
+    · rfl
+
+theorem lineRestEnd_sound (opening : Nat) (rest : List Char) (position : Nat)
+    (located : restAt text position = some rest) :
+    (∀ scan, lineRestEnd opening rest position = .ok scan → LineRest text position scan.1) ∧
+    (∀ refused, lineRestEnd opening rest position = .error refused →
+      LineRestFails text opening position refused) := by
+  induction rest, position using lineRestEnd.induct with
+  | case1 position =>
+    refine ⟨fun _ scanned => by simp [lineRestEnd] at scanned, fun refused scanned => ?_⟩
+    simp only [lineRestEnd, Except.error.injEq] at scanned
+    subst scanned
+    exact LineRestFails.atEnd (by simp [isEnd_of located])
+  | case2 position character after found ending =>
+    rw [lineRestEnd, ending]
+    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    cases scanned
+    exact LineRest.ending (lineEndingEnd_sound located ending)
+  | case3 position character after noEnding closing =>
+    rw [lineRestEnd, noEnding]
+    simp only [closing, ↓reduceIte]
+    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    cases scanned
+    exact LineRestFails.closing (by rw [standsAt_of located]; exact closing)
+  | case4 position character after noEnding notClosing backslash found ending =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [lineRestEnd, noEnding]
+    simp only [notClosing, beq_self_eq_true, ending, ↓reduceIte, Bool.false_eq_true]
+    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    cases scanned
+    exact LineRest.continuation (by simp [characterAt_of located])
+      (lineEndingEnd_sound (restAt_one located rfl) ending)
+  | case5 position character after noEnding notClosing backslash noContinuation found escaped
+      inductionHypothesis =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [lineRestEnd, noEnding]
+    simp only [notClosing, beq_self_eq_true, noContinuation, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+      obtain ⟨sound, fails⟩ :=
+        inductionHypothesis (restAt_advances located (escapeEnd_advances escaped))
+      exact ⟨fun scan scanned => LineRest.escape (escapeEnd_sound located escaped)
+          (sound scan scanned),
+        fun refused scanned => LineRestFails.escape (escapeEnd_sound located escaped)
+          (fails refused scanned)⟩
+    · rename_i same
+      rw [escaped] at same
+      cases same
+  | case6 position character after noEnding notClosing backslash noContinuation escaped =>
+    simp only [beq_iff_eq] at backslash
+    subst backslash
+    rw [lineRestEnd, noEnding]
+    simp only [notClosing, beq_self_eq_true, noContinuation, ↓reduceIte, Bool.false_eq_true]
+    split
+    · rename_i other same
+      rw [escaped] at same
+      cases same
+    · refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+      cases scanned
+      exact LineRestFails.invalidEscape (by simp [characterAt_of located])
+        (lineEndingEnd_none (restAt_one located rfl) noContinuation)
+        (escapeEnd_none located escaped)
+  | case7 position character after noEnding notClosing notBackslash inductionHypothesis =>
+    rw [lineRestEnd, noEnding]
+    simp only [notClosing, notBackslash, ↓reduceIte, Bool.false_eq_true]
+    have first : characterAt text position = some character := by simp [characterAt_of located]
+    have notBreak : isLineBreak character = false := by
+      have := lineEndingEnd_none located noEnding
+      simpa [characterIs_of first] using this
+    have notTriple : standsAt text position tripleQuote = false := by
+      rw [standsAt_of located]
+      exact Bool.eq_false_iff.mpr notClosing
+    simp only [beq_iff_eq] at notBackslash
+    obtain ⟨sound, fails⟩ := inductionHypothesis (restAt_step located)
+    exact ⟨fun scan scanned => LineRest.character first notBackslash notBreak notTriple
+        (sound scan scanned),
+      fun refused scanned => LineRestFails.character first notBackslash notBreak notTriple
+        (fails refused scanned)⟩
+
+theorem all_takeWhile (holds : Char → Bool) : ∀ (characters : List Char),
+    (characters.takeWhile holds).all holds = true
+  | [] => rfl
+  | character :: after => by
+    simp only [List.takeWhile_cons]
+    cases holding : holds character
+    · rfl
+    · simp [holding, all_takeWhile holds after]
+
+theorem closesAt_of_rest {position : Nat} {rest : List Char}
+    (located : restAt text position = some rest) :
+    closesAt text position = tripleQuote.isPrefixOf (rest.dropWhile isIndentation) := by
+  simp [closesAt, located]
+
+theorem multiLineLinesEnd_sound (opening : Nat) (read : List (Nat × List Char)) (rest : List Char)
+    (position : Nat) (located : restAt text position = some rest) :
+    (∀ scan, multiLineLinesEnd opening read rest position = .ok scan →
+      ∃ lines, scan.lines = read.reverse ++ lines ∧
+        MultiLineLines text position (lines.map Prod.fst) scan.indentation scan.closingStart ∧
+        (∀ entry ∈ lines, restAt text entry.1 = some entry.2) ∧
+        scan.stop = scan.closingStart + byteLength (scan.indentation ++ tripleQuote)) ∧
+    (∀ refused, multiLineLinesEnd opening read rest position = .error refused →
+      MultiLineFails text opening position refused) := by
+  induction read, rest, position using multiLineLinesEnd.induct opening with
+  | case1 read rest position closes =>
+    rw [multiLineLinesEnd]
+    simp only [closes, ↓reduceIte]
+    refine ⟨fun scan scanned => ?_, fun _ scanned => (by cases scanned)⟩
+    cases scanned
+    refine ⟨[], by simp, MultiLineLines.closing (all_takeWhile _ _) ?_, by simp, rfl⟩
+    rw [standsAt_of located]
+    exact List.isPrefixOf_iff_prefix.mpr ⟨_, (takeWhile_dropWhile_closing closes).symm⟩
+  | case2 read rest position notClosing scan found inductionHypothesis =>
+    rw [multiLineLinesEnd]
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte]
+    have notCloses : closesAt text position = false := by
+      rw [closesAt_of_rest located]
+      exact Bool.eq_false_iff.mpr notClosing
+    have line := (lineRestEnd_sound opening rest position located).1 scan found
+    obtain ⟨sound, fails⟩ :=
+      inductionHypothesis (restAt_advances located (lineRestEnd_advances found))
+    split
+    · rename_i other same
+      rw [found] at same
+      cases same
+      refine ⟨fun result scanned => ?_, fun refused scanned =>
+        MultiLineFails.line notCloses line (fails refused scanned)⟩
+      obtain ⟨lines, listed, more, entries, stops⟩ := sound result scanned
+      refine ⟨(position, rest) :: lines, by simp [listed], MultiLineLines.line notCloses line more,
+        ?_, stops⟩
+      intro entry member
+      rcases List.mem_cons.mp member with rfl | member
+      · exact located
+      · exact entries entry member
+    · rename_i other same
+      rw [found] at same
+      cases same
+  | case3 read rest position notClosing refused found =>
+    rw [multiLineLinesEnd]
+    simp only [notClosing, Bool.false_eq_true, ↓reduceIte]
+    have notCloses : closesAt text position = false := by
+      rw [closesAt_of_rest located]
+      exact Bool.eq_false_iff.mpr notClosing
+    split
+    · rename_i other same
+      rw [found] at same
+      cases same
+    · rename_i other same
+      rw [found] at same
+      cases same
+      refine ⟨fun _ scanned => (by cases scanned), fun other scanned => ?_⟩
+      cases scanned
+      exact MultiLineFails.lineFails notCloses
+        ((lineRestEnd_sound opening rest position located).2 _ found)
+
+theorem firstUnindented_eq (indentation : List Char) : ∀ (lines : List (Nat × List Char)),
+    (∀ entry ∈ lines, restAt text entry.1 = some entry.2) →
+    firstUnindented indentation lines =
+      (lines.map Prod.fst).find? (fun line => !lineIndented text indentation line)
+  | [], _ => rfl
+  | (line, rest) :: others, located => by
+    have here := located (line, rest) (List.mem_cons_self ..)
+    have indented : lineIndented text indentation line =
+        (blankRest rest || indentation.isPrefixOf rest) := by
+      simp [lineIndented, isBlankLine, standsAt, here]
+    rw [firstUnindented, List.map_cons, List.find?_cons, indented,
+      firstUnindented_eq indentation others
+        (fun entry member => located entry (List.mem_cons_of_mem _ member))]
+    cases blankRest rest || indentation.isPrefixOf rest <;> rfl
+
+theorem restAt_past_tripleQuote {opening : Nat} {after : List Char}
+    (located : restAt text opening = some ('"' :: '"' :: '"' :: after)) :
+    restAt text (opening + 3) = some after :=
+  restAt_one (restAt_one (restAt_one located rfl) rfl) rfl
+
+theorem multiLineStringEnd_sound {opening : Nat} {after : List Char}
+    (located : restAt text opening = some ('"' :: '"' :: '"' :: after)) :
+    (∀ scan, multiLineStringEnd opening after = .ok scan → MultiLineString text opening scan.1) ∧
+    (∀ refused, multiLineStringEnd opening after = .error refused →
+      MultiLineRefused text opening refused) := by
+  have opens : standsAt text opening tripleQuote = true := by
+    simp [standsAt_of located, tripleQuote, List.isPrefixOf]
+  have afterQuotes := restAt_past_tripleQuote located
+  unfold multiLineStringEnd
+  split
+  · rename_i noEnding
+    refine ⟨fun _ scanned => (by cases scanned), fun refused scanned => ?_⟩
+    cases scanned
+    exact MultiLineRefused.noLineBreak opens (lineEndingEnd_none afterQuotes noEnding)
+  · rename_i first ending
+    have lineEnding := lineEndingEnd_sound afterQuotes ending
+    obtain ⟨sound, fails⟩ := multiLineLinesEnd_sound opening [] first.2 first.1
+      (restAt_advances afterQuotes (lineEndingEnd_advances ending))
+    split
+    · rename_i refused scanned
+      refine ⟨fun _ scanned => (by cases scanned), fun other refusing => ?_⟩
+      cases refusing
+      exact MultiLineRefused.fails opens lineEnding (fails refused scanned)
+    · rename_i scan scanned
+      obtain ⟨lines, listed, read, entries, stops⟩ := sound scan scanned
+      simp only [List.reverse_nil, List.nil_append] at listed
+      have found := firstUnindented_eq (text := text) scan.indentation lines entries
+      split
+      · rename_i line unindented
+        refine ⟨fun _ scanned => (by cases scanned), fun refused refusing => ?_⟩
+        cases refusing
+        rw [listed, found] at unindented
+        exact MultiLineRefused.unindented opens lineEnding read unindented
+      · rename_i indented
+        refine ⟨fun result scanned => ?_, fun _ scanned => (by cases scanned)⟩
+        cases scanned
+        rw [listed, found, List.find?_eq_none] at indented
+        have all : (lines.map Prod.fst).all (lineIndented text scan.indentation) = true := by
+          rw [List.all_eq_true]
+          intro line member
+          simpa using indented line member
+        simp only
+        rw [stops]
+        exact MultiLineString.intro opens lineEnding read all
+
+theorem multiLineStringEnd_complete {opening stop : Nat} {after : List Char}
+    (located : restAt text opening = some ('"' :: '"' :: '"' :: after))
+    (string : MultiLineString text opening stop) :
+    ∃ left, multiLineStringEnd opening after = .ok (stop, left) := by
+  obtain ⟨sound, fails⟩ := multiLineStringEnd_sound located
+  cases scanning : multiLineStringEnd opening after with
+  | error refused => exact (string.not_refused (fails refused scanning)).elim
+  | ok scan =>
+    obtain ⟨scanStop, scanAfter⟩ := scan
+    have same : scanStop = stop := (sound _ scanning).deterministic string
+    subst same
+    exact ⟨scanAfter, rfl⟩
+
+/-- Where `"""` stands, the rest holds it and what the lexer reads past
+it. -/
+theorem rest_of_tripleQuote {position : Nat} {rest : List Char}
+    (located : restAt text position = some rest)
+    (opens : standsAt text position tripleQuote = true) :
+    ∃ after, rest = '"' :: '"' :: '"' :: after := by
+  rw [standsAt_of located] at opens
+  rcases rest with _ | ⟨first, _ | ⟨second, _ | ⟨third, after⟩⟩⟩
+  all_goals simp only [tripleQuote, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq,
+    Bool.false_eq_true, and_false] at opens
+  obtain ⟨rfl, rfl, rfl, -⟩ := opens
+  exact ⟨after, rfl⟩
+
+/-- The multi-line string the lexer reads after a `"` that `"""` begins. -/
+theorem multiLineCandidate_sound {position : Nat} {after : List Char} {scan : Scan}
+    (located : restAt text position = some ('"' :: after))
+    (triple : tripleQuote.isPrefixOf ('"' :: after) = true)
+    (scanned : closedScan (multiLineStringEnd position (after.drop 2)) = some scan) :
+    MultiLineString text position scan.1 := by
+  obtain ⟨more, equation⟩ := rest_of_tripleQuote located (by rw [standsAt_of located]; exact triple)
+  simp only [List.cons.injEq, true_and] at equation
+  subst equation
+  unfold closedScan at scanned
+  split at scanned
+  · rename_i found same
+    cases scanned
+    exact (multiLineStringEnd_sound located).1 _ same
+  · cases scanned
+
 /-- A symbol's string the lexer reads in `dialect` is a symbol's body. -/
 theorem symbolStringEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
     (located : restAt text position = some rest)
@@ -1197,8 +1502,12 @@ theorem symbolStringEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
   · exact SymbolBody.nextSingleQuoted rfl (by simp [characterAt_of located])
       (closedScan_sound (restAt_one located rfl) scanned)
   · cases scanned
-  · exact SymbolBody.nextDoubleQuoted rfl (by simp [characterAt_of located])
-      (closedScan_sound (restAt_one located rfl) scanned)
+  · split at scanned
+    · cases scanned
+    · rename_i notTriple
+      exact SymbolBody.nextDoubleQuoted rfl (by simp [characterAt_of located])
+        (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr notTriple)
+        (closedScan_sound (restAt_one located rfl) scanned)
   · cases scanned
 
 /-! ## Comments -/
@@ -1585,9 +1894,15 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
         (closedScan_sound (restAt_one located rfl) scanned)
     · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
       exact Candidate.doubleQuotedString rfl (doubleQuotedEnd_sound located scanned)
-    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
-      exact Candidate.nextDoubleQuotedString rfl (by simp [characterAt_of located])
-        (closedScan_sound (restAt_one located rfl) scanned)
+    · split at string
+      · rename_i triple
+        obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+        exact Candidate.multiLineString rfl (multiLineCandidate_sound located triple scanned)
+      · rename_i notTriple
+        obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+        exact Candidate.nextDoubleQuotedString rfl (by simp [characterAt_of located])
+          (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr notTriple)
+          (closedScan_sound (restAt_one located rfl) scanned)
     · cases string
   · unfold symbolCandidates at symbol
     split at symbol
@@ -1819,13 +2134,26 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
       exact mem_fromScan_of (scan := (stop, left))
         (make := tokenFound .singleQuotedString position (joins previous))
         (by simp [closedScan, scanned])), Nat.le_refl stop⟩
-  | nextDoubleQuotedString next quote string =>
+  | nextDoubleQuotedString next quote notMultiLine string =>
     subst next
     obtain ⟨after, rfl⟩ := rest_of_characterAt located quote
+    have notTriple : tripleQuote.isPrefixOf ('"' :: after) = false := by
+      rwa [standsAt_of located] at notMultiLine
     obtain ⟨left, scanned⟩ := nextStringRestEnd_complete (opening := position) (by decide)
       (by decide) (restAt_one located rfl) string
     exact ⟨_, string_mem (by
-      simp only [stringCandidates]
+      simp only [stringCandidates, notTriple, Bool.false_eq_true, ↓reduceIte]
+      exact mem_fromScan_of (scan := (stop, left))
+        (make := tokenFound .doubleQuotedString position (joins previous))
+        (by simp [closedScan, scanned])), Nat.le_refl stop⟩
+  | multiLineString next string =>
+    subst next
+    obtain ⟨after, rfl⟩ := rest_of_tripleQuote located string.opens
+    have triple : tripleQuote.isPrefixOf ('"' :: '"' :: '"' :: after) = true := by
+      simp [tripleQuote, List.isPrefixOf]
+    obtain ⟨left, scanned⟩ := multiLineStringEnd_complete located string
+    exact ⟨_, string_mem (by
+      simp only [stringCandidates, triple, ↓reduceIte, List.drop_succ_cons, List.drop_zero]
       exact mem_fromScan_of (scan := (stop, left))
         (make := tokenFound .doubleQuotedString position (joins previous))
         (by simp [closedScan, scanned])), Nat.le_refl stop⟩
@@ -1852,12 +2180,14 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
       obtain ⟨left, scanned⟩ := nextStringRestEnd_complete (opening := position + 1) (by decide)
         (by decide) (restAt_one afterHash rfl) string
       exact stringMember (left := left) (by simp [symbolStringEnd, closedScan, scanned])
-    | nextDoubleQuoted next quote string =>
+    | nextDoubleQuoted next quote notMultiLine string =>
       subst next
       obtain ⟨afterQuote, rfl⟩ := rest_of_characterAt afterHash quote
+      have notTriple : tripleQuote.isPrefixOf ('"' :: afterQuote) = false := by
+        rwa [standsAt_of afterHash] at notMultiLine
       obtain ⟨left, scanned⟩ := nextStringRestEnd_complete (opening := position + 1) (by decide)
         (by decide) (restAt_one afterHash rfl) string
-      exact stringMember (left := left) (by simp [symbolStringEnd, closedScan, scanned])
+      exact stringMember (left := left) (by simp [symbolStringEnd, closedScan, scanned, notTriple])
     | keywords keywords =>
       have longest := keywordsEnd_longest afterHash keywords
       have firstKeyword : ∃ firstStop, Keyword text (position + 1) firstStop := by
@@ -1956,6 +2286,17 @@ theorem nextStringRefused {quote : Char} {previous : Option Piece} {position ope
   | ok scan => exact (noString _ (sound scan scanning)).elim
   | error refused => exact refuse refused (fails refused scanning)
 
+/-- An `if` is proved by its branches, each under its condition: `split`
+without the simplification of every branch under it, which the long
+chain of `refusalAt` takes past `simp`'s steps. -/
+theorem ite_cases {condition : Prop} [Decidable condition] {α : Sort _} {positive negative : α}
+    {motive : α → Prop} (whenTrue : condition → motive positive)
+    (whenFalse : ¬ condition → motive negative) :
+    motive (if condition then positive else negative) := by
+  split
+  · exact whenTrue ‹_›
+  · exact whenFalse ‹_›
+
 /-- Where no candidate stands, the text is refused as `refusalAt` says. -/
 theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char}
     {others : List Char} (located : restAt text position = some (first :: others))
@@ -1965,7 +2306,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
   have atFirst : characterAt text position = some first := by simp [characterAt_of located]
   unfold refusalAt
   -- `split` would simplify every branch of the chain under the first
-  -- condition at once, past `simp`'s steps.
+  -- condition at once, past `simp`'s steps; `ite_cases` takes one.
   by_cases digitHere : (separates dialect && (first :: others).head?.any isDigit) = true
   · -- A digit in NewspeakNext: a separator no digit takes follows one of
     -- its numbers, or they would be placed and the decimal number a
@@ -1985,8 +2326,9 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
         fun _ stop reading => ?_)).elim
       rw [Bool.eq_false_iff]
       exact fun misplaced => misplacedOne ⟨stop, reading, misplaced⟩
-  simp only [digitHere, Bool.false_eq_true, ↓reduceIte]
-  split
+  rw [ite_eq_right_of_eq_false _ _ (eq_false digitHere)]
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `(*`: the comment reaches the end unclosed.
     rename_i opens
     obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
@@ -1997,7 +2339,8 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     | some scan =>
       exact (noCandidate _ _
         (Candidate.blockComment ((blockComment_sound located).1 scan scanning))).elim
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `'` in NewspeakNext: the string is refused at its first problem.
     rename_i quoteHere
     simp only [Bool.and_eq_true, beq_iff_eq, List.head?_cons, Option.some.injEq] at quoteHere
@@ -2005,15 +2348,37 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     exact nextStringRefused (restAt_one located rfl)
       (fun _ string => noCandidate _ _ (Candidate.nextSingleQuotedString next atFirst string))
       (fun _ fails => LexicalRefusal.nextSingleQuotedString next atFirst fails)
-  split
-  · -- `"` in NewspeakNext: the same.
-    rename_i quoteHere
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
+  · -- `"""` in NewspeakNext: the multi-line string is refused at its
+    -- first problem.
+    rename_i tripleHere
+    simp only [Bool.and_eq_true, beq_iff_eq] at tripleHere
+    obtain ⟨next, triple⟩ := tripleHere
+    obtain ⟨after, equation⟩ :=
+      rest_of_tripleQuote located (by rw [standsAt_of located]; exact triple)
+    cases equation
+    obtain ⟨sound, fails⟩ := multiLineStringEnd_sound located
+    simp only [List.drop_succ_cons, List.drop_zero]
+    cases scanning : multiLineStringEnd position after with
+    | ok scan => exact (noCandidate _ _ (Candidate.multiLineString next (sound scan scanning))).elim
+    | error refused => exact LexicalRefusal.multiLineString next atFirst (fails refused scanning)
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
+  · -- `"` in NewspeakNext: the one-line string, where no `"""` stands.
+    rename_i notTriple quoteHere
     simp only [Bool.and_eq_true, beq_iff_eq, List.head?_cons, Option.some.injEq] at quoteHere
     obtain ⟨next, rfl⟩ := quoteHere
+    have notMultiLine : standsAt text position tripleQuote = false := by
+      rw [standsAt_of located, Bool.eq_false_iff]
+      intro triple
+      exact notTriple (by simp [next, triple])
     exact nextStringRefused (restAt_one located rfl)
-      (fun _ string => noCandidate _ _ (Candidate.nextDoubleQuotedString next atFirst string))
+      (fun _ string => noCandidate _ _
+        (Candidate.nextDoubleQuotedString next atFirst notMultiLine string))
       (fun _ fails => LexicalRefusal.nextDoubleQuotedString next atFirst fails)
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `#'` in NewspeakNext: the symbol's string is refused at its first
     -- problem.
     rename_i stands
@@ -2027,22 +2392,45 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
       (fun _ string => noCandidate _ _
         (Candidate.symbol atFirst (SymbolBody.nextSingleQuoted next quote string)))
       (fun _ fails => LexicalRefusal.nextSymbolSingleQuoted next atFirst quote fails)
-  split
-  · -- `#"` in NewspeakNext: the same.
-    rename_i stands
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
+  · -- `#"""` in NewspeakNext: no symbol's form follows the `#`, since
+    -- `"""` begins none.
+    rename_i hashTriple
+    simp only [Bool.and_eq_true, beq_iff_eq] at hashTriple
+    obtain ⟨next, stands⟩ := hashTriple
+    have standsHere : standsAt text position ('#' :: tripleQuote) = true := by
+      rw [standsAt_of located]
+      exact stands
+    obtain ⟨after, equation⟩ := rest_of_characterAt located (standsAt_head standsHere)
+    cases equation
+    have opens : standsAt text (position + 1) tripleQuote = true := standsAt_tail standsHere
+    have quote : characterAt text (position + 1) = some '"' := standsAt_head opens
+    refine LexicalRefusal.symbolExpected atFirst ?_ (by simp [characterIs_of quote])
+    simp [symbolFormBegins, characterIs_of quote, opens, isIdentifierStart, isLetter,
+      startsBinarySelector, isSpecialCharacter, specialCharacters]
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
+  · -- `#"` in NewspeakNext: the same, where no `"""` follows the `#`.
+    rename_i notHashTriple stands
     simp only [Bool.and_eq_true, beq_iff_eq] at stands
     obtain ⟨next, stands⟩ := stands
     obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
     cases equation
     have afterHash := restAt_one located rfl
     have quote : characterAt text (position + 1) = some '"' := by simp [characterAt_of afterHash]
+    have notMultiLine : standsAt text (position + 1) tripleQuote = false := by
+      rw [standsAt_of afterHash, Bool.eq_false_iff]
+      intro triple
+      exact notHashTriple (by simp [next, List.isPrefixOf, triple])
     exact nextStringRefused (restAt_one afterHash rfl)
       (fun _ string => noCandidate _ _
-        (Candidate.symbol atFirst (SymbolBody.nextDoubleQuoted next quote string)))
+        (Candidate.symbol atFirst (SymbolBody.nextDoubleQuoted next quote notMultiLine string)))
       (fun _ fails => LexicalRefusal.nextSymbolDoubleQuoted next atFirst quote fails)
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `'`: the string reaches the end unclosed.
-    rename_i notNext _ _ _ quote
+    rename_i notNext _ _ _ _ _ quote
     simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
     subst quote
     have three := newspeak3_of_not_next notNext (by simp)
@@ -2052,9 +2440,10 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     | some scan =>
       exact (noCandidate _ _ (Candidate.singleQuotedString three atFirst
         ((singleQuotedRestEnd_sound others _ (restAt_one located rfl)).1 scan scanning))).elim
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `"`: the string reaches the end unclosed.
-    rename_i notNext _ _ _ quote
+    rename_i notNext _ _ _ _ quote
     simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
     subst quote
     have three := newspeak3_of_not_next notNext (by simp)
@@ -2065,9 +2454,10 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     | some scan =>
       exact (noCandidate _ _
         (Candidate.doubleQuotedString three (doubleQuotedEnd_sound located scanning))).elim
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `#'`: the symbol's string reaches the end unclosed.
-    rename_i notNext _ _ _ stands
+    rename_i notNext _ _ _ _ stands
     have three := newspeak3_of_not_next notNext stands
     obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
     cases equation
@@ -2079,11 +2469,13 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
     | some scan =>
       exact (noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.string three quote
         ((singleQuotedRestEnd_sound after _ (restAt_one afterHash rfl)).1 scan scanning)))).elim
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `#(`.
     rename_i stands
     exact LexicalRefusal.literalArray (by rwa [standsAt_of located])
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `#` that no symbol's form follows.
     rename_i notNextDouble _ _ notString notArray hash
     simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at hash
@@ -2104,8 +2496,8 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
         · simp only [beq_iff_eq] at quote
           subst quote
           simp [List.isPrefixOf] at notString
-        · simp only [beq_iff_eq] at isNext doubleQuote
-          subst doubleQuote
+        · simp only [beq_iff_eq] at isNext
+          obtain ⟨isNext, rfl⟩ := isNext
           simp [isNext, List.isPrefixOf] at notNextDouble
         · exact noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.identifier
             (Identifier.intro nextAt identifier
@@ -2121,12 +2513,14 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
         simp only [List.head?_cons, Option.any_some, beq_eq_false_iff_ne, ne_eq]
         rintro rfl
         simp [List.isPrefixOf] at notArray
-  split
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
   · -- `:=`.
     rename_i stands
     exact LexicalRefusal.assignment (by rwa [standsAt_of located])
   · -- Any other character that begins nothing.
-    rename_i notComment _ _ _ _ notQuote notDoubleQuote notString notArray notHash notAssignment
+    rename_i notComment _ _ _ _ _ _ notQuote notDoubleQuote notString notArray notHash
+      notAssignment
     have notNumber := digitHere
     refine LexicalRefusal.unexpectedCharacter atFirst ?_
     rw [Bool.eq_false_iff]
@@ -2860,9 +3254,10 @@ theorem lex_an_unterminated_string_is_refused_at_its_quote :
   decide +kernel
 
 /-- No quote is doubled in NewspeakNext: `'it''s'` is two strings, and
-`"""` the empty string `""` before a `"` that begins another; Newspeak3
-reads them as ever. -/
+`""` the empty string where no third `"` follows; Newspeak3 reads them
+as ever. -/
 -- spec: lex.next.string
+-- spec: lex.next.string.multi-line
 -- spec: lex.string.single-quoted
 -- spec: lex.string.one-character
 theorem lex_a_doubled_quote_is_two_strings :
@@ -2870,8 +3265,10 @@ theorem lex_a_doubled_quote_is_two_strings :
       .token ⟨.singleQuotedString, 4, 7, true⟩, .token ⟨.endOfInput, 7, 7, true⟩] ∧
     lex .newspeakNext "\"a\"\"b\"" = .ok [.token ⟨.doubleQuotedString, 0, 3, false⟩,
       .token ⟨.doubleQuotedString, 3, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] ∧
-    lex .newspeakNext "\"\"\" x\"" = .ok [.token ⟨.doubleQuotedString, 0, 2, false⟩,
-      .token ⟨.doubleQuotedString, 2, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] ∧
+    lex .newspeakNext "\"\"x '' \"\"" = .ok [.token ⟨.doubleQuotedString, 0, 2, false⟩,
+      .token ⟨.identifier, 2, 3, true⟩, .whitespace 3 4,
+      .token ⟨.singleQuotedString, 4, 6, false⟩, .whitespace 6 7,
+      .token ⟨.doubleQuotedString, 7, 9, false⟩, .token ⟨.endOfInput, 9, 9, true⟩] ∧
     lex .newspeak3 "'it''s' \"\"\" \"a\"\"b\"" = .ok [
       .token ⟨.singleQuotedString, 0, 7, false⟩, .whitespace 7 8,
       .token ⟨.doubleQuotedString, 8, 11, false⟩, .whitespace 11 12,
@@ -2887,6 +3284,112 @@ theorem lex_a_quoted_symbol_takes_either_quote :
     (∀ source ∈ ["#'a b'", "#\"a b\"", "#'it\\'s'", "#\"\\u{41}\""],
       ReadsAsOneToken .newspeakNext .symbol source) ∧
     lex .newspeak3 "#\"a b\"" = .error ⟨.symbol, 0⟩ := by
+  decide +kernel
+
+/-- A multi-line string is one token from its opening `"""` to its
+closing one, whatever line break each line ends in and whatever the
+lines between hold. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.line-ending
+theorem lex_a_multi_line_string_is_one_token :
+    lex .newspeakNext "\"\"\"\n  a\n  \"\"\"" = .ok [.token ⟨.doubleQuotedString, 0, 13, false⟩,
+      .token ⟨.endOfInput, 13, 13, true⟩] ∧
+    lex .newspeakNext "\"\"\"\r\n  a\r\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 15, false⟩, .token ⟨.endOfInput, 15, 15, true⟩] ∧
+    lex .newspeakNext "\"\"\"\r  a\r  \"\"\"" = .ok [.token ⟨.doubleQuotedString, 0, 13, false⟩,
+      .token ⟨.endOfInput, 13, 13, true⟩] ∧
+    lex .newspeakNext "\"\"\"\n\"\"\"" = .ok [.token ⟨.doubleQuotedString, 0, 7, false⟩,
+      .token ⟨.endOfInput, 7, 7, true⟩] ∧
+    lex .newspeakNext "\"\"\"\n  'a' \"b\" \"\"c\"\" \\\"\"\"\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 30, false⟩, .token ⟨.endOfInput, 30, 30, true⟩] ∧
+    lex .newspeakNext "x: \"\"\"\n  a\n  \"\"\". y" = .ok [.token ⟨.keyword, 0, 2, false⟩,
+      .whitespace 2 3, .token ⟨.doubleQuotedString, 3, 16, false⟩, .token ⟨.dot, 16, 17, true⟩,
+      .whitespace 17 18, .token ⟨.identifier, 18, 19, false⟩,
+      .token ⟨.endOfInput, 19, 19, true⟩] := by
+  decide +kernel
+
+/-- `"`, `""` and an escaped quote before two more stand in a
+multi-line string freely; only three quotes together end it. -/
+-- spec: lex.next.string.multi-line
+theorem lex_quotes_stand_freely_inside :
+    lex .newspeakNext "\"\"\"\n  say \"hi\", \"\" and \\\"\"\"\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 33, false⟩, .token ⟨.endOfInput, 33, 33, true⟩] := by
+  decide +kernel
+
+/-- The closing `"""` stands on a line of its own; three quotes after
+other text on their line are refused where they stand. -/
+-- spec: lex.next.string.multi-line
+theorem lex_the_closing_quotes_stand_on_a_line_of_their_own :
+    lex .newspeakNext "a \"\"\"\n  b\"\"\"" = .error ⟨.nextStringMultiLine, 9⟩ ∧
+    lex .newspeakNext "a \"\"\"\n  b \"\"\" c" = .error ⟨.nextStringMultiLine, 10⟩ := by
+  decide +kernel
+
+/-- `#` before `"""` names no symbol, and `#""` before anything but `"`
+is the empty symbol. -/
+-- spec: lex.next.symbol.quoted
+-- spec: lex.symbol
+theorem lex_a_quoted_symbol_is_never_multi_line :
+    lex .newspeakNext "a #\"\"\"\n  b\n  \"\"\"" = .error ⟨.symbol, 2⟩ ∧
+    lex .newspeakNext "#\"\" x" = .ok [.token ⟨.symbol, 0, 3, false⟩, .whitespace 3 4,
+      .token ⟨.identifier, 4, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩] := by
+  decide +kernel
+
+/-- A line that does not begin with the closing line's indentation, and
+is not blank, is refused at its start, the first such line alone; an
+escape refused anywhere comes first, since the indentation is judged
+once the closing line is read. -/
+-- spec: lex.next.string.indentation
+theorem lex_a_line_indented_less_is_refused :
+    lex .newspeakNext "a \"\"\"\n    a\n  b\n    \"\"\"" = .error ⟨.nextStringIndentation, 12⟩ ∧
+    lex .newspeakNext "a \"\"\"\n\tb\n  \"\"\"" = .error ⟨.nextStringIndentation, 6⟩ ∧
+    lex .newspeakNext "\"\"\"\n  a\n b\nc\n  \"\"\"" = .error ⟨.nextStringIndentation, 8⟩ ∧
+    lex .newspeakNext "\"\"\"\n b\n  \\q\n  \"\"\"" = .error ⟨.nextStringEscapeInvalid, 9⟩ := by
+  decide +kernel
+
+/-- A blank line, empty or of spaces and tabs, needs no indentation. -/
+-- spec: lex.next.string.indentation
+theorem lex_a_blank_line_needs_no_indentation :
+    lex .newspeakNext "\"\"\"\n    a\n\n    b\n    \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 24, false⟩, .token ⟨.endOfInput, 24, 24, true⟩] ∧
+    lex .newspeakNext "\"\"\"\n    a\n  \n    b\n    \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 26, false⟩, .token ⟨.endOfInput, 26, 26, true⟩] ∧
+    lex .newspeakNext "\"\"\"\n    a\n\t \t\n    b\n    \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 27, false⟩, .token ⟨.endOfInput, 27, 27, true⟩] ∧
+    lex .newspeakNext "\"\"\"\n\n    \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 12, false⟩, .token ⟨.endOfInput, 12, 12, true⟩] := by
+  decide +kernel
+
+/-- The opening `"""` needs a line break directly after it, or it is
+refused where it stands; so is a `"""` the text ends in. -/
+-- spec: lex.next.string.multi-line
+theorem lex_the_opening_needs_a_line_break :
+    lex .newspeakNext "\"\"\"abc\"\"\"" = .error ⟨.nextStringMultiLine, 0⟩ ∧
+    lex .newspeakNext "a \"\"\" \n  \"\"\"" = .error ⟨.nextStringMultiLine, 2⟩ ∧
+    lex .newspeakNext "a \"\"\"" = .error ⟨.nextStringMultiLine, 2⟩ := by
+  decide +kernel
+
+/-- A multi-line string the text ends in is refused at its opening, but
+for an escape refused before the end. -/
+-- spec: lex.next.string.multi-line
+theorem lex_an_unterminated_multi_line_string_is_refused_at_its_opening :
+    lex .newspeakNext "a \"\"\"\n  b" = .error ⟨.nextStringMultiLine, 2⟩ ∧
+    lex .newspeakNext "a \"\"\"\n  b\n  \"\"" = .error ⟨.nextStringMultiLine, 2⟩ ∧
+    lex .newspeakNext "a \"\"\"\r\n" = .error ⟨.nextStringMultiLine, 2⟩ ∧
+    lex .newspeakNext "a \"\"\"\n \\q" = .error ⟨.nextStringEscapeInvalid, 7⟩ := by
+  decide +kernel
+
+/-- A `\` directly before a line break joins two lines of a multi-line
+string, and is refused in a one-line string. -/
+-- spec: lex.next.string.continuation
+-- spec: lex.next.string.escape.invalid
+theorem lex_a_backslash_before_a_line_break_joins_only_in_a_multi_line_string :
+    lex .newspeakNext "\"\"\"\n  a\\\n  b\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 18, false⟩, .token ⟨.endOfInput, 18, 18, true⟩] ∧
+    lex .newspeakNext "\"\"\"\r\n  a\\\r\n  b\r\n  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 21, false⟩, .token ⟨.endOfInput, 21, 21, true⟩] ∧
+    lex .newspeakNext "\"\"\"\r  a\\\r  b\r  \"\"\"" = .ok [
+      .token ⟨.doubleQuotedString, 0, 18, false⟩, .token ⟨.endOfInput, 18, 18, true⟩] ∧
+    lex .newspeakNext "a '\\\nb'" = .error ⟨.nextStringEscapeInvalid, 3⟩ := by
   decide +kernel
 
 /-- A text longer than a source may be is refused at its start. -/

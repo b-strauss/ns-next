@@ -13,8 +13,80 @@ use crate::ast::Dialect;
 pub fn string_value(text: &str, dialect: Dialect) -> String {
     match dialect {
         Dialect::Newspeak3 => newspeak3_string_value(text),
+        Dialect::NewspeakNext if text.starts_with(MULTI_LINE_QUOTES) => multi_line_value(text),
         Dialect::NewspeakNext => unescaped(crate::parser::lexeme_body(text)),
     }
+}
+
+/// The quotes that open and close a NewspeakNext multi-line string.
+const MULTI_LINE_QUOTES: &str = "\"\"\"";
+
+/// A NewspeakNext multi-line string's value (`r[lex.next.string.multi-line]`):
+/// its lines, each without the closing line's indentation
+/// (`r[lex.next.string.indentation]`) -- a blank line it does not begin
+/// read as empty -- and its escapes read, joined by a line feed whatever
+/// line break stands between them (`r[lex.next.string.line-ending]`), or
+/// by nothing after a `\` that ends its line
+/// (`r[lex.next.string.continuation]`). The editor's recovered module holds
+/// the strings the lexer refused, so a spelling without its line break or
+/// its closing line is read as far as it goes, its lines unindented.
+fn multi_line_value(text: &str) -> String {
+    let after_opening = &text[MULTI_LINE_QUOTES.len()..];
+    let content = match crate::lexer::line_break_length(after_opening.as_bytes(), 0) {
+        Some(length) => &after_opening[length..],
+        None => after_opening,
+    };
+    let (lines, indentation) = match content.strip_suffix(MULTI_LINE_QUOTES) {
+        Some(before_closing) => {
+            let closing_line = before_closing
+                .rfind(['\n', '\r'])
+                .map_or(0, |line_break| line_break + 1);
+            let indentation = &before_closing[closing_line..];
+            if indentation.bytes().all(is_indentation) {
+                // Without the last line break, `\n`, `\r\n` or `\r`; no line
+                // at all, where the closing line is the first, reads as one
+                // empty line does.
+                let lines = before_closing[..closing_line].trim_suffix('\n');
+                (lines.trim_suffix('\r'), indentation)
+            } else {
+                (content, "")
+            }
+        }
+        None => (content, ""),
+    };
+    let mut value = String::with_capacity(lines.len());
+    let mut rest = lines;
+    loop {
+        let (line, after) = match rest.find(['\n', '\r']) {
+            Some(line_break) => {
+                let length =
+                    crate::lexer::line_break_length(rest.as_bytes(), line_break).unwrap_or(1);
+                (&rest[..line_break], Some(&rest[line_break + length..]))
+            }
+            None => (rest, None),
+        };
+        let unindented = match line.strip_prefix(indentation) {
+            Some(unindented) => unindented,
+            None if line.bytes().all(is_indentation) => "",
+            None => line,
+        };
+        let continued = unescape_into(&mut value, unindented);
+        match after {
+            Some(after) => {
+                if !continued {
+                    value.push('\n');
+                }
+                rest = after;
+            }
+            None => return value,
+        }
+    }
+}
+
+/// Whether `byte` may stand in a multi-line string's indentation: a space
+/// or a tab.
+fn is_indentation(byte: u8) -> bool {
+    byte == b' ' || byte == b'\t'
 }
 
 /// A symbol literal's value, over the spelling of a token the lexer read:
@@ -60,10 +132,24 @@ fn newspeak3_symbol_value(text: &str) -> String {
 /// than read or panicked on.
 fn unescaped(body: &str) -> String {
     let mut value = String::with_capacity(body.len());
-    let mut rest = body;
+    if unescape_into(&mut value, body) {
+        value.push('\\');
+    }
+    value
+}
+
+/// `text` with each escape read appended to `value`, and whether `text`
+/// ends in a `\\` that begins no escape, which in a multi-line string's
+/// line is the `\\` that joins it to the next (`r[lex.next.string.continuation]`)
+/// and is left out of `value`.
+fn unescape_into(value: &mut String, text: &str) -> bool {
+    let mut rest = text;
     while let Some(backslash) = rest.find('\\') {
         value.push_str(&rest[..backslash]);
         let after = &rest[backslash + 1..];
+        if after.is_empty() {
+            return true;
+        }
         match escape_at(after) {
             Some((character, length)) => {
                 value.push(character);
@@ -76,7 +162,7 @@ fn unescaped(body: &str) -> String {
         }
     }
     value.push_str(rest);
-    value
+    false
 }
 
 /// The character the escape at the start of `after`, the text after its
@@ -191,5 +277,100 @@ mod tests {
         assert_eq!(symbol_value(r#"#"\u{41}\n""#, next), "A\n");
         assert_eq!(symbol_value("#foo:bar:", next), "foo:bar:");
         assert_eq!(symbol_value("#+", next), "+");
+    }
+
+    /// The lines of a multi-line string, `"""`, a line break, the lines
+    /// and the closing `"""` on a line of its own.
+    fn multi_line(lines: &[&str], closing_indentation: &str, line_break: &str) -> String {
+        let mut text = String::from("\"\"\"");
+        for line in lines {
+            text.push_str(line_break);
+            text.push_str(line);
+        }
+        text.push_str(line_break);
+        text.push_str(closing_indentation);
+        text.push_str("\"\"\"");
+        text
+    }
+
+    // spec: lex.next.string.multi-line
+    // spec: lex.next.string.indentation
+    #[test]
+    fn a_multi_line_string_takes_the_closing_indentation() {
+        let next = Dialect::NewspeakNext;
+        let text = multi_line(&["    a", "      b"], "    ", "\n");
+        assert_eq!(string_value(&text, next), "a\n  b");
+        let text = multi_line(&["\t\ta", "\t\t\tb"], "\t\t", "\n");
+        assert_eq!(string_value(&text, next), "a\n\tb");
+        assert_eq!(string_value(&multi_line(&["a"], "", "\n"), next), "a");
+        assert_eq!(string_value(&multi_line(&[], "  ", "\n"), next), "");
+        assert_eq!(
+            string_value(&multi_line(&["  a  "], "  ", "\n"), next),
+            "a  "
+        );
+    }
+
+    // spec: lex.next.string.indentation
+    #[test]
+    fn a_blank_line_needs_no_indentation() {
+        let next = Dialect::NewspeakNext;
+        let text = multi_line(&["    a", "", "  ", "      ", "    b"], "    ", "\n");
+        assert_eq!(string_value(&text, next), "a\n\n\n  \nb");
+        assert_eq!(string_value(&multi_line(&[""], "  ", "\n"), next), "");
+    }
+
+    // spec: lex.next.string.line-ending
+    #[test]
+    fn every_line_break_is_a_line_feed() {
+        let next = Dialect::NewspeakNext;
+        let lines = ["  a", "    b", "", "  c"];
+        let expected = "a\n  b\n\nc";
+        for line_break in ["\n", "\r\n", "\r"] {
+            assert_eq!(
+                string_value(&multi_line(&lines, "  ", line_break), next),
+                expected,
+                "{line_break:?}"
+            );
+        }
+        // An escape writes a carriage return all the same.
+        assert_eq!(
+            string_value(&multi_line(&["a\\rb"], "", "\r\n"), next),
+            "a\rb"
+        );
+    }
+
+    // spec: lex.next.string.continuation
+    #[test]
+    fn a_backslash_before_a_line_break_joins_the_lines() {
+        let next = Dialect::NewspeakNext;
+        for line_break in ["\n", "\r\n", "\r"] {
+            let text = multi_line(&["  a \\", "    b\\", "  c"], "  ", line_break);
+            assert_eq!(string_value(&text, next), "a   bc", "{line_break:?}");
+        }
+        // The last line's continuation joins nothing: the last line break
+        // is the string's own never.
+        let text = multi_line(&["  a\\"], "  ", "\n");
+        assert_eq!(string_value(&text, next), "a");
+    }
+
+    // spec: lex.next.string.multi-line
+    // spec: lex.next.string.escape
+    #[test]
+    fn quotes_stand_freely_inside() {
+        let next = Dialect::NewspeakNext;
+        let text = multi_line(&[r#"  " "" \""" \u{41}"#], "  ", "\n");
+        assert_eq!(string_value(&text, next), r#"" "" """ A"#);
+    }
+
+    /// The editor's recovered module holds the multi-line strings the
+    /// lexer refused, whose values are read without a panic.
+    // spec: lex.next.string.multi-line
+    #[test]
+    fn a_refused_multi_line_spelling_has_a_value() {
+        let next = Dialect::NewspeakNext;
+        assert_eq!(string_value("\"\"\"", next), "");
+        assert_eq!(string_value("\"\"\"\n  a", next), "  a");
+        assert_eq!(string_value("\"\"\"\n  a\n b\n  \"\"\"", next), "a\n b");
+        assert_eq!(string_value("\"\"\"\n  a \"\"\"", next), "  a \"\"\"");
     }
 }

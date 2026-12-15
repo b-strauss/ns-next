@@ -244,9 +244,13 @@ theorem Candidate.inDialect {other : Dialect} {text : String} {previous : Option
     exfalso
     cases same_character first quote
     simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
-  | nextDoubleQuotedString _ quote _ =>
+  | nextDoubleQuotedString _ quote _ _ =>
     exfalso
     cases same_character first quote
+    simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
+  | multiLineString _ string =>
+    exfalso
+    cases same_character first (standsAt_head string.opens)
     simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
   | doubleQuotedString _ string =>
     exfalso

@@ -178,6 +178,10 @@ class NewspeakLexer : LexerBase() {
             }
             character == '_' || isAsciiLetter(character) -> lexWord()
             isAsciiDigit(character) -> lexNumber()
+            character == '"' && dialect == NewspeakDialect.NEWSPEAK_NEXT && standsAt(0, MULTI_LINE_QUOTES) -> {
+                scanMultiLineString()
+                Types.STRING
+            }
             (character == '\'' || character == '"') && dialect == NewspeakDialect.NEWSPEAK_NEXT -> {
                 scanOneLineString()
                 Types.STRING
@@ -427,6 +431,78 @@ class NewspeakLexer : LexerBase() {
         }
     }
 
+    /** `stands_at`: whether [expected] stands [offset] chars past the cursor. */
+    private fun standsAt(offset: Int, expected: String): Boolean {
+        val start = position + offset
+        return start + expected.length <= bufferEnd &&
+            expected.indices.all { index -> buffer[start + index] == expected[index] }
+    }
+
+    /**
+     * `line_break_length`: the chars of the line break at [index], a carriage
+     * return and a line feed together one, null where none stands
+     * (`lex.next.string.line-ending`).
+     */
+    private fun lineBreakLength(index: Int): Int? = when {
+        index >= bufferEnd -> null
+        buffer[index] == '\r' && index + 1 < bufferEnd && buffer[index + 1] == '\n' -> 2
+        buffer[index] == '\n' || buffer[index] == '\r' -> 1
+        else -> null
+    }
+
+    /**
+     * `scan_multi_line_string`: NewspeakNext's multi-line string from its
+     * opening `"""` (`lex.next.string.multi-line`), one token across its
+     * lines, which the editor restarts only before or after, at a token's
+     * boundary. A `"""` no line break follows is the token alone; a line's
+     * leading spaces and tabs are read first, so that a `"""` after them
+     * closes the string; a `"""` after other text ends it too; a `\` before
+     * a line break goes on at the next line (`lex.next.string.continuation`);
+     * unterminated, it runs to the end. The Rust lexer refuses what the
+     * book refuses; this one only finds the token's end the same way.
+     */
+    private fun scanMultiLineString() {
+        position += MULTI_LINE_QUOTES.length
+        position += lineBreakLength(position) ?: return
+        while (true) {
+            while (peek() == ' ' || peek() == '\t') position += 1
+            if (standsAt(0, MULTI_LINE_QUOTES)) {
+                position += MULTI_LINE_QUOTES.length
+                return
+            }
+            val blankLine = lineBreakLength(position)
+            if (blankLine != null) {
+                position += blankLine
+                continue
+            }
+            // The rest of the line, to past its line break.
+            while (true) {
+                when (peek()) {
+                    null -> return
+                    '\n', '\r' -> {
+                        position += lineBreakLength(position) ?: 1
+                        break
+                    }
+                    '"' -> if (standsAt(0, MULTI_LINE_QUOTES)) {
+                        position += MULTI_LINE_QUOTES.length
+                        return
+                    } else {
+                        position += 1
+                    }
+                    '\\' -> {
+                        val continuation = lineBreakLength(position + 1)
+                        if (continuation != null) {
+                            position += 1 + continuation
+                            break
+                        }
+                        position += 1 + (escapeLength(position + 1) ?: 0)
+                    }
+                    else -> position += 1
+                }
+            }
+        }
+    }
+
     /**
      * `escape_at`: the chars the escape at [index], just after its `\`, takes,
      * null where none stands (`lex.next.string.escape`): `n`, `t`, `r`, `0`,
@@ -453,8 +529,11 @@ class NewspeakLexer : LexerBase() {
         position += 1
         val next = peek()
         when {
-            // `lex.next.symbol.quoted`: `#` and a one-line string of either quote.
-            (next == '\'' || next == '"') && dialect == NewspeakDialect.NEWSPEAK_NEXT -> scanOneLineString()
+            // `lex.next.symbol.quoted`: `#` and a one-line string of either
+            // quote; `"""` begins a multi-line string, so `#"""` is a `#` no
+            // symbol's form follows.
+            (next == '\'' || next == '"') && dialect == NewspeakDialect.NEWSPEAK_NEXT &&
+                !standsAt(0, MULTI_LINE_QUOTES) -> scanOneLineString()
             next == '\'' -> lexString()
             next != null && (next == '_' || isAsciiLetter(next)) -> {
                 eatWord()
@@ -523,6 +602,9 @@ class NewspeakLexer : LexerBase() {
 
         /** The most digits a `\u{…}` escape holds. */
         private const val MAXIMUM_ESCAPE_DIGITS = 6
+
+        /** The quotes that open and close a NewspeakNext multi-line string. */
+        private const val MULTI_LINE_QUOTES = "\"\"\""
 
         /** The largest Unicode scalar value. */
         private const val MAXIMUM_CODE_POINT = 0x10FFFF

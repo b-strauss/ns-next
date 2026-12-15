@@ -209,6 +209,14 @@ inductive RefusalRule where
   /-- `lex.next.string.one-line`: in NewspeakNext, a line break in a
   string before its closing quote. -/
   | nextStringOneLine
+  /-- `lex.next.string.multi-line`: in NewspeakNext, a `"""` no line
+  break follows, a multi-line string that reaches the end of the text,
+  and a `"""` after other text on its line. -/
+  | nextStringMultiLine
+  /-- `lex.next.string.indentation`: in NewspeakNext, a line of a
+  multi-line string that its closing line's indentation does not
+  begin. -/
+  | nextStringIndentation
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -224,6 +232,8 @@ reports a lexer diagnostic under. -/
 -- spec: lex.next.string
 -- spec: lex.next.string.escape.invalid
 -- spec: lex.next.string.one-line
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
 def RefusalRule.identifier : RefusalRule → String
   | .source => "lex.source"
   | .blockComment => "lex.comment.block"
@@ -236,6 +246,8 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextString => "lex.next.string"
   | .nextStringEscapeInvalid => "lex.next.string.escape.invalid"
   | .nextStringOneLine => "lex.next.string.one-line"
+  | .nextStringMultiLine => "lex.next.string.multi-line"
+  | .nextStringIndentation => "lex.next.string.indentation"
 
 /-- No two rules share an identifier, so a refusal's identifier names
 its rule. -/

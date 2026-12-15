@@ -783,6 +783,592 @@ theorem NextStringFails.after_opening {quote : Char} {text : String} {opening po
     exact inductionHypothesis (by have := (escape_begins escaped).2; omega)
   | character _ _ _ _ _ inductionHypothesis => exact inductionHypothesis (by omega)
 
+/-! ## NewspeakNext's multi-line strings -/
+
+theorem LineEnding.first {text : String} {position next : Nat}
+    (ending : LineEnding text position next) :
+    ∃ character, characterAt text position = some character ∧ isLineBreak character = true := by
+  cases ending with
+  | carriageReturnLineFeed stands => exact ⟨_, standsAt_head stands, rfl⟩
+  | lineFeed first => exact ⟨_, first, rfl⟩
+  | carriageReturn first _ => exact ⟨_, first, rfl⟩
+
+theorem LineEnding.breaks {text : String} {position next : Nat}
+    (ending : LineEnding text position next) : characterIs text position isLineBreak = true := by
+  obtain ⟨_, first, breaks⟩ := ending.first
+  rw [characterIs_of first, breaks]
+
+theorem LineEnding.deterministic {text : String} {position stop otherStop : Nat}
+    (first : LineEnding text position stop) (second : LineEnding text position otherStop) :
+    stop = otherStop := by
+  cases first with
+  | carriageReturnLineFeed stands =>
+    cases second with
+    | carriageReturnLineFeed => rfl
+    | lineFeed atSecond => cases same_character (standsAt_head stands) atSecond
+    | carriageReturn _ alone => rw [stands] at alone; cases alone
+  | lineFeed atFirst =>
+    cases second with
+    | carriageReturnLineFeed stands => cases same_character (standsAt_head stands) atFirst
+    | lineFeed => rfl
+    | carriageReturn atSecond _ => cases same_character atFirst atSecond
+  | carriageReturn atFirst alone =>
+    cases second with
+    | carriageReturnLineFeed stands => rw [stands] at alone; cases alone
+    | lineFeed atSecond => cases same_character atFirst atSecond
+    | carriageReturn => rfl
+
+theorem LineEnding.longer {text : String} {position next : Nat}
+    (ending : LineEnding text position next) : position < next := by
+  cases ending <;> omega
+
+/-- Where one of `spellings` stands first, one of them stands. -/
+theorem literals_stand {text : String} {position stop : Nat} :
+    ∀ {spellings : List (List Char)},
+      Matches text position (.choice (spellings.map .literal)) (some stop) →
+      ∃ spelling ∈ spellings, standsAt text position spelling = true
+  | [], matched => by cases matched
+  | spelling :: others, matched => by
+    cases matched with
+    | choiceFirst first =>
+      cases first with
+      | literalStands stands => exact ⟨spelling, List.mem_cons_self .., stands⟩
+    | choiceNext _ rest =>
+      obtain ⟨found, member, stands⟩ := literals_stand rest
+      exact ⟨found, List.mem_cons_of_mem _ member, stands⟩
+
+/-- After an escape's `\` stands a character that is no line break: an
+escape character or the `u` of `\u{…}`. -/
+theorem escape_second {text : String} {position next : Nat}
+    (escaped : Matches text position (.rule .escape) (some next)) :
+    ∃ character, characterAt text (position + 1) = some character ∧
+      isLineBreak character = false := by
+  cases escaped with
+  | rule inner =>
+    rw [production_escape] at inner
+    cases inner with
+    | sequenceStep first rest =>
+      cases first with
+      | literalStands _ =>
+        cases rest with
+        | sequenceStep body _ =>
+          have single : byteLength ['\\'] = 1 := rfl
+          rw [single] at body
+          unfold escapeBody at body
+          cases body with
+          | choiceFirst character =>
+            cases character with
+            | rule inner =>
+              obtain ⟨spelling, member, stands⟩ := literals_stand
+                (spellings := [['n'], ['t'], ['r'], ['0'], ['\\'], ['\''], ['"']]) inner
+              simp only [List.mem_cons, List.mem_nil_iff, or_false] at member
+              rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+                exact ⟨_, standsAt_head stands, rfl⟩
+          | choiceNext _ later =>
+            cases later with
+            | choiceFirst unicode =>
+              cases unicode with
+              | sequenceStep opening _ =>
+                cases opening with
+                | literalStands stands => exact ⟨_, standsAt_head stands, rfl⟩
+            | choiceNext _ none => cases none
+
+theorem escape_not_continuation {text : String} {position next stop : Nat}
+    (escaped : Matches text position (.rule .escape) (some next))
+    (ending : LineEnding text (position + 1) stop) : False := by
+  obtain ⟨_, second, notBreak⟩ := escape_second escaped
+  obtain ⟨_, atEnding, breaks⟩ := ending.first
+  cases same_character second atEnding
+  rw [notBreak] at breaks
+  cases breaks
+
+theorem escape_not_ending {text : String} {position next stop : Nat}
+    (escaped : Matches text position (.rule .escape) (some next))
+    (ending : LineEnding text position stop) : False := by
+  obtain ⟨_, atEnding, breaks⟩ := ending.first
+  cases same_character (escape_begins escaped).1 atEnding
+  cases breaks
+
+theorem LineEnding.not_character {text : String} {position stop : Nat} {character : Char}
+    (ending : LineEnding text position stop) (first : characterAt text position = some character)
+    (notLineBreak : isLineBreak character = false) : False := by
+  obtain ⟨_, atEnding, breaks⟩ := ending.first
+  cases same_character first atEnding
+  rw [notLineBreak] at breaks
+  cases breaks
+
+theorem LineEnding.not_backslash {text : String} {position stop : Nat}
+    (ending : LineEnding text position stop) (backslash : characterAt text position = some '\\') :
+    False :=
+  ending.not_character backslash rfl
+
+theorem LineEnding.not_end {text : String} {position stop : Nat}
+    (ending : LineEnding text position stop) (ends : isEnd text position = true) : False := by
+  obtain ⟨_, atEnding, _⟩ := ending.first
+  rw [isEnd_no_character ends] at atEnding
+  cases atEnding
+
+theorem LineEnding.not_closing {text : String} {position stop : Nat}
+    (ending : LineEnding text position stop)
+    (stands : standsAt text position tripleQuote = true) : False :=
+  ending.not_character (standsAt_head stands) rfl
+
+theorem LineRest.deterministic {text : String} {position stop otherStop : Nat}
+    (first : LineRest text position stop) (second : LineRest text position otherStop) :
+    stop = otherStop := by
+  induction first generalizing otherStop with
+  | ending ending =>
+    cases second with
+    | ending otherEnding => exact ending.deterministic otherEnding
+    | continuation backslash _ => exact (ending.not_backslash backslash).elim
+    | escape escaped _ => exact (escape_not_ending escaped ending).elim
+    | character atFirst _ notLineBreak _ _ => exact (ending.not_character atFirst notLineBreak).elim
+  | continuation backslash ending =>
+    cases second with
+    | ending otherEnding => exact (otherEnding.not_backslash backslash).elim
+    | continuation _ otherEnding => exact ending.deterministic otherEnding
+    | escape escaped _ => exact (escape_not_continuation escaped ending).elim
+    | character atFirst notBackslash _ _ _ => exact (notBackslash (same_character atFirst backslash)).elim
+  | escape escaped _ inductionHypothesis =>
+    cases second with
+    | ending ending => exact (escape_not_ending escaped ending).elim
+    | continuation _ ending => exact (escape_not_continuation escaped ending).elim
+    | escape otherEscaped rest =>
+      cases escaped.deterministic otherEscaped
+      exact inductionHypothesis rest
+    | character atFirst notBackslash _ _ _ =>
+      exact (notBackslash (same_character atFirst (escape_begins escaped).1)).elim
+  | character atFirst notBackslash notLineBreak _ _ inductionHypothesis =>
+    cases second with
+    | ending ending => exact (ending.not_character atFirst notLineBreak).elim
+    | continuation backslash _ => exact (notBackslash (same_character atFirst backslash)).elim
+    | escape escaped _ =>
+      exact (notBackslash (same_character atFirst (escape_begins escaped).1)).elim
+    | character atSecond _ _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem LineRest.not_fails {text : String} {opening position stop : Nat} {refused : Refusal}
+    (line : LineRest text position stop) (fails : LineRestFails text opening position refused) :
+    False := by
+  induction line with
+  | ending ending =>
+    cases fails with
+    | atEnd ends => exact ending.not_end ends
+    | closing stands => exact ending.not_closing stands
+    | invalidEscape backslash _ _ => exact ending.not_backslash backslash
+    | escape escaped _ => exact escape_not_ending escaped ending
+    | character atFirst _ notLineBreak _ _ => exact ending.not_character atFirst notLineBreak
+  | continuation backslash ending =>
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | closing stands => cases same_character backslash (standsAt_head stands)
+    | invalidEscape _ notContinuation _ => rw [ending.breaks] at notContinuation; cases notContinuation
+    | escape escaped _ => exact escape_not_continuation escaped ending
+    | character atFirst notBackslash _ _ _ => exact notBackslash (same_character atFirst backslash)
+  | escape escaped _ inductionHypothesis =>
+    have backslash := (escape_begins escaped).1
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | closing stands => cases same_character backslash (standsAt_head stands)
+    | invalidEscape _ _ invalid => cases escaped.deterministic invalid
+    | escape otherEscaped rest =>
+      cases escaped.deterministic otherEscaped
+      exact inductionHypothesis rest
+    | character atFirst notBackslash _ _ _ => exact notBackslash (same_character atFirst backslash)
+  | character atFirst notBackslash _ notClosing _ inductionHypothesis =>
+    cases fails with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | closing stands => rw [stands] at notClosing; cases notClosing
+    | invalidEscape backslash _ _ => exact notBackslash (same_character atFirst backslash)
+    | escape escaped _ => exact notBackslash (same_character atFirst (escape_begins escaped).1)
+    | character atSecond _ _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem LineRestFails.deterministic {text : String} {opening position : Nat}
+    {refused other : Refusal} (first : LineRestFails text opening position refused)
+    (second : LineRestFails text opening position other) : refused = other := by
+  induction first generalizing other with
+  | atEnd ends =>
+    cases second with
+    | atEnd => rfl
+    | closing stands => exact (standsAt_not_end stands ends).elim
+    | invalidEscape backslash _ _ => rw [isEnd_no_character ends] at backslash; cases backslash
+    | escape escaped _ =>
+      have backslash := (escape_begins escaped).1
+      rw [isEnd_no_character ends] at backslash
+      cases backslash
+    | character atFirst _ _ _ _ => rw [isEnd_no_character ends] at atFirst; cases atFirst
+  | closing stands =>
+    cases second with
+    | atEnd ends => exact (standsAt_not_end stands ends).elim
+    | closing => rfl
+    | invalidEscape backslash _ _ => cases same_character backslash (standsAt_head stands)
+    | escape escaped _ => cases same_character (escape_begins escaped).1 (standsAt_head stands)
+    | character _ _ _ notClosing _ => rw [stands] at notClosing; cases notClosing
+  | invalidEscape backslash _ invalid =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | closing stands => cases same_character backslash (standsAt_head stands)
+    | invalidEscape => rfl
+    | escape escaped _ => cases escaped.deterministic invalid
+    | character atFirst notBackslash _ _ _ =>
+      exact absurd (same_character atFirst backslash) notBackslash
+  | escape escaped _ inductionHypothesis =>
+    have backslash := (escape_begins escaped).1
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at backslash; cases backslash
+    | closing stands => cases same_character backslash (standsAt_head stands)
+    | invalidEscape _ _ invalid => cases escaped.deterministic invalid
+    | escape otherEscaped rest =>
+      cases escaped.deterministic otherEscaped
+      exact inductionHypothesis rest
+    | character atFirst notBackslash _ _ _ =>
+      exact absurd (same_character atFirst backslash) notBackslash
+  | character atFirst notBackslash _ notClosing _ inductionHypothesis =>
+    cases second with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | closing stands => rw [stands] at notClosing; cases notClosing
+    | invalidEscape backslash _ _ => exact absurd (same_character atFirst backslash) notBackslash
+    | escape escaped _ =>
+      exact absurd (same_character atFirst (escape_begins escaped).1) notBackslash
+    | character atSecond _ _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+/-- A line's refusal is under a multi-line string's rule or an invalid
+escape's. -/
+theorem LineRestFails.rule_of {text : String} {opening position : Nat} {refused : Refusal}
+    (fails : LineRestFails text opening position refused) :
+    refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringEscapeInvalid := by
+  induction fails with
+  | atEnd => exact Or.inl rfl
+  | closing => exact Or.inl rfl
+  | invalidEscape => exact Or.inr rfl
+  | escape _ _ inductionHypothesis => exact inductionHypothesis
+  | character _ _ _ _ _ inductionHypothesis => exact inductionHypothesis
+
+theorem LineRest.longer {text : String} {position stop : Nat}
+    (line : LineRest text position stop) : position < stop := by
+  induction line with
+  | ending ending => exact ending.longer
+  | continuation _ ending => have := ending.longer; omega
+  | escape escaped _ inductionHypothesis => have := (escape_begins escaped).2; omega
+  | character _ _ _ _ _ inductionHypothesis => omega
+
+/-- Two runs of spaces and tabs that `"""` follows in one text are one. -/
+theorem indentation_unique : ∀ {indentation other rest : List Char},
+    indentation.all isIndentation = true → other.all isIndentation = true →
+    (indentation ++ tripleQuote).isPrefixOf rest = true →
+    (other ++ tripleQuote).isPrefixOf rest = true → indentation = other
+  | [], [], _, _, _, _, _ => rfl
+  | [], character :: _, rest, _, indented, prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp [tripleQuote] at prefixed
+    | cons head _ =>
+      simp only [tripleQuote, List.nil_append, List.isPrefixOf, Bool.and_eq_true,
+        beq_iff_eq] at prefixed
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at otherPrefixed
+      simp only [List.all_cons, Bool.and_eq_true] at indented
+      rw [otherPrefixed.1, ← prefixed.1] at indented
+      simp [isIndentation] at indented
+  | character :: _, [], rest, indented, _, prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp [tripleQuote] at otherPrefixed
+    | cons head _ =>
+      simp only [tripleQuote, List.nil_append, List.isPrefixOf, Bool.and_eq_true,
+        beq_iff_eq] at otherPrefixed
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at prefixed
+      simp only [List.all_cons, Bool.and_eq_true] at indented
+      rw [prefixed.1, ← otherPrefixed.1] at indented
+      simp [isIndentation] at indented
+  | character :: after, otherCharacter :: otherAfter, rest, indented, otherIndented,
+      prefixed, otherPrefixed => by
+    cases rest with
+    | nil => simp at prefixed
+    | cons head tail =>
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at prefixed
+      simp only [List.cons_append, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at otherPrefixed
+      simp only [List.all_cons, Bool.and_eq_true] at indented otherIndented
+      obtain ⟨rfl, prefixedTail⟩ := prefixed
+      obtain ⟨rfl, otherTail⟩ := otherPrefixed
+      rw [indentation_unique indented.2 otherIndented.2 prefixedTail otherTail]
+
+theorem dropWhile_indentation : ∀ {indentation more : List Char},
+    indentation.all isIndentation = true →
+    (indentation ++ tripleQuote ++ more).dropWhile isIndentation = tripleQuote ++ more
+  | [], _, _ => by simp [tripleQuote, isIndentation]
+  | character :: after, more, indented => by
+    simp only [List.all_cons, Bool.and_eq_true] at indented
+    simp only [List.cons_append, List.dropWhile_cons, indented.1, ↓reduceIte]
+    exact dropWhile_indentation indented.2
+
+/-- A closing line is one. -/
+theorem closesAt_of_closing {text : String} {position : Nat} {indentation : List Char}
+    (indented : indentation.all isIndentation = true)
+    (closes : standsAt text position (indentation ++ tripleQuote) = true) :
+    closesAt text position = true := by
+  unfold standsAt at closes
+  unfold closesAt
+  cases located : restAt text position with
+  | none => simp [located] at closes
+  | some rest =>
+    simp only [located] at closes ⊢
+    obtain ⟨more, rfl⟩ := List.isPrefixOf_iff_prefix.mp closes
+    rw [dropWhile_indentation indented]
+    exact List.isPrefixOf_iff_prefix.mpr (List.prefix_append _ _)
+
+theorem standsAt_unique_indentation {text : String} {position : Nat}
+    {indentation other : List Char} (indented : indentation.all isIndentation = true)
+    (otherIndented : other.all isIndentation = true)
+    (closes : standsAt text position (indentation ++ tripleQuote) = true)
+    (otherCloses : standsAt text position (other ++ tripleQuote) = true) : indentation = other := by
+  unfold standsAt at closes otherCloses
+  cases located : restAt text position with
+  | none => simp [located] at closes
+  | some rest =>
+    simp only [located] at closes otherCloses
+    exact indentation_unique indented otherIndented closes otherCloses
+
+theorem MultiLineLines.deterministic {text : String} {position : Nat}
+    {starts otherStarts : List Nat} {indentation otherIndentation : List Char}
+    {closingStart otherClosingStart : Nat}
+    (first : MultiLineLines text position starts indentation closingStart)
+    (second : MultiLineLines text position otherStarts otherIndentation otherClosingStart) :
+    starts = otherStarts ∧ indentation = otherIndentation ∧ closingStart = otherClosingStart := by
+  induction first generalizing otherStarts with
+  | closing indented closes =>
+    cases second with
+    | closing otherIndented otherCloses =>
+      exact ⟨rfl, standsAt_unique_indentation indented otherIndented closes otherCloses, rfl⟩
+    | line notClosing _ _ => rw [closesAt_of_closing indented closes] at notClosing; cases notClosing
+  | line notClosing line _ inductionHypothesis =>
+    cases second with
+    | closing indented closes => rw [closesAt_of_closing indented closes] at notClosing; cases notClosing
+    | line _ otherLine rest =>
+      cases line.deterministic otherLine
+      obtain ⟨rfl, rfl, rfl⟩ := inductionHypothesis rest
+      exact ⟨rfl, rfl, rfl⟩
+
+theorem MultiLineLines.not_fails {text : String} {opening position : Nat} {starts : List Nat}
+    {indentation : List Char} {closingStart : Nat} {refused : Refusal}
+    (lines : MultiLineLines text position starts indentation closingStart)
+    (fails : MultiLineFails text opening position refused) : False := by
+  induction lines with
+  | closing indented closes =>
+    cases fails with
+    | line notClosing _ _ | lineFails notClosing _ =>
+      rw [closesAt_of_closing indented closes] at notClosing
+      cases notClosing
+  | line _ line _ inductionHypothesis =>
+    cases fails with
+    | line _ otherLine rest =>
+      cases line.deterministic otherLine
+      exact inductionHypothesis rest
+    | lineFails _ lineFails => exact line.not_fails lineFails
+
+theorem MultiLineFails.deterministic {text : String} {opening position : Nat}
+    {refused other : Refusal} (first : MultiLineFails text opening position refused)
+    (second : MultiLineFails text opening position other) : refused = other := by
+  induction first generalizing other with
+  | line _ line _ inductionHypothesis =>
+    cases second with
+    | line _ otherLine rest =>
+      cases line.deterministic otherLine
+      exact inductionHypothesis rest
+    | lineFails _ fails => exact (line.not_fails fails).elim
+  | lineFails _ fails =>
+    cases second with
+    | line _ line _ => exact (line.not_fails fails).elim
+    | lineFails _ otherFails => exact fails.deterministic otherFails
+
+theorem MultiLineFails.rule_of {text : String} {opening position : Nat} {refused : Refusal}
+    (fails : MultiLineFails text opening position refused) :
+    refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringEscapeInvalid := by
+  induction fails with
+  | line _ _ _ inductionHypothesis => exact inductionHypothesis
+  | lineFails _ fails => exact fails.rule_of
+
+theorem MultiLineString.deterministic {text : String} {start stop otherStop : Nat}
+    (first : MultiLineString text start stop) (second : MultiLineString text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro _ ending lines _ =>
+    cases second with
+    | intro _ otherEnding otherLines _ =>
+      cases ending.deterministic otherEnding
+      obtain ⟨rfl, rfl, rfl⟩ := lines.deterministic otherLines
+      rfl
+
+theorem MultiLineString.not_refused {text : String} {start stop : Nat} {refused : Refusal}
+    (string : MultiLineString text start stop) (refusal : MultiLineRefused text start refused) :
+    False := by
+  cases string with
+  | intro _ ending lines indented =>
+    cases refusal with
+    | noLineBreak _ notBreak => rw [ending.breaks] at notBreak; cases notBreak
+    | fails _ otherEnding fails =>
+      cases ending.deterministic otherEnding
+      exact lines.not_fails fails
+    | unindented _ otherEnding otherLines unindented =>
+      cases ending.deterministic otherEnding
+      obtain ⟨rfl, rfl, rfl⟩ := lines.deterministic otherLines
+      have notIndented := List.find?_some unindented
+      have member := List.mem_of_find?_eq_some unindented
+      rw [List.all_eq_true] at indented
+      simp [indented _ member] at notIndented
+
+theorem MultiLineRefused.deterministic {text : String} {opening : Nat} {refused other : Refusal}
+    (first : MultiLineRefused text opening refused) (second : MultiLineRefused text opening other) :
+    refused = other := by
+  cases first with
+  | noLineBreak _ notBreak =>
+    cases second with
+    | noLineBreak => rfl
+    | fails _ ending _ | unindented _ ending _ _ => rw [ending.breaks] at notBreak; cases notBreak
+  | fails _ ending fails =>
+    cases second with
+    | noLineBreak _ notBreak => rw [ending.breaks] at notBreak; cases notBreak
+    | fails _ otherEnding otherFails =>
+      cases ending.deterministic otherEnding
+      exact fails.deterministic otherFails
+    | unindented _ otherEnding lines _ =>
+      cases ending.deterministic otherEnding
+      exact (lines.not_fails fails).elim
+  | unindented _ ending lines unindented =>
+    cases second with
+    | noLineBreak _ notBreak => rw [ending.breaks] at notBreak; cases notBreak
+    | fails _ otherEnding fails =>
+      cases ending.deterministic otherEnding
+      exact (lines.not_fails fails).elim
+    | unindented _ otherEnding otherLines otherUnindented =>
+      cases ending.deterministic otherEnding
+      obtain ⟨rfl, rfl, rfl⟩ := lines.deterministic otherLines
+      rw [unindented] at otherUnindented
+      cases otherUnindented
+      rfl
+
+/-- A multi-line string's refusal is under its rules or an invalid
+escape's. -/
+theorem MultiLineRefused.rule_of {text : String} {opening : Nat} {refused : Refusal}
+    (refusal : MultiLineRefused text opening refused) :
+    refused.rule = .nextStringMultiLine ∨ refused.rule = .nextStringIndentation ∨
+      refused.rule = .nextStringEscapeInvalid := by
+  cases refusal with
+  | noLineBreak => exact Or.inl rfl
+  | fails _ _ fails =>
+    rcases fails.rule_of with ruled | ruled
+    · exact Or.inl ruled
+    · exact Or.inr (Or.inr ruled)
+  | unindented => exact Or.inr (Or.inl rfl)
+
+/-- A line's refusal stands at the string's opening `"""` or past it. -/
+theorem LineRestFails.after_opening {text : String} {opening position : Nat} {refused : Refusal}
+    (fails : LineRestFails text opening position refused) (opened : opening ≤ position) :
+    opening ≤ refused.position := by
+  induction fails with
+  | atEnd => exact Nat.le_refl _
+  | closing => exact opened
+  | invalidEscape => exact opened
+  | escape escaped _ inductionHypothesis =>
+    exact inductionHypothesis (by have := (escape_begins escaped).2; omega)
+  | character _ _ _ _ _ inductionHypothesis => exact inductionHypothesis (by omega)
+
+theorem MultiLineFails.after_opening {text : String} {opening position : Nat} {refused : Refusal}
+    (fails : MultiLineFails text opening position refused) (opened : opening ≤ position) :
+    opening ≤ refused.position := by
+  induction fails with
+  | line _ line _ inductionHypothesis => exact inductionHypothesis (by have := line.longer; omega)
+  | lineFails _ fails => exact fails.after_opening opened
+
+/-- Every line of a multi-line string begins where its lines do or past
+it. -/
+theorem MultiLineLines.starts_after {text : String} {position closingStart : Nat}
+    {starts : List Nat} {indentation : List Char}
+    (lines : MultiLineLines text position starts indentation closingStart) :
+    ∀ line ∈ starts, position ≤ line := by
+  induction lines with
+  | closing => simp
+  | line _ line _ inductionHypothesis =>
+    intro start member
+    rcases List.mem_cons.mp member with rfl | member
+    · exact Nat.le_refl _
+    · have := inductionHypothesis start member
+      have := line.longer
+      omega
+
+/-- A multi-line string's refusal stands at its opening `"""` or past
+it. -/
+theorem MultiLineRefused.after_opening {text : String} {opening : Nat} {refused : Refusal}
+    (refusal : MultiLineRefused text opening refused) : opening ≤ refused.position := by
+  cases refusal with
+  | noLineBreak => exact Nat.le_refl _
+  | fails _ ending fails => exact fails.after_opening (by have := ending.longer; omega)
+  | unindented _ ending lines unindented =>
+    have := lines.starts_after _ (List.mem_of_find?_eq_some unindented)
+    have := ending.longer
+    simp only
+    omega
+
+theorem MultiLineLines.monotone {text : String} {position closingStart : Nat}
+    {starts : List Nat} {indentation : List Char}
+    (lines : MultiLineLines text position starts indentation closingStart) :
+    position ≤ closingStart := by
+  induction lines with
+  | closing => exact Nat.le_refl _
+  | line _ line _ inductionHypothesis => have := line.longer; omega
+
+theorem MultiLineString.longer {text : String} {start stop : Nat}
+    (string : MultiLineString text start stop) : start < stop := by
+  cases string with
+  | intro _ ending lines _ =>
+    have := ending.longer
+    have := lines.monotone
+    omega
+
+/-- Where `"""` stands, the one-line string after its first `"` is the
+empty one, never refused. -/
+theorem NextStringFails.not_at_tripleQuote {text : String} {opening position : Nat}
+    {refused : Refusal} (opens : standsAt text position tripleQuote = true)
+    (fails : NextStringFails '"' text opening (position + 1) refused) : False :=
+  (NextStringRest.close (quote := '"') (standsAt_head (standsAt_tail (character := '"') opens))).not_fails
+    (by decide) (by decide) fails
+
+theorem MultiLineString.opens {text : String} {start stop : Nat}
+    (string : MultiLineString text start stop) : standsAt text start tripleQuote = true := by
+  cases string with
+  | intro opens _ _ _ => exact opens
+
+theorem MultiLineRefused.opens {text : String} {opening : Nat} {refused : Refusal}
+    (refusal : MultiLineRefused text opening refused) :
+    standsAt text opening tripleQuote = true := by
+  cases refusal with
+  | noLineBreak opens _ | fails opens _ _ | unindented opens _ _ _ => exact opens
+
+/-- No one-line string begins where `"""` stands. -/
+theorem MultiLineString.not_oneLine {text : String} {start stop : Nat}
+    (string : MultiLineString text start stop)
+    (notMultiLine : standsAt text start tripleQuote = false) : False := by
+  rw [string.opens] at notMultiLine
+  cases notMultiLine
+
+theorem MultiLineRefused.not_oneLine {text : String} {opening : Nat} {refused : Refusal}
+    (refusal : MultiLineRefused text opening refused)
+    (notMultiLine : standsAt text opening tripleQuote = false) : False := by
+  rw [refusal.opens] at notMultiLine
+  cases notMultiLine
+
+theorem MultiLineString.not_nextFails {text : String} {start stop opening : Nat}
+    {refused : Refusal} (string : MultiLineString text start stop)
+    (fails : NextStringFails '"' text opening (start + 1) refused) : False :=
+  NextStringFails.not_at_tripleQuote string.opens fails
+
+theorem MultiLineRefused.not_nextFails {text : String} {position opening : Nat}
+    {refused other : Refusal} (refusal : MultiLineRefused text position refused)
+    (fails : NextStringFails '"' text opening (position + 1) other) : False :=
+  NextStringFails.not_at_tripleQuote refusal.opens fails
+
 /-! ## Candidates -/
 
 /-- The characters a token of `kind` may begin with: what tells two
@@ -895,7 +1481,9 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
   | prefixedNumber _ number _ => exact number.first
   | singleQuotedString _ quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
   | nextSingleQuotedString _ quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
-  | nextDoubleQuotedString _ quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
+  | nextDoubleQuotedString _ quote _ _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
+  | multiLineString _ string =>
+    exact ⟨_, standsAt_head string.opens, by simp [pieceStart, tokenStart]⟩
   | doubleQuotedString _ string =>
     cases string with
     | oneCharacter opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
@@ -1062,6 +1650,7 @@ theorem Candidate.same_span {text : String} {previous : Option Piece} {start sto
     | exact (LineComment.not_punctuation ‹_› ‹_› ‹_›).elim
     | exact (BinarySelector.not_punctuation ‹_› ‹_› ‹_› ‹_› ‹_› same).elim
     | exact (BinarySelector.not_punctuation ‹_› ‹_› ‹_› ‹_› ‹_› same.symm).elim
+    | exact (MultiLineString.not_oneLine ‹_› ‹_›).elim
     | (exfalso
        have := same_character atFirst (BlockComment.first ‹_›)
        character_classes)
@@ -1102,6 +1691,7 @@ def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool 
   | .numberSeparator => isDigit character
   | .nextString | .nextStringOneLine | .nextStringEscapeInvalid =>
     character == '\'' || character == '"' || character == '#'
+  | .nextStringMultiLine | .nextStringIndentation => character == '"'
 
 theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
     {position : Nat} {refused : Refusal}
@@ -1126,6 +1716,9 @@ theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
   | nextSymbolSingleQuoted _ first _ fails | nextSymbolDoubleQuoted _ first _ fails =>
     refine ⟨_, first, ?_⟩
     rcases fails.rule_of with ruled | ruled | ruled <;> simp [refusalStart, ruled]
+  | multiLineString _ quote refusal =>
+    refine ⟨_, quote, ?_⟩
+    rcases refusal.rule_of with ruled | ruled | ruled <;> simp [refusalStart, ruled]
 
 theorem symbolString_not_literalArray {text : String} {position : Nat} {quote : Char}
     (quoted : characterAt text (position + 1) = some quote) (notParenthesis : quote ≠ '(')
@@ -1139,11 +1732,17 @@ theorem symbolString_not_symbolExpected {text : String} {position : Nat}
     (noForm : symbolFormBegins dialect text (position + 1) = false) : False := by
   simp [symbolFormBegins, characterIs_of quote] at noForm
 
-theorem symbolDoubleQuoted_not_symbolExpected {text : String} {position : Nat}
+/-- A `#"` whose string is refused is no `#` that no symbol's form
+follows: after `#"""`, which begins no symbol, the one-line string
+after the first `"` is the empty one, never refused. -/
+theorem symbolDoubleQuoted_not_symbolExpected {text : String} {position : Nat} {refused : Refusal}
     (next : dialect = .newspeakNext) (quote : characterAt text (position + 1) = some '"')
-    (noForm : symbolFormBegins dialect text (position + 1) = false) : False := by
+    (noForm : symbolFormBegins dialect text (position + 1) = false)
+    (fails : NextStringFails '"' text (position + 1) (position + 2) refused) : False := by
   subst next
-  simp [symbolFormBegins, characterIs_of quote] at noForm
+  cases opens : standsAt text (position + 1) tripleQuote
+  · simp [symbolFormBegins, characterIs_of quote, opens] at noForm
+  · exact NextStringFails.not_at_tripleQuote opens fails
 
 /-- Where two characters stand at one position, what follows from
 their being one follows. -/
@@ -1235,7 +1834,9 @@ theorem LexicalRefusal.deterministic {text : String} {previous : Option Piece} {
     | exact NextStringFails.deterministic ‹_› ‹_›
     | exact (symbolString_not_literalArray ‹_› (by decide) ‹_›).elim
     | exact (symbolString_not_symbolExpected ‹_› ‹_›).elim
-    | exact (symbolDoubleQuoted_not_symbolExpected ‹_› ‹_› ‹_›).elim
+    | exact (symbolDoubleQuoted_not_symbolExpected ‹_› ‹_› ‹_› ‹_›).elim
+    | exact MultiLineRefused.deterministic ‹_› ‹_›
+    | exact (MultiLineRefused.not_nextFails ‹_› ‹_›).elim
     | exact (literalArray_not_symbolExpected ‹_› ‹_›).elim
 
 theorem SymbolBody.not_unclosed_string {text : String} {position stop : Nat}
@@ -1245,7 +1846,7 @@ theorem SymbolBody.not_unclosed_string {text : String} {position stop : Nat}
   cases body with
   | string _ _ rest => exact rest.not_unclosed unclosed
   | nextSingleQuoted next _ _ => exact three_not_next three next
-  | nextDoubleQuoted next _ _ => exact three_not_next three next
+  | nextDoubleQuoted next _ _ _ => exact three_not_next three next
   | keywords keywords =>
     obtain ⟨_, name⟩ := keywords.first
     obtain ⟨_, atFirst, begins⟩ := name.first
@@ -1274,7 +1875,7 @@ theorem SymbolBody.not_next_fails {quote : Char} {text : String} {position stop 
       first
         | (cases same_character quoted single; exact rest.not_fails (by decide) (by decide) fails)
         | exact characters_differ quoted single (by decide)
-    | nextDoubleQuoted _ double rest =>
+    | nextDoubleQuoted _ double _ rest =>
       first
         | (cases same_character quoted double; exact rest.not_fails (by decide) (by decide) fails)
         | exact characters_differ quoted double (by decide)
@@ -1298,9 +1899,9 @@ theorem SymbolBody.form_begins {text : String} {position stop : Nat}
   cases body with
   | string _ quote _ => simp [symbolFormBegins, characterIs_of quote]
   | nextSingleQuoted _ quote _ => simp [symbolFormBegins, characterIs_of quote]
-  | nextDoubleQuoted next quote _ =>
+  | nextDoubleQuoted next quote notMultiLine _ =>
     subst next
-    simp [symbolFormBegins, characterIs_of quote]
+    simp [symbolFormBegins, characterIs_of quote, notMultiLine]
   | keywords keywords =>
     obtain ⟨_, name⟩ := keywords.first
     obtain ⟨_, atFirst, begins⟩ := name.first
@@ -1412,6 +2013,9 @@ theorem Candidate.not_refused {text : String} {previous : Option Piece} {start s
     | quotes_clash
     | exact NextStringRest.not_fails_of_quote ‹_› ‹_› (by decide)
     | exact SymbolBody.not_next_fails ‹_› ‹_› ‹_› ‹_› (by decide)
+    | exact MultiLineString.not_refused ‹_› ‹_›
+    | exact MultiLineRefused.not_oneLine ‹_› ‹_›
+    | exact MultiLineString.not_nextFails ‹_› ‹_›
     | (punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
        refusal_classes)
     | (refine same_character_then atFirst ‹characterAt text start = some '\''› ?_
@@ -1612,7 +2216,7 @@ theorem SymbolBody.longer {text : String} {start stop : Nat}
   cases body with
   | string _ _ rest => have := rest.longer; omega
   | nextSingleQuoted _ _ rest => have := rest.longer; omega
-  | nextDoubleQuoted _ _ rest => have := rest.longer; omega
+  | nextDoubleQuoted _ _ _ rest => have := rest.longer; omega
   | keywords keywords => exact keywords.longer
   | identifier name => exact name.longer
   | selector selector => exact selector.longer
@@ -1642,7 +2246,8 @@ theorem Candidate.longer {text : String} {previous : Option Piece} {start stop :
   | prefixedNumber _ number _ => exact number.longer
   | singleQuotedString _ _ rest => have := rest.longer; omega
   | nextSingleQuotedString _ _ rest => have := rest.longer; omega
-  | nextDoubleQuotedString _ _ rest => have := rest.longer; omega
+  | nextDoubleQuotedString _ _ _ rest => have := rest.longer; omega
+  | multiLineString _ string => exact string.longer
   | doubleQuotedString _ string =>
     cases string with
     | oneCharacter => omega

@@ -434,8 +434,13 @@ again. The rule takes the place of
 [`lex.string.one-character`](#r-lex.string.one-character): a quote is
 never doubled, so that `'it''s'` is the two strings `'it'` and `'s'`,
 the quote is written with an escape, `'it\'s'`, and the other kind of
-quote stands in a string freely, `"it's"` and `'say "hi"'`. A string is
-read from its opening quote on, and the first of these that the reading
+quote stands in a string freely, `"it's"` and `'say "hi"'`. Three
+quotes `"""` together begin a multi-line string wherever they stand
+([`lex.next.string.multi-line`](#r-lex.next.string.multi-line)), so
+that `""` is the empty string where no third `"` follows it: `""x` is
+the empty string and the identifier `x`, and `"""x` is a refused `"""`,
+never the empty string before a `"`. A string is read from its opening
+quote on, and the first of these that the reading
 meets refuses it: an escape no rule takes
 ([`lex.next.string.escape.invalid`](#r-lex.next.string.escape.invalid)),
 a line break
@@ -445,7 +450,7 @@ of the source, where it is refused at its opening quote,
 
 <!-- generated: lex.next.string -->
 ```text
-nextString ← "'" (escape | !("'" | "\\" | lineBreak) any)* "'" | "\"" (escape | !("\"" | "\\" | lineBreak) any)* "\""
+nextString ← "'" (escape | !("'" | "\\" | lineBreak) any)* "'" | !"\"\"\"" ("\"" (escape | !("\"" | "\\" | lineBreak) any)* "\"")
 ```
 <!-- end generated -->
 
@@ -476,8 +481,11 @@ A `\` in a string that no escape of
 [`lex.next.string.escape`](#r-lex.next.string.escape) follows is
 refused where it stands, `invalid escape`: `'\q'`, `'\x41'`, `'\u41'`,
 `'\u{}'`, `'\u{G}'`, `'\u{41'`, seven digits `'\u{1234567}'`, a
-surrogate `'\u{D800}'`, a code point past the last `'\u{110000}'`, and a
-`\` that the end of the source or a line break follows.
+surrogate `'\u{D800}'`, a code point past the last `'\u{110000}'`, a
+`\` that the end of the source follows, and in a one-line string a `\`
+that a line break follows, which in a multi-line string is a
+continuation
+([`lex.next.string.continuation`](#r-lex.next.string.continuation)).
 
 r[lex.next.string.one-line]
 A string ends on the line it begins on: a line feed or a carriage return
@@ -485,14 +493,115 @@ before its closing quote is refused where it stands, `a line break ends
 a one-line string before its closing quote`, so that a string broken by
 a carriage return and a line feed is refused at the carriage return.
 
+r[lex.next.string.multi-line]
+In NewspeakNext a string literal may span several lines: `"""`
+followed directly by a line break
+([`lex.next.string.line-ending`](#r-lex.next.string.line-ending)), its
+*lines*, each ended by a line break, and a *closing line* that holds
+nothing before its `"""` but spaces and tabs, its *indentation*
+([`lex.next.string.indentation`](#r-lex.next.string.indentation)). A
+line holds any characters but a line break and `"""`, a `\` beginning
+an escape ([`lex.next.string.escape`](#r-lex.next.string.escape)) or,
+before a line break, a continuation
+([`lex.next.string.continuation`](#r-lex.next.string.continuation)),
+so that `"`, `""` and an escaped quote before two more, `\"""`, stand
+in a line freely, and only three quotes together that no `\` escapes
+end the string. The string's value is its lines, each without the
+closing line's indentation and with its escapes read, joined by line
+feeds: the line break after the opening `"""` and the one before the
+closing line are not the string's own, so that a string of the one
+line `  a` before a closing line indented by two spaces is `'a'`, and a
+string without lines, its closing line directly after its opening one,
+is the empty string, as a string of one empty line is. The closing
+`"""` ends the token, and what follows it on its line is read as
+tokens are. A string is read from its opening `"""` on, and the first
+of these that the reading meets refuses it: an escape no rule takes
+([`lex.next.string.escape.invalid`](#r-lex.next.string.escape.invalid));
+`"""` after other text than spaces and tabs on its line, refused where
+it stands, ``a multi-line string's closing `"""` stands on a line of
+its own``; the end of the source, refused at the opening `"""`,
+`unterminated multi-line string literal`; and, once the closing line is
+read, a line that its indentation does not begin
+([`lex.next.string.indentation`](#r-lex.next.string.indentation)). A
+`"""` that no line break follows directly -- another character,
+whitespace included, or the end of the source -- is refused where it
+stands, ``a multi-line string's opening `"""` is followed by a line
+break``: `"""abc"""` is refused at its first `"`.
+
+<!-- generated: lex.next.string.multi-line -->
+```text
+multiLineString ← "\"\"\"" lineEnding multiLineLine* indentation "\"\"\""
+multiLineLine ← !(indentation "\"\"\"") (escape | !("\"\"\"" | "\\" | lineBreak) any)* (continuation | lineEnding)
+```
+<!-- end generated -->
+
+r[lex.next.string.indentation]
+A multi-line string's closing line's spaces and tabs before its `"""`
+are its indentation, and every line of the string begins with that
+indentation, character for character, but a *blank* line: one that
+holds nothing but spaces and tabs, or nothing at all. The indentation
+is left out of every line that begins with it, the blank lines among
+them, and a blank line that it does not begin is read as an empty line,
+so that the lines `····a`, `······b`, an empty line and `··` before a
+closing line `····"""`, each `·` a space, are the string
+`'a\n··b\n\n'`. A line that is not blank and that the indentation
+does not begin -- one indented by fewer characters, or by others, a tab
+where the closing line has a space -- is refused at its start, ``a line
+of a multi-line string does not begin with the indentation of its
+closing `"""` ``; of several such lines, the first. The lines a
+continuation joins are lines all the same, each beginning with the
+indentation.
+
+<!-- generated: lex.next.string.indentation -->
+```text
+indentation ← (" " | "\t")*
+```
+<!-- end generated -->
+
+r[lex.next.string.line-ending]
+A line break in a multi-line string is a line feed, a carriage return
+and a line feed together, or a carriage return alone, as a line comment
+ends at either ([`lex.comment.line`](#r-lex.comment.line)), and every
+line break between two lines of its value is a line feed, so that a
+source written with carriage returns and line feeds gives each string
+the value it has with line feeds alone. A carriage return in a value is
+written with its escape, `\r`.
+
+<!-- generated: lex.next.string.line-ending -->
+```text
+lineEnding ← "\r\n" | "\n" | "\r"
+```
+<!-- end generated -->
+
+r[lex.next.string.continuation]
+In a multi-line string a `\` directly before a line break joins its
+line to the next: the `\` and the line break are not the string's own,
+and the next line, still a line of the string, loses the indentation
+as every line does, so that the lines `··a·\` and `··b` before a
+closing line `··"""` are the string `'a·b'`. A continuation before the
+closing line joins nothing, since the last line break is never the
+string's own. A `\` before a line break in a one-line string stays
+refused
+([`lex.next.string.escape.invalid`](#r-lex.next.string.escape.invalid)),
+and so does a `\` that a space or a tab separates from its line break.
+
+<!-- generated: lex.next.string.continuation -->
+```text
+continuation ← "\\" lineEnding
+```
+<!-- end generated -->
+
 r[lex.next.symbol.quoted]
 In NewspeakNext a symbol quoted as a string is `#` followed directly by
 a string of either quote
 ([`lex.next.string`](#r-lex.next.string)), its escapes applying, and
 the symbol's text is the string's value: `#'a b'` and `#"a b"` are one
 symbol, and `#'it\'s'` is the symbol `it's`. The other forms of
-[`lex.symbol`](#r-lex.symbol) stay. A `#` before a string that is
-refused is refused as that string is, at the string's quote and under
+[`lex.symbol`](#r-lex.symbol) stay. A symbol's string is a one-line
+string, so that `#"""` is a `#` that no symbol's form follows, refused
+under [`lex.symbol`](#r-lex.symbol), before the multi-line string
+`"""` begins; `#""` before anything but a `"` is the empty symbol. A
+`#` before a string that is refused is refused as that string is, at the string's quote and under
 its rule: `#'a` at its `'`, under
 [`lex.next.string`](#r-lex.next.string).
 

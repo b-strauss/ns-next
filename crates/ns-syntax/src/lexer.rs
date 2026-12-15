@@ -322,6 +322,12 @@ impl<'a> Lexer<'a> {
             }
             _ if byte == b'_' || byte.is_ascii_alphabetic() => self.lex_word(),
             _ if byte.is_ascii_digit() => self.lex_number(),
+            b'"' if self.dialect == Dialect::NewspeakNext
+                && self.stands_at(0, MULTI_LINE_QUOTES) =>
+            {
+                self.scan_multi_line_string();
+                self.push(TokenKind::String, start, self.position);
+            }
             b'\'' | b'"' if self.dialect == Dialect::NewspeakNext => {
                 self.scan_one_line_string();
                 self.push(TokenKind::String, start, self.position);
@@ -634,7 +640,13 @@ impl<'a> Lexer<'a> {
         match self.peek() {
             // NewspeakNext's quoted symbol, `#` and a one-line string of
             // either quote, its escapes applying (`lex.next.symbol.quoted`).
-            Some(b'\'' | b'"') if self.dialect == Dialect::NewspeakNext => {
+            // `"""` begins a multi-line string wherever it stands, and a
+            // quoted symbol's string is a one-line string, so `#"""` is a
+            // `#` no symbol's form follows.
+            Some(b'\'' | b'"')
+                if self.dialect == Dialect::NewspeakNext
+                    && !self.stands_at(0, MULTI_LINE_QUOTES) =>
+            {
                 self.scan_one_line_string();
             }
             Some(b'\'') => {
@@ -711,26 +723,7 @@ impl<'a> Lexer<'a> {
                     self.position += 1;
                     return;
                 }
-                Some(b'\\') => {
-                    let backslash = self.position;
-                    match crate::literal_values::escape_at(&self.source[backslash + 1..]) {
-                        Some((_, length)) => self.position += 1 + length,
-                        None => {
-                            self.position += 1;
-                            let escaped = self.source[self.position..]
-                                .chars()
-                                .next()
-                                .map_or(0, char::len_utf8);
-                            self.diagnostics.push(Diagnostic::refusal(
-                                Span::from_offsets(backslash, self.position + escaped),
-                                "invalid escape: a string's escapes are `\\n`, `\\t`, `\\r`, \
-                                 `\\0`, `\\\\`, `\\'`, `\\\"` and `\\u{…}` of one to six \
-                                 hexadecimal digits naming a Unicode scalar value",
-                                "lex.next.string.escape.invalid",
-                            ));
-                        }
-                    }
-                }
+                Some(b'\\') => self.scan_escape(),
                 Some(b'\n' | b'\r') => {
                     self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(self.position, self.position + 1),
@@ -745,6 +738,143 @@ impl<'a> Lexer<'a> {
                 Some(_) => self.position += 1,
             }
         }
+    }
+
+    /// The escape whose `\\` is at the cursor, to past it
+    /// (`lex.next.string.escape`). An escape no rule takes is refused at
+    /// its `\\`, and the string goes on after the `\\`.
+    fn scan_escape(&mut self) {
+        let backslash = self.position;
+        match crate::literal_values::escape_at(&self.source[backslash + 1..]) {
+            Some((_, length)) => self.position += 1 + length,
+            None => {
+                self.position += 1;
+                let escaped = self.source[self.position..]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8);
+                self.diagnostics.push(Diagnostic::refusal(
+                    Span::from_offsets(backslash, self.position + escaped),
+                    "invalid escape: a string's escapes are `\\n`, `\\t`, `\\r`, \
+                     `\\0`, `\\\\`, `\\'`, `\\\"` and `\\u{…}` of one to six \
+                     hexadecimal digits naming a Unicode scalar value",
+                    "lex.next.string.escape.invalid",
+                ));
+            }
+        }
+    }
+
+    /// Whether `expected` stands `offset` bytes past the cursor.
+    fn stands_at(&self, offset: usize, expected: &[u8]) -> bool {
+        self.bytes
+            .get(self.position + offset..)
+            .is_some_and(|rest| rest.starts_with(expected))
+    }
+
+    /// NewspeakNext's multi-line string from its opening `"""` to past its
+    /// closing one (`lex.next.string.multi-line`): `"""` and a line break,
+    /// the lines, and `"""` after nothing but spaces and tabs on a line of
+    /// its own. Its lines are read once, front to back: each line that is
+    /// not blank narrows the indentation the lines share
+    /// ([`Indentation`]), so that the first line the closing line's
+    /// indentation does not begin is known when the closing `"""` is read,
+    /// without a second pass over the lines (`lex.next.string.indentation`).
+    /// The refusals come in the order the reading meets them: an escape no
+    /// rule takes where it stands, then `"""` after other text on its line
+    /// where it stands, the end of the text at the opening `"""`, or, once
+    /// the closing `"""` is read, the first line indented otherwise.
+    fn scan_multi_line_string(&mut self) {
+        let opening = self.position;
+        self.position += MULTI_LINE_QUOTES.len();
+        let Some(length) = line_break_length(self.bytes, self.position) else {
+            self.diagnostics.push(Diagnostic::refusal(
+                Span::from_offsets(opening, self.position),
+                "a multi-line string's opening `\"\"\"` is followed by a line break",
+                "lex.next.string.multi-line",
+            ));
+            return;
+        };
+        self.position += length;
+        let mut indentation = Indentation::default();
+        loop {
+            let line_start = self.position;
+            while matches!(self.peek(), Some(b' ' | b'\t')) {
+                self.position += 1;
+            }
+            let whitespace_end = self.position;
+            if self.stands_at(0, MULTI_LINE_QUOTES) {
+                self.position += MULTI_LINE_QUOTES.len();
+                let closing = &self.bytes[line_start..whitespace_end];
+                if let Some(line) = indentation.first_line_not_beginning_with(self.bytes, closing) {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        line,
+                        "a line of a multi-line string does not begin with the indentation \
+                         of its closing `\"\"\"`",
+                        "lex.next.string.indentation",
+                    ));
+                }
+                return;
+            }
+            if let Some(length) = line_break_length(self.bytes, self.position) {
+                // A blank line, which needs no indentation.
+                self.position += length;
+                continue;
+            }
+            if self.position == self.bytes.len() {
+                self.refuse_unterminated_multi_line_string(opening);
+                return;
+            }
+            let first_character = self.source[whitespace_end..]
+                .chars()
+                .next()
+                .map_or(0, char::len_utf8);
+            indentation.record(
+                self.bytes,
+                Span::from_offsets(line_start, whitespace_end + first_character),
+                whitespace_end - line_start,
+            );
+            // The rest of the line, to past its line break.
+            loop {
+                match self.peek() {
+                    None => {
+                        self.refuse_unterminated_multi_line_string(opening);
+                        return;
+                    }
+                    Some(b'\n' | b'\r') => {
+                        self.position += line_break_length(self.bytes, self.position).unwrap_or(1);
+                        break;
+                    }
+                    Some(b'"') if self.stands_at(0, MULTI_LINE_QUOTES) => {
+                        let quotes = self.position;
+                        self.position += MULTI_LINE_QUOTES.len();
+                        self.diagnostics.push(Diagnostic::refusal(
+                            Span::from_offsets(quotes, self.position),
+                            "a multi-line string's closing `\"\"\"` stands on a line of its own",
+                            "lex.next.string.multi-line",
+                        ));
+                        return;
+                    }
+                    // `\\` before a line break joins the lines
+                    // (`lex.next.string.continuation`).
+                    Some(b'\\') => match line_break_length(self.bytes, self.position + 1) {
+                        Some(length) => {
+                            self.position += 1 + length;
+                            break;
+                        }
+                        None => self.scan_escape(),
+                    },
+                    Some(_) => self.position += 1,
+                }
+            }
+        }
+    }
+
+    fn refuse_unterminated_multi_line_string(&mut self, opening: usize) {
+        self.diagnostics.push(Diagnostic::refusal(
+            Span::from_offsets(opening, opening + MULTI_LINE_QUOTES.len()),
+            "unterminated multi-line string literal",
+            "lex.next.string.multi-line",
+        ));
     }
 
     /// A double-quoted string literal (§5.1.5), which has no escape: it ends
@@ -783,6 +913,73 @@ impl<'a> Lexer<'a> {
         while matches!(self.peek(), Some(byte) if byte == b'_' || byte.is_ascii_alphanumeric()) {
             self.position += 1;
         }
+    }
+}
+
+/// The quotes that open and close a NewspeakNext multi-line string.
+const MULTI_LINE_QUOTES: &[u8] = b"\"\"\"";
+
+/// The length of the line break at `offset`, a carriage return and a line
+/// feed together one, none where no line break stands
+/// (`lex.next.string.line-ending`).
+pub(crate) fn line_break_length(bytes: &[u8], offset: usize) -> Option<usize> {
+    match bytes.get(offset..)? {
+        [b'\r', b'\n', ..] => Some(2),
+        [b'\n' | b'\r', ..] => Some(1),
+        _ => None,
+    }
+}
+
+/// The indentation the lines of a multi-line string read so far share,
+/// kept as the lines are read (`lex.next.string.indentation`): the
+/// indentation of the first line that is not blank, the reference, and
+/// each line at which the prefix of the reference that every such line
+/// begins with became shorter, with that prefix's length. The lengths only
+/// shrink, so the list is no longer than the reference. The closing line's
+/// indentation begins every line exactly when it is a prefix of the shared
+/// one, so the first line it does not begin is the first at which the
+/// shared prefix fell below its length -- or the first line, where it is
+/// no prefix of the reference at all.
+#[derive(Default)]
+struct Indentation {
+    /// The byte offset of the reference, the first such line's start.
+    reference: usize,
+    /// Each line at which the shared prefix became shorter, with its new
+    /// length, the first line first; empty before such a line is read.
+    narrowings: Vec<(Span, usize)>,
+}
+
+impl Indentation {
+    /// The line `line`, which is not blank and whose indentation is
+    /// `length` bytes from its start.
+    fn record(&mut self, bytes: &[u8], line: Span, length: usize) {
+        let start = line.start as usize;
+        let Some(&(_, shared)) = self.narrowings.last() else {
+            self.reference = start;
+            self.narrowings.push((line, length));
+            return;
+        };
+        let common = bytes[self.reference..self.reference + shared]
+            .iter()
+            .zip(&bytes[start..start + length])
+            .take_while(|(reference, own)| reference == own)
+            .count();
+        if common < shared {
+            self.narrowings.push((line, common));
+        }
+    }
+
+    /// The first line read that `closing`, the closing line's indentation
+    /// in `bytes`, does not begin, none where it begins every one.
+    fn first_line_not_beginning_with(&self, bytes: &[u8], closing: &[u8]) -> Option<Span> {
+        let &(first, reference_length) = self.narrowings.first()?;
+        if reference_length < closing.len() || !bytes[self.reference..].starts_with(closing) {
+            return Some(first);
+        }
+        self.narrowings
+            .iter()
+            .find(|(_, shared)| *shared < closing.len())
+            .map(|&(line, _)| line)
     }
 }
 

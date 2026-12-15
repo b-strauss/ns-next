@@ -698,7 +698,22 @@ named by the declarations that state it in a `-- spec:` line, about
   break, a `\` that begins no escape -- while Newspeak3's strings hold
   a premise that their dialect is Newspeak3 (`r[lex.next.string]`,
   `r[lex.next.string.escape.invalid]`, `r[lex.next.string.one-line]`,
-  `r[lex.next.symbol.quoted]`). `Positions.lean` holds the positions in
+  `r[lex.next.symbol.quoted]`). Its multi-line string
+  (`MultiLineString`, `Candidate.multiLineString`) is its opening
+  `"""`, a line break (`LineEnding`), its lines (`MultiLineLines`, each
+  line a `LineRest` -- escapes, characters and a closing continuation or
+  line break -- up to the line that `"""` after spaces and tabs alone
+  closes, `closesAt`) and the condition the book states beside the
+  production, that the closing line's indentation begins every line but
+  a blank one (`lineIndented`); its refusal (`MultiLineRefused`) is the
+  first problem the reading meets -- no line break after the opening,
+  a refused escape, a `"""` after other text on its line, the text's
+  end at the opening -- and only once the closing line is read the
+  first line its indentation does not begin
+  (`r[lex.next.string.multi-line]`, `r[lex.next.string.indentation]`,
+  `r[lex.next.string.line-ending]`, `r[lex.next.string.continuation]`);
+  a one-line `"` string and a symbol's begin where no `"""` stands.
+  `Positions.lean` holds the positions in
   a text and their facts, which the productions' `Matches` and the
   segmentation share.
   `Determinism.lean` proves
@@ -977,7 +992,10 @@ below the sign bit that number and the sign bit the literal's sign, for
 every exact number of a positive radix; a string's is the text it holds,
 in Newspeak3 a single-quoted one's doubled quote read as one, in
 NewspeakNext each escape read as the character it names
-(`r[semantics.literal.string]`, `r[lex.next.string.escape]`); a
+(`r[semantics.literal.string]`, `r[lex.next.string.escape]`), a
+multi-line string's its lines without the closing line's indentation,
+joined by line feeds but where a continuation joins two
+(`multiLineValue`, `r[lex.next.string.multi-line]`); a
 symbol's is its text, a quoted one's read as a string's
 (`r[semantics.literal.symbol]`). The value of a string or a symbol
 depends on the dialect, so a tree's meaning is read in one
@@ -2412,7 +2430,12 @@ tokens, `||`, `|||`, `||=` and `||>` (`nextBarAtoms`), which it reads
 otherwise, and 19 strings and quoted symbols (`nextStringAtoms`) --
 every escape, a scalar value's escape at the ends of its ranges and in
 either case, a quote escaped in a string of either quote, `#"a b"` --
-which it reads otherwise too (`catalogueOf`); the catalogue holds every kind of token the book names, every punctuation
+which it reads otherwise too, and 8 multi-line strings
+(`nextMultiLineAtoms`) -- each of the three line breaks, an
+indentation of spaces, of a tab and of none, no line, blank lines, a
+line indented further, a continuation, quotes, escapes and characters
+outside ASCII inside -- which Newspeak3 reads as one-character strings
+around other tokens (`catalogueOf`); the catalogue holds every kind of token the book names, every punctuation
 token, the reserved words and the words with tokens of their own, the
 words the grammar reads by their text and the language ids of both
 dialects, which the generated programs print, whitespace of each of the
@@ -2438,7 +2461,12 @@ at a boundary -- the characters no rule reads that the exhaustive
 alphabet leaves out -- and a string NewspeakNext refuses inserted at a
 boundary (`nearMissStrings`): an unknown escape, `\(`, a scalar value's
 escape just past each end of its ranges, empty, of seven digits or
-without its braces, a line break in a string and in a quoted symbol.
+without its braces, a line break in a string and in a quoted symbol, a
+`\` before a line break in a one-line string, and a `"""` that no line
+break follows, a multi-line string the text ends in, one with a line
+indented less than its closing line or by a tab where it has spaces,
+one whose closing `"""` follows other text, one with an unknown escape
+and a symbol of one.
 And every text up to a length over a reduced alphabet of 27
 characters, one for each class the lexical rules tell apart
 (`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,
@@ -2454,7 +2482,11 @@ text of up to three, each after its language id -- 110,784 files, into
 `target/formal-model/generated/newspeakNext/`, three characters meeting
 every near tie of a separator and a prefix, `1__`, `0x_`, `_.` and
 `0b2`, and an escape's, `'\'` and `'\0`, in a twentieth of four's
-texts -- and compares them as it compares the
+texts; a multi-line string takes seven characters at the least,
+`"""`, a line break and `"""`, so that no exhaustive text forms one, and
+three characters meet only its opening without a line break, `"""`
+refused at its first `"` -- the multi-line strings are the catalogue's
+and the near misses' -- and compares them as it compares the
 sources, the dumps run in parallel, in about 120 seconds on the
 development machine. A generator whose draws fail, or a run that writes
 fewer texts than asked, fails twice over: `generate-lexical` exits with
@@ -2823,9 +2855,10 @@ The group `cargo xtask gates lean` runs, in this order: `lake build`;
 `lake exe check-axioms` ("Trust"); the book's grammar and lexical
 blocks held to what `lake exe generate-grammar` prints ("The book"); the
 compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep,
-an identifier of one mebibyte and a mebibyte of signed numbers, `-1`
-again and again, their pieces checked, and the differential run over the
-three, every run refused after 60 seconds -- the proofs say nothing of
+an identifier of one mebibyte, a mebibyte of signed numbers, `-1`
+again and again, and a NewspeakNext multi-line string of a mebibyte in
+16,384 lines, their pieces checked, and the differential run over the
+four, every run refused after 60 seconds -- the proofs say nothing of
 the stack or of time, and a lexer that recursed as deep as its input
 would overflow the stack on one of them, a lexer or a projection
 quadratic in its input take hours on one -- then a chain of 100,000

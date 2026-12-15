@@ -714,8 +714,9 @@ theorem LexemeChain.segments {text : String} {position stop : Nat}
 /-- A refusal stands at the byte where the refused text begins or past
 it: at a `#'` whose string is unclosed, which `lex.symbol` refuses as
 that string is, at its quote, one byte on, and in NewspeakNext at the
-first problem of a string (`NextStringFails`), its opening quote or the
-line break or the `\` that refuses it. -/
+first problem of a string (`NextStringFails`, `MultiLineRefused`), its
+opening quote or the line break, the `\`, the misplaced `"""` or the
+line that refuses it. -/
 theorem LexicalRefusal.stop_le_position {text : String} {previous : Option Piece} {stop : Nat}
     {refused : Refusal} (refusal : LexicalRefusal dialect text previous stop refused) :
     stop ≤ refused.position := by
@@ -725,6 +726,7 @@ theorem LexicalRefusal.stop_le_position {text : String} {previous : Option Piece
   | nextSymbolSingleQuoted _ _ _ fails | nextSymbolDoubleQuoted _ _ _ fails =>
     have := fails.after_opening (by omega)
     omega
+  | multiLineString _ _ refusal => exact refusal.after_opening
   | _ => simp
 
 /-- A refused `readFrom` keeps, after what it had read, lexemes read one

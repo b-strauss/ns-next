@@ -578,6 +578,162 @@ inductive NextStringFails (quote : Char) (text : String) (opening : Nat) : Nat �
       (rest : NextStringFails quote text opening (position + character.utf8Size) refused) :
       NextStringFails quote text opening position refused
 
+/-! ## NewspeakNext's multi-line strings -/
+
+/-- A space or a tab: what a multi-line string's indentation is made of
+(`r[lex.next.string.indentation]`). -/
+-- spec: lex.next.string.indentation
+def isIndentation (character : Char) : Bool :=
+  character == ' ' || character == '\t'
+
+/-- A line break of a multi-line string, `"\r\n" | "\n" | "\r"`: a
+carriage return and a line feed together one, either alone one. -/
+-- spec: lex.next.string.line-ending
+inductive LineEnding (text : String) : Nat → Nat → Prop
+  | carriageReturnLineFeed (stands : standsAt text position ['\r', '\n'] = true) :
+      LineEnding text position (position + 2)
+  | lineFeed (first : characterAt text position = some '\n') :
+      LineEnding text position (position + 1)
+  | carriageReturn (first : characterAt text position = some '\r')
+      (alone : standsAt text position ['\r', '\n'] = false) :
+      LineEnding text position (position + 1)
+
+/-- A line of a multi-line string from `position` to past its line
+break, the start of the next line: escapes and any characters but a
+line break, a `\` and the first `"` of `"""`, then a line break, or a
+`\` and a line break, which join the line to the next
+(`r[lex.next.string.continuation]`). A `\` before a line break begins
+no escape, since no escape character is a line break. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.escape
+-- spec: lex.next.string.continuation
+inductive LineRest (text : String) : Nat → Nat → Prop
+  | ending (ending : LineEnding text position next) : LineRest text position next
+  | continuation (backslash : characterAt text position = some '\\')
+      (ending : LineEnding text (position + 1) next) : LineRest text position next
+  | escape (escaped : Matches text position (.rule .escape) (some next))
+      (rest : LineRest text next stop) : LineRest text position stop
+  | character (first : characterAt text position = some character)
+      (notBackslash : character ≠ '\\') (notLineBreak : isLineBreak character = false)
+      (notClosing : standsAt text position tripleQuote = false)
+      (rest : LineRest text (position + character.utf8Size) stop) :
+      LineRest text position stop
+
+/-- A line of a multi-line string opened at `opening`, from `position`
+on, refused at the first problem met: the end of the text, which
+`lex.next.string.multi-line` refuses at the opening `"""`; a `"""`
+after other text on its line, which it refuses where it stands; and a
+`\` that begins no escape and no continuation, which
+`lex.next.string.escape.invalid` refuses there. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.escape.invalid
+inductive LineRestFails (text : String) (opening : Nat) : Nat → Refusal → Prop
+  | atEnd (ends : isEnd text position = true) :
+      LineRestFails text opening position ⟨.nextStringMultiLine, opening⟩
+  | closing (stands : standsAt text position tripleQuote = true) :
+      LineRestFails text opening position ⟨.nextStringMultiLine, position⟩
+  | invalidEscape (backslash : characterAt text position = some '\\')
+      (notContinuation : characterIs text (position + 1) isLineBreak = false)
+      (invalid : Matches text position (.rule .escape) none) :
+      LineRestFails text opening position ⟨.nextStringEscapeInvalid, position⟩
+  | escape (escaped : Matches text position (.rule .escape) (some next))
+      (rest : LineRestFails text opening next refused) :
+      LineRestFails text opening position refused
+  | character (first : characterAt text position = some character)
+      (notBackslash : character ≠ '\\') (notLineBreak : isLineBreak character = false)
+      (notClosing : standsAt text position tripleQuote = false)
+      (rest : LineRestFails text opening (position + character.utf8Size) refused) :
+      LineRestFails text opening position refused
+
+/-- Whether the line at `position` is a multi-line string's closing
+line: spaces and tabs, then `"""`. -/
+-- spec: lex.next.string.multi-line
+def closesAt (text : String) (position : Nat) : Bool :=
+  match restAt text position with
+  | some rest => tripleQuote.isPrefixOf (rest.dropWhile isIndentation)
+  | none => false
+
+/-- A multi-line string's lines from the start of one to its closing
+line: the start of each line, the closing line's indentation, its
+spaces and tabs, and the closing line's start. A line that is no closing
+line is read from its start, its indentation among its characters. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+inductive MultiLineLines (text : String) : Nat → List Nat → List Char → Nat → Prop
+  | closing (indented : indentation.all isIndentation = true)
+      (closes : standsAt text position (indentation ++ tripleQuote) = true) :
+      MultiLineLines text position [] indentation position
+  | line (notClosing : closesAt text position = false) (line : LineRest text position next)
+      (rest : MultiLineLines text next lines indentation closingStart) :
+      MultiLineLines text position (position :: lines) indentation closingStart
+
+/-- A multi-line string's lines from the start of one, opened at
+`opening`, refused at the first problem met in a line. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.escape.invalid
+inductive MultiLineFails (text : String) (opening : Nat) : Nat → Refusal → Prop
+  | line (notClosing : closesAt text position = false) (line : LineRest text position next)
+      (rest : MultiLineFails text opening next refused) :
+      MultiLineFails text opening position refused
+  | lineFails (notClosing : closesAt text position = false)
+      (fails : LineRestFails text opening position refused) :
+      MultiLineFails text opening position refused
+
+/-- Whether characters, a line's from its start on, hold nothing but
+spaces and tabs before the line break or the end. -/
+def blankRest : List Char → Bool
+  | [] => true
+  | character :: after =>
+    if isLineBreak character then true else isIndentation character && blankRest after
+
+/-- Whether the line at `line` is blank: nothing but spaces and tabs
+before its line break (`r[lex.next.string.indentation]`). -/
+-- spec: lex.next.string.indentation
+def isBlankLine (text : String) (line : Nat) : Bool :=
+  match restAt text line with
+  | some rest => blankRest rest
+  | none => false
+
+/-- Whether the line at `line` begins with the closing line's
+`indentation` or is blank (`r[lex.next.string.indentation]`). -/
+-- spec: lex.next.string.indentation
+def lineIndented (text : String) (indentation : List Char) (line : Nat) : Bool :=
+  isBlankLine text line || standsAt text line indentation
+
+/-- A NewspeakNext multi-line string from its opening `"""` to past its
+closing one: `"""`, a line break, its lines and its closing line, each
+line beginning with the closing line's indentation or blank. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+inductive MultiLineString (text : String) (start : Nat) : Nat → Prop
+  | intro (opens : standsAt text start tripleQuote = true)
+      (ending : LineEnding text (start + 3) first)
+      (lines : MultiLineLines text first starts indentation closingStart)
+      (indented : starts.all (lineIndented text indentation) = true) :
+      MultiLineString text start (closingStart + byteLength (indentation ++ tripleQuote))
+
+/-- A NewspeakNext multi-line string opened at `opening` refused: a
+`"""` that no line break follows directly, at it; the first problem met
+in a line; or, once its closing line is read, the first line that the
+closing line's indentation does not begin and that is not blank, at
+that line's start. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+inductive MultiLineRefused (text : String) (opening : Nat) : Refusal → Prop
+  | noLineBreak (opens : standsAt text opening tripleQuote = true)
+      (notBreak : characterIs text (opening + 3) isLineBreak = false) :
+      MultiLineRefused text opening ⟨.nextStringMultiLine, opening⟩
+  | fails (opens : standsAt text opening tripleQuote = true)
+      (ending : LineEnding text (opening + 3) first)
+      (fails : MultiLineFails text opening first refused) :
+      MultiLineRefused text opening refused
+  | unindented (opens : standsAt text opening tripleQuote = true)
+      (ending : LineEnding text (opening + 3) first)
+      (lines : MultiLineLines text first starts indentation closingStart)
+      (unindented : starts.find? (fun line => !lineIndented text indentation line) = some line) :
+      MultiLineRefused text opening ⟨.nextStringIndentation, line⟩
+
 /-! ## Symbols -/
 
 /-- One or more keywords, `keyword+`. -/
@@ -600,6 +756,7 @@ inductive SymbolBody (dialect : Dialect) (text : String) : Nat → Nat → Prop
       (rest : NextStringRest '\'' text (start + 1) stop) :
       SymbolBody dialect text start stop
   | nextDoubleQuoted (next : dialect = .newspeakNext) (quote : characterAt text start = some '"')
+      (notMultiLine : standsAt text start tripleQuote = false)
       (rest : NextStringRest '"' text (start + 1) stop) :
       SymbolBody dialect text start stop
   | keywords (keywords : Keywords text start stop) : SymbolBody dialect text start stop
@@ -607,14 +764,16 @@ inductive SymbolBody (dialect : Dialect) (text : String) : Nat → Nat → Prop
   | selector (selector : SymbolSelector text start stop) : SymbolBody dialect text start stop
 
 /-- Whether one of a symbol's forms can begin at `position` in
-`dialect`, just after its `#`: a quote -- in NewspeakNext either quote --,
-a character an identifier begins with, or the start of a symbol's binary
-selector, which `///` is not. -/
+`dialect`, just after its `#`: a quote -- in NewspeakNext either quote,
+but the `"""` that begins a multi-line string --, a character an
+identifier begins with, or the start of a symbol's binary selector,
+which `///` is not. -/
 -- spec: lex.symbol
 -- spec: lex.next.symbol.quoted
 def symbolFormBegins (dialect : Dialect) (text : String) (position : Nat) : Bool :=
   characterIs text position (· == '\'') ||
-    (dialect == .newspeakNext && characterIs text position (· == '"')) ||
+    (dialect == .newspeakNext && characterIs text position (· == '"') &&
+      !standsAt text position tripleQuote) ||
     characterIs text position isIdentifierStart ||
     (characterIs text position startsBinarySelector && !standsAt text position lineCommentOpening)
 
@@ -664,6 +823,7 @@ they exclude. -/
 -- spec: lex.string.double-quoted
 -- spec: lex.string.one-character
 -- spec: lex.next.string
+-- spec: lex.next.string.multi-line
 -- spec: lex.symbol
 -- spec: lex.next.symbol.quoted
 inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece) :
@@ -750,10 +910,16 @@ inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece
       Candidate dialect text previous start
         (.token ⟨.singleQuotedString, start, stop, joins previous⟩) stop
   /-- `lex.next.string`: in NewspeakNext, a string between double
-  quotes. -/
+  quotes, where no three of them begin a multi-line string. -/
   | nextDoubleQuotedString (next : dialect = .newspeakNext)
       (quote : characterAt text start = some '"')
+      (notMultiLine : standsAt text start tripleQuote = false)
       (rest : NextStringRest '"' text (start + 1) stop) :
+      Candidate dialect text previous start
+        (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
+  /-- `lex.next.string.multi-line`: in NewspeakNext, a multi-line
+  string, a double-quoted string's token. -/
+  | multiLineString (next : dialect = .newspeakNext) (string : MultiLineString text start stop) :
       Candidate dialect text previous start
         (.token ⟨.doubleQuotedString, start, stop, joins previous⟩) stop
   /-- `lex.symbol` and `lex.next.symbol.quoted`. -/
@@ -803,6 +969,8 @@ naming its rule and its position. -/
 -- spec: lex.next.string
 -- spec: lex.next.string.escape.invalid
 -- spec: lex.next.string.one-line
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
 -- spec: lex.next.symbol.quoted
 inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option Piece) :
     Nat → Refusal → Prop
@@ -879,6 +1047,12 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
       (quote : characterAt text (position + 1) = some '"')
       (fails : NextStringFails '"' text (position + 1) (position + 2) refused) :
       LexicalRefusal dialect text previous position refused
+  /-- `lex.next.string.multi-line`, `lex.next.string.indentation` and
+  `lex.next.string.escape.invalid`: in NewspeakNext, a multi-line string
+  refused. -/
+  | multiLineString (next : dialect = .newspeakNext) (quote : characterAt text position = some '"')
+      (refusal : MultiLineRefused text position refused) :
+      LexicalRefusal dialect text previous position refused
 
 /-! ## The segmentation -/
 
@@ -909,7 +1083,8 @@ inductive SegmentsFrom (dialect : Dialect) (text : String) :
   `lex.string.double-quoted`, `lex.assignment-refused`,
   `lex.literal-array-refused`, `lex.symbol`,
   `lex.next.number.separator`, `lex.next.string`,
-  `lex.next.string.escape.invalid` or `lex.next.string.one-line`), ends
+  `lex.next.string.escape.invalid`, `lex.next.string.one-line`,
+  `lex.next.string.multi-line` or `lex.next.string.indentation`), ends
   the reading. -/
   | refuse (refusal : LexicalRefusal dialect text previous position refused) :
       SegmentsFrom dialect text position previous (.error refused)

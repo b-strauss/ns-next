@@ -294,6 +294,17 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   as one (`lex.string.single-quoted`, `lex.string.one-character`).
 - `modules/text-099.ns`, `NewspeakNext class A = () ( m = ( ^'\q' ) )`:
   an unknown escape, refused (`lex.next.string.escape.invalid`).
+- `modules/text-100.ns`, a NewspeakNext method answering a multi-line
+  string: its value its lines without the closing line's indentation,
+  an empty line among them, two joined by a continuation
+  (`lex.next.string.multi-line`, `lex.next.string.indentation`,
+  `lex.next.string.continuation`, `semantics.literal.string`).
+- `modules/text-101.ns`, the same written with carriage returns and
+  line feeds, indented by tabs, a blank line of spaces the indentation
+  does not begin: each line break of the value a line feed
+  (`lex.next.string.line-ending`, `lex.next.string.indentation`).
+- `modules/text-102.ns`, a multi-line string with a line indented less
+  than its closing line, refused (`lex.next.string.indentation`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -336,3 +347,7 @@ Code bodies, each read whole in the dialect its directory names
   b"`: strings and a quoted symbol with escapes in a NewspeakNext code
   body, valued by their escapes (`lex.next.string.escape`,
   `lex.next.symbol.quoted`).
+- `code-bodies/NewspeakNext/body-009.ns`, `"""\n  a\n  """ , """\r"""`:
+  multi-line strings in a NewspeakNext code body, the second without
+  lines and so empty (`lex.next.string.multi-line`,
+  `lex.next.string.line-ending`).

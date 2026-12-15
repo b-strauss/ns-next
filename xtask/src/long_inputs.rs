@@ -1,18 +1,23 @@
 //! The `lean` group's check that the formal model's lexer and its
 //! projection read long inputs (`docs/design/formal-model.md`, "The
 //! project and its gate"): the compiled `lex-file` runs over a comment
-//! nested 10,000 deep, an identifier of one mebibyte and a mebibyte of
-//! signed numbers, `-1` again and again, each text written here into
+//! nested 10,000 deep, an identifier of one mebibyte, a mebibyte of
+//! signed numbers, `-1` again and again, and a NewspeakNext multi-line
+//! string of a mebibyte, 16,384 lines, each text written here into
 //! `target/formal-model/`, and must answer exactly the pieces each text
 //! is; then the differential run compares `ns-syntax`'s lexer with the
-//! model's over the three, through the projection, which merges every
+//! model's over the four, through the projection, which merges every
 //! sign with its number. A lexer that recursed through the native stack
 //! in proportion to its input -- a nested comment's depth as a
-//! recursion, a scanner whose call is not in tail position -- overflows
+//! recursion, a scanner whose call is not in tail position, a string's
+//! lines read or judged for their indentation line by line on the
+//! stack -- overflows
 //! the stack on one of them, and every run is refused after
 //! `TIME_LIMIT`, so that a lexer or a projection that takes time
 //! quadratic in its input -- a character read by walking the text from
-//! its start, as `signsNumber` does -- fails rather than taking hours:
+//! its start, as `signsNumber` does, or a multi-line string's lines
+//! each judged against the text from the string's start -- fails rather
+//! than taking hours:
 //! the proofs, which say nothing of the stack or of time, are not the
 //! only thing that holds the property. The pieces stay out of the gate's
 //! log; only a line a text is printed.
@@ -56,6 +61,18 @@ const NESTING: usize = 10_000;
 
 /// How long the identifier is: one mebibyte, the plan's long source.
 const IDENTIFIER_BYTES: usize = 1 << 20;
+
+/// The language id the multi-line string's text begins with, which
+/// selects NewspeakNext, and the line break after it.
+const NEXT_HEADER: &str = "NewspeakNext\n";
+
+/// How many lines the multi-line string holds, each `MULTI_LINE_WIDTH`
+/// bytes with its line break, so that the string is a mebibyte.
+const MULTI_LINE_LINES: usize = 1 << 14;
+
+/// How long each of the multi-line string's lines is with its line
+/// break: two spaces of indentation, 61 letters and a line feed.
+const MULTI_LINE_WIDTH: usize = 64;
 
 /// How many signed numbers, `-1` each, the text of signed numbers holds:
 /// a mebibyte of them.
@@ -304,6 +321,17 @@ pub fn inputs() -> Vec<LongInput> {
     signed_pieces.push_str(&format!(
         "token endOfInput {signed_length} {signed_length} joined\n"
     ));
+    let line = format!("  {}\n", "a".repeat(MULTI_LINE_WIDTH - 3));
+    let multi_line = [
+        NEXT_HEADER,
+        "\"\"\"\n",
+        &line.repeat(MULTI_LINE_LINES),
+        "  \"\"\"",
+    ]
+    .concat();
+    let multi_line_length = multi_line.len();
+    let string_start = NEXT_HEADER.len();
+    let header_end = string_start - 1;
     vec![
         LongInput {
             name: "nested-comment.ns",
@@ -325,12 +353,22 @@ pub fn inputs() -> Vec<LongInput> {
             text: "-1".repeat(SIGNED_NUMBERS).into_bytes(),
             expected: signed_pieces,
         },
+        LongInput {
+            name: "multi-line-string.ns",
+            text: multi_line.into_bytes(),
+            expected: format!(
+                "token identifier 0 {header_end} alone\n\
+                 whitespace {header_end} {string_start}\n\
+                 token doubleQuotedString {string_start} {multi_line_length} alone\n\
+                 token endOfInput {multi_line_length} {multi_line_length} joined\n"
+            ),
+        },
     ]
 }
 
 /// Each text written and lexed by the compiled `lex-file` in the formal
 /// model's directory, its output compared with the pieces it has, then
-/// the three compared with `ns-syntax`'s reading by the differential
+/// the four compared with `ns-syntax`'s reading by the differential
 /// run; every run refused after `TIME_LIMIT`, and a line a text and one
 /// for the comparison saying how long each took.
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
@@ -516,7 +554,8 @@ mod tests {
             [
                 4 * NESTING + " deep ".len(),
                 IDENTIFIER_BYTES,
-                2 * SIGNED_NUMBERS
+                2 * SIGNED_NUMBERS,
+                NEXT_HEADER.len() + 4 + MULTI_LINE_LINES * MULTI_LINE_WIDTH + 5
             ]
         );
         for input in &inputs {

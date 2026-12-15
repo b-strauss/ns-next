@@ -77,8 +77,9 @@ inductive Boundary where
   /-- A single-quoted string: `'` makes its closing quote a doubled
   one. -/
   | singleQuoted
-  /-- The empty double-quoted string `""`: `"` makes it the
-  one-character string `"""`. -/
+  /-- The empty double-quoted string `""`, alone or a symbol's: `"` makes
+  it Newspeak3's one-character string `"""`, NewspeakNext's opening of a
+  multi-line string or the `#"""` that begins no symbol. -/
   | emptyDoubleQuoted
   /-- Whitespace: more whitespace joins the run. -/
   | whitespace
@@ -296,8 +297,29 @@ def nextStringAtoms : List Atom :=
     tokenAtom .doubleQuotedString "\"it's\"" .anything,
     tokenAtom .doubleQuotedString "\"é\\t€\"" .anything,
     tokenAtom .doubleQuotedString "\"\\u{1F600}\"" .anything,
-    tokenAtom .symbol "#\"a b\"" .anything, tokenAtom .symbol "#\"\"" .anything,
+    tokenAtom .symbol "#\"a b\"" .anything, tokenAtom .symbol "#\"\"" .emptyDoubleQuoted,
     tokenAtom .symbol "#'\\n'" .anything, tokenAtom .symbol "#\"\\u{41}\"" .anything]
+
+/-- NewspeakNext's multi-line strings (`r[lex.next.string.multi-line]`,
+`r[lex.next.string.indentation]`, `r[lex.next.string.line-ending]`,
+`r[lex.next.string.continuation]`): a line feed, a carriage return and a
+line feed together and a carriage return alone after the opening and
+between lines, an indentation of spaces, of a tab and of none, no line
+at all, a blank line, one of spaces and tabs the indentation does not
+begin, a line indented further, a continuation, quotes and escapes
+inside, and characters outside ASCII. Newspeak3 reads `"""` as a
+string of one character, so they are atoms of NewspeakNext's catalogue
+alone (`catalogueOf`); a string closed is read the same whatever follows
+it. -/
+def nextMultiLineAtoms : List Atom :=
+  [tokenAtom .doubleQuotedString "\"\"\"\n  a\n  \"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\r\n\ta\r\n\t\"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\ra\r\"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\n\"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\n  a\n\n \t \n    b\n  \"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\n  a\\\n  b\n  \"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\n \"a\" \\\"\"\"\n \"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"\né€𝔸\\u{41}\\n\n\"\"\"" .anything]
 
 /-- Whitespace of each of the book's five characters, a carriage return
 and a line feed together among them. -/
@@ -332,7 +354,8 @@ Newspeak3's `||`, `<:` and strings, NewspeakNext's numbers, bars and
 strings. -/
 def catalogueOf : Dialect → List Atom
   | .newspeak3 => catalogue ++ newspeak3Atoms
-  | .newspeakNext => catalogue ++ nextNumberAtoms ++ nextBarAtoms ++ nextStringAtoms
+  | .newspeakNext =>
+    catalogue ++ nextNumberAtoms ++ nextBarAtoms ++ nextStringAtoms ++ nextMultiLineAtoms
 
 /-- NewspeakNext's numbers' count, which `docs/design/formal-model.md`
 states beside the catalogue's. -/
@@ -341,8 +364,9 @@ theorem nextNumberAtoms_length : nextNumberAtoms.length = 12 := rfl
 /-- The counts of each dialect's own atoms besides, which
 `docs/design/formal-model.md` states beside the catalogue's. -/
 theorem own_atoms_length :
-    newspeak3Atoms.length = 4 ∧ nextBarAtoms.length = 4 ∧ nextStringAtoms.length = 19 :=
-  ⟨rfl, rfl, rfl⟩
+    newspeak3Atoms.length = 4 ∧ nextBarAtoms.length = 4 ∧ nextStringAtoms.length = 19 ∧
+      nextMultiLineAtoms.length = 8 :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The catalogue's atoms are atoms of every dialect's. -/
 theorem catalogue_subset_catalogueOf (dialect : Dialect) :
@@ -350,7 +374,8 @@ theorem catalogue_subset_catalogueOf (dialect : Dialect) :
   intro atom member
   cases dialect
   · exact List.mem_append_left _ member
-  · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ member))
+  · exact List.mem_append_left _
+      (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ member)))
 
 /-- The first characters of the catalogue's atoms, each once: whatever
 follows an atom in a sequence begins with one of them. -/
@@ -548,15 +573,23 @@ def drawBoundary (atoms : List Atom) : Gen Nat := do
 
 /-- Strings NewspeakNext refuses, each near one it reads
 (`r[lex.next.string]`, `r[lex.next.string.escape.invalid]`,
-`r[lex.next.string.one-line]`): an unknown escape, `\(`, a scalar
+`r[lex.next.string.one-line]`, `r[lex.next.string.multi-line]`,
+`r[lex.next.string.indentation]`): an unknown escape, `\(`, a scalar
 value's escape just past each end of its ranges, empty, of seven digits
 or without its braces, a line break inside a string and a symbol, a
-string the text ends in after its `\`. A Newspeak3 text reads most of
-them as strings. -/
+`\` before a line break in a one-line string, a string the text ends in
+after its `\`; and a `"""` that no line break follows, directly or after
+a space, a multi-line string the text ends in, one with a line indented
+less than its closing line or by a tab where the closing line has
+spaces, one whose closing `"""` follows other text, one with an unknown
+escape, and a symbol of one. A Newspeak3 text reads most of them as
+strings. -/
 def nearMissStrings : List String :=
   ["'\\q'", "'\\(x)'", "'\\u{}'", "'\\u{1234567}'", "'\\u{110000}'", "'\\u{D800}'",
     "'\\u{dfff}'", "'\\u{41'", "'\\u41'", "\"a\nb\"", "'a\r\nb'", "#'\\x'", "#\"a\rb\"",
-    "'\\"]
+    "'a\\\nb'", "'\\", "\"\"\"a\"\"\"", "\"\"\" \n\"\"\"", "\"\"\"\n  a",
+    "\"\"\"\n  a\n b\n  \"\"\"", "\"\"\"\n\ta\n  \"\"\"", "\"\"\"\n  a \"\"\"\n  \"\"\"",
+    "\"\"\"\n  \\q\n  \"\"\"", "#\"\"\"\n  a\n  \"\"\""]
 
 /-- The near misses of one sequence, each drawn afresh. The inserted
 characters are the ones the exhaustive alphabet leaves out: `$`, an

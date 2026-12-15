@@ -191,3 +191,109 @@ fn an_unterminated_newspeaknext_string_is_refused_at_its_quote() {
     assert_refused_in_newspeak_next("a #'b", "lex.next.string", 3);
     assert_refused_in_newspeak_next("a #\"", "lex.next.string", 3);
 }
+
+/// The refusals of a NewspeakNext `source`, each its rule and the byte
+/// offset it stands at, in the order the lexer made them.
+fn refusals_in_newspeak_next(source: &str) -> Vec<(&'static str, u32)> {
+    let (_, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+    diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.rule, diagnostic.span.start))
+        .collect()
+}
+
+// spec: lex.next.string.indentation
+#[test]
+fn a_line_indented_less_is_refused() {
+    // The closing line is indented by four spaces; the line `  b` by two,
+    // refused at its start.
+    assert_refused_in_newspeak_next(
+        "a \"\"\"\n    a\n  b\n    \"\"\"",
+        "lex.next.string.indentation",
+        12,
+    );
+    // A tab is no space: the line must begin with the closing line's
+    // indentation, character for character.
+    assert_refused_in_newspeak_next("a \"\"\"\n\tb\n  \"\"\"", "lex.next.string.indentation", 6);
+    // Only the first such line is refused.
+    assert_refused_in_newspeak_next(
+        "\"\"\"\n  a\n b\nc\n  \"\"\"",
+        "lex.next.string.indentation",
+        8,
+    );
+    // An escape refused anywhere comes first: the indentation is judged
+    // once the closing line is read.
+    assert_eq!(
+        refusals_in_newspeak_next("\"\"\"\n b\n  \\q\n  \"\"\""),
+        [
+            ("lex.next.string.escape.invalid", 9),
+            ("lex.next.string.indentation", 4),
+        ]
+    );
+}
+
+// spec: lex.next.string.indentation
+#[test]
+fn a_blank_line_needs_no_indentation() {
+    for source in [
+        "\"\"\"\n    a\n\n    b\n    \"\"\"",
+        "\"\"\"\n    a\n  \n    b\n    \"\"\"",
+        "\"\"\"\n    a\n\t \t\n    b\n    \"\"\"",
+        "\"\"\"\n\n    \"\"\"",
+    ] {
+        let (_, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+        assert!(diagnostics.is_empty(), "{source:?}: {diagnostics:?}");
+    }
+}
+
+// spec: lex.next.string.multi-line
+#[test]
+fn the_opening_needs_a_line_break() {
+    assert_eq!(
+        refusals_in_newspeak_next("\"\"\"abc\"\"\"")[0],
+        ("lex.next.string.multi-line", 0)
+    );
+    assert_eq!(
+        refusals_in_newspeak_next("a \"\"\" \n  \"\"\"")[0],
+        ("lex.next.string.multi-line", 2)
+    );
+    assert_refused_in_newspeak_next("a \"\"\"", "lex.next.string.multi-line", 2);
+}
+
+// spec: lex.next.string.multi-line
+#[test]
+fn an_unterminated_multi_line_string_is_refused_at_its_opening() {
+    assert_refused_in_newspeak_next("a \"\"\"\n  b", "lex.next.string.multi-line", 2);
+    assert_refused_in_newspeak_next("a \"\"\"\n  b\n  \"\"", "lex.next.string.multi-line", 2);
+    assert_refused_in_newspeak_next("a \"\"\"\r\n", "lex.next.string.multi-line", 2);
+    // An escape refused before the end comes first, as in a one-line
+    // string.
+    assert_eq!(
+        refusals_in_newspeak_next("a \"\"\"\n \\q")[0],
+        ("lex.next.string.escape.invalid", 7)
+    );
+}
+
+// spec: lex.next.string.multi-line
+#[test]
+fn closing_quotes_after_text_are_refused_where_they_stand() {
+    assert_refused_in_newspeak_next("a \"\"\"\n  b \"\"\" c", "lex.next.string.multi-line", 10);
+}
+
+// spec: lex.next.string.continuation
+// spec: lex.next.string.escape.invalid
+#[test]
+fn a_backslash_before_a_line_break_joins_only_in_a_multi_line_string() {
+    for source in [
+        "\"\"\"\n  a\\\n  b\n  \"\"\"",
+        "\"\"\"\r\n  a\\\r\n  b\r\n  \"\"\"",
+        "\"\"\"\r  a\\\r  b\r  \"\"\"",
+    ] {
+        let (_, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+        assert!(diagnostics.is_empty(), "{source:?}: {diagnostics:?}");
+    }
+    assert_eq!(
+        refusals_in_newspeak_next("a '\\\nb'")[0],
+        ("lex.next.string.escape.invalid", 3)
+    );
+}

@@ -30,7 +30,8 @@ inductive LexicalName where
   | nextDecimalNumber | nextExponent | digits | nextRadixNumber | extendedDigits
   | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
   | binaryDigits | binaryDigit | nextBinarySelector
-  | nextString | escape | escapeCharacter | scalarDigits | surrogate | escapeDigit | nextSymbol
+  | nextString | escape | escapeCharacter | scalarDigits | surrogate | escapeDigit
+  | multiLineString | multiLineLine | indentation | lineEnding | continuation | nextSymbol
   deriving DecidableEq, Repr
 
 /-- The lexical chapter's parsing expressions over characters: a
@@ -83,7 +84,7 @@ def all : List LexicalName :=
     nextDecimalNumber, nextExponent, digits, nextRadixNumber, extendedDigits, prefixedNumber,
     hexadecimalDigits, hexadecimalDigit, octalDigits, octalDigit, binaryDigits, binaryDigit,
     nextBinarySelector, nextString, escape, escapeCharacter, scalarDigits, surrogate, escapeDigit,
-    nextSymbol]
+    multiLineString, multiLineLine, indentation, lineEnding, continuation, nextSymbol]
 
 /-- Every name is among them. -/
 theorem mem_all (name : LexicalName) : name ∈ all := by
@@ -133,6 +134,11 @@ def spelling : LexicalName → String
   | scalarDigits => "scalarDigits"
   | surrogate => "surrogate"
   | escapeDigit => "escapeDigit"
+  | multiLineString => "multiLineString"
+  | multiLineLine => "multiLineLine"
+  | indentation => "indentation"
+  | lineEnding => "lineEnding"
+  | continuation => "continuation"
   | nextSymbol => "nextSymbol"
 
 /-- The rule of the book whose block prints the production. -/
@@ -155,6 +161,10 @@ def bookRule : LexicalName → String
   | nextBinarySelector => "lex.next.binary-selector"
   | nextString => "lex.next.string"
   | escape | escapeCharacter | scalarDigits | surrogate | escapeDigit => "lex.next.string.escape"
+  | multiLineString | multiLineLine => "lex.next.string.multi-line"
+  | indentation => "lex.next.string.indentation"
+  | lineEnding => "lex.next.string.line-ending"
+  | continuation => "lex.next.string.continuation"
   | nextSymbol => "lex.next.symbol.quoted"
 
 end LexicalName
@@ -167,6 +177,15 @@ def quotedOnOneLine (quote : Char) : CharacterExpression :=
       .sequence [.notFollowedBy (.choice [.literal [quote], .literal ['\\'], .rule .lineBreak]),
         .any]]),
     .literal [quote]]
+
+/-- The quotes that open and close a NewspeakNext multi-line string. -/
+def tripleQuote : List Char := ['"', '"', '"']
+
+/-- A NewspeakNext string between two `"`, on one line: never three
+`"` together, which begin a multi-line string
+(`r[lex.next.string.multi-line]`). -/
+def doubleQuotedOnOneLine : CharacterExpression :=
+  .sequence [.notFollowedBy (.literal tripleQuote), quotedOnOneLine '"']
 
 /-- What an escape reads after its `\`: one of the escaped characters,
 or `u{`, the digits of a Unicode scalar value and `}`. -/
@@ -203,6 +222,10 @@ the comment's extent being `blockComment`'s. -/
 -- spec: lex.next.binary-selector
 -- spec: lex.next.string
 -- spec: lex.next.string.escape
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+-- spec: lex.next.string.continuation
 -- spec: lex.next.symbol.quoted
 def production : LexicalName → CharacterExpression
   | blockComment =>
@@ -277,7 +300,7 @@ def production : LexicalName → CharacterExpression
   | binaryDigits => separatedDigits (.rule binaryDigit)
   | binaryDigit => .choice [.literal ['0'], .literal ['1']]
   | nextBinarySelector => .rule symbolSelector
-  | nextString => .choice [quotedOnOneLine '\'', quotedOnOneLine '"']
+  | nextString => .choice [quotedOnOneLine '\'', doubleQuotedOnOneLine]
   | escape => .sequence [.literal ['\\'], escapeBody]
   | escapeCharacter =>
     .choice [.literal ['n'], .literal ['t'], .literal ['r'], .literal ['0'], .literal ['\\'],
@@ -294,6 +317,18 @@ def production : LexicalName → CharacterExpression
       .choice [.range '8' '9', .range 'A' 'F', .range 'a' 'f'],
       .rule escapeDigit, .rule escapeDigit, .literal ['}']]
   | escapeDigit => .choice [.rule digit, .range 'A' 'F', .range 'a' 'f']
+  | multiLineString =>
+    .sequence [.literal tripleQuote, .rule lineEnding, .star (.rule multiLineLine),
+      .rule indentation, .literal tripleQuote]
+  | multiLineLine =>
+    .sequence [.notFollowedBy (.sequence [.rule indentation, .literal tripleQuote]),
+      .star (.choice [.rule escape,
+        .sequence [.notFollowedBy (.choice [.literal tripleQuote, .literal ['\\'], .rule lineBreak]),
+          .any]]),
+      .choice [.rule continuation, .rule lineEnding]]
+  | indentation => .star (.choice [.literal [' '], .literal ['\t']])
+  | lineEnding => .choice [.literal ['\r', '\n'], .literal ['\n'], .literal ['\r']]
+  | continuation => .sequence [.literal ['\\'], .rule lineEnding]
   | nextSymbol =>
     .sequence [.literal ['#'],
       .choice [.rule nextString, .plus (.rule keyword), .rule identifier, .rule symbolSelector]]

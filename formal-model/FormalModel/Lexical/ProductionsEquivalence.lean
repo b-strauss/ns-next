@@ -1621,10 +1621,34 @@ theorem quotedOnOneLine_matches {text : String} {quote : Char} {start stop : Nat
         (.sequenceStep (characterLike_spelled.taken (holds := (· == quote)) closes (by simp))
           .sequenceEmpty))
 
-/-- A NewspeakNext string after its opening quote, either quote. -/
+/-- `"\"" … "\""` where no `"""` stands, a one-line string between
+double quotes, is the quote and a `NextStringRest` after it
+(`r[lex.next.string.multi-line]`). -/
+theorem doubleQuotedOnOneLine_matches {text : String} {start stop : Nat} :
+    Matches text start doubleQuotedOnOneLine (some stop) ↔
+      characterAt text start = some '"' ∧ standsAt text start tripleQuote = false ∧
+        NextStringRest '"' text (start + 1) stop := by
+  unfold doubleQuotedOnOneLine
+  constructor
+  · intro matched
+    obtain ⟨middle, notTriple, rest⟩ := matched.sequence_cons_some
+    have decided := Matches.not_literal_iff.mp notTriple
+    cases triple : standsAt text start tripleQuote
+    · simp only [triple, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at decided
+      subst decided
+      obtain ⟨quote, string⟩ := (quotedOnOneLine_matches (by decide) rfl).1 rest.sequence_single
+      exact ⟨quote, rfl, string⟩
+    · simp [triple] at decided
+  · rintro ⟨quote, notTriple, string⟩
+    exact .sequenceStep (Matches.not_literal_iff.mpr (by simp [notTriple]))
+      (.sequenceStep ((quotedOnOneLine_matches (by decide) rfl).2 ⟨quote, string⟩) .sequenceEmpty)
+
+/-- A NewspeakNext string after its opening quote, either quote, a
+double quote where no `"""` stands. -/
 def NextQuoted (text : String) (start stop : Nat) : Prop :=
   (characterAt text start = some '\'' ∧ NextStringRest '\'' text (start + 1) stop) ∨
-    (characterAt text start = some '"' ∧ NextStringRest '"' text (start + 1) stop)
+    (characterAt text start = some '"' ∧ standsAt text start tripleQuote = false ∧
+      NextStringRest '"' text (start + 1) stop)
 
 /-- `nextString ← "'" … "'" | "\"" … "\""`, each quote's string on one
 line with its escapes taken, is a quote and a `NextStringRest` of that
@@ -1635,17 +1659,15 @@ quote after it. -/
 theorem nextString_matches {text : String} {start stop : Nat} :
     Matches text start (.rule .nextString) (some stop) ↔ NextQuoted text start stop := by
   rw [Matches.rule_iff]
-  show Matches text start (.choice [quotedOnOneLine '\'', quotedOnOneLine '"']) (some stop) ↔ _
+  show Matches text start (.choice [quotedOnOneLine '\'', doubleQuotedOnOneLine]) (some stop) ↔ _
   constructor
   · intro matched
     cases matched with
     | choiceFirst single => exact .inl ((quotedOnOneLine_matches (by decide) rfl).1 single)
-    | choiceNext _ later =>
-      exact .inr ((quotedOnOneLine_matches (by decide) rfl).1 later.choice_single)
+    | choiceNext _ later => exact .inr (doubleQuotedOnOneLine_matches.1 later.choice_single)
   · rintro (single | double)
     · exact .choiceFirst ((quotedOnOneLine_matches (by decide) rfl).2 single)
-    · refine .choiceNext ?_
-        (.choiceFirst ((quotedOnOneLine_matches (by decide) rfl).2 double))
+    · refine .choiceNext ?_ (.choiceFirst (doubleQuotedOnOneLine_matches.2 double))
       unfold quotedOnOneLine
       exact .sequenceFails
         (characterLike_spelled.absent (by rw [characterIs_of double.1]; decide))
@@ -1656,23 +1678,468 @@ theorem nextString_absent {text : String} {position : Nat} {character : Char}
     (notDoubleQuote : character ≠ '"') :
     Matches text position (.rule .nextString) none := by
   refine .rule ?_
-  show Matches text position (.choice [quotedOnOneLine '\'', quotedOnOneLine '"']) none
-  unfold quotedOnOneLine
+  show Matches text position (.choice [quotedOnOneLine '\'', doubleQuotedOnOneLine]) none
+  have notTriple : standsAt text position tripleQuote = false := by
+    rw [show tripleQuote = '"' :: ['"', '"'] from rfl, standsAt_cons]
+    simp [at_, notDoubleQuote]
+  unfold doubleQuotedOnOneLine quotedOnOneLine
   exact .choiceNext
     (.sequenceFails (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notQuote)))
-    (.choiceNext (.sequenceFails
-      (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notDoubleQuote)))
+    (.choiceNext (.sequenceStep (.notSucceeds (.literalAbsent notTriple))
+      (.sequenceFails (.sequenceFails
+        (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notDoubleQuote)))))
       .choiceEmpty)
 
 theorem NextQuoted.deterministic {text : String} {start stop otherStop : Nat}
     (first : NextQuoted text start stop) (second : NextQuoted text start otherStop) :
     stop = otherStop := by
-  rcases first with ⟨at_, rest⟩ | ⟨at_, rest⟩ <;>
-    rcases second with ⟨otherAt, otherRest⟩ | ⟨otherAt, otherRest⟩
+  rcases first with ⟨at_, rest⟩ | ⟨at_, _, rest⟩ <;>
+    rcases second with ⟨otherAt, otherRest⟩ | ⟨otherAt, _, otherRest⟩
   · exact rest.deterministic (by decide) otherRest
   · cases same_character at_ otherAt
   · cases same_character at_ otherAt
   · exact rest.deterministic (by decide) otherRest
+
+/-! ## NewspeakNext's multi-line strings -/
+
+/-- A closing line's indentation and its `"""`, `indentation "\"\"\""`. -/
+abbrev closingPattern : CharacterExpression := .sequence [.rule .indentation, .literal tripleQuote]
+
+/-- A multi-line string line's item, `escape | !("\"\"\"" | "\\" | lineBreak) any`. -/
+abbrev lineItem : CharacterExpression :=
+  .choice [.rule .escape,
+    .sequence [.notFollowedBy (.choice [.literal tripleQuote, .literal ['\\'], .rule .lineBreak]),
+      .any]]
+
+/-- A multi-line string line's end, `continuation | lineEnding`. -/
+abbrev lineEnd : CharacterExpression := .choice [.rule .continuation, .rule .lineEnding]
+
+theorem production_multiLineLine :
+    production .multiLineLine = .sequence [.notFollowedBy closingPattern, .star lineItem, lineEnd] :=
+  rfl
+
+theorem production_multiLineString :
+    production .multiLineString = .sequence [.literal tripleQuote, .rule .lineEnding,
+      .star (.rule .multiLineLine), .rule .indentation, .literal tripleQuote] := rfl
+
+theorem characterLike_indentationItem {text : String} :
+    CharacterLike text (.choice [.literal [' '], .literal ['\t']]) isIndentation :=
+  (characterLike_choice_cons characterLike_spelled
+    (characterLike_choice_cons characterLike_spelled characterLike_choice_nil)).congr
+    (fun character => by simp [isIndentation])
+
+theorem indentation_some {text : String} {position stop : Nat} :
+    Matches text position (.rule .indentation) (some stop) ↔ Run text isIndentation position stop := by
+  rw [Matches.rule_iff]
+  exact ⟨characterLike_indentationItem.star_run, characterLike_indentationItem.run_star⟩
+
+theorem indentation_total {text : String} (position : Nat) :
+    ∃ stop, Matches text position (.rule .indentation) (some stop) := by
+  cases restAt_located : restAt text position with
+  | none =>
+    refine ⟨position, indentation_some.2 (.stop ?_)⟩
+    simp [characterIs, characterAt, restAt_located]
+  | some characters =>
+    obtain ⟨stop, run, _⟩ := run_of_dropWhile isIndentation characters restAt_located
+    exact ⟨stop, indentation_some.2 run⟩
+
+/-- A run of spaces and tabs that `"""` follows is the closing line's
+indentation, as `MultiLineLines.closing` names it. -/
+theorem closing_of_run {text : String} {position stop : Nat}
+    (run : Run text isIndentation position stop) (closes : standsAt text stop tripleQuote = true) :
+    ∃ indentation, indentation.all isIndentation = true ∧
+      standsAt text position (indentation ++ tripleQuote) = true ∧
+      stop = position + byteLength indentation := by
+  induction run with
+  | stop _ => exact ⟨[], rfl, by simpa using closes, by simp [byteLength]⟩
+  | @step position character _ first holding _ inductionHypothesis =>
+    obtain ⟨indentation, indented, stands, same⟩ := inductionHypothesis closes
+    refine ⟨character :: indentation, by simp [holding, indented], ?_, by
+      rw [byteLength_cons]; omega⟩
+    rw [List.cons_append, standsAt_cons]
+    simp [first, stands]
+
+theorem run_of_closing {text : String} {position : Nat} :
+    ∀ {indentation : List Char}, indentation.all isIndentation = true →
+      standsAt text position (indentation ++ tripleQuote) = true →
+      Run text isIndentation position (position + byteLength indentation) ∧
+        standsAt text (position + byteLength indentation) tripleQuote = true
+  | [], _, stands => by
+    refine ⟨.stop ?_, by simpa [byteLength] using stands⟩
+    have quote := standsAt_head (character := '"') (rest := ['"', '"'])
+      (by simpa [tripleQuote] using stands)
+    simp [characterIs_of quote, isIndentation]
+  | character :: indentation, indented, stands => by
+    simp only [List.all_cons, Bool.and_eq_true] at indented
+    rw [List.cons_append, standsAt_cons] at stands
+    simp only [Bool.and_eq_true, beq_iff_eq] at stands
+    obtain ⟨run, closes⟩ := run_of_closing (position := position + character.utf8Size) indented.2
+      stands.2
+    rw [byteLength_cons, ← Nat.add_assoc]
+    exact ⟨.step stands.1 indented.1 run, closes⟩
+
+theorem closingPattern_some {text : String} {position stop : Nat} :
+    Matches text position closingPattern (some stop) ↔
+      ∃ indentation, indentation.all isIndentation = true ∧
+        standsAt text position (indentation ++ tripleQuote) = true ∧
+        stop = position + byteLength (indentation ++ tripleQuote) := by
+  constructor
+  · intro matched
+    obtain ⟨middle, indentation, rest⟩ := matched.sequence_cons_some
+    obtain ⟨closes, rfl⟩ := rest.sequence_single.literal_some
+    obtain ⟨found, indented, stands, rfl⟩ := closing_of_run (indentation_some.1 indentation) closes
+    refine ⟨found, indented, stands, ?_⟩
+    simp only [byteLength, List.map_append, List.sum_append] at *
+    omega
+  · rintro ⟨indentation, indented, stands, rfl⟩
+    obtain ⟨run, closes⟩ := run_of_closing indented stands
+    have := Matches.sequenceStep (indentation_some.2 run)
+      (.sequenceStep (.literalStands closes) .sequenceEmpty)
+    simp only [byteLength, List.map_append, List.sum_append, Nat.add_assoc] at this ⊢
+    exact this
+
+/-- `closesAt` reads a closing line as `closingPattern` does. -/
+theorem closesAt_of_run {text : String} {position stop : Nat}
+    (run : Run text isIndentation position stop) :
+    closesAt text position = standsAt text stop tripleQuote := by
+  cases located : restAt text position with
+  | none =>
+    have : stop = position := by
+      cases run with
+      | stop => rfl
+      | step first => simp [characterAt, located] at first
+    subst this
+    simp [closesAt, standsAt, located]
+  | some characters =>
+    have dropped := run_dropWhile run located
+    simp [closesAt, standsAt, located, dropped]
+
+theorem closingPattern_none {text : String} {position : Nat} :
+    Matches text position closingPattern none ↔ closesAt text position = false := by
+  obtain ⟨stop, indentation⟩ := indentation_total (text := text) position
+  have run := indentation_some.1 indentation
+  rw [closesAt_of_run run]
+  constructor
+  · intro matched
+    cases matched with
+    | sequenceFails failed => cases failed.deterministic indentation
+    | sequenceStep first rest =>
+      cases first.deterministic indentation
+      cases rest with
+      | sequenceFails absent =>
+        cases absent with
+        | literalAbsent absent => exact absent
+      | sequenceStep taken empty => cases empty.sequence_nil
+  · intro absent
+    exact .sequenceStep indentation (.sequenceFails (.literalAbsent absent))
+
+theorem lineEnding_some {text : String} {position stop : Nat} :
+    Matches text position (.rule .lineEnding) (some stop) ↔ LineEnding text position stop := by
+  rw [Matches.rule_iff]
+  show Matches text position (.choice [.literal ['\r', '\n'], .literal ['\n'], .literal ['\r']])
+    (some stop) ↔ _
+  constructor
+  · intro matched
+    cases matched with
+    | choiceFirst crlf =>
+      obtain ⟨stands, rfl⟩ := crlf.literal_some
+      exact .carriageReturnLineFeed stands
+    | choiceNext crlfAbsent later =>
+      cases later with
+      | choiceFirst lineFeed =>
+        obtain ⟨stands, rfl⟩ := lineFeed.literal_some
+        exact .lineFeed (standsAt_single.1 stands)
+      | choiceNext _ last =>
+        obtain ⟨stands, rfl⟩ := last.choice_single.literal_some
+        cases crlfAbsent with
+        | literalAbsent alone => exact .carriageReturn (standsAt_single.1 stands) alone
+  · intro ending
+    cases ending with
+    | carriageReturnLineFeed stands => exact .choiceFirst (.literalStands stands)
+    | lineFeed first =>
+      refine .choiceNext (.literalAbsent ?_) (.choiceFirst (.literalStands (standsAt_single.2 first)))
+      rw [standsAt_cons]
+      simp [first]
+    | carriageReturn first alone =>
+      refine .choiceNext (.literalAbsent alone) (.choiceNext (.literalAbsent ?_)
+        (.choiceFirst (.literalStands (standsAt_single.2 first))))
+      rw [standsAt_cons]
+      simp [first]
+
+theorem lineEnding_none {text : String} {position : Nat}
+    (notBreak : characterIs text position isLineBreak = false) :
+    Matches text position (.rule .lineEnding) none := by
+  have absent : ∀ character, isLineBreak character = true →
+      standsAt text position [character] = false := by
+    intro character breaks
+    cases stands : standsAt text position [character]
+    · rfl
+    · rw [characterIs_of (standsAt_single.1 stands), breaks] at notBreak
+      cases notBreak
+  have crlfAbsent : standsAt text position ['\r', '\n'] = false := by
+    cases stands : standsAt text position ['\r', '\n']
+    · rfl
+    · rw [characterIs_of (standsAt_head stands)] at notBreak
+      cases notBreak
+  exact .rule (.choiceNext (.literalAbsent crlfAbsent) (.choiceNext (.literalAbsent (absent _ rfl))
+    (.choiceNext (.literalAbsent (absent _ rfl)) .choiceEmpty)))
+
+theorem continuation_some {text : String} {position stop : Nat} :
+    Matches text position (.rule .continuation) (some stop) ↔
+      characterAt text position = some '\\' ∧ LineEnding text (position + 1) stop := by
+  rw [Matches.rule_iff]
+  show Matches text position (.sequence [.literal ['\\'], .rule .lineEnding]) (some stop) ↔ _
+  constructor
+  · intro matched
+    obtain ⟨middle, backslash, rest⟩ := matched.sequence_cons_some
+    obtain ⟨stands, rfl⟩ := backslash.literal_some
+    exact ⟨standsAt_single.1 stands, lineEnding_some.1 rest.sequence_single⟩
+  · rintro ⟨backslash, ending⟩
+    exact .sequenceStep (.literalStands (standsAt_single.2 backslash))
+      (.sequenceStep (lineEnding_some.2 ending) .sequenceEmpty)
+
+theorem continuation_absent {text : String} {position : Nat} {character : Char}
+    (at_ : characterAt text position = some character) (notBackslash : character ≠ '\\') :
+    Matches text position (.rule .continuation) none :=
+  .rule (.sequenceFails
+    (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notBackslash)))
+
+theorem tripleQuote_absent {text : String} {position : Nat} {character : Char}
+    (at_ : characterAt text position = some character) (notQuote : character ≠ '"') :
+    standsAt text position tripleQuote = false := by
+  rw [show tripleQuote = '"' :: ['"', '"'] from rfl, standsAt_cons]
+  simp [at_, notQuote]
+
+/-- What a multi-line string's line takes no character at,
+`"\"\"\"" | "\\" | lineBreak`. -/
+abbrev excludedFromLine : CharacterExpression :=
+  .choice [.literal tripleQuote, .literal ['\\'], .rule .lineBreak]
+
+/-- A multi-line string line's plain character,
+`!("\"\"\"" | "\\" | lineBreak) any`. -/
+abbrev plainCharacter : CharacterExpression := .sequence [.notFollowedBy excludedFromLine, .any]
+
+theorem excludedFromLine_none {text : String} {position : Nat} :
+    Matches text position excludedFromLine none ↔
+      standsAt text position tripleQuote = false ∧
+        characterIs text position (· == '\\') = false ∧
+        characterIs text position isLineBreak = false := by
+  constructor
+  · intro matched
+    cases matched with
+    | choiceNext triple rest =>
+      cases rest with
+      | choiceNext backslash rest =>
+        cases rest with
+        | choiceNext lineBreak _ =>
+          cases triple with
+          | literalAbsent tripleAbsent =>
+            exact ⟨tripleAbsent, characterLike_spelled.failure backslash,
+              characterLike_lineBreak.failure lineBreak⟩
+  · rintro ⟨triple, backslash, lineBreak⟩
+    exact .choiceNext (.literalAbsent triple) (.choiceNext (characterLike_spelled.absent backslash)
+      (.choiceNext (characterLike_lineBreak.absent lineBreak) .choiceEmpty))
+
+theorem plainCharacter_some {text : String} {position stop : Nat} :
+    Matches text position plainCharacter (some stop) ↔
+      ∃ character, characterAt text position = some character ∧ character ≠ '\\' ∧
+        isLineBreak character = false ∧ standsAt text position tripleQuote = false ∧
+        stop = position + character.utf8Size := by
+  constructor
+  · intro matched
+    obtain ⟨middle, notExcluded, rest⟩ := matched.sequence_cons_some
+    obtain ⟨rfl, excluded⟩ := notExcluded.not_stop
+    obtain ⟨triple, backslash, lineBreak⟩ := excludedFromLine_none.1 excluded
+    obtain ⟨character, at_, _, rfl⟩ := characterLike_any.success rest.sequence_single
+    rw [characterIs_of at_] at backslash lineBreak
+    exact ⟨character, at_, by simpa using backslash, lineBreak, triple, rfl⟩
+  · rintro ⟨character, at_, notBackslash, notBreak, notTriple, rfl⟩
+    refine .sequenceStep (.notSucceeds (excludedFromLine_none.2 ⟨notTriple, ?_, ?_⟩))
+      (.sequenceStep (characterLike_any.taken at_ rfl) .sequenceEmpty)
+    · rw [characterIs_of at_]
+      simpa using notBackslash
+    · rw [characterIs_of at_]
+      exact notBreak
+
+/-- No escape begins at a `\` before a line break: no escape character
+is one. -/
+theorem escape_none_before_lineBreak {text : String} {position stop : Nat}
+    (backslash : characterAt text position = some '\\')
+    (ending : LineEnding text (position + 1) stop) :
+    Matches text position (.rule .escape) none := by
+  obtain ⟨after, located⟩ := restAt_of_characterAt backslash
+  cases scanning : escapeEnd ('\\' :: after) position with
+  | none => exact escapeEnd_none located scanning
+  | some scan => exact (escape_not_continuation (escapeEnd_sound located scanning) ending).elim
+
+theorem lineRest_of_star {text : String} {position middle stop : Nat}
+    (matched : Matches text position (.star lineItem) (some middle))
+    (ends : Matches text middle lineEnd (some stop)) : LineRest text position stop := by
+  generalize shape : CharacterExpression.star lineItem = written at matched
+  generalize outcome : (some middle : Option Nat) = result at matched
+  induction matched generalizing middle with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    cases ends with
+    | choiceFirst continuation =>
+      obtain ⟨backslash, ending⟩ := continuation_some.1 continuation
+      exact .continuation backslash ending
+    | choiceNext _ later => exact .ending (lineEnding_some.1 later.choice_single)
+  | starStep taken _ _ restIh =>
+    cases shape
+    cases taken with
+    | choiceFirst escaped => exact .escape escaped (restIh ends rfl outcome)
+    | choiceNext _ later =>
+      obtain ⟨character, at_, notBackslash, notBreak, notTriple, rfl⟩ :=
+        plainCharacter_some.1 later.choice_single
+      exact .character at_ notBackslash notBreak notTriple (restIh ends rfl outcome)
+  | _ => cases shape
+
+theorem star_of_lineRest {text : String} {position stop : Nat} (line : LineRest text position stop) :
+    ∃ middle, Matches text position (.star lineItem) (some middle) ∧
+      Matches text middle lineEnd (some stop) := by
+  induction line with
+  | ending ending =>
+    obtain ⟨character, at_, breaks⟩ := ending.first
+    have notBackslash : character ≠ '\\' := by
+      rintro rfl
+      cases breaks
+    have notQuote : character ≠ '"' := by
+      rintro rfl
+      cases breaks
+    have excluded : Matches text _ excludedFromLine (some (_ + character.utf8Size)) :=
+      .choiceNext (.literalAbsent (tripleQuote_absent at_ notQuote))
+        (.choiceNext (characterLike_spelled.absent (by rw [characterIs_of at_]; simpa using notBackslash))
+          (.choiceFirst (characterLike_lineBreak.taken at_ breaks)))
+    exact ⟨_, .starStop (.choiceNext (escape_absent at_ notBackslash)
+      (.choiceNext (.sequenceFails (.notFails excluded)) .choiceEmpty)),
+      .choiceNext (continuation_absent at_ notBackslash)
+        (.choiceFirst (lineEnding_some.2 ending))⟩
+  | continuation backslash ending =>
+    have excluded : Matches text _ excludedFromLine (some (_ + '\\'.utf8Size)) :=
+      .choiceNext (.literalAbsent (tripleQuote_absent backslash (by decide)))
+        (.choiceFirst (characterLike_spelled.taken (holds := (· == '\\')) backslash (by decide)))
+    exact ⟨_, .starStop (.choiceNext (escape_none_before_lineBreak backslash ending)
+      (.choiceNext (.sequenceFails (.notFails excluded)) .choiceEmpty)),
+      .choiceFirst (continuation_some.2 ⟨backslash, ending⟩)⟩
+  | escape escaped _ restIh =>
+    obtain ⟨middle, items, ends⟩ := restIh
+    exact ⟨middle, .starStep (.choiceFirst escaped) items, ends⟩
+  | character at_ notBackslash notBreak notTriple _ restIh =>
+    obtain ⟨middle, items, ends⟩ := restIh
+    exact ⟨middle, .starStep (.choiceNext (escape_absent at_ notBackslash)
+      (.choiceFirst (plainCharacter_some.2 ⟨_, at_, notBackslash, notBreak, notTriple, rfl⟩)))
+      items, ends⟩
+
+theorem multiLineLine_some {text : String} {position stop : Nat} :
+    Matches text position (.rule .multiLineLine) (some stop) ↔
+      closesAt text position = false ∧ LineRest text position stop := by
+  rw [Matches.rule_iff, production_multiLineLine]
+  constructor
+  · intro matched
+    obtain ⟨middle, notClosing, rest⟩ := matched.sequence_cons_some
+    obtain ⟨rfl, closingFails⟩ := notClosing.not_stop
+    obtain ⟨itemsStop, items, rest⟩ := rest.sequence_cons_some
+    exact ⟨closingPattern_none.1 closingFails, lineRest_of_star items rest.sequence_single⟩
+  · rintro ⟨notClosing, line⟩
+    obtain ⟨middle, items, ends⟩ := star_of_lineRest line
+    exact .sequenceStep (.notSucceeds (closingPattern_none.2 notClosing))
+      (.sequenceStep items (.sequenceStep ends .sequenceEmpty))
+
+theorem multiLineLine_none_of_closing {text : String} {position : Nat} {indentation : List Char}
+    (indented : indentation.all isIndentation = true)
+    (closes : standsAt text position (indentation ++ tripleQuote) = true) :
+    Matches text position (.rule .multiLineLine) none :=
+  .rule (.sequenceFails (.notFails (closingPattern_some.2 ⟨indentation, indented, closes, rfl⟩)))
+
+theorem MultiLineLines.closing_data {text : String} {position closingStart : Nat}
+    {starts : List Nat} {indentation : List Char}
+    (lines : MultiLineLines text position starts indentation closingStart) :
+    indentation.all isIndentation = true ∧
+      standsAt text closingStart (indentation ++ tripleQuote) = true := by
+  induction lines with
+  | closing indented closes => exact ⟨indented, closes⟩
+  | line _ _ _ restIh => exact restIh
+
+theorem lines_of_star {text : String} {position closing stop : Nat}
+    (matched : Matches text position (.star (.rule .multiLineLine)) (some closing))
+    (closes : Matches text closing closingPattern (some stop)) :
+    ∃ starts indentation, MultiLineLines text position starts indentation closing ∧
+      stop = closing + byteLength (indentation ++ tripleQuote) := by
+  generalize shape : CharacterExpression.star (.rule .multiLineLine) = written at matched
+  generalize outcome : (some closing : Option Nat) = result at matched
+  induction matched generalizing closing with
+  | starStop _ =>
+    cases shape
+    cases outcome
+    obtain ⟨indentation, indented, stands, rfl⟩ := closingPattern_some.1 closes
+    exact ⟨[], indentation, .closing indented stands, rfl⟩
+  | starStep taken _ _ restIh =>
+    cases shape
+    obtain ⟨notClosing, line⟩ := multiLineLine_some.1 taken
+    obtain ⟨starts, indentation, lines, rfl⟩ := restIh closes rfl outcome
+    exact ⟨_, indentation, .line notClosing line lines, rfl⟩
+  | _ => cases shape
+
+theorem star_of_lines {text : String} {position closingStart : Nat} {starts : List Nat}
+    {indentation : List Char}
+    (lines : MultiLineLines text position starts indentation closingStart) :
+    Matches text position (.star (.rule .multiLineLine)) (some closingStart) := by
+  induction lines with
+  | closing indented closes => exact .starStop (multiLineLine_none_of_closing indented closes)
+  | line notClosing line _ restIh => exact .starStep (multiLineLine_some.2 ⟨notClosing, line⟩) restIh
+
+/-- A multi-line string as its production reads it: its opening `"""`,
+its line break, its lines and its closing line, before the indentation
+of its lines is judged. -/
+def MultiLineShape (text : String) (start stop : Nat) : Prop :=
+  ∃ first starts indentation closingStart, standsAt text start tripleQuote = true ∧
+    LineEnding text (start + 3) first ∧ MultiLineLines text first starts indentation closingStart ∧
+    stop = closingStart + byteLength (indentation ++ tripleQuote)
+
+/-- `multiLineString ← "\"\"\"" lineEnding multiLineLine* indentation "\"\"\""`,
+each line `!(indentation "\"\"\"") (escape | !("\"\"\"" | "\\" | lineBreak) any)*
+(continuation | lineEnding)`, is the opening `"""`, a line break and a
+`MultiLineLines` to the closing `"""`. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.line-ending
+-- spec: lex.next.string.continuation
+theorem multiLineString_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .multiLineString) (some stop) ↔ MultiLineShape text start stop := by
+  rw [Matches.rule_iff, production_multiLineString]
+  constructor
+  · intro matched
+    obtain ⟨afterQuotes, opening, rest⟩ := matched.sequence_cons_some
+    obtain ⟨opens, rfl⟩ := opening.literal_some
+    obtain ⟨first, ending, rest⟩ := rest.sequence_cons_some
+    obtain ⟨closing, lines, rest⟩ := rest.sequence_cons_some
+    obtain ⟨starts, indentation, read, rfl⟩ := lines_of_star lines rest
+    exact ⟨first, starts, indentation, closing, opens, lineEnding_some.1 ending, read, rfl⟩
+  · rintro ⟨first, starts, indentation, closingStart, opens, ending, lines, rfl⟩
+    obtain ⟨indented, closes⟩ := lines.closing_data
+    exact .sequenceStep (.literalStands opens) (.sequenceStep (lineEnding_some.2 ending)
+      (.sequenceStep (star_of_lines lines)
+        (closingPattern_some.2 ⟨indentation, indented, closes, rfl⟩)))
+
+/-- A multi-line string is its production's reading whose every line
+the closing line's indentation begins or is blank, the condition
+`r[lex.next.string.indentation]` states beside the production. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+theorem multiLineString_iff {text : String} {start stop : Nat} :
+    MultiLineString text start stop ↔
+      ∃ first starts indentation closingStart, standsAt text start tripleQuote = true ∧
+        LineEnding text (start + 3) first ∧
+        MultiLineLines text first starts indentation closingStart ∧
+        stop = closingStart + byteLength (indentation ++ tripleQuote) ∧
+        starts.all (lineIndented text indentation) = true := by
+  constructor
+  · intro string
+    cases string with
+    | intro opens ending lines indented => exact ⟨_, _, _, _, opens, ending, lines, rfl, indented⟩
+  · rintro ⟨first, starts, indentation, closingStart, opens, ending, lines, rfl, indented⟩
+    exact .intro opens ending lines indented
 
 /-! ## Symbols -/
 
@@ -1731,7 +2198,9 @@ theorem SymbolBody.shape_iff {dialect : Dialect} {text : String} {start stop : N
     cases body with
     | string three quote rest => subst three; exact .inl ⟨quote, rest⟩
     | nextSingleQuoted next quote rest => subst next; exact .inl (.inl ⟨quote, rest⟩)
-    | nextDoubleQuoted next quote rest => subst next; exact .inl (.inr ⟨quote, rest⟩)
+    | nextDoubleQuoted next quote notMultiLine rest =>
+      subst next
+      exact .inl (.inr ⟨quote, notMultiLine, rest⟩)
     | keywords keywords => exact .inr (.inl keywords)
     | identifier name => exact .inr (.inr (.inl name))
     | selector selector => exact .inr (.inr (.inr selector))
@@ -1739,9 +2208,9 @@ theorem SymbolBody.shape_iff {dialect : Dialect} {text : String} {start stop : N
     · cases dialect with
       | newspeak3 => exact .string rfl string.1 string.2
       | newspeakNext =>
-        rcases string with ⟨quote, rest⟩ | ⟨quote, rest⟩
+        rcases string with ⟨quote, rest⟩ | ⟨quote, notMultiLine, rest⟩
         · exact .nextSingleQuoted rfl quote rest
-        · exact .nextDoubleQuoted rfl quote rest
+        · exact .nextDoubleQuoted rfl quote notMultiLine rest
     · exact .keywords keywords
     · exact .identifier name
     · exact .selector selector
@@ -1921,7 +2390,7 @@ theorem nextSymbolBody_matches {text : String} {position stop : Nat} :
     (fun one other => one.deterministic other)
     (fun quoted => ?_)
     (fun at_ begins => nextString_absent at_ ?_ ?_)
-  · rcases quoted with ⟨quote, _⟩ | ⟨quote, _⟩
+  · rcases quoted with ⟨quote, _⟩ | ⟨quote, _, _⟩
     · exact ⟨_, quote, by decide, by decide⟩
     · exact ⟨_, quote, by decide, by decide⟩
   · rintro rfl
