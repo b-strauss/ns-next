@@ -425,7 +425,13 @@ whenever it succeeds, and `!x` and `&x` read nothing, succeeding where
 each reference to its name read as a literal of the characters `x`
 read; a reference outside the body of its capture reads nothing, and
 fails. An expression without a capture reads by the other constructors
-alone, as it did before captures were part of the notation. -/
+alone, as it did before captures were part of the notation: its
+substitution leaves it as it is (`substitute_of_not_mentions`), and
+where it is capture-free through every production it reaches no
+derivation of it takes a capture's or a reference's constructor
+(`Matches.toPlainMatches`, `matches_iff_plainMatches`), which holds of
+every production but the raw strings' (`withoutCaptures_closed`,
+`production_matches_iff_plainMatches`). -/
 inductive Matches (text : String) : Nat → CharacterExpression → Option Nat → Prop
   | literalStands (stands : standsAt text position spelling = true) :
       Matches text position (.literal spelling) (some (position + byteLength spelling))
@@ -668,5 +674,309 @@ theorem Matches.le {text : String} {position : Nat} {expression : CharacterExpre
     intro stop same
     cases same
     all_goals omega
+
+/-! ## Productions without captures
+
+A capture and its reference are the notation's newest constructors,
+which only the raw strings' productions use. An expression that holds
+no reference to a name is what its substitution leaves it
+(`substitute_of_not_mentions`), and an expression capture-free through
+every production it reaches reads by the other constructors alone
+(`matches_iff_plainMatches`): `PlainMatches`, `Matches` without
+`captureTaken`, `captureFails` and `referenceUnbound`, is its relation,
+so that every production but the raw strings' reads as it did before
+captures were part of the notation (`production_matches_iff_plainMatches`). -/
+
+mutual
+
+/-- Whether `expression` holds a reference to `name` that a capture of
+it inside does not bind. -/
+def CharacterExpression.mentions (name : String) : CharacterExpression → Bool
+  | .reference other => other == name
+  | .sequence items => CharacterExpression.mentionsAny name items
+  | .choice alternatives => CharacterExpression.mentionsAny name alternatives
+  | .star inner | .plus inner | .optional inner | .notFollowedBy inner | .followedBy inner =>
+    inner.mentions name
+  | .capture other captured body =>
+    captured.mentions name || (other != name && body.mentions name)
+  | _ => false
+
+/-- Whether one of `expressions` mentions `name`. -/
+def CharacterExpression.mentionsAny (name : String) : List CharacterExpression → Bool
+  | [] => false
+  | expression :: expressions =>
+    expression.mentions name || CharacterExpression.mentionsAny name expressions
+
+end
+
+mutual
+
+/-- An expression's substitution of `name` leaves it as it is where it
+holds no reference to `name`. -/
+theorem CharacterExpression.substitute_of_not_mentions (name : String) (spelling : List Char) :
+    (expression : CharacterExpression) → expression.mentions name = false →
+      expression.substitute name spelling = expression
+  | .literal _, _ | .range _ _, _ | .any, _ | .characterClass _ _, _ | .rule _, _ => by
+    simp [CharacterExpression.substitute]
+  | .reference other, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute, absent]
+  | .sequence items, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute,
+      CharacterExpression.substituteAll_of_not_mentions name spelling items absent]
+  | .choice alternatives, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute,
+      CharacterExpression.substituteAll_of_not_mentions name spelling alternatives absent]
+  | .star inner, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute,
+      CharacterExpression.substitute_of_not_mentions name spelling inner absent]
+  | .plus inner, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute,
+      CharacterExpression.substitute_of_not_mentions name spelling inner absent]
+  | .optional inner, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute,
+      CharacterExpression.substitute_of_not_mentions name spelling inner absent]
+  | .notFollowedBy inner, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute,
+      CharacterExpression.substitute_of_not_mentions name spelling inner absent]
+  | .followedBy inner, absent => by
+    simp only [CharacterExpression.mentions] at absent
+    simp [CharacterExpression.substitute,
+      CharacterExpression.substitute_of_not_mentions name spelling inner absent]
+  | .capture other captured body, absent => by
+    simp only [CharacterExpression.mentions, Bool.or_eq_false_iff] at absent
+    obtain ⟨capturedAbsent, bodyAbsent⟩ := absent
+    have capturedSame := CharacterExpression.substitute_of_not_mentions name spelling captured
+      capturedAbsent
+    by_cases same : other = name
+    · simp [CharacterExpression.substitute, same, capturedSame]
+    · have bodyMentions : body.mentions name = false := by simpa [same] using bodyAbsent
+      simp [CharacterExpression.substitute, same, capturedSame,
+        CharacterExpression.substitute_of_not_mentions name spelling body bodyMentions]
+
+/-- Each of `expressions` that holds no reference to `name` is left as
+it is. -/
+theorem CharacterExpression.substituteAll_of_not_mentions (name : String)
+    (spelling : List Char) :
+    (expressions : List CharacterExpression) → CharacterExpression.mentionsAny name expressions = false →
+      CharacterExpression.substituteAll name spelling expressions = expressions
+  | [], _ => by simp [CharacterExpression.substituteAll]
+  | expression :: expressions, absent => by
+    simp only [CharacterExpression.mentionsAny, Bool.or_eq_false_iff] at absent
+    simp [CharacterExpression.substituteAll,
+      CharacterExpression.substitute_of_not_mentions name spelling expression absent.1,
+      CharacterExpression.substituteAll_of_not_mentions name spelling expressions absent.2]
+
+end
+
+mutual
+
+/-- Whether `expression` holds no capture and no reference, and names
+only productions `allowed` admits. -/
+def CharacterExpression.captureFree (allowed : LexicalName → Bool) :
+    CharacterExpression → Bool
+  | .rule name => allowed name
+  | .sequence items => CharacterExpression.captureFreeAll allowed items
+  | .choice alternatives => CharacterExpression.captureFreeAll allowed alternatives
+  | .star inner | .plus inner | .optional inner | .notFollowedBy inner | .followedBy inner =>
+    inner.captureFree allowed
+  | .capture _ _ _ | .reference _ => false
+  | _ => true
+
+/-- Whether each of `expressions` is capture-free. -/
+def CharacterExpression.captureFreeAll (allowed : LexicalName → Bool) :
+    List CharacterExpression → Bool
+  | [] => true
+  | expression :: expressions =>
+    expression.captureFree allowed && CharacterExpression.captureFreeAll allowed expressions
+
+end
+
+/-- `Matches` without a capture and a reference: what an expression
+reads by the notation's other constructors alone. -/
+inductive PlainMatches (text : String) : Nat → CharacterExpression → Option Nat → Prop
+  | literalStands (stands : standsAt text position spelling = true) :
+      PlainMatches text position (.literal spelling) (some (position + byteLength spelling))
+  | literalAbsent (absent : standsAt text position spelling = false) :
+      PlainMatches text position (.literal spelling) none
+  | rangeTaken (first : characterAt text position = some character)
+      (within : inRange low high character = true) :
+      PlainMatches text position (.range low high) (some (position + character.utf8Size))
+  | rangeAbsent (absent : characterIs text position (inRange low high) = false) :
+      PlainMatches text position (.range low high) none
+  | anyTaken (first : characterAt text position = some character) :
+      PlainMatches text position .any (some (position + character.utf8Size))
+  | anyAbsent (ends : characterAt text position = none) : PlainMatches text position .any none
+  | classTaken (first : characterAt text position = some character)
+      (holding : holds character = true) :
+      PlainMatches text position (.characterClass name holds)
+        (some (position + character.utf8Size))
+  | classAbsent (absent : characterIs text position holds = false) :
+      PlainMatches text position (.characterClass name holds) none
+  | rule (inner : PlainMatches text position (production name) result) :
+      PlainMatches text position (.rule name) result
+  | sequenceEmpty : PlainMatches text position (.sequence []) (some position)
+  | sequenceFails (first : PlainMatches text position item none) :
+      PlainMatches text position (.sequence (item :: items)) none
+  | sequenceStep (first : PlainMatches text position item (some middle))
+      (rest : PlainMatches text middle (.sequence items) result) :
+      PlainMatches text position (.sequence (item :: items)) result
+  | choiceEmpty : PlainMatches text position (.choice []) none
+  | choiceFirst (first : PlainMatches text position alternative (some stop)) :
+      PlainMatches text position (.choice (alternative :: alternatives)) (some stop)
+  | choiceNext (first : PlainMatches text position alternative none)
+      (rest : PlainMatches text position (.choice alternatives) result) :
+      PlainMatches text position (.choice (alternative :: alternatives)) result
+  | starStop (inner : PlainMatches text position expression none) :
+      PlainMatches text position (.star expression) (some position)
+  | starStep (inner : PlainMatches text position expression (some middle))
+      (rest : PlainMatches text middle (.star expression) result) :
+      PlainMatches text position (.star expression) result
+  | plusFails (inner : PlainMatches text position expression none) :
+      PlainMatches text position (.plus expression) none
+  | plusStep (inner : PlainMatches text position expression (some middle))
+      (rest : PlainMatches text middle (.star expression) result) :
+      PlainMatches text position (.plus expression) result
+  | optionalTaken (inner : PlainMatches text position expression (some stop)) :
+      PlainMatches text position (.optional expression) (some stop)
+  | optionalAbsent (inner : PlainMatches text position expression none) :
+      PlainMatches text position (.optional expression) (some position)
+  | notSucceeds (inner : PlainMatches text position expression none) :
+      PlainMatches text position (.notFollowedBy expression) (some position)
+  | notFails (inner : PlainMatches text position expression (some stop)) :
+      PlainMatches text position (.notFollowedBy expression) none
+  | andSucceeds (inner : PlainMatches text position expression (some stop)) :
+      PlainMatches text position (.followedBy expression) (some position)
+  | andFails (inner : PlainMatches text position expression none) :
+      PlainMatches text position (.followedBy expression) none
+
+/-- What an expression reads by the constructors other than a capture's
+and a reference's, `Matches` reads too. -/
+theorem PlainMatches.toMatches {text : String} {position : Nat}
+    {expression : CharacterExpression} {result : Option Nat}
+    (matched : PlainMatches text position expression result) :
+    Matches text position expression result := by
+  induction matched with
+  | literalStands stands => exact .literalStands stands
+  | literalAbsent absent => exact .literalAbsent absent
+  | rangeTaken first within => exact .rangeTaken first within
+  | rangeAbsent absent => exact .rangeAbsent absent
+  | anyTaken first => exact .anyTaken first
+  | anyAbsent ends => exact .anyAbsent ends
+  | classTaken first holding => exact .classTaken first holding
+  | classAbsent absent => exact .classAbsent absent
+  | rule _ innerIh => exact .rule innerIh
+  | sequenceEmpty => exact .sequenceEmpty
+  | sequenceFails _ firstIh => exact .sequenceFails firstIh
+  | sequenceStep _ _ firstIh restIh => exact .sequenceStep firstIh restIh
+  | choiceEmpty => exact .choiceEmpty
+  | choiceFirst _ firstIh => exact .choiceFirst firstIh
+  | choiceNext _ _ firstIh restIh => exact .choiceNext firstIh restIh
+  | starStop _ innerIh => exact .starStop innerIh
+  | starStep _ _ innerIh restIh => exact .starStep innerIh restIh
+  | plusFails _ innerIh => exact .plusFails innerIh
+  | plusStep _ _ innerIh restIh => exact .plusStep innerIh restIh
+  | optionalTaken _ innerIh => exact .optionalTaken innerIh
+  | optionalAbsent _ innerIh => exact .optionalAbsent innerIh
+  | notSucceeds _ innerIh => exact .notSucceeds innerIh
+  | notFails _ innerIh => exact .notFails innerIh
+  | andSucceeds _ innerIh => exact .andSucceeds innerIh
+  | andFails _ innerIh => exact .andFails innerIh
+
+/-- Where every production `allowed` admits is capture-free through the
+productions `allowed` admits (`closed`), an expression capture-free so
+reads by `Matches` only what it reads without a capture's and a
+reference's constructors: no derivation of it takes `captureTaken`,
+`captureFails` or `referenceUnbound`. -/
+theorem Matches.toPlainMatches {allowed : LexicalName → Bool}
+    (closed : ∀ name, allowed name = true → (production name).captureFree allowed = true)
+    {text : String} {position : Nat} {expression : CharacterExpression}
+    {result : Option Nat} (matched : Matches text position expression result) :
+    expression.captureFree allowed = true → PlainMatches text position expression result := by
+  induction matched with
+  | literalStands stands => exact fun _ => .literalStands stands
+  | literalAbsent absent => exact fun _ => .literalAbsent absent
+  | rangeTaken first within => exact fun _ => .rangeTaken first within
+  | rangeAbsent absent => exact fun _ => .rangeAbsent absent
+  | anyTaken first => exact fun _ => .anyTaken first
+  | anyAbsent ends => exact fun _ => .anyAbsent ends
+  | classTaken first holding => exact fun _ => .classTaken first holding
+  | classAbsent absent => exact fun _ => .classAbsent absent
+  | @rule _ name _ _ innerIh =>
+    intro free
+    simp only [CharacterExpression.captureFree] at free
+    exact .rule (innerIh (closed name free))
+  | sequenceEmpty => exact fun _ => .sequenceEmpty
+  | sequenceFails _ firstIh =>
+    intro free
+    simp only [CharacterExpression.captureFree, CharacterExpression.captureFreeAll,
+      Bool.and_eq_true] at free
+    exact .sequenceFails (firstIh free.1)
+  | sequenceStep _ _ firstIh restIh =>
+    intro free
+    simp only [CharacterExpression.captureFree, CharacterExpression.captureFreeAll,
+      Bool.and_eq_true] at free
+    exact .sequenceStep (firstIh free.1) (restIh free.2)
+  | choiceEmpty => exact fun _ => .choiceEmpty
+  | choiceFirst _ firstIh =>
+    intro free
+    simp only [CharacterExpression.captureFree, CharacterExpression.captureFreeAll,
+      Bool.and_eq_true] at free
+    exact .choiceFirst (firstIh free.1)
+  | choiceNext _ _ firstIh restIh =>
+    intro free
+    simp only [CharacterExpression.captureFree, CharacterExpression.captureFreeAll,
+      Bool.and_eq_true] at free
+    exact .choiceNext (firstIh free.1) (restIh free.2)
+  | starStop _ innerIh => exact fun free => .starStop (innerIh free)
+  | starStep _ _ innerIh restIh => exact fun free => .starStep (innerIh free) (restIh free)
+  | plusFails _ innerIh => exact fun free => .plusFails (innerIh free)
+  | plusStep _ _ innerIh restIh => exact fun free => .plusStep (innerIh free) (restIh free)
+  | optionalTaken _ innerIh => exact fun free => .optionalTaken (innerIh free)
+  | optionalAbsent _ innerIh => exact fun free => .optionalAbsent (innerIh free)
+  | notSucceeds _ innerIh => exact fun free => .notSucceeds (innerIh free)
+  | notFails _ innerIh => exact fun free => .notFails (innerIh free)
+  | andSucceeds _ innerIh => exact fun free => .andSucceeds (innerIh free)
+  | andFails _ innerIh => exact fun free => .andFails (innerIh free)
+  | captureTaken => intro free; simp [CharacterExpression.captureFree] at free
+  | captureFails => intro free; simp [CharacterExpression.captureFree] at free
+  | referenceUnbound => intro free; simp [CharacterExpression.captureFree] at free
+
+/-- An expression capture-free through every production it reaches
+reads by `Matches` as by `PlainMatches`. -/
+theorem matches_iff_plainMatches {allowed : LexicalName → Bool}
+    (closed : ∀ name, allowed name = true → (production name).captureFree allowed = true)
+    {text : String} {position : Nat} {expression : CharacterExpression}
+    {result : Option Nat} (free : expression.captureFree allowed = true) :
+    Matches text position expression result ↔ PlainMatches text position expression result :=
+  ⟨fun matched => matched.toPlainMatches closed free, PlainMatches.toMatches⟩
+
+/-- The productions that hold no capture: every one but the raw
+strings'. -/
+def withoutCaptures (name : LexicalName) : Bool :=
+  !(name == .rawString || name == .rawMultiLineString)
+
+/-- Every production but the raw strings' is capture-free through every
+production it reaches. -/
+theorem withoutCaptures_closed :
+    ∀ name, withoutCaptures name = true →
+      (production name).captureFree withoutCaptures = true := by
+  intro name
+  cases name <;> decide
+
+/-- Every production but the raw strings' reads as it did before
+captures were part of the notation: by `PlainMatches`. -/
+theorem production_matches_iff_plainMatches {name : LexicalName}
+    (plain : withoutCaptures name = true) {text : String} {position : Nat}
+    {result : Option Nat} :
+    Matches text position (production name) result ↔
+      PlainMatches text position (production name) result :=
+  matches_iff_plainMatches withoutCaptures_closed (withoutCaptures_closed name plain)
 
 end FormalModel.Lexical

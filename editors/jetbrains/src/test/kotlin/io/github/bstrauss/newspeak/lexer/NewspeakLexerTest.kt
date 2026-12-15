@@ -192,4 +192,21 @@ class NewspeakLexerTest {
         val text = "class M = Object new ( | x ::= 'é'. | ) ( public f = ( ^x := 😀 (* open"
         assertEquals(text, lexAll(text).joinToString("") { (_, tokenText) -> tokenText })
     }
+
+    /**
+     * Raw strings of 400,000 `#`s and 400,000 quotes or closing `\"\"\"`s that
+     * no `#` follows are read in linear time: each quote looks at the chars
+     * after it until the first that is no `#`. Read so, they take a few
+     * hundredths of a second; a check that built the closing `#`s at every
+     * quote took time quadratic in the text, over a minute, which the
+     * timeout refuses.
+     */
+    @Test(timeout = 10_000) fun aRawStringOfManyHashesAndQuotesIsReadInLinearTime() {
+        val count = 400_000
+        val hashes = "#".repeat(count)
+        val oneLine = "NewspeakNext\nr" + hashes + "\"a" + "\"".repeat(count)
+        assertEquals(oneLine, lexAll(oneLine).joinToString("") { (_, tokenText) -> tokenText })
+        val multiLine = "NewspeakNext\nr" + hashes + "\"\"\"\n" + "\"\"\"\n".repeat(count)
+        assertEquals(multiLine, lexAll(multiLine).joinToString("") { (_, tokenText) -> tokenText })
+    }
 }

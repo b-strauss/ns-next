@@ -12,7 +12,10 @@ characters, each production `nonterminal ← …`: `"x"` is the character
 and option, and `!x` a position where `x` does not follow. `name:x` reads
 `x` and names the characters it read, and `name` in what follows it
 reads those characters again, so that `hashes:"#"* "\"" … "\"" hashes`
-ends with as many `#` as it began with. An optional or repeated part is
+ends with as many `#` as it began with. `name:` binds looser than `*`,
+`+`, `?` and `!` and tighter than a sequence: `hashes:"#"*` names the
+whole run of `#`, and what follows it is the rest of the sequence it
+stands in. An optional or repeated part is
 taken whenever it matches, and of alternatives the first that matches
 wins. Throughout this book a production written `←`
 is read so, as a parsing expression grammar reads it, and one written

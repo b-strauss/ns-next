@@ -524,9 +524,20 @@ class NewspeakLexer : LexerBase() {
     private fun closingStands(hashes: Int): Boolean =
         standsAt(0, MULTI_LINE_QUOTES) && hashesStand(MULTI_LINE_QUOTES.length, hashes)
 
-    /** `hashes_stand`: whether [count] `#`s stand [offset] chars past the cursor. */
-    private fun hashesStand(offset: Int, count: Int): Boolean =
-        standsAt(offset, "#".repeat(count))
+    /**
+     * `hashes_stand`: whether [count] `#`s stand [offset] chars past the
+     * cursor. It stops at the first char that is no `#` and builds no string,
+     * so that a raw string of many `#`s and many quotes is read in linear
+     * time.
+     */
+    private fun hashesStand(offset: Int, count: Int): Boolean {
+        val start = position + offset
+        if (start + count > bufferEnd) return false
+        for (index in start until start + count) {
+            if (buffer[index] != '#') return false
+        }
+        return true
+    }
 
     /**
      * `raw_prefix_stands`: whether a NewspeakNext raw string's prefix stands

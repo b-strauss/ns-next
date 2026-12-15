@@ -503,7 +503,13 @@ a back-reference, as pest's `PUSH` and `PEEK` do: `name:x` reads `x`,
 then what follows it with each reference `name` read as a literal of
 the characters `x` read, and a reference outside its capture fails; an
 expression without a capture reads by the other constructors alone, as
-it did before. The raw strings' productions are then printed and proved
+it did before: its substitution leaves it as it is
+(`substitute_of_not_mentions`), and one capture-free through every
+production it reaches reads by `Matches` as by `PlainMatches`, `Matches`
+without the capture's and the reference's constructors
+(`matches_iff_plainMatches`), which every production but the raw
+strings' is (`withoutCaptures_closed`,
+`production_matches_iff_plainMatches`). The raw strings' productions are then printed and proved
 as every other is (`rawString_matches`, `rawMultiLineString_matches`),
 the capture read as the count of `#`s the relations name; an infinite
 family of productions, one for each count, and prose beside a
