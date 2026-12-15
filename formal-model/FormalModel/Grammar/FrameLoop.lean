@@ -309,10 +309,9 @@ the choice hands on. -/
 def LevelFrom (alternative : Nat) (pending : Option RefusalRule) (start : Position)
     (depth : Nat) : Prop :=
   ∀ node, EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled alternative
-      pending
-      start depth node →
-    EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none start depth
-        node
+      pending start depth node →
+    EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none
+        start depth node
 
 /-- What an alternative answers where its tail call failed with
 `failed`, by the layers around the call: an optional part's saved
@@ -348,8 +347,7 @@ def FrameSound (base : Nat) (frame : Frame) (innerStart : Position) (innerDepth 
     LevelFrom table tokens dialect nonterminal alternatives labeled frame.alternative frame.pending
       frame.start frame.depth ∧
     ∀ inner, EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none
-        innerStart
-        innerDepth inner →
+        innerStart innerDepth inner →
       ∃ expression result, alternatives[frame.alternative]? = some expression ∧
         Evaluates table tokens dialect expression frame.start frame.depth result ∧
         FrameAnswer frame.accumulated frame.layers inner result
@@ -360,8 +358,7 @@ def FramesSound (base : Nat) : Position → Nat → List Frame → Prop
   | _, _, [] => True
   | innerStart, innerDepth, frame :: below =>
     FrameSound table tokens dialect nonterminal alternatives labeled base frame innerStart
-        innerDepth ∧
-      FramesSound base frame.start frame.depth below
+      innerDepth ∧ FramesSound base frame.start frame.depth below
 
 end Frames
 
@@ -383,8 +380,7 @@ theorem propagate_success :
       {rest : Position},
       FramesSound table tokens dialect nonterminal alternatives labeled base start depth frames →
         EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none start
-            depth
-            (.success tree rest) →
+            depth (.success tree rest) →
           EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none
             (outermost start depth frames).1 (outermost start depth frames).2
             (.success (assemble nonterminal frames tree) rest)
@@ -402,8 +398,7 @@ theorem propagate_unwind :
     ∀ {frames : List Frame} {start : Position} {depth : Nat} {result : Option RefusalRule},
       FramesSound table tokens dialect nonterminal alternatives labeled base start depth frames →
         EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none start
-            depth
-            (.ofFailure result) →
+            depth (.ofFailure result) →
           (∀ {outcome : NodeOutcome},
             unwind nonterminal alternatives.length labeled frames result = .done outcome →
               EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none
@@ -416,11 +411,9 @@ theorem propagate_unwind :
               alternative < alternatives.length ∧ Weighed tokens position remaining ∧
                 remaining ≤ base ∧
                 LevelFrom table tokens dialect nonterminal alternatives labeled alternative held
-                    position
-                  retryDepth ∧
+                  position retryDepth ∧
                 FramesSound table tokens dialect nonterminal alternatives labeled base position
-                    retryDepth
-                  below ∧
+                  retryDepth below ∧
                 outermost position retryDepth below = outermost start depth frames)
   | [], _, _, result, _, level => by
     refine ⟨?_, ?_⟩
@@ -584,8 +577,8 @@ theorem ShapeAnswer.throwing {accumulated mine : List DerivationTree} {layers : 
 what the alternative answers for each answer of the call; an
 alternative completed; or its failure or throw. -/
 def DescentSound (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
-    (dialect : Dialect) (nullable : List Nonterminal) (nonterminal : Nonterminal) (expression :
-        PegExpression)
+    (dialect : Dialect) (nullable : List Nonterminal) (nonterminal : Nonterminal)
+    (expression : PegExpression)
     (position : Position) (positionRemaining depth : Nat) (accumulated : List DerivationTree)
     (layers : List Layer) : Descent → Prop
   | .reachedTail reached reachedLayers rest left tailDepth =>
@@ -633,8 +626,7 @@ theorem weighed_of_success {table : Nonterminal → PegExpression} {rank : Nonte
       .success children rest left newDepth) :
     Weighed tokens rest left := by
   have rested := evaluate_weighed table rank top tokens dialect expression input remaining bound
-      depth
-    weighed
+    depth weighed
   rwa [read] at rested
 
 theorem weightAt_lt_iff {tokens : Array GrammarToken} {input rest : Position}
@@ -710,8 +702,7 @@ theorem Admits.alternativeEvaluated {table : Nonterminal → PegExpression}
       BoundAbove rank (alternatives[alternative].leftCalls (nullableNonterminals table)) top →
       Evaluates table tokens dialect alternatives[alternative] position depth
         (evaluate table rank top tokens dialect alternatives[alternative] position positionRemaining
-            top
-          depth).result)
+          top depth).result)
     (atBaseSound : ¬ positionRemaining < base → positionRemaining = base →
       Weighed tokens position positionRemaining →
       BoundAbove rank (alternatives[alternative].leftCalls (nullableNonterminals table))
@@ -721,8 +712,8 @@ theorem Admits.alternativeEvaluated {table : Nonterminal → PegExpression}
           (rank nonterminal) depth).result) :
     Evaluates table tokens dialect alternatives[alternative] position depth
       (if _ : positionRemaining < base then
-        evaluate table rank top tokens dialect alternatives[alternative] position positionRemaining
-            top depth
+        evaluate table rank top tokens dialect alternatives[alternative] position
+            positionRemaining top depth
       else if _ : positionRemaining = base then
         evaluate table rank top tokens dialect alternatives[alternative] position positionRemaining
           (rank nonterminal) depth
@@ -740,8 +731,7 @@ theorem descended_weighed {table : Nonterminal → PegExpression} {rank : Nonter
     {accumulated : List DerivationTree} {layers : List Layer}
     (weighed : Weighed tokens position positionRemaining)
     (read : descend table rank top tokens dialect nonterminal base shape position positionRemaining
-        depth
-      [] [] = .reachedTail accumulated layers rest left tailDepth) :
+      depth [] [] = .reachedTail accumulated layers rest left tailDepth) :
     Weighed tokens rest left := by
   have descended := descend_weighed table rank top tokens dialect nonterminal base shape position
     positionRemaining depth [] [] (fun _ absent => by cases absent) weighed
@@ -772,8 +762,8 @@ theorem Admits.partEvaluated {table : Nonterminal → PegExpression} {rank : Non
         (evaluateSequence table rank top tokens dialect before position positionRemaining
           (rank nonterminal) depth []).result) :
     let outcome := if _ : positionRemaining < base then
-        evaluateSequence table rank top tokens dialect before position positionRemaining top depth
-            []
+        evaluateSequence table rank top tokens dialect before position positionRemaining
+            top depth []
       else if _ : positionRemaining = base then
         evaluateSequence table rank top tokens dialect before position positionRemaining
           (rank nonterminal) depth []
@@ -785,8 +775,7 @@ theorem Admits.partEvaluated {table : Nonterminal → PegExpression} {rank : Non
         outcome.Weighed tokens) atMost
     (fun deeper => ⟨deeperSound deeper weighed (BoundAbove.top admits.belowTop),
       evaluateSequence_weighed table rank top tokens dialect before position positionRemaining top
-          depth
-        [] weighed⟩)
+        depth [] weighed⟩)
     (fun notDeeper same => ⟨atBaseSound notDeeper same weighed ((atBaseCalls same).mono
         (sequenceLeftCalls_append before [last.toExpression nonterminal]).1),
       evaluateSequence_weighed table rank top tokens dialect before position positionRemaining
@@ -844,8 +833,8 @@ theorem interpreter_sound (admits : Admits table rank top) :
       (table nonterminal).alternativesOf = (alternatives, labeled) →
       alternative < alternatives.length → Weighed tokens position positionRemaining →
       positionRemaining ≤ base →
-      LevelFrom table tokens dialect nonterminal alternatives labeled alternative pending position
-          depth →
+      LevelFrom table tokens dialect nonterminal alternatives labeled alternative pending
+          position depth →
       FramesSound table tokens dialect nonterminal alternatives labeled base position depth frames →
       EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none
         (outermost position depth frames).1 (outermost position depth frames).2
@@ -859,15 +848,14 @@ theorem interpreter_sound (admits : Admits table rank top) :
       DescentSound table tokens dialect (nullableNonterminals table) nonterminal
         (shape.toExpression nonterminal) position positionRemaining depth accumulated layers
         (descend table rank top tokens dialect nonterminal base shape position positionRemaining
-            depth
-          accumulated layers)) ∧
+          depth accumulated layers)) ∧
     (∀ nonterminal alternatives labeled base frames alternative pending position
         positionRemaining depth result,
       (table nonterminal).alternativesOf = (alternatives, labeled) →
       alternative < alternatives.length → Weighed tokens position positionRemaining →
       positionRemaining ≤ base →
-      LevelFrom table tokens dialect nonterminal alternatives labeled alternative pending position
-          depth →
+      LevelFrom table tokens dialect nonterminal alternatives labeled alternative pending
+          position depth →
       FramesSound table tokens dialect nonterminal alternatives labeled base position depth frames →
       (∃ expression evaluatedResult, alternatives[alternative]? = some expression ∧
         Evaluates table tokens dialect expression position depth evaluatedResult ∧
@@ -875,8 +863,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
       EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled 0 none
         (outermost position depth frames).1 (outermost position depth frames).2
         (continueAfterFailure table rank top tokens dialect nonterminal alternatives labeled base
-            frames
-          alternative pending position positionRemaining depth result).result) := by
+          frames alternative pending position positionRemaining depth result).result) := by
   apply evaluate.mutual_induct table rank top tokens dialect
   all_goals
     intros
@@ -1293,8 +1280,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     have descended := innerSound weighed atMost atBaseCalls
     revert notFailed descended
     cases descend table rank top tokens dialect nonterminal base inner position positionRemaining
-        depth
-        accumulated (.optional accumulated position positionRemaining :: layers) with
+        depth accumulated (.optional accumulated position positionRemaining :: layers) with
     | reachedTail reached reachedLayers rest left tailDepth =>
       intro _ descended
       obtain ⟨mine, newLayers, reachedIs, layersIs, leftAtMost, calls, answers⟩ := descended
@@ -1316,8 +1302,7 @@ theorem interpreter_sound (admits : Admits table rank top) :
     have descended := innerSound weighed atMost atBaseCalls
     revert notFailed descended
     cases descend table rank top tokens dialect nonterminal base inner position positionRemaining
-        depth
-        accumulated (.throwing rule :: layers) with
+        depth accumulated (.throwing rule :: layers) with
     | reachedTail reached reachedLayers rest left tailDepth =>
       intro _ descended
       obtain ⟨mine, newLayers, reachedIs, layersIs, leftAtMost, calls, answers⟩ := descended

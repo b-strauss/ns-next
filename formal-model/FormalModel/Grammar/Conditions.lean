@@ -555,8 +555,8 @@ theorem Placed.of_premiseSites {readings : Readings} {dialect : Dialect}
       readings dialect nonterminal input rest tree depth →
         Derives dialect nonterminal input rest tree) :
     (tree : DerivationTree) → (input : List GrammarToken) → (depth : Nat) →
-      (sites : List (Nonterminal × List GrammarToken)) → tree.premiseSites dialect input = some
-          sites →
+      (sites : List (Nonterminal × List GrammarToken)) →
+      tree.premiseSites dialect input = some sites →
       (∀ site ∈ sites, ∀ after children,
         ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
       Placed readings dialect depth input tree
@@ -592,8 +592,8 @@ theorem PlacedChildren.of_premiseSites {readings : Readings} {dialect : Dialect}
         Derives dialect nonterminal input rest tree) :
     (children : DerivationForest) → (input : List GrammarToken) →
       (insideDepth outsideDepth inside : Nat) →
-      (sites : List (Nonterminal × List GrammarToken)) → children.premiseSites dialect input = some
-          sites →
+      (sites : List (Nonterminal × List GrammarToken)) →
+      children.premiseSites dialect input = some sites →
       (∀ site ∈ sites, ∀ after children,
         ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
       PlacedChildren readings dialect insideDepth outsideDepth inside input children

@@ -1028,8 +1028,8 @@ theorem EvaluatesStar.reaccumulate :
     {inner : PegExpression} → {input : Position} → {depth : Nat} →
     {accumulated : List DerivationTree} → {result : Result} →
     EvaluatesStar table tokens dialect inner input depth accumulated result →
-      ∀ other, ∃ otherResult, EvaluatesStar table tokens dialect inner input depth other otherResult
-          ∧
+      ∀ other, ∃ otherResult,
+        EvaluatesStar table tokens dialect inner input depth other otherResult ∧
         otherResult.bare = result.bare
   | _, _, _, _, _, .more first consumed again, other => by
     obtain ⟨otherResult, evaluated, same⟩ := EvaluatesStar.reaccumulate again (_ ++ other)
@@ -1168,8 +1168,7 @@ theorem EvaluatesAlternatives.outcome {nonterminal : Nonterminal}
     {start : Nat} → {pending : Option RefusalRule} → {input : Position} → {depth : Nat} →
     {node : NodeResult} →
     EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled start pending input
-        depth
-      node →
+      depth node →
       (∀ tree rest, node = .success tree rest → ∃ alternative : Nat, ∃ expression children newDepth,
         alternatives[alternative]? = some expression ∧
           Evaluates table tokens dialect expression input depth (.success children rest newDepth)) ∧
@@ -1217,8 +1216,8 @@ theorem EvaluatesAlternatives.outcome {nonterminal : Nonterminal}
 
 
 theorem Evaluates.optional_inverse {inner : PegExpression} {input : Position} {depth : Nat}
-    {result : Result} (evaluated : Evaluates table tokens dialect (.optional inner) input depth
-        result) :
+    {result : Result} (evaluated : Evaluates table tokens dialect (.optional inner) input
+        depth result) :
     ∃ innerResult, Evaluates table tokens dialect inner input depth innerResult ∧
       result = optionalResult input depth innerResult := by
   cases evaluated with
@@ -1235,8 +1234,8 @@ theorem Evaluates.throwing_inverse {inner : PegExpression} {rule : RefusalRule} 
 theorem Evaluates.nonterminal_inverse {nonterminal : Nonterminal} {input : Position} {depth : Nat}
     {result : Result}
     (evaluated : Evaluates table tokens dialect (.nonterminal nonterminal) input depth result) :
-    ∃ node, EvaluatesNode table tokens dialect nonterminal input depth node ∧ result = node.lift
-        depth := by
+    ∃ node, EvaluatesNode table tokens dialect nonterminal input depth node ∧
+        result = node.lift depth := by
   cases evaluated with
   | nonterminal node => exact ⟨_, node, rfl⟩
 
@@ -1268,8 +1267,8 @@ closing in between. `failed` is what the run answers, as
 inductive EvaluatesLoose (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
     (dialect : Dialect) :
     List PegExpression → Position → Nat → Option (Option RefusalRule) → Prop where
-  | nil {position : Position} {depth : Nat} : EvaluatesLoose table tokens dialect [] position depth
-      none
+  | nil {position : Position} {depth : Nat} : EvaluatesLoose table tokens dialect []
+      position depth none
   | cons {part : PegExpression} {parts : List PegExpression} {position rest : Position}
       {depth start newDepth : Nat} {children : List DerivationTree}
       {failed : Option (Option RefusalRule)} (lower : start ≤ depth)
@@ -1941,8 +1940,7 @@ def HoldsAt (dialect : Dialect) (tokens : Array GrammarToken) (start : Nontermin
     Laid dialect start goal.owner size ownerDepth goal.chosen goal.later input final →
     position.input tokens = input →
     ∀ failed, EvaluatesLoose (grammarTable dialect) tokens dialect goal.expressions position depth
-        failed →
-      goal.aim.Holds failed
+      failed → goal.aim.Holds failed
 
 /-- What a state states at every input lighter than `bound`. -/
 def GoalHolds (dialect : Dialect) (tokens : Array GrammarToken) (start : Nonterminal)
@@ -2071,8 +2069,7 @@ theorem sequence_sound (sound : NextSound dialect tokens start next) {parts rest
   cases partEvaluated with
   | sequence inner =>
     have run : EvaluatesLoose (grammarTable dialect) tokens dialect (parts ++ rest) position
-        partStart
-        failed := by
+        partStart failed := by
       rcases outcome with ⟨_, _, _, rfl, more⟩ | ⟨notRead, rfl⟩
       · exact inner.loose_append (fun _ _ _ same => by cases same; exact more)
           (fun notRead => by simp [Result.failed] at notRead)
@@ -2138,8 +2135,7 @@ theorem optional_sound (startEnds : (relationFollow start).has 53 = true)
     · simp only [optionalResult, Result.success.injEq] at same
       obtain ⟨rfl, rfl, rfl⟩ := same
       have stopped : EvaluatesLoose (grammarTable dialect) tokens dialect (inner :: rest) position
-          partStart
-          (some none) := .stops (Nat.le_refl _) innerEvaluated (by simp [Result.failed])
+          partStart (some none) := .stops (Nat.le_refl _) innerEvaluated (by simp [Result.failed])
       rcases checked with ⟨_, _, afterRest | innerSucceeds⟩ | ⟨_, afterRest⟩ |
         ⟨isSucceeds, wholeChecked⟩
       · exact apply _ afterRest consumedBelow headroomStart sharedStart laid placed failed more
@@ -2157,8 +2153,7 @@ theorem optional_sound (startEnds : (relationFollow start).has 53 = true)
     · simp only [optionalResult] at same
       rw [same] at innerEvaluated
       have run : EvaluatesLoose (grammarTable dialect) tokens dialect (inner :: rest) position
-          partStart
-          failed := .cons (Nat.le_refl _) innerEvaluated more
+          partStart failed := .cons (Nat.le_refl _) innerEvaluated more
       rcases checked with ⟨_, wholeChecked, _⟩ | ⟨innerFails, _⟩ | ⟨_, wholeChecked⟩
       · exact apply _ wholeChecked consumedBelow headroomStart sharedStart laid placed failed run
       · have member := laid.lookahead startEnds
@@ -2171,8 +2166,8 @@ theorem optional_sound (startEnds : (relationFollow start).has 53 = true)
     rcases outcome with ⟨_, _, _, same, _⟩ | ⟨_, rfl⟩
     · simp [optionalResult] at same
     · have run : EvaluatesLoose (grammarTable dialect) tokens dialect (inner :: rest) position
-        partStart
-          (Result.thrown rule).failed := .stops (Nat.le_refl _) innerEvaluated (by simp [Result.failed])
+          partStart (Result.thrown rule).failed :=
+        .stops (Nat.le_refl _) innerEvaluated (by simp [Result.failed])
       rcases checked with ⟨_, wholeChecked, _⟩ | ⟨innerFails, _⟩ | ⟨_, wholeChecked⟩
       · exact apply _ wholeChecked consumedBelow headroomStart sharedStart laid placed _ run
       · have member := laid.lookahead startEnds
@@ -2459,8 +2454,7 @@ theorem nonterminalShared_sound (sound : NextSound dialect tokens start next)
     derives (Follows.shallower_of_le _ (by omega) follows) (by omega)
     (derives.stands tokens partStart member) placed
   have evaluatedCalled : Evaluates (grammarTable dialect) tokens dialect (.nonterminal called)
-      position
-      partStart (.success [tree] nodeRest partStart) := .nonterminal node
+      position partStart (.success [tree] nodeRest partStart) := .nonterminal node
   have consumedNow := Evaluates.consumes (grammarTable_admits dialect).closed readsSomething
     evaluatedCalled
   have lighter : inputWeight after < inputWeight input := by

@@ -336,9 +336,8 @@ theorem choice_succeeds {alternatives : List PegExpression} {alternative : PegEx
 /-- `("class" | accessModifier)` fails where neither begins the input. -/
 theorem classOrModifier_fails {position : Position} {depth : Nat}
     (notWord : beginsWithClassOrAccessModifier (position.input tokens) = false) :
-    Evaluates (grammarTable dialect) tokens dialect (.choice [.token .classWord, .terminal
-        .accessModifier])
-      position depth .failure := by
+    Evaluates (grammarTable dialect) tokens dialect
+      (.choice [.token .classWord, .terminal .accessModifier]) position depth .failure := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     (.choice [.token .classWord, .terminal .accessModifier]) position depth
   have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
@@ -407,9 +406,8 @@ theorem languageIdFollows_succeeds {position : Position} {depth : Nat}
         simp only [Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true] at classFirst
       obtain ⟨classWord, named⟩ := classFirst
       obtain ⟨afterFirst, found, _⟩ := Position.next_of_input placed
-      have modifierFails : Evaluates (grammarTable dialect) tokens dialect (.terminal
-          .accessModifier)
-          position depth .failure :=
+      have modifierFails : Evaluates (grammarTable dialect) tokens dialect
+          (.terminal .accessModifier) position depth .failure :=
         .terminalFails (by
           simp [readAt, found, Terminal.accepts, Terminal.split,
             TokenCondition.isAccessModifier, classWord])
@@ -721,8 +719,7 @@ theorem lazySlot_pointComplete (startEnds : (relationFollow start).has 53 = true
       (Evaluates.sequence (.cons headEvaluated (by
         simpa [DerivationForest.toList_append] using bodyEvaluated)) :
         Evaluates (grammarTable dialect) tokens dialect (grammarTable dialect .lazySlot) position
-            depth
-          (.success (headChildren.append bodyChildren).toList.reverse restPosition depth)) rfl
+          depth (.success (headChildren.append bodyChildren).toList.reverse restPosition depth)) rfl
   have lazyWhole : (Terminal.word "lazy") ≠ .closingAngle ∧ (Terminal.word "lazy") ≠ .expectedBar :=
     by decide
   have modifierWhole : Terminal.accessModifier ≠ .closingAngle ∧
@@ -863,8 +860,7 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
           .sequence [.notFollowedBy (.terminal .accessModifier), .rule .slotName]]) position depth
         (.success headChildren.toList.reverse headRest depth))
       (tailEvaluated : Evaluates (grammarTable dialect) tokens dialect slotInitializerExpression
-          headRest
-        depth (.success tailChildren.toList.reverse restPosition headDepth)) =>
+        headRest depth (.success tailChildren.toList.reverse restPosition headDepth)) =>
     EvaluatesNode.of_first (nonterminal := .slotDefinition)
       (children := headChildren.append tailChildren)
       (read := (headChildren.append tailChildren).toList.reverse)
@@ -872,8 +868,8 @@ theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 
       (Evaluates.sequence (.cons headEvaluated (.cons tailEvaluated (by
         simpa [DerivationForest.toList_append] using EvaluatesSequence.nil))) :
         Evaluates (grammarTable dialect) tokens dialect (grammarTable dialect .slotDefinition)
-            position
-          depth (.success (headChildren.append tailChildren).toList.reverse restPosition headDepth))
+          position depth
+          (.success (headChildren.append tailChildren).toList.reverse restPosition headDepth))
       rfl
   have modifierWhole : Terminal.accessModifier ≠ .closingAngle ∧
       Terminal.accessModifier ≠ .expectedBar := by decide
@@ -1021,8 +1017,8 @@ theorem inheritancePrefix_fails {position : Position} {depth : Nat}
 the input. -/
 theorem prefixWords_fail {position : Position} {depth : Nat}
     (noPrefix : beginsWithInheritancePrefix (position.input tokens) = false) :
-    Evaluates (grammarTable dialect) tokens dialect (.choice [.word "outer", .word "self", .word "super"])
-      position depth .failure := by
+    Evaluates (grammarTable dialect) tokens dialect
+      (.choice [.word "outer", .word "self", .word "super"]) position depth .failure := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     (.choice [.word "outer", .word "self", .word "super"]) position depth
   have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
@@ -1335,8 +1331,8 @@ theorem classHead_fails {position : Position} {depth : Nat}
 its lookahead fails. -/
 theorem nestedClass_fails {position : Position} {depth : Nat}
     (absent : beginsWithClassHead (position.input tokens) = false) :
-    Evaluates (grammarTable dialect) tokens dialect (.rule .nestedClass) position depth .failure :=
-        by
+    Evaluates (grammarTable dialect) tokens dialect (.rule .nestedClass) position depth
+        .failure := by
   have lookFailed : Evaluates (grammarTable dialect) tokens dialect
       (.followedBy (.sequence classHeadParts)) position depth .failure :=
     Evaluates.followedBy (classHead_fails absent)
@@ -1705,9 +1701,8 @@ theorem messageBegins_succeeds {position : Position} {depth : Nat}
     · have notOperator : (first.kind == .eventualSendOperator) = false := by simpa using operator
       simp only [notOperator, Bool.false_eq_true, ↓reduceIte] at begins
       obtain ⟨_, found, _⟩ := Position.next_of_input placed
-      have operatorFails : Evaluates (grammarTable dialect) tokens dialect (.token
-          .eventualSendOperator)
-          position depth .failure :=
+      have operatorFails : Evaluates (grammarTable dialect) tokens dialect
+          (.token .eventualSendOperator) position depth .failure :=
         .terminalFails (by simp [readAt, found, Terminal.accepts, Terminal.split, operator])
       obtain ⟨_, _, _, afterEvaluated⟩ := messageAfterOperator_succeeds (dialect := dialect)
         (depth := depth) (by rw [placed]; exact begins)
@@ -1861,8 +1856,8 @@ theorem languageId_fails {position : Position} {depth : Nat} {rest : List Gramma
     (noLanguageId : languageIdBegins (position.input tokens) = false)
     (derived : DerivesItems dialect [.optional [.rule .classCategory], .rule .classDeclaration]
       (position.input tokens) rest children) :
-    Evaluates (grammarTable dialect) tokens dialect (.rule .languageId) position depth .failure :=
-        by
+    Evaluates (grammarTable dialect) tokens dialect (.rule .languageId) position depth
+        .failure := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     (.rule .languageId) position depth
   have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
@@ -1917,19 +1912,16 @@ on. -/
 theorem compilationUnit_reached {position lidRest rest : Position} {depth : Nat}
     {lidChildren children : List DerivationTree}
     (guardPasses : Evaluates (grammarTable dialect) tokens dialect (unitGuard dialect) position
-        depth
-      (.success [] position depth))
+      depth (.success [] position depth))
     (lidPart : Evaluates (grammarTable dialect) tokens dialect (.optional (.rule .languageId))
-        position
-      depth (.success lidChildren lidRest depth))
+      position depth (.success lidChildren lidRest depth))
     (later : EvaluatesSequence (grammarTable dialect) tokens dialect
       [.optional (.rule .classCategory), .rule .classDeclaration] lidRest depth lidChildren
       (.success children rest depth)) :
     EvaluatesNode (grammarTable dialect) tokens dialect .compilationUnit position depth
       (.success (.node .compilationUnit 0 (.ofReversed children .nil)) rest) := by
-  have evaluated : Evaluates (grammarTable dialect) tokens dialect (grammarTable dialect
-      .compilationUnit)
-      position depth (.success children rest depth) := by
+  have evaluated : Evaluates (grammarTable dialect) tokens dialect
+      (grammarTable dialect .compilationUnit) position depth (.success children rest depth) := by
     rw [grammarTable_compilationUnit]
     exact Evaluates.sequence (.cons guardPasses (.cons lidPart (by simpa using later)))
   exact EvaluatesAlternatives.reach (nonterminal := .compilationUnit)
@@ -2006,8 +1998,7 @@ theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53
         (fun child member => shallow child (List.mem_append_right _ member)) laterStanding
         lidPlaced (accumulated := lidChildren.toList.reverse)
     have guardPasses : Evaluates (grammarTable dialect) tokens dialect (unitGuard dialect) position
-        depth
-        (.success [] position depth) := by
+        depth (.success [] position depth) := by
       obtain ⟨afterFirst, found, _⟩ := Position.next_of_input placed
       cases dialect with
       | newspeak3 =>

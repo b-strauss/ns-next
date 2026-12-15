@@ -148,8 +148,8 @@ theorem reads_nonterminal {nonterminal : Nonterminal} :
 /-- A terminal no split applies to matches a token it accepts, whole. -/
 theorem matches_whole_iff {terminal : Terminal} {token : GrammarToken}
     (unsplit : terminal ≠ .closingAngle ∧ terminal ≠ .expectedBar) :
-    Matches dialect terminal input rest token ↔ input = token :: rest ∧ terminal.accepts token =
-        true := by
+    Matches dialect terminal input rest token ↔ input = token :: rest ∧
+        terminal.accepts token = true := by
   constructor
   · intro matched
     cases matched with
@@ -286,10 +286,10 @@ variable {dialect : Dialect} {tokens : Array GrammarToken} {position : Position}
 theorem succeeds_of_not_fails {expression : PegExpression}
     (never : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       expression).mayThrow = false)
-    (notFailed : ¬ Evaluates (grammarTable dialect) tokens dialect expression position depth
-        .failure) :
-    ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens dialect expression position
-        depth
+    (notFailed : ¬ Evaluates (grammarTable dialect) tokens dialect expression position
+        depth .failure) :
+    ∃ children rest newDepth,
+      Evaluates (grammarTable dialect) tokens dialect expression position depth
       (.success children rest newDepth) := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth

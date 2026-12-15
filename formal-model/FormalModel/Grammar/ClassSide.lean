@@ -1108,9 +1108,9 @@ deeper reading is the shallower one or the nesting limit's throw
 (`Evaluates.deeper`). -/
 theorem optionalTypeArguments_shallower {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
-    (deep : Evaluates (grammarTable dialect) tokens dialect (.optional (.nonterminal
-        .typeArguments)) input
-      (depth + 1) (.success children rest newDepth)) :
+    (deep : Evaluates (grammarTable dialect) tokens dialect
+      (.optional (.nonterminal .typeArguments)) input (depth + 1)
+      (.success children rest newDepth)) :
     ∃ shallowDepth, Evaluates (grammarTable dialect) tokens dialect
       (.optional (.nonterminal .typeArguments)) input depth (.success children rest shallowDepth) := by
   obtain ⟨result, shallow⟩ := Evaluates.total (grammarTable_admits dialect)
@@ -1326,8 +1326,7 @@ theorem message_tail {start final : Position} {depth finalDepth : Nat}
     {accumulated starChildren : List DerivationTree} {after : List GrammarToken}
     {readingChildren : DerivationForest}
     (star : EvaluatesStar (grammarTable dialect) tokens dialect (.nonterminal .unaryMessage) start
-        depth
-      accumulated (.success starChildren final finalDepth))
+      depth accumulated (.success starChildren final finalDepth))
     (bodyHas : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       bodyOrMixinsExpression).mayNotFail.has (headShape (final.input tokens)) = true)
     (reading : DerivesItems dialect [.optional [.rule .message], .bodyOrMixins]
@@ -1450,8 +1449,7 @@ theorem plain_built {clauseStart afterName afterArguments final bodyRest : Posit
     (arguments : Evaluates (grammarTable dialect) tokens dialect (.optional (.rule .typeArguments))
       afterName depth (.success argumentsChildren afterArguments argumentsDepth))
     (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
-        afterArguments
-      depth (.success starChildren final finalDepth))
+      afterArguments depth (.success starChildren final finalDepth))
     (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.optional [.rule .typeArguments], .optional [.rule .message],
@@ -1483,8 +1481,7 @@ theorem prefixed_built {clauseStart afterPrefix final bodyRest : Position}
     (prefixEvaluated : Evaluates (grammarTable dialect) tokens dialect (.rule .inheritancePrefix)
       clauseStart depth (.success prefixChildren afterPrefix prefixDepth))
     (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
-        afterPrefix
-      depth (.success starChildren final finalDepth))
+      afterPrefix depth (.success starChildren final finalDepth))
     (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.terminal .name, .optional [.rule .typeArguments],
@@ -1541,8 +1538,7 @@ theorem prefixed_built {clauseStart afterPrefix final bodyRest : Position}
 theorem optionalTypeArguments_absent {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree} {name : GrammarToken} {later : List GrammarToken}
     (evaluated : Evaluates (grammarTable dialect) tokens dialect (.optional (.rule .typeArguments))
-        input
-      depth (.success children rest newDepth))
+      input depth (.success children rest newDepth))
     (placed : input.input tokens = name :: later) (named : Terminal.name.accepts name = true) :
     rest = input := by
   rcases evaluated.optional_success rfl with present | ⟨_, _, same, _⟩
@@ -1599,8 +1595,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     (primary : Evaluates (grammarTable dialect) tokens dialect (.rule .primary) clauseStart depth
       (.success primaryChildren primaryRest primaryDepth))
     (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
-        primaryRest
-      primaryDepth (.success starChildren final finalDepth))
+      primaryRest primaryDepth (.success starChildren final finalDepth))
     (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.rule .inheritanceClause, .bodyOrMixins]

@@ -674,11 +674,11 @@ decreasing_by all_goals (simp_wf; apply Prod.Lex.right; first | (apply Prod.Lex.
 
 end
 
-/-- One draft of a program: the compilation unit walked from an empty
-emission, holding `chain` where one is asked. None where the walk ran out
-of fuel, or did not reach a chain's place. -/
-def draftProgram (bounds : Bounds) (chain : Option ChainRequest) : Gen (Option GeneratedProgram) := do
-  let header := (← drawElement Header.all).getD .none
+/-- One draft of a program headed by `header`: the compilation unit
+walked from an empty emission, holding `chain` where one is asked. None
+where the walk ran out of fuel, or did not reach a chain's place. -/
+def draftProgram (bounds : Bounds) (header : Header) (chain : Option ChainRequest) :
+    Gen (Option GeneratedProgram) := do
   let (children, emission) ←
     (walk bounds (walkFuel bounds) {} (.nonterminal .compilationUnit)).run { chain, header }
   match children, emission.failed, emission.chain with
@@ -753,15 +753,18 @@ def nearMissesPerProgram : Nat := 4
 it, which fails the run (`generate-syntax`). -/
 def maximumDrafts : Nat := 400
 
-/-- A draft that holds its claim, drawn among at most `remaining` more,
-with how many were drawn in all. -/
-def claimedDraft (bounds : Bounds) (chain : Option ChainRequest) :
+/-- A draft headed by `header` that holds its claim, drawn among at most
+`remaining` more, with how many were drawn in all. The header stays the
+same across the drafts, so that a header whose drafts are refused more
+often -- a NewspeakNext walk that reaches a `<:` -- is not made rarer
+among the programs. -/
+def claimedDraft (bounds : Bounds) (header : Header) (chain : Option ChainRequest) :
     Nat → Nat → Gen (Option (ClaimedProgram × Nat))
   | 0, _ => return none
   | remaining + 1, drawn => do
-    match (← draftProgram bounds chain).bind claimed? with
+    match (← draftProgram bounds header chain).bind claimed? with
     | some program => return some (program, drawn + 1)
-    | none => claimedDraft bounds chain remaining (drawn + 1)
+    | none => claimedDraft bounds header chain remaining (drawn + 1)
 
 /-- The chains the first programs of a run hold: issue 277's length, of
 unary and of binary messages. -/
@@ -779,7 +782,8 @@ chains; a program none of whose drafts held its claim left out, which
 the executable counts as a failure. -/
 def randomPrograms (bounds : Bounds) (count : Nat) : Gen (List RandomProgram) := do
   let drawn ← (List.range count).mapM fun index => do
-    match ← claimedDraft bounds chainRequests[index]? maximumDrafts 0 with
+    let header := (← drawElement Header.all).getD .none
+    match ← claimedDraft bounds header chainRequests[index]? maximumDrafts 0 with
     | some (program, drafts) =>
       return some ⟨program, ← nearMisses program.val.atoms, drafts⟩
     | none => return none

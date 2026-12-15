@@ -260,19 +260,17 @@ layers weighed, leaves its rest's weight: one induction over the
 interpreter's eight functions. -/
 theorem interpreter_weighed :
     (∀ expression input remaining bound depth, Weighed tokens input remaining →
-      (evaluate table rank top tokens dialect expression input remaining bound depth).Weighed
-          tokens) ∧
+      (evaluate table rank top tokens dialect expression input remaining bound
+          depth).Weighed tokens) ∧
     (∀ inner input remaining bound depth accumulated, Weighed tokens input remaining →
       (evaluateStar table rank top tokens dialect inner input remaining bound depth
-          accumulated).Weighed
-        tokens) ∧
+        accumulated).Weighed tokens) ∧
     (∀ alternatives input remaining bound depth pending, Weighed tokens input remaining →
       (evaluateLabeled table rank top tokens dialect alternatives input remaining bound depth
         pending).Weighed tokens) ∧
     (∀ alternatives input remaining bound depth, Weighed tokens input remaining →
       (evaluateChoice table rank top tokens dialect alternatives input remaining bound
-          depth).Weighed
-        tokens) ∧
+        depth).Weighed tokens) ∧
     (∀ items input remaining bound depth accumulated, Weighed tokens input remaining →
       (evaluateSequence table rank top tokens dialect items input remaining bound depth
         accumulated).Weighed tokens) ∧
@@ -289,8 +287,7 @@ theorem interpreter_weighed :
         positionRemaining depth result, FramesWeighed tokens frames →
       Weighed tokens position positionRemaining →
       (continueAfterFailure table rank top tokens dialect nonterminal alternatives labeled base
-          frames
-        alternative pending position positionRemaining depth result).Weighed tokens) := by
+        frames alternative pending position positionRemaining depth result).Weighed tokens) := by
   apply evaluate.mutual_induct table rank top tokens dialect
   all_goals
     intros
@@ -319,10 +316,10 @@ theorem interpreter_weighed :
 leaves its rest's weight. -/
 theorem evaluate_weighed (expression : PegExpression) (input : Position)
     (remaining bound depth : Nat) (weighed : Weighed tokens input remaining) :
-    (evaluate table rank top tokens dialect expression input remaining bound depth).Weighed
-        tokens :=
-  (interpreter_weighed table rank top tokens dialect).1 expression input remaining bound depth
-      weighed
+    (evaluate table rank top tokens dialect expression input remaining bound
+        depth).Weighed tokens :=
+  (interpreter_weighed table rank top tokens dialect).1 expression input remaining bound
+      depth weighed
 
 theorem evaluateSequence_weighed (items : List PegExpression) (input : Position)
     (remaining bound depth : Nat) (accumulated : List DerivationTree)

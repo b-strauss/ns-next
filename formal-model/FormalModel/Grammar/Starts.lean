@@ -667,8 +667,7 @@ theorem EvaluatesAlternatives.obeys (closedNodes : StartsClosed table nodes null
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {result : NodeResult}
     (evaluated : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
-        alternative
-      pending input depth result) :
+      alternative pending input depth result) :
     ((alternativesStarts nodes nullable alternatives).consumes.has (shapeAt tokens input) = false →
         Stays tokens input (result.lift depth)) ∧
       (pending = none →

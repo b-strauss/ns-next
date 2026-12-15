@@ -362,29 +362,25 @@ theorem interpreterMemo_agrees :
       evaluate table rank top tokens dialect expression input remaining bound depth =
         (evaluateMemo table rank top tokens dialect expression input remaining bound depth memo).1 ∧
         MemoValid table rank top tokens dialect
-          (evaluateMemo table rank top tokens dialect expression input remaining bound depth
-              memo).2) ∧
+          (evaluateMemo table rank top tokens dialect expression input remaining bound
+              depth memo).2) ∧
     (∀ inner input remaining bound depth accumulated memo,
       MemoValid table rank top tokens dialect memo →
       evaluateStar table rank top tokens dialect inner input remaining bound depth accumulated =
         (evaluateStarMemo table rank top tokens dialect inner input remaining bound depth
-            accumulated
-          memo).1 ∧
+          accumulated memo).1 ∧
         MemoValid table rank top tokens dialect
           (evaluateStarMemo table rank top tokens dialect inner input remaining bound depth
-              accumulated
-            memo).2) ∧
+            accumulated memo).2) ∧
     (∀ alternatives input remaining bound depth pending memo,
       MemoValid table rank top tokens dialect memo →
-      evaluateLabeled table rank top tokens dialect alternatives input remaining bound depth pending
-          =
+      evaluateLabeled table rank top tokens dialect alternatives input remaining bound depth
+          pending =
         (evaluateLabeledMemo table rank top tokens dialect alternatives input remaining bound depth
-            pending
-          memo).1 ∧
+          pending memo).1 ∧
         MemoValid table rank top tokens dialect
           (evaluateLabeledMemo table rank top tokens dialect alternatives input remaining bound
-              depth
-            pending memo).2) ∧
+            depth pending memo).2) ∧
     (∀ alternatives input remaining bound depth memo, MemoValid table rank top tokens dialect memo →
       evaluateChoice table rank top tokens dialect alternatives input remaining bound depth =
         (evaluateChoiceMemo table rank top tokens dialect alternatives input remaining bound depth
@@ -396,8 +392,7 @@ theorem interpreterMemo_agrees :
       MemoValid table rank top tokens dialect memo →
       evaluateSequence table rank top tokens dialect items input remaining bound depth accumulated =
         (evaluateSequenceMemo table rank top tokens dialect items input remaining bound depth
-            accumulated
-          memo).1 ∧
+          accumulated memo).1 ∧
         MemoValid table rank top tokens dialect
           (evaluateSequenceMemo table rank top tokens dialect items input remaining bound depth
             accumulated memo).2) ∧
@@ -406,35 +401,28 @@ theorem interpreterMemo_agrees :
       step table rank top tokens dialect nonterminal alternatives labeled base frames alternative
             pending position positionRemaining depth =
         (stepMemo table rank top tokens dialect nonterminal alternatives labeled base frames
-            alternative
-          pending position positionRemaining depth memo).1 ∧
+          alternative pending position positionRemaining depth memo).1 ∧
         MemoValid table rank top tokens dialect
           (stepMemo table rank top tokens dialect nonterminal alternatives labeled base frames
-              alternative
-            pending position positionRemaining depth memo).2) ∧
+            alternative pending position positionRemaining depth memo).2) ∧
     (∀ nonterminal base shape position positionRemaining depth accumulated layers memo,
       MemoValid table rank top tokens dialect memo →
       descend table rank top tokens dialect nonterminal base shape position positionRemaining depth
             accumulated layers =
         (descendMemo table rank top tokens dialect nonterminal base shape position positionRemaining
-            depth
-          accumulated layers memo).1 ∧
+          depth accumulated layers memo).1 ∧
         MemoValid table rank top tokens dialect
           (descendMemo table rank top tokens dialect nonterminal base shape position
-              positionRemaining
-            depth accumulated layers memo).2) ∧
+            positionRemaining depth accumulated layers memo).2) ∧
     (∀ nonterminal alternatives labeled base frames alternative pending position
         positionRemaining depth result memo, MemoValid table rank top tokens dialect memo →
       continueAfterFailure table rank top tokens dialect nonterminal alternatives labeled base
-          frames
-            alternative pending position positionRemaining depth result =
+            frames alternative pending position positionRemaining depth result =
         (continueAfterFailureMemo table rank top tokens dialect nonterminal alternatives labeled
-            base frames
-          alternative pending position positionRemaining depth result memo).1 ∧
+          base frames alternative pending position positionRemaining depth result memo).1 ∧
         MemoValid table rank top tokens dialect
           (continueAfterFailureMemo table rank top tokens dialect nonterminal alternatives labeled
-              base
-            frames alternative pending position positionRemaining depth result memo).2) := by
+            base frames alternative pending position positionRemaining depth result memo).2) := by
   apply evaluateMemo.mutual_induct table rank top tokens dialect
   all_goals
     intros
@@ -480,8 +468,7 @@ answers the same; `step` states what the answer is. -/
 @[csimp]
 theorem step_eq_stepCached : @step = @stepCached := by
   funext table rank top tokens dialect nonterminal alternatives labeled base frames alternative
-      pending
-    position positionRemaining depth
+    pending position positionRemaining depth
   exact ((interpreterMemo_agrees table rank top tokens dialect).2.2.2.2.2.1 nonterminal alternatives
     labeled base frames alternative pending position positionRemaining depth ∅
     (memoValid_empty table rank top tokens dialect)).1

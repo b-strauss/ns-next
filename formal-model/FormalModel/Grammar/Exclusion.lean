@@ -77,8 +77,7 @@ terminal's token. -/
 theorem Visits.lighter_after_terminal {terminal : Terminal} {later : List PegExpression}
     {input : Position} {depth : Nat} {target : Nonterminal} {position : Position} {reached : Nat}
     (visits : Visits table tokens dialect (.sequence (.terminal terminal :: later)) input depth
-        target
-      position reached) :
+      target position reached) :
     weightAt tokens position < weightAt tokens input := by
   cases visits with
   | sequenceHead _ inner => cases inner
@@ -115,8 +114,8 @@ theorem firstAlternative_visits_lighter {nonterminal : Nonterminal} {first : Peg
     (negative : hasNegativePremise nonterminal 1 = true)
     (found : (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first)
     {input : Position} {depth : Nat} {target : Nonterminal} {position : Position} {reached : Nat}
-    (visits : Visits (grammarTable dialect) tokens dialect first input depth target position
-        reached) :
+    (visits : Visits (grammarTable dialect) tokens dialect first input depth target
+        position reached) :
     weightAt tokens position < weightAt tokens input := by
   cases nonterminal <;> simp only [hasNegativePremise, reduceCtorEq] at negative
   · simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,

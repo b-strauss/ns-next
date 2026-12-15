@@ -294,8 +294,8 @@ theorem EvaluatesSequence.deeper (closed : LabelFreeClosed table allowed)
     {items : List PegExpression} (free : PegExpression.allLabelFree allowed items = true)
     {input : Position} {depth deepDepth : Nat} {accumulated : List DerivationTree}
     {shallow deep : Result}
-    (shallowDerivation : EvaluatesSequence table tokens dialect items input depth accumulated
-        shallow)
+    (shallowDerivation : EvaluatesSequence table tokens dialect items input depth
+        accumulated shallow)
     (deepDerivation : EvaluatesSequence table tokens dialect items input deepDepth accumulated deep)
     (isDeeper : deepDepth = depth + 1) :
     DeeperOrLimit shallow deep :=

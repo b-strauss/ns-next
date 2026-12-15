@@ -439,8 +439,8 @@ termination_by structural firstDerivation
 theorem EvaluatesSequence.deterministic {items : List PegExpression} {input : Position}
     {depth : Nat} {accumulated : List DerivationTree} {first second : Result}
     (firstDerivation : EvaluatesSequence table tokens dialect items input depth accumulated first)
-    (secondDerivation : EvaluatesSequence table tokens dialect items input depth accumulated
-        second) :
+    (secondDerivation : EvaluatesSequence table tokens dialect items input depth
+        accumulated second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .nil, .nil => rfl
@@ -476,8 +476,8 @@ termination_by structural firstDerivation
 theorem EvaluatesLabeled.deterministic {alternatives : List PegExpression} {input : Position}
     {depth : Nat} {pending : Option RefusalRule} {first second : Result}
     (firstDerivation : EvaluatesLabeled table tokens dialect alternatives input depth pending first)
-    (secondDerivation : EvaluatesLabeled table tokens dialect alternatives input depth pending
-        second) :
+    (secondDerivation : EvaluatesLabeled table tokens dialect alternatives input depth
+        pending second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .nil, .nil => rfl
@@ -535,11 +535,9 @@ theorem EvaluatesAlternatives.deterministic {nonterminal : Nonterminal}
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {first second : NodeResult}
     (firstDerivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
-        alternative pending input
-        depth first)
+        alternative pending input depth first)
     (secondDerivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
-        alternative pending
-        input depth second) :
+        alternative pending input depth second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .outside _, .outside _ => rfl
@@ -781,8 +779,7 @@ theorem EvaluatesAlternatives.lighter {nonterminal : Nonterminal}
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {result : NodeResult}
     (derivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
-        alternative
-      pending input depth result) :
+      alternative pending input depth result) :
     result.LighterThan tokens input :=
   match derivation with
   | .outside _ => trivial
@@ -949,8 +946,7 @@ theorem EvaluatesAlternatives.nullable {nullable : List Nonterminal}
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {result : NodeResult}
     (derivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
-        alternative
-      pending input depth result)
+      alternative pending input depth result)
     (unread : result.Unread tokens input) :
     PegExpression.anyNullableWith nullable alternatives = true :=
   match derivation, unread with

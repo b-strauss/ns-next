@@ -167,8 +167,8 @@ or a `|`. -/
 theorem matches_readAt {terminal : Terminal} {position : Position}
     {after : List GrammarToken} {token : GrammarToken}
     (matched : Matches dialect terminal (position.input tokens) after token) :
-    ∃ rest, readAt dialect tokens terminal position = some (token, rest) ∧ rest.input tokens =
-        after := by
+    ∃ rest, readAt dialect tokens terminal position = some (token, rest) ∧
+        rest.input tokens = after := by
   unfold readAt
   cases found : position.next tokens with
   | none =>
@@ -438,8 +438,8 @@ def FailsBefore (placement : Placement) (expression : PegExpression) (later : Li
   ∀ middle position ownerDepth depth, inputWeight middle ≤ weight →
     placement.Allows ownerDepth depth → depth ≤ nestingLimit →
     Continued dialect follow owner later middle ownerDepth →
-      position.input tokens = middle → Evaluates table tokens dialect expression position depth
-          .failure
+      position.input tokens = middle →
+      Evaluates table tokens dialect expression position depth .failure
 
 /-- `expression`, placed by `placement`, succeeds where the rest of the
 alternative goes on: a `&` passes. -/
@@ -546,8 +546,8 @@ theorem ChildrenLaid.split {insideDepth outsideDepth : Nat} :
       {input middle : List GrammarToken} → consumeAll dialect input first.frontier = some middle →
       ChildrenLaid dialect fact insideDepth outsideDepth inside input (first.toList ++ second) →
       ChildrenLaid dialect fact insideDepth outsideDepth inside input first.toList ∧
-        ChildrenLaid dialect fact insideDepth outsideDepth (inside - first.toList.length) middle
-            second
+        ChildrenLaid dialect fact insideDepth outsideDepth (inside - first.toList.length)
+            middle second
   | .nil, _, _, _, _, consumed, laid => by
     simp only [DerivationForest.frontier, consumeAll, Option.some.injEq] at consumed
     subst consumed
@@ -597,8 +597,8 @@ theorem ChildrenLaid.inside_all {insideDepth outsideDepth : Nat} :
 
 /-- The first of children laid beside the levels stands there. -/
 theorem ChildrenLaid.first {depth : Nat} {input : List GrammarToken} {head : DerivationTree}
-    {tail : List DerivationTree} (laid : ChildrenLaid dialect fact depth depth 0 input (head ::
-        tail)) :
+    {tail : List DerivationTree}
+    (laid : ChildrenLaid dialect fact depth depth 0 input (head :: tail)) :
     fact depth input head := by
   simpa using laid.1
 
@@ -619,9 +619,9 @@ its levels or beside them, each on what those before it leave, as
 theorem Placed.children {readings : Readings} {dialect : Dialect} {nonterminal : Nonterminal}
     {alternative depth : Nat} {input : List GrammarToken} {children : DerivationForest}
     (standing : Placed readings dialect depth input (.node nonterminal alternative children)) :
-    ChildrenLaid dialect (Placed readings dialect) (depth + nestingWeight nonterminal alternative
-        children)
-      depth (insideCount nonterminal alternative children.toList) input children.toList :=
+    ChildrenLaid dialect (Placed readings dialect)
+      (depth + nestingWeight nonterminal alternative children) depth
+      (insideCount nonterminal alternative children.toList) input children.toList :=
   ChildrenLaid.of_placed children _ input standing.2
 
 /-- A node that opens no level: its children stand at its depth. -/
@@ -807,8 +807,8 @@ analysis calls nullable; one that does not read is lighter. -/
 theorem Evaluates.consumes (closed : NullableClosed table (nullableNonterminals table))
     {inner : PegExpression} (readsSomething : inner.nullableWith (nullableNonterminals table) = false)
     {position rest : Position} {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates table tokens dialect inner position depth (.success children rest
-        newDepth)) :
+    (evaluated : Evaluates table tokens dialect inner position depth
+        (.success children rest newDepth)) :
     weightAt tokens rest < weightAt tokens position := by
   have lighter := Evaluates.lighter evaluated
   simp only [Result.LighterThan] at lighter
@@ -1037,9 +1037,8 @@ theorem EvaluatesChoice.complete_flat (calls : CallsComplete table tokens dialec
     (placed : position.input tokens = input) :
     ∃ rest, EvaluatesChoice table tokens dialect alternatives position depth
       (.success children.toList.reverse rest depth) ∧ rest.input tokens = middle ∧
-      ∀ previous ∈ earlier, ∃ result, Evaluates table tokens dialect previous position depth result
-          ∧
-        Declines false result :=
+      ∀ previous ∈ earlier, ∃ result,
+        Evaluates table tokens dialect previous position depth result ∧ Declines false result :=
   match alternatives, flat, repetitions, sites, derived with
   | [], _, _, _, derived => by cases derived
   | alternative :: alternatives, flat, repetitions, sites, derived => by
@@ -1094,9 +1093,8 @@ theorem EvaluatesLabeled.complete_flat (calls : CallsComplete table tokens diale
     (placed : position.input tokens = input) :
     ∃ rest, (∀ pending, EvaluatesLabeled table tokens dialect alternatives position depth pending
       (.success children.toList.reverse rest depth)) ∧ rest.input tokens = middle ∧
-      ∀ previous ∈ earlier, ∃ result, Evaluates table tokens dialect previous position depth result
-          ∧
-        Declines true result :=
+      ∀ previous ∈ earlier, ∃ result,
+        Evaluates table tokens dialect previous position depth result ∧ Declines true result :=
   match alternatives, flat, repetitions, sites, derived with
   | [], _, _, _, derived => by cases derived
   | alternative :: alternatives, flat, repetitions, sites, derived => by
@@ -1334,15 +1332,13 @@ theorem EvaluatesStar.complete_setters {middle : List GrammarToken} {start : Nat
     (stops : ∀ position depth, start ≤ depth → depth ≤ nestingLimit →
       position.input tokens = middle →
         Evaluates (grammarTable dialect) tokens dialect (.opensLevel (.token .setterKeyword))
-            position depth
-          .failure) :
+          position depth .failure) :
     ∀ weight input children position depth accumulated, inputWeight input ≤ weight →
       DerivesItems dialect [.many [.token .setterKeyword]] input middle children →
         start ≤ depth → depth + children.toList.length ≤ nestingLimit →
           position.input tokens = input →
-          ∃ rest, EvaluatesStar (grammarTable dialect) tokens dialect (.opensLevel (.token
-              .setterKeyword))
-            position depth accumulated
+          ∃ rest, EvaluatesStar (grammarTable dialect) tokens dialect
+            (.opensLevel (.token .setterKeyword)) position depth accumulated
             (.success (children.toList.reverse ++ accumulated) rest
               (depth + children.toList.length)) ∧ rest.input tokens = middle := by
   intro weight
@@ -1363,9 +1359,9 @@ theorem EvaluatesStar.complete_setters {middle : List GrammarToken} {start : Nat
         have consumed := readAt_lighter read
         simp only [DerivationForest.toList, List.length_cons] at bound ⊢
         have within : ¬ nestingLimit ≤ depth := by omega
-        have first : Evaluates (grammarTable dialect) tokens dialect (.opensLevel (.token
-            .setterKeyword))
-            position depth (.success [.leaf token] firstRest (depth + 1)) := by
+        have first : Evaluates (grammarTable dialect) tokens dialect
+            (.opensLevel (.token .setterKeyword)) position depth
+            (.success [.leaf token] firstRest (depth + 1)) := by
           have opened := Evaluates.opensLevel (table := grammarTable dialect) (tokens := tokens)
             (.terminal read (depth := depth))
           simpa [opensLevelResult, within] using opened
@@ -1407,8 +1403,8 @@ theorem expression_complete (calls : CallsComplete (grammarTable dialect) tokens
     (bound : depth + nestingDepth (.node .expression 0 children) ≤ nestingLimit)
     (standing : Placed (validReadings tokens) dialect depth input (.node .expression 0 children))
     {position : Position} (placed : position.input tokens = input) :
-    ∃ restPosition newDepth, Evaluates (grammarTable dialect) tokens dialect expression position
-        depth
+    ∃ restPosition newDepth,
+      Evaluates (grammarTable dialect) tokens dialect expression position depth
       (.success children.toList.reverse restPosition newDepth) ∧
       restPosition.input tokens = rest := by
   simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
@@ -1554,8 +1550,8 @@ theorem outerSend_complete (calls : CallsComplete (grammarTable dialect) tokens 
     (bound : depth + nestingDepth (.node .outerSend 0 children) ≤ nestingLimit)
     (standing : Placed (validReadings tokens) dialect depth input (.node .outerSend 0 children))
     {position : Position} (placed : position.input tokens = input) :
-    ∃ restPosition newDepth, Evaluates (grammarTable dialect) tokens dialect expression position
-        depth
+    ∃ restPosition newDepth,
+      Evaluates (grammarTable dialect) tokens dialect expression position depth
       (.success children.toList.reverse restPosition newDepth) ∧
       restPosition.input tokens = rest := by
   simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
@@ -1673,8 +1669,8 @@ theorem alternative_complete (calls : CallsComplete (grammarTable dialect) token
     (standing : Placed (validReadings tokens) dialect depth input
       (.node nonterminal alternative children))
     {position : Position} (placed : position.input tokens = input) :
-    ∃ restPosition newDepth, Evaluates (grammarTable dialect) tokens dialect expression position
-        depth
+    ∃ restPosition newDepth,
+      Evaluates (grammarTable dialect) tokens dialect expression position depth
       (.success children.toList.reverse restPosition newDepth) ∧
       restPosition.input tokens = rest := by
   have closed := (grammarTable_admits dialect).closed
@@ -1807,8 +1803,7 @@ def PointCompleteUpTo (dialect : Dialect) (tokens : Array GrammarToken)
                 (.node nonterminal alternative children) →
               position.input tokens = input →
                 ∃ restPosition, EvaluatesNode (grammarTable dialect) tokens dialect nonterminal
-                    position
-                  depth (.success (.node nonterminal alternative children) restPosition) ∧
+                  position depth (.success (.node nonterminal alternative children) restPosition) ∧
                   restPosition.input tokens = rest
 
 /-- Completeness at a PEG point on every input no heavier than the
@@ -1843,16 +1838,16 @@ theorem EvaluatesAlternatives.reach {table : Nonterminal → PegExpression}
     {position : Position} {depth newDepth : Nat} {target : Nat} {chosen : PegExpression}
     {children : List DerivationTree} {rest : Position}
     (found : alternatives[target]? = some chosen)
-    (evaluated : Evaluates table tokens dialect chosen position depth (.success children rest
-        newDepth))
+    (evaluated : Evaluates table tokens dialect chosen position depth
+        (.success children rest newDepth))
     (declined : ∀ earlier earlierExpression, earlier < target →
       alternatives[earlier]? = some earlierExpression →
         ∃ result, Evaluates table tokens dialect earlierExpression position depth result ∧
           Declines labeled result) :
     ∀ count alternative pending, alternative + count = target →
       EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled alternative
-          pending
-        position depth (.success (.node nonterminal target (.ofReversed children .nil)) rest) := by
+        pending position depth
+        (.success (.node nonterminal target (.ofReversed children .nil)) rest) := by
   intro count
   induction count with
   | zero =>

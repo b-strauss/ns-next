@@ -889,8 +889,8 @@ theorem BlockComment.not_punctuation {text : String} {start stop : Nat} {spellin
     | (have := same_character comment.first (standsAt_head stands); simp at this)
 
 theorem LineComment.not_selector {munched : Bool} {text : String} {start stop otherStop : Nat}
-    (comment : LineComment text start stop) (selector : BinarySelector munched text start
-        otherStop) :
+    (comment : LineComment text start stop)
+    (selector : BinarySelector munched text start otherStop) :
     False := by
   cases comment with
   | intro opens _ =>
