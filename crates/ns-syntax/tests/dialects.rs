@@ -8,8 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use indoc::{formatdoc, indoc};
+use ns_syntax::Span;
 use ns_syntax::TokenKind;
-use ns_syntax::ast::{Dialect, Module};
+use ns_syntax::ast::{Dialect, Expression, ExpressionKind, Literal, Module, StatementKind};
 use ns_syntax::lexer::{Lexer, dialect_of};
 
 fn parsed(source: &str) -> Module {
@@ -623,11 +624,43 @@ fn a_quoted_symbol_takes_either_quote_in_newspeaknext() {
 // spec: lex.next.symbol.quoted
 #[test]
 fn a_newspeaknext_module_values_its_escapes() {
-    let body =
-        ns_syntax::parse_code_body(r#"'it\'s' , "\u{41}\t" , #"a b""#, Dialect::NewspeakNext)
-            .expect("parses");
-    let text = format!("{body:?}");
-    assert!(text.contains("value: \"it's\""), "{text}");
-    assert!(text.contains("value: \"A\\t\""), "{text}");
-    assert!(text.contains("value: \"a b\""), "{text}");
+    assert_eq!(
+        literal_of(r#"'it\'s'"#),
+        Literal::String {
+            value: "it's".to_string(),
+            text: r#"'it\'s'"#.to_string(),
+            span: Span::new(0, 7),
+        }
+    );
+    assert_eq!(
+        literal_of(r#""\u{41}\t""#),
+        Literal::String {
+            value: "A\t".to_string(),
+            text: r#""\u{41}\t""#.to_string(),
+            span: Span::new(0, 10),
+        }
+    );
+    assert_eq!(
+        literal_of(r#"#"a b""#),
+        Literal::Symbol {
+            value: "a b".to_string(),
+            text: r#"#"a b""#.to_string(),
+            span: Span::new(0, 6),
+        }
+    );
+}
+
+/// The literal a NewspeakNext code body of that literal alone holds.
+fn literal_of(source: &str) -> Literal {
+    let body = ns_syntax::parse_code_body(source, Dialect::NewspeakNext).expect("parses");
+    let [statement] = body.statements.as_slice() else {
+        panic!("one statement expected in {source}");
+    };
+    match &statement.kind {
+        StatementKind::Expression(Expression {
+            kind: ExpressionKind::Literal(literal),
+            ..
+        }) => literal.clone(),
+        _ => panic!("a literal expected in {source}"),
+    }
 }

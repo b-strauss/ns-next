@@ -567,7 +567,10 @@ def hexadecimalValue? (character : Char) : Option Nat :=
 
 /-- One character of a NewspeakNext string read, the characters read so
 far kept in reverse. It reads the strings the lexer accepted, which
-hold only the escapes the escape's production takes, and no other. -/
+hold only the escapes the escape's production takes, and no other; on
+another spelling it drops an unknown escape's `\` where `ns-syntax`
+keeps it, which nothing observes, since both read accepted strings
+only. -/
 def unescapeStep : EscapeState × List Char → Char → EscapeState × List Char
   | (.plain, read), '\\' => (.escaping, read)
   | (.plain, read), character => (.plain, character :: read)

@@ -2859,14 +2859,14 @@ every push to `master`; its timeout is 65 minutes, three times the
 21.5-minute run measured on the batch's pull request with a cold Lake
 directory, rounded.
 
-The model is about 47,000 lines of Lean: 10,550 in the lexical model's
-15 modules, 34,200 in the grammar's 37 -- a fifth of them the alphabet,
+The model is about 50,500 lines of Lean: 13,950 in the lexical model's
+16 modules, 34,500 in the grammar's 37 -- a fifth of them the alphabet,
 the abstract syntax, the relation, its conditions, the PEG table and the
 examples, the rest the interpreter, the reference parser's proofs, the
 abstract syntax and its totality, the nearest binary64 number, the
 premises' predicates and the generated programs -- 56 in the dialects'
-module and 1,980 in the root and the executables. It declares 13,809
-constants, 6,923 of them theorems, the equation lemmas and induction
+module and 1,990 in the root and the executables. It declares 14,551
+constants, 7,404 of them theorems, the equation lemmas and induction
 principles Lean derives among them. On the development machine `lake
 build` from a clean library takes two to two and a half minutes, 134
 seconds on 2026-12-14, the length of the chain of imports from
