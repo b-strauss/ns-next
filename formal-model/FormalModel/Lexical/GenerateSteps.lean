@@ -63,7 +63,7 @@ macro "lexer_simp" : tactic => `(tactic| (
     fractionEnd, exponentEnd, optionalMinusEnd, singleQuotedRestEnd, doubleQuotedRestEnd,
     isExtendedDigit, commentEnd, isPunctuationAlone, isColonOrEquals, List.isPrefixOf,
     isMetadataText, isTagCharacter, isLineBreak, Atom.pieceAt, bytesOf, tokenAtom, whitespaceAtom,
-    commentAtom, lineCommentAtom, *]))
+    commentAtom, lineCommentAtom, munchesBars, isPunctuationOf, *]))
 
 /-- `ReadsAsItself` of a concrete atom: the candidates computed, a
 symbol's further keywords one at a time, since `keywordsEnd` recurses by
@@ -194,11 +194,24 @@ dialect whose texts hold them. -/
 theorem nextNumberAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextNumberAtoms :=
   ⟨by group_reads_at_end nextNumberAtoms, by group_reads_before nextNumberAtoms⟩
 
+/-- Newspeak3's own `||` and `<:` read as themselves in Newspeak3. -/
+-- spec: lex.binary-selector
+-- spec: lex.punctuation
+theorem newspeak3Atoms_read_as_themselves : GroupReadsAsItself .newspeak3 newspeak3Atoms :=
+  ⟨by group_reads_at_end newspeak3Atoms, by group_reads_before newspeak3Atoms⟩
+
+/-- NewspeakNext's bars read as themselves in NewspeakNext, the bar read
+by maximal munch. -/
+-- spec: lex.next.binary-selector
+theorem nextBarAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextBarAtoms :=
+  ⟨by group_reads_at_end nextBarAtoms, by group_reads_before nextBarAtoms⟩
+
 /-- Every atom of `dialect`'s catalogue reads as itself in `dialect`. -/
 theorem catalogueOf_reads_as_itself : GroupReadsAsItself dialect (catalogueOf dialect) := by
   cases dialect
-  · exact catalogue_reads_as_itself
-  · exact catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves
+  · exact catalogue_reads_as_itself.append newspeak3Atoms_read_as_themselves
+  · exact (catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
+      nextBarAtoms_read_as_themselves
 
 /-- Every atom of a dialect's catalogue has characters, the first one of
 `firstCharacters`. -/

@@ -269,6 +269,24 @@ impl<'a> Lexer<'a> {
                 ));
             }
             b'#' => self.lex_symbol(),
+            // In NewspeakNext the bar is read by maximal munch, as every
+            // special character is: a run of exactly one `|` is the bar, of
+            // exactly `||` the double bar, and any longer run a binary
+            // selector (`lex.next.binary-selector`).
+            b'|' if self.dialect == Dialect::NewspeakNext => {
+                let mut length = 1;
+                while self.continues_binary_selector(length) {
+                    length += 1;
+                }
+                match length {
+                    1 => self.single(TokenKind::Bar),
+                    2 if self.peek_at(1) == Some(b'|') => {
+                        self.position += 2;
+                        self.push(TokenKind::DoubleBar, start, self.position);
+                    }
+                    _ => self.lex_operator(),
+                }
+            }
             b'|' => {
                 if self.peek_at(1) == Some(b'|') {
                     self.position += 2;
@@ -395,7 +413,9 @@ impl<'a> Lexer<'a> {
         // (the specification's lexical grammar, `specialCharacter`), so no
         // binary selector spelled `<:` exists that a program could have meant
         // instead. `<` and `<=` are unaffected: neither is followed by `:`.
-        if byte == b'<' && next == Some(b':') {
+        // NewspeakNext has no mixin operator (`lex.next.binary-selector`):
+        // there `<:` is `<` and `:`.
+        if byte == b'<' && next == Some(b':') && self.dialect == Dialect::Newspeak3 {
             self.position += 2;
             self.push(TokenKind::MixinOperator, start, self.position);
             return;

@@ -282,16 +282,17 @@ theorem SelectorRest.monotone {text : String} {position stop : Nat}
   | stop => exact Nat.le_refl _
   | step _ _ inductionHypothesis => omega
 
-theorem BinarySelector.deterministic {text : String} {start stop otherStop : Nat}
-    (first : BinarySelector text start stop) (second : BinarySelector text start otherStop) :
+theorem BinarySelector.deterministic {munched : Bool} {text : String} {start stop otherStop : Nat}
+    (first : BinarySelector munched text start stop)
+    (second : BinarySelector munched text start otherStop) :
     stop = otherStop := by
   cases first with
   | intro _ _ _ _ rest =>
     cases second with
     | intro _ _ _ _ otherRest => exact rest.deterministic otherRest
 
-theorem BinarySelector.first {text : String} {start stop : Nat}
-    (selector : BinarySelector text start stop) :
+theorem BinarySelector.first {munched : Bool} {text : String} {start stop : Nat}
+    (selector : BinarySelector munched text start stop) :
     ∃ character, characterAt text start = some character ∧
       startsBinarySelector character = true := by
   cases selector with
@@ -802,7 +803,7 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
     cases keyword with
     | intro name _ _ => exact name.first
   | binarySelector selector _ _ => exact selector.first
-  | punctuation listed stands _ =>
+  | punctuation listed stands _ _ =>
     punctuation_cases listed <;>
       (try simp only [String.reduceToList, Char.isValue] at *) <;>
       exact ⟨_, standsAt_head stands, by simp [pieceStart, tokenStart]⟩
@@ -887,8 +888,9 @@ theorem BlockComment.not_punctuation {text : String} {start stop : Nat} {spellin
     | (simp [punctuationGivesWay, opens] at notGivingWay; done)
     | (have := same_character comment.first (standsAt_head stands); simp at this)
 
-theorem LineComment.not_selector {text : String} {start stop otherStop : Nat}
-    (comment : LineComment text start stop) (selector : BinarySelector text start otherStop) :
+theorem LineComment.not_selector {munched : Bool} {text : String} {start stop otherStop : Nat}
+    (comment : LineComment text start stop) (selector : BinarySelector munched text start
+        otherStop) :
     False := by
   cases comment with
   | intro opens _ =>
@@ -912,10 +914,11 @@ theorem SelectorRest.goes_on {text : String} {position stop : Nat}
   | stop => omega
   | step goesOn _ => exact goesOn
 
-theorem BinarySelector.not_punctuation {text : String} {start stop : Nat} {character : Char}
-    {spelling : String} {kind : TokenKind} (selector : BinarySelector text start stop)
+theorem BinarySelector.not_punctuation {munched : Bool} {text : String} {start stop : Nat}
+    {character : Char} {spelling : String} {kind : TokenKind}
+    (selector : BinarySelector munched text start stop)
     (first : characterAt text start = some character)
-    (notPunctuation : (stop == start + 1 && isPunctuationAlone character) = false)
+    (notPunctuation : selectorIsPunctuation munched text start stop character = false)
     (listed : (spelling, kind) ∈ punctuation) (stands : standsAt text start spelling.toList = true)
     (same : stop = start + spelling.toList.length) : False := by
   cases selector with
@@ -927,8 +930,11 @@ theorem BinarySelector.not_punctuation {text : String} {start stop : Nat} {chara
     subst atFirst <;>
     first
       | (simp [startsBinarySelector, isSpecialCharacter, specialCharacters] at begins; done)
-      | (simp [same, isPunctuationAlone] at notPunctuation; done)
-      | (simp [stands] at noBars; done)
+      | (simp [same, selectorIsPunctuation, isPunctuationAlone] at notPunctuation; done)
+      | (cases munched
+         · simp [stands] at noBars
+         · simp [selectorIsPunctuation, same, stands] at notPunctuation
+         done)
       | (have goesOn := rest.goes_on (by omega)
          have second : characterAt text (start + 1) = some _ := standsAt_head (standsAt_tail stands)
          simp [continuesSelector, characterIs_of second, isSpecialCharacter,
@@ -1324,8 +1330,8 @@ theorem Keywords.longer {text : String} {start stop : Nat} (keywords : Keywords 
   | one keyword => exact keyword.longer
   | more keyword _ inductionHypothesis => have := keyword.longer; omega
 
-theorem BinarySelector.longer {text : String} {start stop : Nat}
-    (selector : BinarySelector text start stop) : start < stop := by
+theorem BinarySelector.longer {munched : Bool} {text : String} {start stop : Nat}
+    (selector : BinarySelector munched text start stop) : start < stop := by
   cases selector with
   | intro _ _ _ _ rest => have := rest.monotone; omega
 
@@ -1379,7 +1385,7 @@ theorem Candidate.longer {text : String} {previous : Option Piece} {start stop :
     cases keyword with
     | intro name _ _ => have := name.longer; omega
   | binarySelector selector _ _ => exact selector.longer
-  | punctuation listed _ _ =>
+  | punctuation listed _ _ _ =>
     punctuation_cases listed <;> simp only [String.reduceToList, List.length_cons] <;> omega
   | decimalNumber number _ => exact number.longer
   | radixNumber number _ _ => exact number.longer

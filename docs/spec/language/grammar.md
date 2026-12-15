@@ -928,8 +928,13 @@ with the `|` after the type, `[:count <Integer>| count]` ends the block's
 parameters, `| count <Integer>= 1. |` initializes the slot, `|| a <A>||`
 ends the simultaneous section with the `||`, `run ^<Integer>= ( ^1 )`
 reads the method's `=`, and `<x: <y: 1>>` and `<x: <y: <z: 1>>>` close
-each pattern with one `>`. Nowhere else is a binary selector split
-but a `||` where a `|` is expected
+each pattern with one `>`. The rest is read in the module's dialect:
+in NewspeakNext, whose lexer reads three bars as one binary selector
+([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)),
+`[:x <A>||| x]` leaves the selector `|||` where the parameters' `|` is
+expected and is refused, where Newspeak3 reads `||` and `|` and ends
+the parameters before an empty section. Nowhere else is a binary
+selector split but a `||` where a `|` is expected
 ([`syntax.vertical-bar`](#r-syntax.vertical-bar)): `a >| b` and
 `a >= b` send `>|` and `>=`. Bracha's canonical grammar,
 read over characters, takes `>` there as one character
@@ -948,8 +953,12 @@ them and writes the empty section `||`, and `||` and `| |` delimit a
 simultaneous section alike, `( | | a = 1. | | ^a )`; `[:x |||| y = 1. ||
 y]` is refused, its bars after the parameters' an empty section and a `|`
 no statement begins with, and so is `[:x || x]`, whose second bar opens a
-section never closed. Nowhere else is a `||` split: where a binary
-selector stands it is one
+section never closed. In NewspeakNext, whose lexer reads three bars or
+more as one binary selector
+([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)),
+`[:x ||| x]` is refused, a selector standing where the `|` is expected,
+and `[:x || t | t]` reads as in Newspeak3. Nowhere else is a `||` split:
+where a binary selector stands it is one
 ([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)), `a || b`.
 Bracha's canonical grammar has no `||` token: its `vbar` is one character,
 whitespace allowed before it, and `blockParameters`, `seqSlotDecls` and
@@ -1139,7 +1148,11 @@ delimiter ([`syntax.slot-section`](#r-syntax.slot-section)), `||` is
 two bars ([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
 `|| a = b ||| c. ||` declares the slot `a`, initialized to `b ||| c`,
 and a code body that begins with `|||` begins with an empty slot
-section and a `|` no statement begins with, and is refused.
+section and a `|` no statement begins with, and is refused. In
+NewspeakNext the lexer reads such a run as one binary selector already
+([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)),
+so the token `||` never touches a special character there and this
+production reads it alone.
 
 <!-- generated: syntax.double-bar-selector -->
 ```text

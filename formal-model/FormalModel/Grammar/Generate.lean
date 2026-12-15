@@ -217,6 +217,12 @@ def claimed? (program : GeneratedProgram) : Option ClaimedProgram :=
 def atomsOfKind (kind : TokenKind) : List Atom :=
   catalogue.filter fun atom => atom.kind == .token kind
 
+/-- The token atoms of a kind a program of `dialect` may hold, in the
+order of its catalogue (`catalogueOf`): Newspeak3's `||` and `<:`, and
+NewspeakNext's `||` and the selectors its bars begin. -/
+def atomsOfKindIn (dialect : Dialect) (kind : TokenKind) : List Atom :=
+  (catalogueOf dialect).filter fun atom => atom.kind == .token kind
+
 /-- The catalogue's identifier spelled `spelling`, none where it has
 none. -/
 def identifierAtom (spelling : String) : List Atom :=
@@ -257,7 +263,7 @@ def terminalAtoms (dialect : Dialect) : Terminal → List Atom
   | .kind .identifier => nameAtoms
   | .kind .radixNumber => wellFormedRadixAtoms dialect
   | .kind .decimalNumber => numberAtomsIn dialect .decimalNumber
-  | .kind kind => atomsOfKind kind
+  | .kind kind => atomsOfKindIn dialect kind
   | .name => nameAtoms
   | .nameButNotReserved => nameAtoms
   | .accessModifier =>
@@ -266,7 +272,7 @@ def terminalAtoms (dialect : Dialect) : Terminal → List Atom
   | .word text => identifierAtom text
   | .selector text => selectorAtom text
   | .selectorButNotMinus =>
-    (atomsOfKind .binarySelector).filter fun atom => atom.spelling != ['-']
+    (atomsOfKindIn dialect .binarySelector).filter fun atom => atom.spelling != ['-']
   | .closingAngle => atomsOfKind .greaterThan
   | .expectedBar => atomsOfKind .bar
 
@@ -793,10 +799,12 @@ def randomProgramsFrom (seed count : Nat) : Except String (List RandomProgram) :
 
 /-! ## Every short token sequence over a reduced alphabet -/
 
-/-- The catalogue's token atom of a kind spelled so, as a list of at most
-one. -/
+/-- Newspeak3's catalogue's token atom of a kind spelled so, as a list of
+at most one: the alphabet holds `||` and `<:`, which a NewspeakNext frame
+reads as its own lexer reads them. -/
 def tokenAtomOf (kind : TokenKind) (spelling : String) : List Atom :=
-  catalogue.filter fun atom => atom.kind == .token kind && atom.spelling == spelling.toList
+  (catalogueOf .newspeak3).filter fun atom =>
+    atom.kind == .token kind && atom.spelling == spelling.toList
 
 /-- The reduced token alphabet: one token for each class of tokens the
 grammar tells apart, so that every short sequence over it meets every

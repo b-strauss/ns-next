@@ -261,6 +261,30 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-089.ns`, `class A = () ( m = ( ^1_000 + 0x1F ) )`: the
   same spellings in Newspeak3, numbers followed by unary sends
   (`lex.number`).
+- `modules/text-090.ns`, `NewspeakNext class A = () ( m = ( ^[:x || t |
+  t] ) )`: the token `||` split into the bar that ends the parameters and
+  the bar that opens the temporaries (`syntax.vertical-bar`,
+  `lex.next.binary-selector`).
+- `modules/text-091.ns`, `NewspeakNext class A = () ( ||| other = ( ^other
+  ) )`: a binary method `|||`, one selector in NewspeakNext
+  (`lex.next.binary-selector`).
+- `modules/text-092.ns`, `class A = () ( ||| other = ( ^other ) )`: the
+  same method in Newspeak3, `||` and `|` joined into one selector
+  (`syntax.double-bar-selector`).
+- `modules/text-093.ns`, `NewspeakNext class A = S <: M ()`: no mixin
+  operator in NewspeakNext, the `<` read as a type's
+  (`lex.next.binary-selector`, `syntax.type`).
+- `modules/text-094.ns`, `NewspeakNext class A = () ( m = ( ^[:x <A>|||
+  x] ) )`: the closing `>` split off the selector `>|||`, whose rest
+  NewspeakNext reads as the selector `|||` where the bar after the
+  parameters is expected, refused (`syntax.closing-angle`,
+  `syntax.block`).
+- `modules/text-095.ns`, `class A = () ( m = ( ^[:x <A>||| x] ) )`: the
+  same in Newspeak3, the rest read as `||` and `|`
+  (`syntax.closing-angle`, `syntax.vertical-bar`).
+- `modules/text-096.ns`, `NewspeakNext class A = () ( m = ( ^[:x <A>|| t
+  | t] ) )`: the closing `>` split off `>||` and the `||` it leaves split
+  again, in NewspeakNext (`syntax.closing-angle`, `syntax.vertical-bar`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -294,3 +318,8 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-005.ns`, `-0x1F + 1_0`: a negative
   prefixed number and a separated one in a NewspeakNext code body
   (`lex.next.number.prefix`, `lex.next.number.separator`).
+- `code-bodies/NewspeakNext/body-006.ns`, `a ||| b ||= c |> d`: binary
+  sends whose selectors begin with bars (`lex.next.binary-selector`).
+- `code-bodies/NewspeakNext/body-007.ns`, `[:x ||| x]`: the selector
+  `|||` where the bar after the parameters is expected, refused
+  (`lex.next.binary-selector`, `syntax.vertical-bar`, `syntax.block`).

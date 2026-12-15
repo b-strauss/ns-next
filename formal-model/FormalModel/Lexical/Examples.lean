@@ -48,9 +48,10 @@ theorem Candidate.punctuation_as {text : String} {previous : Option Piece} {star
     (listed : (spelling, kind) ∈ _root_.FormalModel.Lexical.punctuation)
     (stands : standsAt text start spelling.toList = true)
     (notGivingWay : punctuationGivesWay text start spelling = false)
+    (ofDialect : isPunctuationOf dialect spelling = true)
     (length : start + spelling.toList.length = stop) :
     Candidate dialect text previous start (.token ⟨kind, start, stop, joins previous⟩) stop :=
-  length ▸ Candidate.punctuation listed stands notGivingWay
+  length ▸ Candidate.punctuation listed stands notGivingWay ofDialect
 
 /-- The one-character form of a double-quoted string, its stop given by
 an equation. -/
@@ -70,7 +71,8 @@ macro_rules
         characterIs, isEnd, utf8Size_one, utf8Size_two, commentOpening, commentClosing,
         lineCommentOpening, doubledQuote, continuesSelector, fractionFollows, exponentFollows,
         oneCharacterStringAt, isSignBefore, punctuationGivesWay, symbolFormBegins, joins,
-        isPunctuationAlone, separates] at *))
+        isPunctuationAlone, separates, selectorIsPunctuation, isPunctuationOf,
+        munchesBars] at *))
 
 /-- The productions an inversion takes apart. -/
 def invertible : List Lean.Name :=

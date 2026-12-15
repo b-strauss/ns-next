@@ -68,7 +68,7 @@ at least one byte wide. So the interpreter's check that a split lowers
 the weight never refuses a split (`readTerminal`). -/
 theorem splitAfterFirst_lighter {kind : TokenKind} {character : Char}
     {token first : GrammarToken} {more : List GrammarToken}
-    (split : splitAfterFirst kind character token = some (first, more)) :
+    (split : splitAfterFirst dialect kind character token = some (first, more)) :
     inputWeight more < tokenWeight token := by
   unfold splitAfterFirst at split
   split at split
@@ -95,7 +95,7 @@ theorem splitAfterFirst_lighter {kind : TokenKind} {character : Char}
 
 /-- A split of either kind weighs less than the token it split. -/
 theorem Terminal.split_lighter {terminal : Terminal} {token first : GrammarToken}
-    {more : List GrammarToken} (split : terminal.split token = some (first, more)) :
+    {more : List GrammarToken} (split : terminal.split dialect token = some (first, more)) :
     inputWeight more < tokenWeight token := by
   cases terminal with
   | closingAngle =>
@@ -127,7 +127,7 @@ theorem Terminal.split_lighter {terminal : Terminal} {token first : GrammarToken
 /-- A terminal read, whole or split, lowers the input's weight. -/
 theorem Matches.lighter {terminal : Terminal} {input after : List GrammarToken}
     {token : GrammarToken} :
-    Matches terminal input after token → inputWeight after < inputWeight input
+    Matches dialect terminal input after token → inputWeight after < inputWeight input
   | .whole _ => by
     simp only [inputWeight, tokenWeight]
     omega
@@ -145,8 +145,8 @@ theorem Matches.lighter {terminal : Terminal} {input after : List GrammarToken}
 /-- A terminal read whole or split leaves what `consumeTerminal`
 answers. -/
 theorem consumeTerminal_of_matches {terminal : Terminal} {input after : List GrammarToken}
-    {token : GrammarToken} : Matches terminal input after token →
-      consumeTerminal input token = some after
+    {token : GrammarToken} : Matches dialect terminal input after token →
+      consumeTerminal dialect input token = some after
   | .whole _ => by simp [consumeTerminal]
   | .closingAngleSplit (token := split) (first := first) splitIs => by
     obtain ⟨splitKind, firstKind, _⟩ := splitClosingAngle_covers splitIs
@@ -159,19 +159,19 @@ theorem consumeTerminal_of_matches {terminal : Terminal} {input after : List Gra
     have differ : split ≠ first := fun same => by
       rw [same, firstKind] at splitKind
       cases splitKind
-    have noAngle : splitClosingAngle split = none := by
+    have noAngle : splitClosingAngle dialect split = none := by
       simp [splitClosingAngle, splitKind]
     simp [consumeTerminal, differ, noAngle, splitIs]
 
 theorem consumeAll_append (first second : List GrammarToken) :
-    ∀ input, consumeAll input (first ++ second) =
-      (consumeAll input first).bind (consumeAll · second) := by
+    ∀ input, consumeAll dialect input (first ++ second) =
+      (consumeAll dialect input first).bind (consumeAll dialect · second) := by
   induction first with
   | nil => intro input; rfl
   | cons terminal later inductionHypothesis =>
     intro input
     simp only [List.cons_append, consumeAll]
-    cases consumeTerminal input terminal with
+    cases consumeTerminal dialect input terminal with
     | none => rfl
     | some after => exact inductionHypothesis after
 
@@ -188,9 +188,10 @@ tree, read one after another: the tree's frontier is what it read. -/
 theorem Derives.consumes {dialect : Dialect} {nonterminal : Nonterminal}
     {input rest : List GrammarToken} {tree : DerivationTree}
     (derivation : Derives dialect nonterminal input rest tree) :
-    consumeAll input tree.frontier = some rest := by
+    consumeAll dialect input tree.frontier = some rest := by
   induction derivation using Derives.rec
-    (motive_2 := fun _ _ input rest children _ => consumeAll input children.frontier = some rest)
+    (motive_2 := fun dialect _ input rest children _ =>
+      consumeAll dialect input children.frontier = some rest)
   case done => rfl
   case terminal matched _ later =>
     simp [DerivationForest.frontier, DerivationTree.frontier, consumeAll,
@@ -206,7 +207,7 @@ terminals. -/
 theorem DerivesItems.consumes {dialect : Dialect} {items : List Item}
     {input rest : List GrammarToken} {children : DerivationForest}
     (derivation : DerivesItems dialect items input rest children) :
-    consumeAll input children.frontier = some rest := by
+    consumeAll dialect input children.frontier = some rest := by
   induction derivation using DerivesItems.rec (motive_1 := fun _ _ _ _ _ _ => True)
   case done => rfl
   case terminal matched _ later =>
@@ -223,7 +224,7 @@ theorem DerivesItems.consumes {dialect : Dialect} {items : List Item}
 /-- What a terminal read leaves weighs less than what it was read from:
 the token itself, or the pieces of its split after the first. -/
 theorem consumeTerminal_lighter {input after : List GrammarToken} {terminal : GrammarToken}
-    (consumed : consumeTerminal input terminal = some after) :
+    (consumed : consumeTerminal dialect input terminal = some after) :
     inputWeight after < inputWeight input := by
   cases input with
   | nil => cases consumed
@@ -257,14 +258,14 @@ theorem consumeTerminal_lighter {input after : List GrammarToken} {terminal : Gr
 they were read from. -/
 theorem consumeAll_lighter :
     (terminals : List GrammarToken) → {input rest : List GrammarToken} →
-      consumeAll input terminals = some rest → inputWeight rest ≤ inputWeight input
+      consumeAll dialect input terminals = some rest → inputWeight rest ≤ inputWeight input
   | [], _, _, consumed => by
     simp only [consumeAll, Option.some.injEq] at consumed
     subst consumed
     exact Nat.le_refl _
   | terminal :: later, input, rest, consumed => by
     simp only [consumeAll] at consumed
-    cases first : consumeTerminal input terminal with
+    cases first : consumeTerminal dialect input terminal with
     | none => rw [first] at consumed; cases consumed
     | some after =>
       rw [first] at consumed

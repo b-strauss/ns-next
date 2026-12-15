@@ -213,9 +213,27 @@ theorem Candidate.inDialect {other : Dialect} {text : String} {previous : Option
   | identifier name => exact .identifier name
   | keyword keyword => exact .keyword keyword
   | setterKeyword keyword => exact .setterKeyword keyword
-  | binarySelector selector first notPunctuation =>
-    exact .binarySelector selector first notPunctuation
-  | punctuation listed stands notGivingWay => exact .punctuation listed stands notGivingWay
+  | binarySelector selector selectorFirst notPunctuation =>
+    -- A selector may begin with the `/` a comment begins with, but never
+    -- with `||` there, where alone the dialects' selectors differ.
+    have noBars : standsAt text start ['|', '|'] = false := by
+      rw [Bool.eq_false_iff]
+      intro stands
+      cases same_character first (standsAt_head stands)
+      simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart, isLetter] at begins
+    cases selector with
+    | intro atFirst selectorBegins noComment _ rest =>
+      exact .binarySelector (.intro atFirst selectorBegins noComment (by simp [noBars]) rest)
+        selectorFirst (by simpa [selectorIsPunctuation, noBars] using notPunctuation)
+  | punctuation listed stands notGivingWay =>
+    refine .punctuation listed stands notGivingWay ?_
+    punctuation_cases listed <;>
+      (try simp only [String.reduceToList, Char.isValue] at stands) <;>
+      have atFirst := same_character first (standsAt_head stands) <;>
+      first
+        | (simp [isPunctuationOf]; done)
+        | (exfalso; subst atFirst; simp [beginsTriviaOrWord, isWhitespace, isIdentifierStart,
+            isLetter] at begins)
   | decimalNumber number _ | radixNumber number _ _ | prefixedNumber _ number _ =>
     exfalso
     obtain ⟨_, atFirst, digit⟩ := number.first

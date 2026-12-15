@@ -167,8 +167,8 @@ limit's throw (`r[syntax.nesting-limit]`). -/
 theorem Evaluates.deeper (closed : LabelFreeClosed table allowed) {expression : PegExpression}
     (free : expression.labelFree allowed = true) {input : Position} {depth deepDepth : Nat}
     {shallow deep : Result}
-    (shallowDerivation : Evaluates table tokens expression input depth shallow)
-    (deepDerivation : Evaluates table tokens expression input deepDepth deep)
+    (shallowDerivation : Evaluates table tokens dialect expression input depth shallow)
+    (deepDerivation : Evaluates table tokens dialect expression input deepDepth deep)
     (isDeeper : deepDepth = depth + 1) :
     DeeperOrLimit shallow deep :=
   match shallowDerivation, deepDerivation with
@@ -294,8 +294,9 @@ theorem EvaluatesSequence.deeper (closed : LabelFreeClosed table allowed)
     {items : List PegExpression} (free : PegExpression.allLabelFree allowed items = true)
     {input : Position} {depth deepDepth : Nat} {accumulated : List DerivationTree}
     {shallow deep : Result}
-    (shallowDerivation : EvaluatesSequence table tokens items input depth accumulated shallow)
-    (deepDerivation : EvaluatesSequence table tokens items input deepDepth accumulated deep)
+    (shallowDerivation : EvaluatesSequence table tokens dialect items input depth accumulated
+        shallow)
+    (deepDerivation : EvaluatesSequence table tokens dialect items input deepDepth accumulated deep)
     (isDeeper : deepDepth = depth + 1) :
     DeeperOrLimit shallow deep :=
   match shallowDerivation, deepDerivation with
@@ -330,8 +331,8 @@ theorem EvaluatesChoice.deeper (closed : LabelFreeClosed table allowed)
     {alternatives : List PegExpression}
     (free : PegExpression.allLabelFree allowed alternatives = true)
     {input : Position} {depth deepDepth : Nat} {shallow deep : Result}
-    (shallowDerivation : EvaluatesChoice table tokens alternatives input depth shallow)
-    (deepDerivation : EvaluatesChoice table tokens alternatives input deepDepth deep)
+    (shallowDerivation : EvaluatesChoice table tokens dialect alternatives input depth shallow)
+    (deepDerivation : EvaluatesChoice table tokens dialect alternatives input deepDepth deep)
     (isDeeper : deepDepth = depth + 1) :
     DeeperOrLimit shallow deep :=
   match shallowDerivation, deepDerivation with
@@ -360,8 +361,8 @@ theorem EvaluatesStar.deeper (closed : LabelFreeClosed table allowed)
     {inner : PegExpression} (free : inner.labelFree allowed = true)
     {input : Position} {depth deepDepth : Nat} {accumulated : List DerivationTree}
     {shallow deep : Result}
-    (shallowDerivation : EvaluatesStar table tokens inner input depth accumulated shallow)
-    (deepDerivation : EvaluatesStar table tokens inner input deepDepth accumulated deep)
+    (shallowDerivation : EvaluatesStar table tokens dialect inner input depth accumulated shallow)
+    (deepDerivation : EvaluatesStar table tokens dialect inner input deepDepth accumulated deep)
     (isDeeper : deepDepth = depth + 1) :
     DeeperOrLimit shallow deep :=
   match shallowDerivation, deepDerivation with
@@ -413,9 +414,9 @@ theorem EvaluatesAlternatives.deeper (closed : LabelFreeClosed table allowed)
     (free : ∀ alternative ∈ alternatives, alternative.labelFree allowed = true)
     {alternative : Nat} {pending : Option RefusalRule} {input : Position}
     {depth deepDepth : Nat} {shallow deep : NodeResult}
-    (shallowDerivation : EvaluatesAlternatives table tokens nonterminal alternatives labeled
+    (shallowDerivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
       alternative pending input depth shallow)
-    (deepDerivation : EvaluatesAlternatives table tokens nonterminal alternatives labeled
+    (deepDerivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
       alternative pending input deepDepth deep)
     (isDeeper : deepDepth = depth + 1) :
     deep = shallow ∨ deep = .thrown .nestingLimit :=

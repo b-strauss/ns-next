@@ -397,3 +397,26 @@ binaryDigits ← binaryDigit ("_"? binaryDigit)*
 binaryDigit ← "0" | "1"
 ```
 <!-- end generated -->
+
+r[lex.next.binary-selector]
+In NewspeakNext a binary selector is read by maximal munch, `|` like
+every other special character: a special character or `-`, followed by
+as many special characters as follow it, stopping before any `///`
+([`lex.comment.line`](#r-lex.comment.line)). Where it would be exactly
+`=`, `<`, `>` or `|`, the token is the punctuation of that name, and
+where it would be exactly `||`, the punctuation `||`; any longer run is
+a binary selector, so that `|||`, `||=`, `|>` and `||>` are one binary
+selector each, `| |` two bars, and `{:x |-1}` reads `|` before the
+number `-1`. No token `||` is read before the binary selectors, so the
+grammar meets no `||` that special characters touch. NewspeakNext has
+no mixin operator: `<:` is `<` followed by `:`, and `<:=` is `<`
+followed by the refused `:=`
+([`lex.assignment-refused`](#r-lex.assignment-refused)). `<-:` stays the
+asynchronous send operator
+([`lex.punctuation`](#r-lex.punctuation)).
+
+<!-- generated: lex.next.binary-selector -->
+```text
+nextBinarySelector ← symbolSelector
+```
+<!-- end generated -->

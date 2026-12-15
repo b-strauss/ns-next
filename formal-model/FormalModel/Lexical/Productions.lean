@@ -28,7 +28,7 @@ inductive LexicalName where
   | radixNumber | extendedDigit | singleQuotedString | doubleQuotedString | symbol
   | nextDecimalNumber | nextExponent | digits | nextRadixNumber | extendedDigits
   | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
-  | binaryDigits | binaryDigit
+  | binaryDigits | binaryDigit | nextBinarySelector
   deriving DecidableEq, Repr
 
 /-- The lexical chapter's parsing expressions over characters: a
@@ -79,7 +79,8 @@ def all : List LexicalName :=
     keyword, setterKeyword, binarySelector, symbolSelector, decimalNumber, exponent,
     radixNumber, extendedDigit, singleQuotedString, doubleQuotedString, symbol,
     nextDecimalNumber, nextExponent, digits, nextRadixNumber, extendedDigits, prefixedNumber,
-    hexadecimalDigits, hexadecimalDigit, octalDigits, octalDigit, binaryDigits, binaryDigit]
+    hexadecimalDigits, hexadecimalDigit, octalDigits, octalDigit, binaryDigits, binaryDigit,
+    nextBinarySelector]
 
 /-- Every name is among them. -/
 theorem mem_all (name : LexicalName) : name ∈ all := by
@@ -122,6 +123,7 @@ def spelling : LexicalName → String
   | octalDigit => "octalDigit"
   | binaryDigits => "binaryDigits"
   | binaryDigit => "binaryDigit"
+  | nextBinarySelector => "nextBinarySelector"
 
 /-- The rule of the book whose block prints the production. -/
 def bookRule : LexicalName → String
@@ -140,6 +142,7 @@ def bookRule : LexicalName → String
     "lex.next.number.separator"
   | prefixedNumber | hexadecimalDigits | hexadecimalDigit | octalDigits | octalDigit
   | binaryDigits | binaryDigit => "lex.next.number.prefix"
+  | nextBinarySelector => "lex.next.binary-selector"
 
 end LexicalName
 
@@ -168,6 +171,7 @@ the comment's extent being `blockComment`'s. -/
 -- spec: lex.symbol
 -- spec: lex.next.number.separator
 -- spec: lex.next.number.prefix
+-- spec: lex.next.binary-selector
 def production : LexicalName → CharacterExpression
   | blockComment =>
     .sequence [.literal ['(', '*'],
@@ -240,6 +244,7 @@ def production : LexicalName → CharacterExpression
   | octalDigit => .range '0' '7'
   | binaryDigits => separatedDigits (.rule binaryDigit)
   | binaryDigit => .choice [.literal ['0'], .literal ['1']]
+  | nextBinarySelector => .rule symbolSelector
 
 /-! ## Their meaning -/
 

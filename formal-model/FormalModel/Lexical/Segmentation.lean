@@ -263,20 +263,30 @@ inductive SelectorRest (text : String) : Nat → Nat → Prop
       (rest : SelectorRest text (position + 1) stop) :
       SelectorRest text position stop
 
-/-- A binary selector outside a symbol, `binarySelector ← !"||" symbolSelector`:
-two `|` are the token `||`, which the grammar takes as a binary selector
-or as `doublevbar` by where it stands, and a line comment begins
-wherever `///` stands (`lex.comment.line`), so no binary selector
-contains `///`, at its start or later. -/
+/-- Whether a dialect reads the bar by maximal munch, as every other
+special character: only NewspeakNext does. -/
+-- spec: lex.next.binary-selector
+def munchesBars (dialect : Dialect) : Bool :=
+  dialect == .newspeakNext
+
+/-- A binary selector outside a symbol. Newspeak3's,
+`binarySelector ← !"||" symbolSelector`: two `|` are the token `||`,
+which the grammar takes as a binary selector or as `doublevbar` by
+where it stands. NewspeakNext's, where `munched`,
+`nextBinarySelector ← symbolSelector`: the bar is read by maximal munch
+(`lex.next.binary-selector`). In both a line comment begins wherever
+`///` stands (`lex.comment.line`), so no binary selector contains
+`///`, at its start or later. -/
 -- spec: lex.binary-selector
+-- spec: lex.next.binary-selector
 -- spec: lex.comment.line
-inductive BinarySelector (text : String) : Nat → Nat → Prop
+inductive BinarySelector (munched : Bool) (text : String) : Nat → Nat → Prop
   | intro (first : characterAt text start = some character)
       (begins : startsBinarySelector character = true)
       (noComment : standsAt text start lineCommentOpening = false)
-      (noBars : standsAt text start ['|', '|'] = false)
+      (noBars : (standsAt text start ['|', '|'] && !munched) = false)
       (rest : SelectorRest text (start + 1) stop) :
-      BinarySelector text start stop
+      BinarySelector munched text start stop
 
 /-- A symbol's binary selector, §4.2's `binSel` but for `///`,
 `symbolSelector ← !"///" ("-" | specialCharacter) (!"///" specialCharacter)*`:
@@ -299,6 +309,24 @@ name. -/
 -- spec: lex.binary-selector
 def isPunctuationAlone (character : Char) : Bool :=
   character == '=' || character == '<' || character == '>' || character == '|'
+
+/-- Whether a binary selector from `start` to `stop`, its first
+character `character`, is punctuation instead: exactly `=`, `<`, `>` or
+`|`, and where the bar is read by maximal munch, exactly `||`
+(`lex.next.binary-selector`). -/
+-- spec: lex.binary-selector
+-- spec: lex.next.binary-selector
+def selectorIsPunctuation (munched : Bool) (text : String) (start stop : Nat)
+    (character : Char) : Bool :=
+  (stop == start + 1 && isPunctuationAlone character) ||
+    (standsAt text start ['|', '|'] && munched && stop == start + 2)
+
+/-- Whether the punctuation token `spelling` is one of `dialect`'s:
+NewspeakNext has no mixin operator `<:` (`lex.next.binary-selector`). -/
+-- spec: lex.punctuation
+-- spec: lex.next.binary-selector
+def isPunctuationOf (dialect : Dialect) (spelling : String) : Bool :=
+  !(spelling == "<:" && munchesBars dialect)
 
 /-- Whether the punctuation `spelling` gives way at `start` to another
 reading the book states: `(` that `*` follows opens a block comment
@@ -611,6 +639,7 @@ they exclude. -/
 -- spec: lex.reserved-words
 -- spec: lex.unreserved-words
 -- spec: lex.binary-selector
+-- spec: lex.next.binary-selector
 -- spec: lex.punctuation
 -- spec: lex.assignment-refused
 -- spec: lex.number
@@ -647,18 +676,22 @@ inductive Candidate (dialect : Dialect) (text : String) (previous : Option Piece
   | setterKeyword (keyword : SetterKeyword text start stop) :
       Candidate dialect text previous start
         (.token ⟨.setterKeyword, start, stop, joins previous⟩) stop
-  /-- `lex.binary-selector`: a binary selector, but where it would be
-  exactly `=`, `<`, `>` or `|`, which are punctuation. -/
-  | binarySelector (selector : BinarySelector text start stop)
+  /-- `lex.binary-selector` and `lex.next.binary-selector`: a binary
+  selector of the dialect, but where it would be exactly `=`, `<`, `>`
+  or `|`, and in NewspeakNext `||`, which are punctuation. -/
+  | binarySelector (selector : BinarySelector (munchesBars dialect) text start stop)
       (first : characterAt text start = some character)
-      (notPunctuation : (stop == start + 1 && isPunctuationAlone character) = false) :
+      (notPunctuation :
+        selectorIsPunctuation (munchesBars dialect) text start stop character = false) :
       Candidate dialect text previous start
         (.token ⟨.binarySelector, start, stop, joins previous⟩) stop
   /-- `lex.punctuation`: a punctuation token of the book's list, but `(`
-  that opens a comment and `:` that begins the refused `:=`. -/
+  that opens a comment and `:` that begins the refused `:=`, and in
+  NewspeakNext `<:` (`lex.next.binary-selector`). -/
   | punctuation (listed : (spelling, kind) ∈ punctuation)
       (stands : standsAt text start spelling.toList = true)
-      (notGivingWay : punctuationGivesWay text start spelling = false) :
+      (notGivingWay : punctuationGivesWay text start spelling = false)
+      (ofDialect : isPunctuationOf dialect spelling = true) :
       Candidate dialect text previous start
         (.token ⟨kind, start, start + spelling.toList.length, joins previous⟩)
         (start + spelling.toList.length)

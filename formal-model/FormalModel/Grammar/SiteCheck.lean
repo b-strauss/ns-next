@@ -272,9 +272,9 @@ theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
 theorem Evaluates.head_of_sequence {table : Nonterminal → PegExpression}
     {first : PegExpression} {parts : List PegExpression} {position : Position} {depth : Nat}
     {result : Result}
-    (evaluated : Evaluates table tokens (.sequence (first :: parts)) position depth result)
+    (evaluated : Evaluates table tokens dialect (.sequence (first :: parts)) position depth result)
     (succeeded : result.failed = none) :
-    ∃ headResult, Evaluates table tokens first position depth headResult ∧
+    ∃ headResult, Evaluates table tokens dialect first position depth headResult ∧
       headResult.failed = none := by
   cases evaluated with
   | sequence items =>
@@ -287,7 +287,7 @@ below the limit: a level entered at the limit throws. -/
 theorem Evaluates.below_of_entersLevelFirstPlain {table : Nonterminal → PegExpression} :
     (expression : PegExpression) → {position : Position} → {depth : Nat} → {result : Result} →
     expression.entersLevelFirstPlain = true →
-    Evaluates table tokens expression position depth result → result.failed = none →
+    Evaluates table tokens dialect expression position depth result → result.failed = none →
       depth < nestingLimit
   | .level _, _, _, _, _, evaluated, succeeded => by
     cases evaluated with
@@ -319,7 +319,7 @@ theorem EvaluatesAlternatives.below_of_all {table : Nonterminal → PegExpressio
     {rest : Position}
     (all : alternatives.all PegExpression.entersLevelFirstPlain = true) :
     {alternative : Nat} → {result : NodeResult} →
-    EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative pending
+    EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled alternative pending
       position depth result → result = .success tree rest →
       depth < nestingLimit
   | _, _, .outside _, equal => by cases equal
@@ -335,7 +335,7 @@ unfolded once, was entered below the limit. -/
 theorem Evaluates.below_of_entersLevelFirst {table : Nonterminal → PegExpression}
     {expression : PegExpression} {position : Position} {depth : Nat} {result : Result}
     (enters : expression.entersLevelFirst table = true)
-    (evaluated : Evaluates table tokens expression position depth result)
+    (evaluated : Evaluates table tokens dialect expression position depth result)
     (succeeded : result.failed = none) :
     depth < nestingLimit := by
   cases expression with
@@ -356,9 +356,9 @@ theorem fails_of_checkedBelow :
     (expression : PegExpression) → {later : List Item} → {position : Position} → {depth : Nat} →
     failsCheckedBelow dialect owner expression later = true →
     (lookaheadSet owner later).has (shapeAt tokens position) = true → depth < nestingLimit →
-      Evaluates (grammarTable dialect) tokens expression position depth .failure
+      Evaluates (grammarTable dialect) tokens dialect expression position depth .failure
   | .level inner, _, _, depth, checked, member, below => by
-    have inside : Evaluates (grammarTable dialect) tokens inner _ (depth + 1) .failure :=
+    have inside : Evaluates (grammarTable dialect) tokens dialect inner _ (depth + 1) .failure :=
       fails_of_checked_at (owner := owner) checked member
     have entered := Evaluates.level (tokens := tokens) (table := grammarTable dialect)
       (by unfold nestingLimit at *; omega) inside

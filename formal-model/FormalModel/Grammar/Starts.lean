@@ -261,7 +261,7 @@ theorem not_has_everything {input : Position}
 the input. -/
 theorem EvaluatesChoice.success_of_sure {input : Position} {depth : Nat} :
     {alternatives : List PegExpression} → {result : Result} →
-      EvaluatesChoice table tokens alternatives input depth result →
+      EvaluatesChoice table tokens dialect alternatives input depth result →
       (sureOf.sureOfTerminals alternatives).has (shapeAt tokens input) = true →
       ∃ children rest newDepth, result = .success children rest newDepth
   | [], _, .nil, sure => by simp [sureOf.sureOfTerminals, ShapeSet.has_zero] at sure
@@ -287,7 +287,7 @@ theorem EvaluatesChoice.success_of_sure {input : Position} {depth : Nat} :
 
 /-- An expression succeeds where its sure shapes begin the input. -/
 theorem Evaluates.success_of_sure {expression : PegExpression} {input : Position} {depth : Nat}
-    {result : Result} (evaluated : Evaluates table tokens expression input depth result)
+    {result : Result} (evaluated : Evaluates table tokens dialect expression input depth result)
     (sure : (sureOf expression).has (shapeAt tokens input) = true) :
     ∃ children rest newDepth, result = .success children rest newDepth := by
   cases evaluated with
@@ -364,7 +364,7 @@ nonterminals' analyses are closed and the nullable nonterminals too. -/
 theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
     (closedNullable : NullableClosed table nullable) {expression : PegExpression}
     {input : Position} {depth : Nat} {result : Result}
-    (evaluated : Evaluates table tokens expression input depth result) :
+    (evaluated : Evaluates table tokens dialect expression input depth result) :
     Obeys tokens (startsOf nodes nullable expression) input result :=
   match expression, result, evaluated with
   | .terminal _, _, .terminal read => by
@@ -505,7 +505,7 @@ theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
 theorem EvaluatesSequence.obeys (closedNodes : StartsClosed table nodes nullable)
     (closedNullable : NullableClosed table nullable) {parts : List PegExpression}
     {input : Position} {depth : Nat} {accumulated : List DerivationTree} {result : Result}
-    (evaluated : EvaluatesSequence table tokens parts input depth accumulated result) :
+    (evaluated : EvaluatesSequence table tokens dialect parts input depth accumulated result) :
     Obeys tokens (sequenceStarts nodes nullable parts) input result :=
   match parts, result, evaluated with
   | [], _, .nil =>
@@ -574,7 +574,7 @@ theorem EvaluatesSequence.obeys (closedNodes : StartsClosed table nodes nullable
 theorem EvaluatesChoice.obeys (closedNodes : StartsClosed table nodes nullable)
     (closedNullable : NullableClosed table nullable) {alternatives : List PegExpression}
     {input : Position} {depth : Nat} {result : Result}
-    (evaluated : EvaluatesChoice table tokens alternatives input depth result) :
+    (evaluated : EvaluatesChoice table tokens dialect alternatives input depth result) :
     Obeys tokens (alternativesStarts nodes nullable alternatives) input result :=
   match alternatives, result, evaluated with
   | [], _, .nil => ⟨fun _ => rfl, fun _ => trivial, fun _ => trivial, fun _ => trivial⟩
@@ -589,7 +589,7 @@ held. -/
 theorem EvaluatesLabeled.obeys (closedNodes : StartsClosed table nodes nullable)
     (closedNullable : NullableClosed table nullable) {alternatives : List PegExpression}
     {input : Position} {depth : Nat} {pending : Option RefusalRule} {result : Result}
-    (evaluated : EvaluatesLabeled table tokens alternatives input depth pending result) :
+    (evaluated : EvaluatesLabeled table tokens dialect alternatives input depth pending result) :
     ((alternativesStarts nodes nullable alternatives).consumes.has (shapeAt tokens input) = false →
         Stays tokens input result) ∧
       (pending = none → Obeys tokens (alternativesStarts nodes nullable alternatives) input result) :=
@@ -624,7 +624,7 @@ theorem EvaluatesLabeled.obeys (closedNodes : StartsClosed table nodes nullable)
 theorem EvaluatesStar.obeys (closedNodes : StartsClosed table nodes nullable)
     (closedNullable : NullableClosed table nullable) {inner : PegExpression}
     {input : Position} {depth : Nat} {accumulated : List DerivationTree} {result : Result}
-    (evaluated : EvaluatesStar table tokens inner input depth accumulated result) :
+    (evaluated : EvaluatesStar table tokens dialect inner input depth accumulated result) :
     Obeys tokens (startsOf nodes nullable (.star inner)) input result :=
   match result, evaluated with
   | _, .more first consumed again => by
@@ -666,7 +666,8 @@ theorem EvaluatesAlternatives.obeys (closedNodes : StartsClosed table nodes null
     (closedNullable : NullableClosed table nullable) {nonterminal : Nonterminal}
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {result : NodeResult}
-    (evaluated : EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative
+    (evaluated : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
+        alternative
       pending input depth result) :
     ((alternativesStarts nodes nullable alternatives).consumes.has (shapeAt tokens input) = false →
         Stays tokens input (result.lift depth)) ∧

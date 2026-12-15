@@ -499,7 +499,7 @@ def PlacedChildren (readings : Readings) (dialect : Dialect) (insideDepth outsid
   | .nil => True
   | .cons head tail =>
     Placed readings dialect (if inside = 0 then outsideDepth else insideDepth) input head ∧
-      ∃ after, consumeAll input head.frontier = some after ∧
+      ∃ after, consumeAll dialect input head.frontier = some after ∧
         PlacedChildren readings dialect insideDepth outsideDepth (inside - 1) after tail
 
 end
@@ -523,23 +523,24 @@ the check computes where they stand. -/
 mutual
 
 /-- Where the nodes with a negative premise of a tree read from `input`
-stand, each with its nonterminal, in the order of the walk; none where
-a tree's terminals are not what the input begins with. -/
-def DerivationTree.premiseSites (input : List GrammarToken) :
+stand, each with its nonterminal, in the order of the walk, a split
+token's rest read in `dialect`; none where a tree's terminals are not
+what the input begins with. -/
+def DerivationTree.premiseSites (dialect : Dialect) (input : List GrammarToken) :
     DerivationTree → Option (List (Nonterminal × List GrammarToken))
   | .leaf _ => some []
   | .node nonterminal alternative children =>
-    (children.premiseSites input).map fun sites =>
+    (children.premiseSites dialect input).map fun sites =>
       if hasNegativePremise nonterminal alternative then (nonterminal, input) :: sites else sites
 
 /-- Where the nodes with a negative premise of a forest's trees stand,
 the trees read one after another from `input`. -/
-def DerivationForest.premiseSites (input : List GrammarToken) :
+def DerivationForest.premiseSites (dialect : Dialect) (input : List GrammarToken) :
     DerivationForest → Option (List (Nonterminal × List GrammarToken))
   | .nil => some []
   | .cons head tail =>
-    match head.premiseSites input, consumeAll input head.frontier with
-    | some headSites, some after => (tail.premiseSites after).map (headSites ++ ·)
+    match head.premiseSites dialect input, consumeAll dialect input head.frontier with
+    | some headSites, some after => (tail.premiseSites dialect after).map (headSites ++ ·)
     | _, _ => none
 
 end
@@ -554,14 +555,15 @@ theorem Placed.of_premiseSites {readings : Readings} {dialect : Dialect}
       readings dialect nonterminal input rest tree depth →
         Derives dialect nonterminal input rest tree) :
     (tree : DerivationTree) → (input : List GrammarToken) → (depth : Nat) →
-      (sites : List (Nonterminal × List GrammarToken)) → tree.premiseSites input = some sites →
+      (sites : List (Nonterminal × List GrammarToken)) → tree.premiseSites dialect input = some
+          sites →
       (∀ site ∈ sites, ∀ after children,
         ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
       Placed readings dialect depth input tree
   | .leaf _, _, _, _, _, _ => trivial
   | .node nonterminal alternative children, input, depth, sites, found, absent => by
     simp only [DerivationTree.premiseSites] at found
-    cases childrenFound : children.premiseSites input with
+    cases childrenFound : children.premiseSites dialect input with
     | none => rw [childrenFound] at found; cases found
     | some childSites =>
       rw [childrenFound] at found
@@ -590,22 +592,23 @@ theorem PlacedChildren.of_premiseSites {readings : Readings} {dialect : Dialect}
         Derives dialect nonterminal input rest tree) :
     (children : DerivationForest) → (input : List GrammarToken) →
       (insideDepth outsideDepth inside : Nat) →
-      (sites : List (Nonterminal × List GrammarToken)) → children.premiseSites input = some sites →
+      (sites : List (Nonterminal × List GrammarToken)) → children.premiseSites dialect input = some
+          sites →
       (∀ site ∈ sites, ∀ after children,
         ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
       PlacedChildren readings dialect insideDepth outsideDepth inside input children
   | .nil, _, _, _, _, _, _, _ => trivial
   | .cons head tail, input, insideDepth, outsideDepth, inside, sites, found, absent => by
     simp only [DerivationForest.premiseSites] at found
-    cases headFound : head.premiseSites input with
+    cases headFound : head.premiseSites dialect input with
     | none => rw [headFound] at found; cases found
     | some headSites =>
-      cases consumed : consumeAll input head.frontier with
+      cases consumed : consumeAll dialect input head.frontier with
       | none => rw [headFound, consumed] at found; cases found
       | some after =>
         rw [headFound, consumed] at found
         dsimp only at found
-        cases tailFound : tail.premiseSites after with
+        cases tailFound : tail.premiseSites dialect after with
         | none => rw [tailFound] at found; cases found
         | some tailSites =>
           rw [tailFound] at found

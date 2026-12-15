@@ -693,8 +693,8 @@ the abstract syntax") the grammar's alphabet -- `GrammarToken`, a
 token with its spelling, and `tokensOf`, proved to keep the lexer's
 tokens (`tokensOf_covers`) -- decision 28's two splits,
 `splitClosingAngle` and `splitDoubleBar`, each proved to cover the
-token it splits with what `lex` reads after its first character
-(`SplitCovers`), the rules a refusal names (`RefusalRule`), and the
+token it splits with what `lex` reads after its first character in
+the module's dialect (`SplitCovers`), the rules a refusal names (`RefusalRule`), and the
 abstract syntax, `ns-syntax`'s AST without layout, a chain of messages
 one send, with the JSON `dump-syntax` writes and `FromJson` reads
 strictly (formal-model.md, "The abstract syntax as JSON"), and

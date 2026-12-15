@@ -247,10 +247,12 @@ theorem symbolSelector_matches {text : String} {start stop : Nat} :
     exact .sequenceStep (Matches.not_literal_iff.2 (by simp [noComment]))
       (.sequenceStep first (.sequenceStep (star_of_selectorRest rest) .sequenceEmpty))
 
-/-- `binarySelector ← !"||" symbolSelector` is `BinarySelector`. -/
+/-- `binarySelector ← !"||" symbolSelector` is Newspeak3's
+`BinarySelector`. -/
 -- spec: lex.binary-selector
 theorem binarySelector_matches {text : String} {start stop : Nat} :
-    Matches text start (.rule .binarySelector) (some stop) ↔ BinarySelector text start stop := by
+    Matches text start (.rule .binarySelector) (some stop) ↔
+      BinarySelector false text start stop := by
   rw [Matches.rule_iff]
   constructor
   · intro matched
@@ -264,9 +266,24 @@ theorem binarySelector_matches {text : String} {start stop : Nat} :
         symbolSelector_matches.1 rest.sequence_single
       exact .intro at_ begins noComment (by simpa using noBarsStands) selectorRest
   · rintro ⟨at_, begins, noComment, noBars, rest⟩
+    simp only [Bool.not_false, Bool.and_true] at noBars
     exact .sequenceStep (Matches.not_literal_iff.2 (by simp [noBars]))
       (.sequenceStep (symbolSelector_matches.2 (.intro at_ begins noComment rest))
         .sequenceEmpty)
+
+/-- `nextBinarySelector ← symbolSelector` is NewspeakNext's
+`BinarySelector`, the bar read by maximal munch. -/
+-- spec: lex.next.binary-selector
+theorem nextBinarySelector_matches {text : String} {start stop : Nat} :
+    Matches text start (.rule .nextBinarySelector) (some stop) ↔
+      BinarySelector true text start stop := by
+  rw [Matches.rule_iff]
+  constructor
+  · intro matched
+    obtain ⟨at_, begins, noComment, rest⟩ := symbolSelector_matches.1 matched
+    exact .intro at_ begins noComment (by simp) rest
+  · rintro ⟨at_, begins, noComment, _, rest⟩
+    exact symbolSelector_matches.2 (.intro at_ begins noComment rest)
 
 /-! ## Numbers -/
 

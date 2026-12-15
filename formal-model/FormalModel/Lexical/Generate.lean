@@ -150,8 +150,8 @@ reserved words and the words with tokens of their own, the words the
 grammar reads by their text and the language ids of both dialects,
 which the generated programs print (`Grammar/Generate.lean`), whitespace of
 each of the book's five characters, and comments; the near ties the
-book decides -- `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||`
-and `|`, `#||` as one symbol, `"""`, `'it''s'`, `(*)*)` -- and
+book decides -- `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, in Newspeak3
+`|||` as `||` and `|`, `#||` as one symbol, `"""`, `'it''s'`, `(*)*)` -- and
 characters outside ASCII where they may stand, in strings and
 comments. -/
 
@@ -206,10 +206,25 @@ def punctuationAtoms : List Atom :=
     tokenAtom .leftBrace "{" .anything, tokenAtom .rightBrace "}" .anything,
     tokenAtom .caret "^" .anything, tokenAtom .dot "." .anything,
     tokenAtom .semicolon ";" .anything, tokenAtom .colon ":" .colon,
-    tokenAtom .bar "|" .selector, tokenAtom .doubleBar "||" .anything,
-    tokenAtom .equals "=" .selector, tokenAtom .lessThan "<" .lessThan,
-    tokenAtom .greaterThan ">" .selector, tokenAtom .colonColonEquals "::=" .anything,
-    tokenAtom .mixinOperator "<:" .anything, tokenAtom .eventualSendOperator "<-:" .anything]
+    tokenAtom .bar "|" .selector, tokenAtom .equals "=" .selector,
+    tokenAtom .lessThan "<" .lessThan, tokenAtom .greaterThan ">" .selector,
+    tokenAtom .colonColonEquals "::=" .anything, tokenAtom .eventualSendOperator "<-:" .anything]
+
+/-- The tokens Newspeak3 reads where NewspeakNext reads others
+(`r[lex.next.binary-selector]`): `||`, which special characters may
+follow, `|||` being `||` and `|`, and the mixin operator `<:`. They are
+atoms of Newspeak3's catalogue alone (`catalogueOf`). -/
+def newspeak3Atoms : List Atom :=
+  [tokenAtom .doubleBar "||" .anything, tokenAtom .mixinOperator "<:" .anything]
+
+/-- NewspeakNext's bars, read by maximal munch
+(`r[lex.next.binary-selector]`): `||`, which a special character would
+extend into a binary selector, and the binary selectors Newspeak3 reads
+as `||` and what follows it. They are atoms of NewspeakNext's catalogue
+alone (`catalogueOf`). -/
+def nextBarAtoms : List Atom :=
+  [tokenAtom .doubleBar "||" .selector, tokenAtom .binarySelector "|||" .selector,
+    tokenAtom .binarySelector "||=" .selector, tokenAtom .binarySelector "||>" .selector]
 
 /-- Decimal and radix numbers. -/
 def numberAtoms : List Atom :=
@@ -279,26 +294,31 @@ set_option maxRecDepth 4096 in
 /-- The catalogue's size, which `docs/design/formal-model.md` states
 ("The differential run"): an atom added or removed fails this line, so
 that the document is corrected with it. -/
-theorem catalogue_length : catalogue.length = 137 := rfl
+theorem catalogue_length : catalogue.length = 135 := rfl
 
 /-- The atoms a generated sequence of `dialect` is drawn from: the
-catalogue, read alike in both dialects, and for NewspeakNext its own
-numbers besides. -/
+catalogue, read alike in both dialects, and each dialect's own besides:
+Newspeak3's `||` and `<:`, NewspeakNext's numbers and bars. -/
 def catalogueOf : Dialect → List Atom
-  | .newspeak3 => catalogue
-  | .newspeakNext => catalogue ++ nextNumberAtoms
+  | .newspeak3 => catalogue ++ newspeak3Atoms
+  | .newspeakNext => catalogue ++ nextNumberAtoms ++ nextBarAtoms
 
 /-- NewspeakNext's numbers' count, which `docs/design/formal-model.md`
 states beside the catalogue's. -/
 theorem nextNumberAtoms_length : nextNumberAtoms.length = 12 := rfl
+
+/-- The counts of each dialect's own atoms besides, which
+`docs/design/formal-model.md` states beside the catalogue's. -/
+theorem own_atoms_length : newspeak3Atoms.length = 2 ∧ nextBarAtoms.length = 4 :=
+  ⟨rfl, rfl⟩
 
 /-- The catalogue's atoms are atoms of every dialect's. -/
 theorem catalogue_subset_catalogueOf (dialect : Dialect) :
     ∀ atom ∈ catalogue, atom ∈ catalogueOf dialect := by
   intro atom member
   cases dialect
-  · exact member
   · exact List.mem_append_left _ member
+  · exact List.mem_append_left _ (List.mem_append_left _ member)
 
 /-- The first characters of the catalogue's atoms, each once: whatever
 follows an atom in a sequence begins with one of them. -/

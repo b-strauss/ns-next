@@ -114,7 +114,7 @@ it. -/
 theorem readTerminal_weighed {tokens : Array GrammarToken} {terminal : Terminal}
     {input rest : Position} {remaining : Nat} {token : GrammarToken}
     {left : { left : Nat // left < remaining }} (weighed : Weighed tokens input remaining)
-    (read : readTerminal tokens terminal input remaining = some (token, rest, left)) :
+    (read : readTerminal dialect tokens terminal input remaining = some (token, rest, left)) :
     Weighed tokens rest left.1 := by
   unfold readTerminal at read
   split at read
@@ -241,7 +241,7 @@ theorem NodeOutcome.lift_weighed {tokens : Array GrammarToken} {depth : Nat}
 section Interpreter
 
 variable (table : Nonterminal → PegExpression) (rank : Nonterminal → Nat) (top : Nat)
-  (tokens : Array GrammarToken)
+  (tokens : Array GrammarToken) (dialect : Dialect)
 
 attribute [local simp] framesWeighed_nil framesWeighed_cons layersWeighed_nil layersWeighed_cons
   NodeOutcome.lift_weighed Outcome.Weighed.eq_1 Outcome.Weighed.eq_2 Outcome.Weighed.eq_3
@@ -260,34 +260,38 @@ layers weighed, leaves its rest's weight: one induction over the
 interpreter's eight functions. -/
 theorem interpreter_weighed :
     (∀ expression input remaining bound depth, Weighed tokens input remaining →
-      (evaluate table rank top tokens expression input remaining bound depth).Weighed tokens) ∧
+      (evaluate table rank top tokens dialect expression input remaining bound depth).Weighed
+          tokens) ∧
     (∀ inner input remaining bound depth accumulated, Weighed tokens input remaining →
-      (evaluateStar table rank top tokens inner input remaining bound depth accumulated).Weighed
+      (evaluateStar table rank top tokens dialect inner input remaining bound depth
+          accumulated).Weighed
         tokens) ∧
     (∀ alternatives input remaining bound depth pending, Weighed tokens input remaining →
-      (evaluateLabeled table rank top tokens alternatives input remaining bound depth
+      (evaluateLabeled table rank top tokens dialect alternatives input remaining bound depth
         pending).Weighed tokens) ∧
     (∀ alternatives input remaining bound depth, Weighed tokens input remaining →
-      (evaluateChoice table rank top tokens alternatives input remaining bound depth).Weighed
+      (evaluateChoice table rank top tokens dialect alternatives input remaining bound
+          depth).Weighed
         tokens) ∧
     (∀ items input remaining bound depth accumulated, Weighed tokens input remaining →
-      (evaluateSequence table rank top tokens items input remaining bound depth
+      (evaluateSequence table rank top tokens dialect items input remaining bound depth
         accumulated).Weighed tokens) ∧
     (∀ nonterminal alternatives labeled base frames alternative pending position
         positionRemaining depth, FramesWeighed tokens frames →
       Weighed tokens position positionRemaining →
-      (step table rank top tokens nonterminal alternatives labeled base frames alternative
+      (step table rank top tokens dialect nonterminal alternatives labeled base frames alternative
         pending position positionRemaining depth).Weighed tokens) ∧
     (∀ nonterminal base shape position positionRemaining depth accumulated layers,
       LayersWeighed tokens layers → Weighed tokens position positionRemaining →
-      (descend table rank top tokens nonterminal base shape position positionRemaining depth
+      (descend table rank top tokens dialect nonterminal base shape position positionRemaining depth
         accumulated layers).Weighed tokens) ∧
     (∀ nonterminal alternatives labeled base frames alternative pending position
         positionRemaining depth result, FramesWeighed tokens frames →
       Weighed tokens position positionRemaining →
-      (continueAfterFailure table rank top tokens nonterminal alternatives labeled base frames
+      (continueAfterFailure table rank top tokens dialect nonterminal alternatives labeled base
+          frames
         alternative pending position positionRemaining depth result).Weighed tokens) := by
-  apply evaluate.mutual_induct table rank top tokens
+  apply evaluate.mutual_induct table rank top tokens dialect
   all_goals
     intros
     first
@@ -315,15 +319,17 @@ theorem interpreter_weighed :
 leaves its rest's weight. -/
 theorem evaluate_weighed (expression : PegExpression) (input : Position)
     (remaining bound depth : Nat) (weighed : Weighed tokens input remaining) :
-    (evaluate table rank top tokens expression input remaining bound depth).Weighed tokens :=
-  (interpreter_weighed table rank top tokens).1 expression input remaining bound depth weighed
+    (evaluate table rank top tokens dialect expression input remaining bound depth).Weighed
+        tokens :=
+  (interpreter_weighed table rank top tokens dialect).1 expression input remaining bound depth
+      weighed
 
 theorem evaluateSequence_weighed (items : List PegExpression) (input : Position)
     (remaining bound depth : Nat) (accumulated : List DerivationTree)
     (weighed : Weighed tokens input remaining) :
-    (evaluateSequence table rank top tokens items input remaining bound depth
+    (evaluateSequence table rank top tokens dialect items input remaining bound depth
       accumulated).Weighed tokens :=
-  (interpreter_weighed table rank top tokens).2.2.2.2.1 items input remaining bound depth
+  (interpreter_weighed table rank top tokens dialect).2.2.2.2.1 items input remaining bound depth
     accumulated weighed
 
 theorem descend_weighed (nonterminal : Nonterminal) (base : Nat) (shape : TailShape)
@@ -331,9 +337,9 @@ theorem descend_weighed (nonterminal : Nonterminal) (base : Nat) (shape : TailSh
     (accumulated : List DerivationTree) (layers : List Layer)
     (layersWeighed : LayersWeighed tokens layers)
     (weighed : Weighed tokens position positionRemaining) :
-    (descend table rank top tokens nonterminal base shape position positionRemaining depth
+    (descend table rank top tokens dialect nonterminal base shape position positionRemaining depth
       accumulated layers).Weighed tokens :=
-  (interpreter_weighed table rank top tokens).2.2.2.2.2.2.1 nonterminal base shape position
+  (interpreter_weighed table rank top tokens dialect).2.2.2.2.2.2.1 nonterminal base shape position
     positionRemaining depth accumulated layers layersWeighed weighed
 
 end Interpreter

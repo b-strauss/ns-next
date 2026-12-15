@@ -418,7 +418,7 @@ theorem terminalStarts_of_accepts {terminal : Terminal} {token : GrammarToken}
 
 /-- A token a terminal class splits has a shape the class may read. -/
 theorem terminalStarts_of_split {terminal : Terminal} {token first : GrammarToken}
-    {more : List GrammarToken} (split : terminal.split token = some (first, more)) :
+    {more : List GrammarToken} (split : terminal.split dialect token = some (first, more)) :
     (terminalStarts terminal).has (shapeOf token) = true := by
   cases terminal with
   | closingAngle =>
@@ -448,7 +448,7 @@ theorem terminalStarts_of_split {terminal : Terminal} {token first : GrammarToke
 /-- A terminal the relation matches begins an input of a shape its class
 may read. -/
 theorem terminalStarts_of_matches {terminal : Terminal} {input after : List GrammarToken}
-    {token : GrammarToken} (matched : Matches terminal input after token) :
+    {token : GrammarToken} (matched : Matches dialect terminal input after token) :
     (terminalStarts terminal).has (headShape input) = true := by
   cases matched with
   | whole accepted => exact terminalStarts_of_accepts accepted
@@ -461,7 +461,7 @@ theorem terminalStarts_of_matches {terminal : Terminal} {input after : List Gram
 its class may read. -/
 theorem terminalStarts_of_readAt {tokens : Array GrammarToken} {terminal : Terminal}
     {position rest : Position} {token : GrammarToken}
-    (read : readAt tokens terminal position = some (token, rest)) :
+    (read : readAt dialect tokens terminal position = some (token, rest)) :
     (terminalStarts terminal).has (headShape (position.input tokens)) = true := by
   unfold readAt at read
   cases found : position.next tokens with
@@ -544,7 +544,7 @@ theorem terminalSure_not_end (terminal : Terminal) : (terminalSure terminal).has
 theorem readAt_of_terminalSure {tokens : Array GrammarToken} {terminal : Terminal}
     {position : Position}
     (sure : (terminalSure terminal).has (headShape (position.input tokens)) = true) :
-    ∃ token rest, readAt tokens terminal position = some (token, rest) := by
+    ∃ token rest, readAt dialect tokens terminal position = some (token, rest) := by
   unfold readAt
   cases found : position.next tokens with
   | none =>

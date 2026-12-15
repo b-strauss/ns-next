@@ -276,18 +276,18 @@ theorem selectorRestEnd_consumes (rest : List Char) (position : Nat) :
       exact consumes.step
     · exact Consumes.refl _ _
 
-/-- A binary selector (`BinarySelector`): neither `///` nor `||` where it
-begins. -/
-def binarySelectorEnd : List Char → Nat → Option Scan
+/-- A binary selector (`BinarySelector`): no `///` where it begins, and
+no `||` unless the bar is `munched`. -/
+def binarySelectorEnd (munched : Bool) : List Char → Nat → Option Scan
   | character :: after, position =>
     if startsBinarySelector character && !lineCommentOpening.isPrefixOf (character :: after) &&
-        !['|', '|'].isPrefixOf (character :: after) then
+        !(['|', '|'].isPrefixOf (character :: after) && !munched) then
       some (selectorRestEnd after (position + 1))
     else none
   | [], _ => none
 
-theorem binarySelectorEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
-    (scanned : binarySelectorEnd rest position = some scan) :
+theorem binarySelectorEnd_advances {munched : Bool} {rest : List Char} {position : Nat}
+    {scan : Scan} (scanned : binarySelectorEnd munched rest position = some scan) :
     Advances rest position scan.1 scan.2 := by
   cases rest with
   | nil => simp [binarySelectorEnd] at scanned
@@ -752,20 +752,24 @@ def wordCandidates (joined : Bool) (rest : List Char) (position : Nat) : List Fo
     fromScan (keywordEnd rest position) (tokenFound .keyword position joined) ++
     fromScan (setterKeywordEnd rest position) (tokenFound .setterKeyword position joined)
 
-/-- A binary selector, but where it would be exactly `=`, `<`, `>` or `|`
-(`Candidate.binarySelector`). -/
-def selectorCandidates (joined : Bool) (rest : List Char) (position : Nat) : List Found :=
-  match binarySelectorEnd rest position with
+/-- A binary selector of `dialect`, but where it would be exactly `=`,
+`<`, `>` or `|`, or in NewspeakNext `||` (`Candidate.binarySelector`). -/
+def selectorCandidates (dialect : Dialect) (joined : Bool) (rest : List Char) (position : Nat) :
+    List Found :=
+  match binarySelectorEnd (munchesBars dialect) rest position with
   | some scan =>
-    if scan.1 == position + 1 && rest.head?.any isPunctuationAlone then []
+    if (scan.1 == position + 1 && rest.head?.any isPunctuationAlone) ||
+        (['|', '|'].isPrefixOf rest && munchesBars dialect && scan.1 == position + 2) then []
     else [tokenFound .binarySelector position joined scan]
   | none => []
 
-/-- The punctuation tokens that stand at `position` and do not give way
-(`Candidate.punctuation`). -/
-def punctuationCandidates (joined : Bool) (rest : List Char) (position : Nat) : List Found :=
+/-- The punctuation tokens of `dialect` that stand at `position` and do
+not give way (`Candidate.punctuation`). -/
+def punctuationCandidates (dialect : Dialect) (joined : Bool) (rest : List Char)
+    (position : Nat) : List Found :=
   punctuation.filterMap fun entry =>
-    if entry.1.toList.isPrefixOf rest && !givesWay rest entry.1 then
+    if entry.1.toList.isPrefixOf rest && !givesWay rest entry.1 &&
+        isPunctuationOf dialect entry.1 then
       some ⟨.token ⟨entry.2, position, position + entry.1.toList.length, joined⟩,
         position + entry.1.toList.length, rest.drop entry.1.toList.length⟩
     else none
@@ -828,8 +832,8 @@ def candidatesAt (dialect : Dialect) (previous : Option Piece) (previousFirst : 
     (rest : List Char) (position : Nat) : List Found :=
   whitespaceCandidates rest position ++ blockCommentCandidates rest position ++
     lineCommentCandidates rest position ++ wordCandidates (joins previous) rest position ++
-    selectorCandidates (joins previous) rest position ++
-    punctuationCandidates (joins previous) rest position ++
+    selectorCandidates dialect (joins previous) rest position ++
+    punctuationCandidates dialect (joins previous) rest position ++
     numberCandidates dialect (joins previous) (signBefore previous previousFirst rest position)
       rest position ++
     stringCandidates (joins previous) rest position ++
@@ -920,7 +924,7 @@ theorem candidatesAt_advance {dialect : Dialect} {previous : Option Piece}
       simp only [Option.some.injEq] at made
       subst made
       simp only [Bool.and_eq_true] at stands
-      obtain ⟨prefixed, _⟩ := stands
+      obtain ⟨⟨prefixed, _⟩, _⟩ := stands
       have ascii : spelling.toList.all isAscii = true := by
         have := List.all_eq_true.mp punctuation_is_ascii _ listed
         simpa using this

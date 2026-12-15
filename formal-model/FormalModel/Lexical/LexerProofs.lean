@@ -336,10 +336,10 @@ theorem selectorRestEnd_sound (rest : List Char) {position : Nat}
       exact SelectorRest.stop
         (by simpa [continuesSelector, characterIs_of_rest located, standsAt_of located] using stops)
 
-theorem binarySelectorEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
-    (located : restAt text position = some rest)
-    (scanned : binarySelectorEnd rest position = some scan) :
-    BinarySelector text position scan.1 := by
+theorem binarySelectorEnd_sound {munched : Bool} {rest : List Char} {position : Nat}
+    {scan : Scan} (located : restAt text position = some rest)
+    (scanned : binarySelectorEnd munched rest position = some scan) :
+    BinarySelector munched text position scan.1 := by
   cases rest with
   | nil => simp [binarySelectorEnd] at scanned
   | cons character after =>
@@ -350,14 +350,16 @@ theorem binarySelectorEnd_sound {rest : List Char} {position : Nat} {scan : Scan
       simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at begins
       obtain ⟨⟨starts, noComment⟩, noBars⟩ := begins
       exact BinarySelector.intro (by simp [characterAt_of located]) starts
-        (by rw [standsAt_of located]; exact noComment) (by rw [standsAt_of located]; exact noBars)
+        (by rw [standsAt_of located]; exact noComment)
+        (by rw [standsAt_of located]; simpa using noBars)
         (selectorRestEnd_sound after
           (restAt_one located (utf8Size_of_startsBinarySelector starts)))
     · cases scanned
 
-theorem binarySelectorEnd_none {rest : List Char} {position stop : Nat}
+theorem binarySelectorEnd_none {munched : Bool} {rest : List Char} {position stop : Nat}
     (located : restAt text position = some rest)
-    (scanned : binarySelectorEnd rest position = none) : ¬ BinarySelector text position stop := by
+    (scanned : binarySelectorEnd munched rest position = none) :
+    ¬ BinarySelector munched text position stop := by
   intro selector
   cases selector with
   | intro first begins noComment noBars _ =>
@@ -368,11 +370,15 @@ theorem binarySelectorEnd_none {rest : List Char} {position stop : Nat}
     | cons character after =>
       simp only [List.head?_cons, Option.some.injEq] at first
       subst first
-      simp [binarySelectorEnd, begins, noComment, noBars] at scanned
+      cases munched
+      · simp only [Bool.not_false, Bool.and_true] at noBars
+        simp [binarySelectorEnd, begins, noComment, noBars] at scanned
+      · simp_all [binarySelectorEnd]
 
-theorem binarySelectorEnd_complete {rest : List Char} {position stop : Nat}
-    (located : restAt text position = some rest) (selector : BinarySelector text position stop) :
-    ∃ after, binarySelectorEnd rest position = some (stop, after) :=
+theorem binarySelectorEnd_complete {munched : Bool} {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (selector : BinarySelector munched text position stop) :
+    ∃ after, binarySelectorEnd munched rest position = some (stop, after) :=
   scanned_of selector (fun _ scanned => binarySelectorEnd_sound located scanned)
     (fun scanned derived => binarySelectorEnd_none located scanned derived)
     BinarySelector.deterministic
@@ -1211,9 +1217,11 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
         cases rest with
         | nil => simp [binarySelectorEnd] at scanned
         | cons character after =>
-          exact Candidate.binarySelector (character := character)
+          refine Candidate.binarySelector (character := character)
             (binarySelectorEnd_sound located scanned)
-            (by simp [characterAt_of located]) (by simpa using notPunctuation)
+            (by simp [characterAt_of located]) ?_
+          simp only [selectorIsPunctuation, standsAt_of located]
+          simpa using notPunctuation
     · cases selector
   · simp only [punctuationCandidates, List.mem_filterMap] at punctuated
     obtain ⟨⟨spelling, kind⟩, listed, made⟩ := punctuated
@@ -1222,8 +1230,8 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
       simp only [Option.some.injEq] at made
       subst made
       simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at stands
-      exact Candidate.punctuation listed (by rw [standsAt_of located]; exact stands.1)
-        (by rw [← givesWay_eq located]; exact stands.2)
+      exact Candidate.punctuation listed (by rw [standsAt_of located]; exact stands.1.1)
+        (by rw [← givesWay_eq located]; exact stands.1.2) stands.2
     · cases made
   · exact numberCandidates_sound located firstOfPrevious number
   · simp only [stringCandidates, List.mem_append] at string
@@ -1320,11 +1328,13 @@ theorem word_mem (member : found ∈ wordCandidates (joins previous) rest positi
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
-theorem selector_mem (member : found ∈ selectorCandidates (joins previous) rest position) :
+theorem selector_mem
+    (member : found ∈ selectorCandidates dialect (joins previous) rest position) :
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
-theorem punctuation_mem (member : found ∈ punctuationCandidates (joins previous) rest position) :
+theorem punctuation_mem
+    (member : found ∈ punctuationCandidates dialect (joins previous) rest position) :
     found ∈ candidatesAt dialect previous previousFirst rest position := by
   simp [candidatesAt, member]
 
@@ -1404,8 +1414,10 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
     obtain ⟨others, rfl⟩ := rest_of_characterAt located first
     refine ⟨tokenFound .binarySelector position (joins previous) (stop, after),
       selector_mem ?_, Nat.le_refl stop⟩
-    simp [selectorCandidates, scanned, notPunctuation]
-  | punctuation listed stands notGivingWay =>
+    simp only [selectorIsPunctuation, standsAt_of located] at notPunctuation
+    simp [selectorCandidates, scanned]
+    simpa using notPunctuation
+  | punctuation listed stands notGivingWay ofDialect =>
     rename_i spelling kind
     refine ⟨⟨.token ⟨kind, position, position + spelling.toList.length, joins previous⟩,
       position + spelling.toList.length, rest.drop spelling.toList.length⟩,
@@ -1414,7 +1426,7 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
     refine ⟨_, listed, ?_⟩
     rw [standsAt_of located] at stands
     rw [← givesWay_eq located] at notGivingWay
-    simp [stands, notGivingWay]
+    simp [stands, notGivingWay, ofDialect]
   | decimalNumber number placed =>
     obtain ⟨after, scanned⟩ := decimalNumberEnd_complete located number
     refine ⟨tokenFound .decimalNumber position (joins previous) (stop, after), number_mem ?_,
@@ -1532,8 +1544,11 @@ theorem single_punctuation {previous : Option Piece} {position : Nat} {spelling 
     Candidate dialect text previous position
       (.token ⟨kind, position, position + spelling.toList.length, joins previous⟩)
       (position + spelling.toList.length) :=
+  have notMixin : spelling ≠ "<:" := by
+    rintro rfl
+    simp at spelled
   Candidate.punctuation listed (by rw [standsAt_of located, spelled]; simp [List.isPrefixOf])
-    notGivingWay
+    notGivingWay (by simp [isPunctuationOf, notMixin])
 
 /-- Where no candidate stands, the text is refused as `refusalAt` says. -/
 theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char}
@@ -1683,17 +1698,22 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
       by_cases bars : ['|', '|'].isPrefixOf (first :: others) = true
       · exact noCandidate _ _ (Candidate.punctuation (spelling := "||") (kind := .doubleBar)
           (by simp [punctuation]) (by rw [standsAt_of located]; exact bars)
-          (by simp [punctuationGivesWay]))
-      have binary : BinarySelector text position (selectorRestEnd others (position + 1)).1 :=
+          (by simp [punctuationGivesWay]) (by simp [isPunctuationOf]))
+      have noBars : standsAt text position ['|', '|'] = false := by
+        rw [standsAt_of located]
+        exact Bool.eq_false_iff.mpr bars
+      have binary : BinarySelector (munchesBars dialect) text position
+          (selectorRestEnd others (position + 1)).1 :=
         BinarySelector.intro atFirst selector
           (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr comment)
-          (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr bars)
+          (by simp [noBars])
           (selectorRestEnd_sound others (restAt_one located single))
-      cases alone : ((selectorRestEnd others (position + 1)).1 == position + 1 &&
-          isPunctuationAlone first) with
+      cases alone : selectorIsPunctuation (munchesBars dialect) text position
+          (selectorRestEnd others (position + 1)).1 first with
       | false => exact noCandidate _ _ (Candidate.binarySelector binary atFirst alone)
       | true =>
-        simp only [Bool.and_eq_true, isPunctuationAlone, Bool.or_eq_true, beq_iff_eq] at alone
+        simp only [selectorIsPunctuation, noBars, Bool.false_and, Bool.or_false, Bool.and_eq_true,
+          isPunctuationAlone, Bool.or_eq_true, beq_iff_eq] at alone
         rcases alone.2 with ((rfl | rfl) | rfl) | rfl
         · exact noCandidate _ _ (single_punctuation (spelling := "=") (kind := .equals) located
             (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
@@ -2230,6 +2250,79 @@ theorem lex_numbers_read_by_each_dialect :
       .token ⟨.decimalNumber, 0, 5, false⟩, .whitespace 5 6,
       .token ⟨.decimalNumber, 6, 10, false⟩, .token ⟨.endOfInput, 10, 10, true⟩] ∧
     (lex .newspeak3 "1__0 0x_FF 1_.5").toOption.isSome := by
+  decide +kernel
+
+/-! The examples of `crates/ns-syntax/tests/dialects.rs` for
+`r[lex.next.binary-selector]`, computed by `lex` in the kernel. -/
+
+/-- In NewspeakNext a run of special characters is one token, the bar
+included: `|||`, `||=`, `|>`, `||>`, `|||>` and `>||` are one binary
+selector each. -/
+-- spec: lex.next.binary-selector
+-- spec: lex.binary-selector
+theorem lex_bar_runs_in_newspeakNext :
+    lex .newspeakNext "||| ||= |> ||> |||> >||" = .ok [
+      .token ⟨.binarySelector, 0, 3, false⟩, .whitespace 3 4,
+      .token ⟨.binarySelector, 4, 7, false⟩, .whitespace 7 8,
+      .token ⟨.binarySelector, 8, 10, false⟩, .whitespace 10 11,
+      .token ⟨.binarySelector, 11, 14, false⟩, .whitespace 14 15,
+      .token ⟨.binarySelector, 15, 19, false⟩, .whitespace 19 20,
+      .token ⟨.binarySelector, 20, 23, false⟩, .token ⟨.endOfInput, 23, 23, true⟩] := by
+  decide +kernel
+
+/-- A run of exactly one bar is the punctuation `|`, of exactly two the
+punctuation `||`; `| |` is two bars, `||` before a comment the token
+`||`, and in `{:x |-1}` the bar ends before the `-` and the number, which
+`ns-syntax` reads as one signed number (`projectToRust`). -/
+-- spec: lex.next.binary-selector
+-- spec: lex.punctuation
+theorem lex_bars_alone_in_newspeakNext :
+    lex .newspeakNext "| | || ||/// x" = .ok [
+      .token ⟨.bar, 0, 1, false⟩, .whitespace 1 2, .token ⟨.bar, 2, 3, false⟩,
+      .whitespace 3 4, .token ⟨.doubleBar, 4, 6, false⟩, .whitespace 6 7,
+      .token ⟨.doubleBar, 7, 9, false⟩, .comment 9 14 false,
+      .token ⟨.endOfInput, 14, 14, false⟩] ∧
+    lex .newspeakNext "{:x |-1}" = .ok [
+      .token ⟨.leftBrace, 0, 1, false⟩, .token ⟨.colon, 1, 2, true⟩,
+      .token ⟨.identifier, 2, 3, true⟩, .whitespace 3 4, .token ⟨.bar, 4, 5, false⟩,
+      .token ⟨.binarySelector, 5, 6, true⟩, .token ⟨.decimalNumber, 6, 7, true⟩,
+      .token ⟨.rightBrace, 7, 8, true⟩,
+      .token ⟨.endOfInput, 8, 8, true⟩] := by
+  decide +kernel
+
+/-- NewspeakNext has no mixin operator: `<:` is `<` and `:`, and `<:=`
+is `<` and the refused `:=`. -/
+-- spec: lex.next.binary-selector
+-- spec: lex.assignment-refused
+theorem lex_no_mixin_operator_in_newspeakNext :
+    lex .newspeakNext "A <: B" = .ok [
+      .token ⟨.identifier, 0, 1, false⟩, .whitespace 1 2,
+      .token ⟨.lessThan, 2, 3, false⟩, .token ⟨.colon, 3, 4, true⟩, .whitespace 4 5,
+      .token ⟨.identifier, 5, 6, false⟩, .token ⟨.endOfInput, 6, 6, true⟩] ∧
+    lex .newspeakNext "<:=" = .error ⟨.assignment, 1⟩ := by
+  decide +kernel
+
+/-- Newspeak3 reads the bars and `<:` as before: `||` before a selector,
+`|>` one selector and `<:` the mixin operator. -/
+-- spec: lex.next.binary-selector
+-- spec: lex.next.dialect
+theorem lex_bars_read_by_newspeak3 :
+    lex .newspeak3 "||| ||= |> | | ||" = .ok [
+      .token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩, .whitespace 3 4,
+      .token ⟨.doubleBar, 4, 6, false⟩, .token ⟨.equals, 6, 7, true⟩, .whitespace 7 8,
+      .token ⟨.binarySelector, 8, 10, false⟩, .whitespace 10 11,
+      .token ⟨.bar, 11, 12, false⟩, .whitespace 12 13, .token ⟨.bar, 13, 14, false⟩,
+      .whitespace 14 15, .token ⟨.doubleBar, 15, 17, false⟩,
+      .token ⟨.endOfInput, 17, 17, true⟩] ∧
+    lex .newspeak3 "{:x |-1} A <: B >||" = .ok [
+      .token ⟨.leftBrace, 0, 1, false⟩, .token ⟨.colon, 1, 2, true⟩,
+      .token ⟨.identifier, 2, 3, true⟩, .whitespace 3 4, .token ⟨.bar, 4, 5, false⟩,
+      .token ⟨.binarySelector, 5, 6, true⟩, .token ⟨.decimalNumber, 6, 7, true⟩,
+      .token ⟨.rightBrace, 7, 8, true⟩,
+      .whitespace 8 9, .token ⟨.identifier, 9, 10, false⟩, .whitespace 10 11,
+      .token ⟨.mixinOperator, 11, 13, false⟩, .whitespace 13 14,
+      .token ⟨.identifier, 14, 15, false⟩, .whitespace 15 16,
+      .token ⟨.binarySelector, 16, 19, false⟩, .token ⟨.endOfInput, 19, 19, true⟩] := by
   decide +kernel
 
 /-- A text longer than a source may be is refused at its start. -/

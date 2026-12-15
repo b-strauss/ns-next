@@ -344,3 +344,17 @@ holds this list to the files, one entry a file in their order.
 - `text-179.ns`, `NewspeakNext\na -0b_1`: a separator after a base
   prefix's letter behind a sign, refused at the `0`
   (`lex.next.number.separator`).
+- `text-180.ns`, `NewspeakNext\n||| ||= |> ||> |||> >||`: runs of special
+  characters holding bars, one binary selector each
+  (`lex.next.binary-selector`).
+- `text-181.ns`, `NewspeakNext\n| | || ||/// x\n{:x |-1}`: one bar and two
+  bars alone, before a comment, and a bar before a signed number, the
+  punctuation `|` and `||` (`lex.next.binary-selector`, `lex.number.sign`).
+- `text-182.ns`, `NewspeakNext\nA <: B <-: c`: no mixin operator, `<:`
+  read as `<` and `:`, and the eventual send operator kept
+  (`lex.next.binary-selector`).
+- `text-183.ns`, `NewspeakNext\nA <:= B`: `<` and a refused `:=`
+  (`lex.next.binary-selector`, `lex.assignment-refused`).
+- `text-184.ns`, `||| ||= |> | | || A <: B >||| {:x |-1}`: the same runs in
+  Newspeak3, `||` read before a selector and `<:` the mixin operator
+  (`lex.binary-selector`, `lex.punctuation`).

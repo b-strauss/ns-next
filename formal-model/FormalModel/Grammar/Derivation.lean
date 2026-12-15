@@ -396,42 +396,48 @@ inductive Item where
 @[reducible] def Item.comma : Item := .terminal (.selector ",")
 
 /-- A terminal read whole or split (`Terminal.closingAngle`,
-`Terminal.expectedBar`): the token the derivation reads it as and the
-input left after it. -/
+`Terminal.expectedBar`) in `dialect`, whose lexical rules read a split
+token's rest: the token the derivation reads it as and the input left
+after it. -/
 -- spec: syntax.closing-angle
 -- spec: syntax.vertical-bar
-inductive Matches : Terminal → List GrammarToken → List GrammarToken → GrammarToken → Prop where
+inductive Matches (dialect : Dialect) :
+    Terminal → List GrammarToken → List GrammarToken → GrammarToken → Prop where
   | whole {terminal : Terminal} {token : GrammarToken} {rest : List GrammarToken}
       (accepted : terminal.accepts token = true) :
-      Matches terminal (token :: rest) rest token
+      Matches dialect terminal (token :: rest) rest token
   | closingAngleSplit {token first : GrammarToken} {more rest : List GrammarToken}
-      (split : splitClosingAngle token = some (first, more)) :
-      Matches .closingAngle (token :: rest) (more ++ rest) first
+      (split : splitClosingAngle dialect token = some (first, more)) :
+      Matches dialect .closingAngle (token :: rest) (more ++ rest) first
   | expectedBarSplit {token first : GrammarToken} {more rest : List GrammarToken}
-      (split : splitDoubleBar token = some (first, more)) :
-      Matches .expectedBar (token :: rest) (more ++ rest) first
+      (split : splitDoubleBar dialect token = some (first, more)) :
+      Matches dialect .expectedBar (token :: rest) (more ++ rest) first
 
 /-- The input left after a derivation read `terminal` from `input`: the
 token itself, or the first piece of a split (`Matches`), the pieces
 after it left in front of the input. A split's piece is a `>` or a `|`,
-of a kind the token it splits never has, so the two never meet. -/
-def consumeTerminal : List GrammarToken → GrammarToken → Option (List GrammarToken)
+of a kind the token it splits never has, so the two never meet. A split
+token's rest is read in `dialect`. -/
+def consumeTerminal (dialect : Dialect) :
+    List GrammarToken → GrammarToken → Option (List GrammarToken)
   | [], _ => none
   | token :: later, terminal =>
     if token = terminal then some later
     else
-      match splitClosingAngle token with
+      match splitClosingAngle dialect token with
       | some (first, more) => if first = terminal then some (more ++ later) else none
       | none =>
-        match splitDoubleBar token with
+        match splitDoubleBar dialect token with
         | some (first, more) => if first = terminal then some (more ++ later) else none
         | none => none
 
 /-- The input left after a derivation read `terminals` from `input`, one
 after another (`consumeTerminal`). -/
-def consumeAll : List GrammarToken → List GrammarToken → Option (List GrammarToken)
+def consumeAll (dialect : Dialect) :
+    List GrammarToken → List GrammarToken → Option (List GrammarToken)
   | input, [] => some input
-  | input, terminal :: later => (consumeTerminal input terminal).bind (consumeAll · later)
+  | input, terminal :: later =>
+    (consumeTerminal dialect input terminal).bind (consumeAll dialect · later)
 
 /-! ## The lookaheads a premise reads
 
@@ -1672,7 +1678,7 @@ inductive DerivesItems :
   | terminal {dialect : Dialect} {terminal : Terminal} {items : List Item}
       {input after rest : List GrammarToken} {token : GrammarToken}
       {children : DerivationForest}
-      (matched : Matches terminal input after token)
+      (matched : Matches dialect terminal input after token)
       (later : DerivesItems dialect items after rest children) :
       DerivesItems dialect (.terminal terminal :: items) input rest
         (.cons (.leaf token) children)

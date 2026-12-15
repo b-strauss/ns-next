@@ -141,6 +141,21 @@ class NewspeakLexer : LexerBase() {
             // over the `#`, emitting no token.
             character == '#' && peek(1) == '(' -> single(TokenType.BAD_CHARACTER)
             character == '#' -> lexSymbol()
+            // `lex.next.binary-selector`: in NewspeakNext the bar is read by
+            // maximal munch, exactly `|` the bar, exactly `||` the double
+            // bar, any longer run a binary selector.
+            character == '|' && dialect == NewspeakDialect.NEWSPEAK_NEXT -> {
+                var length = 1
+                while (continuesBinarySelector(length)) length += 1
+                when {
+                    length == 1 -> single(Types.BAR)
+                    length == 2 && peek(1) == '|' -> {
+                        position += 2
+                        Types.DOUBLE_BAR
+                    }
+                    else -> lexOperator()
+                }
+            }
             character == '|' -> when {
                 peek(1) == '|' -> {
                     position += 2
@@ -245,7 +260,8 @@ class NewspeakLexer : LexerBase() {
     private fun lexOperator(): IElementType {
         val character = buffer[position]
         val next = peek(1)
-        if (character == '<' && next == ':') {
+        // NewspeakNext has no mixin operator: there `<:` is `<` and `:`.
+        if (character == '<' && next == ':' && dialect == NewspeakDialect.NEWSPEAK3) {
             position += 2
             return Types.MIXIN_OPERATOR
         }

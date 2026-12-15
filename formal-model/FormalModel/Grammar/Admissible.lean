@@ -372,7 +372,7 @@ def parseNonterminal (dialect : Dialect) (nonterminal : Nonterminal)
   let table := grammarTable dialect
   let terminals := tokens.toArray
   let (alternatives, labeled) := (table nonterminal).alternativesOf
-  match step table grammarRank grammarTop terminals nonterminal alternatives labeled
+  match step table grammarRank grammarTop terminals dialect nonterminal alternatives labeled
       (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 with
   | .success tree rest _ => .success tree (rest.input terminals)
   | .failure => .failure

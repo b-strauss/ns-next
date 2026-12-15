@@ -86,7 +86,7 @@ variable {tokens : Array GrammarToken}
 fail at. -/
 theorem Evaluates.success_has {expression : PegExpression} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
       (.success children rest newDepth)) :
     (startsOf grammarStarts (nullableNonterminals (grammarTable dialect)) expression).mayNotFail.has
       (headShape (input.input tokens)) = true := by
@@ -101,7 +101,7 @@ theorem Evaluates.success_has {expression : PegExpression} {input rest : Positio
 fails. -/
 theorem Evaluates.failure_of_head {expression : PegExpression} {input : Position}
     {depth : Nat} {result : Result}
-    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth result)
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth result)
     (outside : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       expression).mayNotFail.has (headShape (input.input tokens)) = false) :
     result = .failure :=
@@ -113,7 +113,7 @@ theorem Evaluates.fails_at_head (dialect : Dialect) (expression : PegExpression)
     (input : Position) (depth : Nat)
     (outside : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       expression).mayNotFail.has (headShape (input.input tokens)) = false) :
-    Evaluates (grammarTable dialect) tokens expression input depth .failure := by
+    Evaluates (grammarTable dialect) tokens dialect expression input depth .failure := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression input depth
   rw [← evaluated.failure_of_head outside]
@@ -819,8 +819,8 @@ section FirstAlternative
 /-- A terminal matches one input in one way. -/
 theorem Matches.deterministic {terminal : Terminal} {input firstAfter secondAfter : List GrammarToken}
     {firstToken secondToken : GrammarToken}
-    (first : Matches terminal input firstAfter firstToken)
-    (second : Matches terminal input secondAfter secondToken) :
+    (first : Matches dialect terminal input firstAfter firstToken)
+    (second : Matches dialect terminal input secondAfter secondToken) :
     firstAfter = secondAfter ∧ firstToken = secondToken := by
   cases first with
   | whole accepted =>
@@ -1038,7 +1038,7 @@ derives from where it ends. -/
 theorem Evaluates.derives {expression : PegExpression} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree} {later : List Item}
     {final : List GrammarToken} {tail : DerivationForest}
-    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
       (.success children rest newDepth))
     (after : DerivesItems dialect later (rest.input tokens) final tail) :
     DerivesItems dialect (expression.items ++ later) (input.input tokens) final
@@ -1108,9 +1108,10 @@ deeper reading is the shallower one or the nesting limit's throw
 (`Evaluates.deeper`). -/
 theorem optionalTypeArguments_shallower {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
-    (deep : Evaluates (grammarTable dialect) tokens (.optional (.nonterminal .typeArguments)) input
+    (deep : Evaluates (grammarTable dialect) tokens dialect (.optional (.nonterminal
+        .typeArguments)) input
       (depth + 1) (.success children rest newDepth)) :
-    ∃ shallowDepth, Evaluates (grammarTable dialect) tokens
+    ∃ shallowDepth, Evaluates (grammarTable dialect) tokens dialect
       (.optional (.nonterminal .typeArguments)) input depth (.success children rest shallowDepth) := by
   obtain ⟨result, shallow⟩ := Evaluates.total (grammarTable_admits dialect)
     (.optional (.nonterminal .typeArguments)) input depth
@@ -1278,9 +1279,9 @@ variable {table : Nonterminal → PegExpression}
 at. -/
 theorem Evaluates.node_success {nonterminal : Nonterminal} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates table tokens (.nonterminal nonterminal) input depth
+    (evaluated : Evaluates table tokens dialect (.nonterminal nonterminal) input depth
       (.success children rest newDepth)) :
-    ∃ tree, EvaluatesNode table tokens nonterminal input depth (.success tree rest) ∧
+    ∃ tree, EvaluatesNode table tokens dialect nonterminal input depth (.success tree rest) ∧
       children = [tree] ∧ newDepth = depth := by
   obtain ⟨node, evaluatedNode, lifted⟩ := evaluated.nonterminal_inverse
   cases node with
@@ -1294,7 +1295,7 @@ theorem Evaluates.node_success {nonterminal : Nonterminal} {input rest : Positio
 /-- An optional nonterminal's success leaves the depth it was asked at. -/
 theorem Evaluates.optional_nonterminal_depth {nonterminal : Nonterminal} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates table tokens (.optional (.nonterminal nonterminal)) input depth
+    (evaluated : Evaluates table tokens dialect (.optional (.nonterminal nonterminal)) input depth
       (.success children rest newDepth)) : newDepth = depth := by
   rcases evaluated.optional_success rfl with inner | ⟨_, _, _, same⟩
   · obtain ⟨_, _, _, same⟩ := inner.node_success
@@ -1304,9 +1305,9 @@ theorem Evaluates.optional_nonterminal_depth {nonterminal : Nonterminal} {input 
 /-- A terminal's success is its read. -/
 theorem Evaluates.terminal_read {terminal : Terminal} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates table tokens (.terminal terminal) input depth
+    (evaluated : Evaluates table tokens dialect (.terminal terminal) input depth
       (.success children rest newDepth)) :
-    ∃ token, readAt tokens terminal input = some (token, rest) ∧ children = [.leaf token] ∧
+    ∃ token, readAt dialect tokens terminal input = some (token, rest) ∧ children = [.leaf token] ∧
       newDepth = depth := by
   cases evaluated with
   | terminal read => exact ⟨_, read, rfl, rfl⟩
@@ -1324,13 +1325,14 @@ ends: none of them, or exactly one (`unaries_against_message`). -/
 theorem message_tail {start final : Position} {depth finalDepth : Nat}
     {accumulated starChildren : List DerivationTree} {after : List GrammarToken}
     {readingChildren : DerivationForest}
-    (star : EvaluatesStar (grammarTable dialect) tokens (.nonterminal .unaryMessage) start depth
+    (star : EvaluatesStar (grammarTable dialect) tokens dialect (.nonterminal .unaryMessage) start
+        depth
       accumulated (.success starChildren final finalDepth))
     (bodyHas : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       bodyOrMixinsExpression).mayNotFail.has (headShape (final.input tokens)) = true)
     (reading : DerivesItems dialect [.optional [.rule .message], .bodyOrMixins]
       (start.input tokens) after readingChildren) :
-    ∃ children messageDepth, Evaluates (grammarTable dialect) tokens
+    ∃ children messageDepth, Evaluates (grammarTable dialect) tokens dialect
       (.optional (.nonterminal .message)) start depth (.success children final messageDepth) := by
   cases star with
   | fails _ =>
@@ -1367,8 +1369,8 @@ theorem message_tail {start final : Position} {depth finalDepth : Nat}
 /-- A terminal that never splits reads the first token and leaves the
 input after it. -/
 theorem readAt_input {terminal : Terminal} {position rest : Position} {token : GrammarToken}
-    (whole : ∀ token, terminal.split token = none)
-    (read : readAt tokens terminal position = some (token, rest)) :
+    (whole : ∀ token, terminal.split dialect token = none)
+    (read : readAt dialect tokens terminal position = some (token, rest)) :
     position.input tokens = token :: rest.input tokens ∧ terminal.accepts token = true := by
   unfold readAt at read
   cases found : position.next tokens with
@@ -1388,11 +1390,11 @@ theorem readAt_input {terminal : Terminal} {position rest : Position} {token : G
 /-- Two terminals that never split read a token the second accepts
 alike. -/
 theorem readAt_other {firstTerminal secondTerminal : Terminal} {position rest : Position}
-    {token : GrammarToken} (firstWhole : ∀ token, firstTerminal.split token = none)
-    (secondWhole : ∀ token, secondTerminal.split token = none)
-    (read : readAt tokens firstTerminal position = some (token, rest))
+    {token : GrammarToken} (firstWhole : ∀ token, firstTerminal.split dialect token = none)
+    (secondWhole : ∀ token, secondTerminal.split dialect token = none)
+    (read : readAt dialect tokens firstTerminal position = some (token, rest))
     (accepted : secondTerminal.accepts token = true) :
-    readAt tokens secondTerminal position = some (token, rest) := by
+    readAt dialect tokens secondTerminal position = some (token, rest) := by
   unfold readAt at read ⊢
   cases found : position.next tokens with
   | none =>
@@ -1413,7 +1415,7 @@ whatever derives from where it ends. -/
 theorem EvaluatesStar.derives {inner : PegExpression} {input rest : Position}
     {depth newDepth : Nat} {accumulated children : List DerivationTree} {later : List Item}
     {final : List GrammarToken} {tail : DerivationForest}
-    (evaluated : EvaluatesStar (grammarTable dialect) tokens inner input depth accumulated
+    (evaluated : EvaluatesStar (grammarTable dialect) tokens dialect inner input depth accumulated
       (.success children rest newDepth))
     (after : DerivesItems dialect later (rest.input tokens) final tail) :
     ∃ forest, DerivesItems dialect (.many inner.items :: later) (input.input tokens) final
@@ -1444,16 +1446,17 @@ theorem plain_built {clauseStart afterName afterArguments final bodyRest : Posit
       prefixedClause).mayNotFail.has (headShape (clauseStart.input tokens)) = false)
     (wordsFail : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       prefixWords).mayNotFail.has (headShape (clauseStart.input tokens)) = false)
-    (nameRead : readAt tokens .name clauseStart = some (name, afterName))
-    (arguments : Evaluates (grammarTable dialect) tokens (.optional (.rule .typeArguments))
+    (nameRead : readAt dialect tokens .name clauseStart = some (name, afterName))
+    (arguments : Evaluates (grammarTable dialect) tokens dialect (.optional (.rule .typeArguments))
       afterName depth (.success argumentsChildren afterArguments argumentsDepth))
-    (star : Evaluates (grammarTable dialect) tokens (.star (.rule .unaryMessage)) afterArguments
+    (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
+        afterArguments
       depth (.success starChildren final finalDepth))
-    (body : Evaluates (grammarTable dialect) tokens bodyOrMixinsExpression final bodyDepth
+    (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.optional [.rule .typeArguments], .optional [.rule .message],
       .bodyOrMixins] (afterName.input tokens) after readingChildren) :
-    ∃ children, Evaluates (grammarTable dialect) tokens (.nonterminal .inheritanceClause)
+    ∃ children, Evaluates (grammarTable dialect) tokens dialect (.nonterminal .inheritanceClause)
       clauseStart depth (.success children final depth) := by
   have sameDepth := arguments.optional_nonterminal_depth
   subst sameDepth
@@ -1477,16 +1480,17 @@ theorem prefixed_built {clauseStart afterPrefix final bodyRest : Position}
     {depth prefixDepth finalDepth bodyDepth bodyNewDepth : Nat}
     {prefixChildren starChildren bodyChildren : List DerivationTree}
     {after : List GrammarToken} {readingChildren : DerivationForest}
-    (prefixEvaluated : Evaluates (grammarTable dialect) tokens (.rule .inheritancePrefix)
+    (prefixEvaluated : Evaluates (grammarTable dialect) tokens dialect (.rule .inheritancePrefix)
       clauseStart depth (.success prefixChildren afterPrefix prefixDepth))
-    (star : Evaluates (grammarTable dialect) tokens (.star (.rule .unaryMessage)) afterPrefix
+    (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
+        afterPrefix
       depth (.success starChildren final finalDepth))
-    (body : Evaluates (grammarTable dialect) tokens bodyOrMixinsExpression final bodyDepth
+    (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.terminal .name, .optional [.rule .typeArguments],
       .optional [.rule .message], .bodyOrMixins] (afterPrefix.input tokens) after
       readingChildren) :
-    ∃ children, Evaluates (grammarTable dialect) tokens (.nonterminal .inheritanceClause)
+    ∃ children, Evaluates (grammarTable dialect) tokens dialect (.nonterminal .inheritanceClause)
       clauseStart depth (.success children final depth) := by
   obtain ⟨_, _, _, sameDepth⟩ := prefixEvaluated.node_success
   subst sameDepth
@@ -1536,7 +1540,8 @@ theorem prefixed_built {clauseStart afterPrefix final bodyRest : Position}
 /-- Optional type arguments before a name read nothing. -/
 theorem optionalTypeArguments_absent {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree} {name : GrammarToken} {later : List GrammarToken}
-    (evaluated : Evaluates (grammarTable dialect) tokens (.optional (.rule .typeArguments)) input
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect (.optional (.rule .typeArguments))
+        input
       depth (.success children rest newDepth))
     (placed : input.input tokens = name :: later) (named : Terminal.name.accepts name = true) :
     rest = input := by
@@ -1550,12 +1555,12 @@ theorem optionalTypeArguments_absent {input rest : Position} {depth newDepth : N
 /-- `true`, `false` or `nil` read as a literal is a name read. -/
 theorem literalWord_read {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
-    (evaluated : Evaluates (grammarTable dialect) tokens
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect
       (.choice [.word "true", .word "false", .word "nil"]) input depth
       (.success children rest newDepth)) :
-    (∃ token, readAt tokens .name input = some (token, rest)) ∧ newDepth = depth := by
+    (∃ token, readAt dialect tokens .name input = some (token, rest)) ∧ newDepth = depth := by
   have toName := fun {text : String} {token : GrammarToken}
-      (read : readAt tokens (.word text) input = some (token, rest)) =>
+      (read : readAt dialect tokens (.word text) input = some (token, rest)) =>
     readAt_other (secondTerminal := .name) (fun _ => rfl) (fun _ => rfl) read (by
       have accepted := (readAt_input (fun _ => rfl) read).2
       simp only [Terminal.accepts, TokenCondition.isWord, Bool.and_eq_true, beq_iff_eq]
@@ -1591,15 +1596,16 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     {depth primaryDepth finalDepth bodyDepth bodyNewDepth : Nat}
     {primaryChildren starChildren bodyChildren : List DerivationTree}
     {after : List GrammarToken} {readingChildren : DerivationForest}
-    (primary : Evaluates (grammarTable dialect) tokens (.rule .primary) clauseStart depth
+    (primary : Evaluates (grammarTable dialect) tokens dialect (.rule .primary) clauseStart depth
       (.success primaryChildren primaryRest primaryDepth))
-    (star : Evaluates (grammarTable dialect) tokens (.star (.rule .unaryMessage)) primaryRest
+    (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
+        primaryRest
       primaryDepth (.success starChildren final finalDepth))
-    (body : Evaluates (grammarTable dialect) tokens bodyOrMixinsExpression final bodyDepth
+    (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.rule .inheritanceClause, .bodyOrMixins]
       (clauseStart.input tokens) after readingChildren) :
-    ∃ children, Evaluates (grammarTable dialect) tokens (.nonterminal .inheritanceClause)
+    ∃ children, Evaluates (grammarTable dialect) tokens dialect (.nonterminal .inheritanceClause)
       clauseStart depth (.success children final depth) := by
   obtain ⟨_, node, _, rfl⟩ := primary.node_success
   obtain ⟨alternative, _, _, _, _, found, evaluated, _, _⟩ :=
@@ -1980,13 +1986,13 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
   have atFactory : ∀ {expression : PegExpression} {anyDepth : Nat},
       (2 ^ 42 : ShapeSet) &&& (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
         expression).mayNotFail = 0 →
-      Evaluates (grammarTable dialect) tokens expression factoryStart anyDepth .failure :=
+      Evaluates (grammarTable dialect) tokens dialect expression factoryStart anyDepth .failure :=
     fun apart => Evaluates.fails_at_head dialect _ _ _ (has_false_of_apart equalsAt apart)
   have atMessage : ∀ {expression : PegExpression} {anyPosition : Position} {anyDepth : Nat},
       (2 ^ 42 : ShapeSet).has (headShape (anyPosition.input tokens)) = true →
       (2 ^ 42 : ShapeSet) &&& (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
         expression).mayNotFail = 0 →
-      Evaluates (grammarTable dialect) tokens expression anyPosition anyDepth .failure :=
+      Evaluates (grammarTable dialect) tokens dialect expression anyPosition anyDepth .failure :=
     fun placed apart => Evaluates.fails_at_head dialect _ _ _ (has_false_of_apart placed apart)
   have operatorBuilt := fun (anyDepth : Nat) =>
     Evaluates.nonterminal (table := grammarTable dialect) (tokens := tokens)

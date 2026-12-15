@@ -680,7 +680,14 @@ named by the declarations that state it in a `-- spec:` line, about
   of a misplaced separator (`LexicalRefusal.numberSeparator`, which reads
   whether a sign stands before the number from the piece before it)
   hold in NewspeakNext alone (`r[lex.next.number.separator]`,
-  `r[lex.next.number.prefix]`). `Determinism.lean` proves
+  `r[lex.next.number.prefix]`). The bar is the second: a binary
+  selector (`BinarySelector`) takes whether bars are munched,
+  `munchesBars dialect`, so that in NewspeakNext a run of special
+  characters may begin with `||` and a run of exactly `||` is the
+  punctuation `||` (`selectorIsPunctuation`), and a punctuation token
+  holds a premise that its dialect has it (`isPunctuationOf`), which
+  leaves NewspeakNext without `<:` (`r[lex.next.binary-selector]`).
+  `Determinism.lean` proves
   `Lexeme.deterministic`, `LexicalRefusal.deterministic`,
   `Lexeme.not_refused`, `Lexeme.advances` and `Segments.unique`;
   `Examples.lean` states the book's near ties as named theorems of
@@ -698,7 +705,9 @@ named by the declarations that state it in a `-- spec:` line, about
   beside NewspeakNext's numbers, the examples of `ns-syntax`'s tests
   (`lex_digit_separator_in_every_run`, `lex_misplaced_separators_refused`,
   `lex_base_prefixes`, `lex_numbers_read_by_each_dialect` and their
-  neighbours).
+  neighbours; `lex_bar_runs_in_newspeakNext`,
+  `lex_no_mixin_operator_in_newspeakNext` and
+  `lex_bars_read_by_newspeak3`).
   `lake exe lex-file <path>` (`LexFile.lean`) prints a file's pieces
   one a line, read in the dialect the file decides.
 - **The dialect of a text** (`TextDialect.lean`): `dialectOfText`, the
@@ -753,8 +762,10 @@ named by the declarations that state it in a `-- spec:` line, about
   `blockComment_matches`, `metadataComment_matches`,
   `symbolSelector_matches`, `binarySelector_matches`,
   `decimalNumber_matches`, `radixNumber_matches`,
-  NewspeakNext's `nextDecimalNumber_matches`, `nextRadixNumber_matches`
-  and `prefixedNumber_matches`, a separated run of digits through
+  NewspeakNext's `nextDecimalNumber_matches`, `nextRadixNumber_matches`,
+  `prefixedNumber_matches` and `nextBinarySelector_matches`, which reads
+  the same production as `binarySelector_matches` with the bars
+  munched, a separated run of digits through
   `DigitsLike` as an unseparated one,
   `singleQuotedString_matches`, `doubleQuotedString_matches`,
   `symbol_matches`, and the one-character productions through
@@ -860,7 +871,13 @@ character (`splitAfterFirst`): `splitClosingAngle`, a binary selector
 that begins with `>` read as `>` and the terminals `lex` reads from the
 rest of its characters (`r[syntax.closing-angle]`), and
 `splitDoubleBar`, a `||` read as `|` and the `|` `lex` reads after it
-(`r[syntax.vertical-bar]`). Each is proved to cover the terminal it
+(`r[syntax.vertical-bar]`), each rest read in the module's dialect
+(`restRead`), as `Parser::take_closing_angle` reads it: in NewspeakNext
+the rest of `>|||` is the selector `|||`, in Newspeak3 `||` and `|`
+(`splitClosingAngle_reads_its_rest_in_the_dialect`). The dialect is
+therefore a parameter of everything that reads a terminal -- `Matches`,
+`consumeAll`, `premiseSites`, the interpreter's `readTerminal` and the
+relation's `readAt`. Each is proved to cover the terminal it
 splits (`splitClosingAngle_covers`, `splitDoubleBar_covers`,
 `SplitCovers`): the first terminal begins where the token began and is
 joined as it was, the rest is exactly what `lex` reads from the token's
@@ -2355,18 +2372,20 @@ NewspeakNext text beginning with its language id and a line feed
 (`dialectHeader`), so that both lexers read it in its dialect. Random
 sequences of *atoms* -- a token, a run of whitespace or a comment, each
 spelled concretely -- drawn with Plausible's `Gen` from a catalogue of
-137 read alike in both dialects, and for NewspeakNext 12 numbers of its
-own besides (`nextNumberAtoms`, `catalogueOf`) -- separators in every
-run of a number, each base prefix, `0x0` -- which Newspeak3 reads as
-several tokens; the catalogue holds every kind of token the book names, every punctuation
+135 read alike in both dialects, for Newspeak3 its `||` and `<:`
+besides (`newspeak3Atoms`), and for NewspeakNext 12 numbers of its own
+(`nextNumberAtoms`) -- separators in every run of a number, each base
+prefix, `0x0` -- which Newspeak3 reads as several tokens, and `||`,
+`|||`, `||=` and `||>` (`nextBarAtoms`), which it reads otherwise
+(`catalogueOf`); the catalogue holds every kind of token the book names, every punctuation
 token, the reserved words and the words with tokens of their own, the
 words the grammar reads by their text and the language ids of both
 dialects, which the generated programs print, whitespace of each of the
 book's five characters, a carriage return and a line feed together among
 them, block, nested, metadata and line comments, characters outside
 ASCII of two, three and four bytes in strings and comments, and the near
-ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||` and `|`,
-`#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each atom states by a
+ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, in Newspeak3 `|||` as
+`||` and `|`, `#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each atom states by a
 boundary which first characters may follow it without changing how it is
 read, and `arrange` puts a space, a line break or an empty comment
 between two atoms that may not touch, so that two identifiers never
@@ -2517,8 +2536,9 @@ alternative -- headed by `Newspeak3`, `NewspeakNext` or no language id,
 each a third of the time, and walked over the table of the dialect its
 header selects, so that a production one dialect has of its own is drawn
 in its programs and in no other's, its tokens spelled by
-the lexical catalogue's atoms -- a NewspeakNext program's numbers drawn
-from its dialect's (`catalogueOf`, `numberAtomsIn`) -- and separated by spaces, line breaks, a
+the lexical catalogue's atoms -- a program's tokens drawn from its
+dialect's (`catalogueOf`, `atomsOfKindIn`, `numberAtomsIn`), so that a
+NewspeakNext program holds no `<:` -- and separated by spaces, line breaks, a
 tab and comments, `arrange` putting a space where two would touch; the
 first two programs hold a unary and a binary chain of 20,000 messages,
 as long as
@@ -2550,7 +2570,9 @@ words read only inside a where clause, `arg`, `of`, `message`,
 `receiverType` and `returnType`, stand after its `{`, four tokens and
 more into a sequence, and the language ids only before a module's
 class, where no frame puts a sequence, so that each reads as any name
-where a sequence stands. Each sequence stands in five frames, a code
+where a sequence stands; its `||` and `<:` are Newspeak3's atoms
+(`tokenAtomOf`), which a NewspeakNext frame reads as its own lexer
+does, `<:` as `<` and `:`. Each sequence stands in five frames, a code
 body, read in both dialects, and a class header and an instance side in
 a module of each dialect, the NewspeakNext one headed by its language
 id, so that no sequence is read in one dialect only,

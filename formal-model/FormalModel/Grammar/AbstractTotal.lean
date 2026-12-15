@@ -229,7 +229,7 @@ inductive FragmentsMatch : List Item → List Fragment → Prop where
 
 /-- A leaf a terminal reads is a token of the terminal's class. -/
 theorem Matches.leafFits {terminal : Terminal} {input after : List GrammarToken}
-    {token : GrammarToken} (matched : Matches terminal input after token) :
+    {token : GrammarToken} (matched : Matches dialect terminal input after token) :
     LeafFits terminal (.token token.kind token.text) := by
   cases matched with
   | whole accepted =>

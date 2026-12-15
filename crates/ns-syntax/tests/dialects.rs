@@ -451,3 +451,87 @@ fn a_newspeaknext_module_parses_its_numbers() {
     .expect_err("a radix past 36");
     assert_eq!(refused[0].rule, "syntax.literal.number");
 }
+
+/// NewspeakNext reads a run of special characters as one token, `|`
+/// included: exactly `|` is the bar, exactly `||` the double bar, and any
+/// longer run a binary selector; `<:` is no token, but `<` and `:`.
+/// Newspeak3 reads the same texts as ever.
+// spec: lex.next.binary-selector
+// spec: lex.binary-selector
+// spec: lex.punctuation
+#[test]
+fn the_bar_is_read_by_maximal_munch_in_newspeaknext() {
+    use TokenKind::{
+        Bar, BinarySelector, Colon, DoubleBar, Equals, Identifier, LeftBrace, LessThan,
+        MixinOperator, Number, RightBrace,
+    };
+    for source in ["|||", "||=", "|>", "||>", "|||>", ">||"] {
+        assert_eq!(
+            kinds_in(Dialect::NewspeakNext, source),
+            [(BinarySelector, source)],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "| |"),
+        [(Bar, "|"), (Bar, "|")]
+    );
+    assert_eq!(kinds_in(Dialect::NewspeakNext, "||"), [(DoubleBar, "||")]);
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "||/// x"),
+        [(DoubleBar, "||")]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "{:x |-1}"),
+        [
+            (LeftBrace, "{"),
+            (Colon, ":"),
+            (Identifier, "x"),
+            (Bar, "|"),
+            (Number, "-1"),
+            (RightBrace, "}"),
+        ]
+    );
+    assert_eq!(
+        kinds_in(Dialect::NewspeakNext, "A <: B"),
+        [
+            (Identifier, "A"),
+            (LessThan, "<"),
+            (Colon, ":"),
+            (Identifier, "B"),
+        ]
+    );
+    assert_eq!(
+        refusals_in(Dialect::NewspeakNext, "<:="),
+        [("lex.assignment-refused", 1)]
+    );
+    // Newspeak3 reads them as ever.
+    assert_eq!(
+        kinds_in(Dialect::Newspeak3, "||| ||= |> | | ||"),
+        [
+            (DoubleBar, "||"),
+            (Bar, "|"),
+            (DoubleBar, "||"),
+            (Equals, "="),
+            (BinarySelector, "|>"),
+            (Bar, "|"),
+            (Bar, "|"),
+            (DoubleBar, "||"),
+        ]
+    );
+    assert_eq!(
+        kinds_in(Dialect::Newspeak3, "{:x |-1} A <: B >||"),
+        [
+            (LeftBrace, "{"),
+            (Colon, ":"),
+            (Identifier, "x"),
+            (Bar, "|"),
+            (Number, "-1"),
+            (RightBrace, "}"),
+            (Identifier, "A"),
+            (MixinOperator, "<:"),
+            (Identifier, "B"),
+            (BinarySelector, ">||"),
+        ]
+    );
+}

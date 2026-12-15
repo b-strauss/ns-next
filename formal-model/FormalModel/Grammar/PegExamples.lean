@@ -254,10 +254,11 @@ def moduleWithoutCommitment (text : String) : ParseResult :=
   match FormalModel.Lexical.lex (dialectOfText text) text with
   | .ok pieces =>
     let tokens := tokensOf text pieces
-    let table := tableWithoutCommitment (moduleDialect tokens)
+    let dialect := moduleDialect tokens
+    let table := tableWithoutCommitment dialect
     let terminals := tokens.toArray
     let (alternatives, labeled) := (table .compilationUnit).alternativesOf
-    match step table grammarRank grammarTop terminals .compilationUnit alternatives labeled
+    match step table grammarRank grammarTop terminals dialect .compilationUnit alternatives labeled
         (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 with
     | .success tree rest _ =>
       match rest.input terminals with
@@ -330,14 +331,16 @@ def craftedSelector : GrammarToken := ⟨.binarySelector, ">=(1)):", 30, 37, fal
 /-- The closing `>` does not split the crafted selector: its rest would
 hold brackets and a `:`. -/
 -- spec: syntax.closing-angle
-theorem craftedSelector_unsplit : splitClosingAngle craftedSelector = none := by
-  decide +kernel
+theorem craftedSelector_unsplit (dialect : Dialect) :
+    splitClosingAngle dialect craftedSelector = none := by
+  cases dialect <;> decide +kernel
 
 /-- So no derivation reads a closing `>` from it: the reading through
 the factory, which ended the type there, does not derive. -/
 -- spec: syntax.closing-angle
 theorem craftedSelector_unread {after : List GrammarToken} {later : List GrammarToken}
-    {token : GrammarToken} : ¬ Matches .closingAngle (craftedSelector :: later) after token := by
+    {token : GrammarToken} {dialect : Dialect} :
+    ¬ Matches dialect .closingAngle (craftedSelector :: later) after token := by
   intro matched
   cases matched with
   | whole accepted => simp [Terminal.accepts, craftedSelector] at accepted

@@ -87,16 +87,17 @@ def NodeOutcome.result : NodeOutcome → NodeResult
 def weightAt (tokens : Array GrammarToken) (position : Position) : Nat :=
   inputWeight (position.input tokens)
 
-/-- A terminal read at `position`, whole or split (`Matches`): the
-terminal as read and the position after it. -/
-def readAt (tokens : Array GrammarToken) (terminal : Terminal) (position : Position) :
-    Option (GrammarToken × Position) :=
+/-- A terminal read at `position`, whole or split (`Matches`), a split
+token's rest read in `dialect`: the terminal as read and the position
+after it. -/
+def readAt (dialect : Dialect) (tokens : Array GrammarToken) (terminal : Terminal)
+    (position : Position) : Option (GrammarToken × Position) :=
   match position.next tokens with
   | none => none
   | some (token, after) =>
     if terminal.accepts token then some (token, after)
     else
-      match terminal.split token with
+      match terminal.split dialect token with
       | some (first, more) => some (first, ⟨more ++ after.pieces, after.index⟩)
       | none => none
 
@@ -147,11 +148,11 @@ def labeledEnd : Option RefusalRule → Result
 
 section Relation
 
-variable (table : Nonterminal → PegExpression) (tokens : Array GrammarToken)
+variable (table : Nonterminal → PegExpression) (tokens : Array GrammarToken) (dialect : Dialect)
 
 mutual
 
-/-- `Evaluates table tokens expression input depth result`: at `input`,
+/-- `Evaluates table tokens dialect expression input depth result`: at `input`,
 `depth` levels of nesting deep, `expression` answers `result`
 (`r[syntax.peg]`). -/
 -- spec: syntax.peg
@@ -160,10 +161,10 @@ mutual
 -- spec: syntax.vertical-bar
 inductive Evaluates : PegExpression → Position → Nat → Result → Prop where
   | terminal {terminal : Terminal} {input rest : Position} {depth : Nat} {token : GrammarToken}
-      (read : readAt tokens terminal input = some (token, rest)) :
+      (read : readAt dialect tokens terminal input = some (token, rest)) :
       Evaluates (.terminal terminal) input depth (.success [.leaf token] rest depth)
   | terminalFails {terminal : Terminal} {input : Position} {depth : Nat}
-      (unread : readAt tokens terminal input = none) :
+      (unread : readAt dialect tokens terminal input = none) :
       Evaluates (.terminal terminal) input depth .failure
   | nonterminal {nonterminal : Nonterminal} {input : Position} {depth : Nat}
       {result : NodeResult}
@@ -358,7 +359,7 @@ end
 from the first. -/
 def EvaluatesNode (nonterminal : Nonterminal) (input : Position) (depth : Nat)
     (result : NodeResult) : Prop :=
-  EvaluatesAlternatives table tokens nonterminal (table nonterminal).alternativesOf.1
+  EvaluatesAlternatives table tokens dialect nonterminal (table nonterminal).alternativesOf.1
     (table nonterminal).alternativesOf.2 0 none input depth result
 
 end Relation
@@ -370,8 +371,8 @@ section Determinism
 variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
 
 theorem readAt_none_some {terminal : Terminal} {input rest : Position} {token : GrammarToken}
-    (unread : readAt tokens terminal input = none)
-    (read : readAt tokens terminal input = some (token, rest)) : False := by
+    (unread : readAt dialect tokens terminal input = none)
+    (read : readAt dialect tokens terminal input = some (token, rest)) : False := by
   rw [unread] at read
   cases read
 
@@ -382,8 +383,8 @@ at a position and a depth. -/
 -- spec: syntax.peg
 theorem Evaluates.deterministic {expression : PegExpression} {input : Position}
     {depth : Nat} {first second : Result}
-    (firstDerivation : Evaluates table tokens expression input depth first)
-    (secondDerivation : Evaluates table tokens expression input depth second) :
+    (firstDerivation : Evaluates table tokens dialect expression input depth first)
+    (secondDerivation : Evaluates table tokens dialect expression input depth second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .terminal read, .terminal read' => by rw [read] at read'; cases read'; rfl
@@ -437,8 +438,9 @@ termination_by structural firstDerivation
 
 theorem EvaluatesSequence.deterministic {items : List PegExpression} {input : Position}
     {depth : Nat} {accumulated : List DerivationTree} {first second : Result}
-    (firstDerivation : EvaluatesSequence table tokens items input depth accumulated first)
-    (secondDerivation : EvaluatesSequence table tokens items input depth accumulated second) :
+    (firstDerivation : EvaluatesSequence table tokens dialect items input depth accumulated first)
+    (secondDerivation : EvaluatesSequence table tokens dialect items input depth accumulated
+        second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .nil, .nil => rfl
@@ -456,8 +458,8 @@ termination_by structural firstDerivation
 
 theorem EvaluatesChoice.deterministic {alternatives : List PegExpression} {input : Position}
     {depth : Nat} {first second : Result}
-    (firstDerivation : EvaluatesChoice table tokens alternatives input depth first)
-    (secondDerivation : EvaluatesChoice table tokens alternatives input depth second) :
+    (firstDerivation : EvaluatesChoice table tokens dialect alternatives input depth first)
+    (secondDerivation : EvaluatesChoice table tokens dialect alternatives input depth second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .nil, .nil => rfl
@@ -473,8 +475,9 @@ termination_by structural firstDerivation
 
 theorem EvaluatesLabeled.deterministic {alternatives : List PegExpression} {input : Position}
     {depth : Nat} {pending : Option RefusalRule} {first second : Result}
-    (firstDerivation : EvaluatesLabeled table tokens alternatives input depth pending first)
-    (secondDerivation : EvaluatesLabeled table tokens alternatives input depth pending second) :
+    (firstDerivation : EvaluatesLabeled table tokens dialect alternatives input depth pending first)
+    (secondDerivation : EvaluatesLabeled table tokens dialect alternatives input depth pending
+        second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .nil, .nil => rfl
@@ -500,8 +503,8 @@ termination_by structural firstDerivation
 
 theorem EvaluatesStar.deterministic {inner : PegExpression} {input : Position}
     {depth : Nat} {accumulated : List DerivationTree} {first second : Result}
-    (firstDerivation : EvaluatesStar table tokens inner input depth accumulated first)
-    (secondDerivation : EvaluatesStar table tokens inner input depth accumulated second) :
+    (firstDerivation : EvaluatesStar table tokens dialect inner input depth accumulated first)
+    (secondDerivation : EvaluatesStar table tokens dialect inner input depth accumulated second) :
     first = second :=
   match firstDerivation, secondDerivation with
   | .more inner _ again, .more inner' _ again' => by
@@ -531,9 +534,11 @@ termination_by structural firstDerivation
 theorem EvaluatesAlternatives.deterministic {nonterminal : Nonterminal}
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {first second : NodeResult}
-    (firstDerivation : EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative pending input
+    (firstDerivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
+        alternative pending input
         depth first)
-    (secondDerivation : EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative pending
+    (secondDerivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
+        alternative pending
         input depth second) :
     first = second :=
   match firstDerivation, secondDerivation with
@@ -630,7 +635,7 @@ theorem Result.LighterThan.trans {middle input : Position} {result : Result}
 
 /-- A terminal read lowers the weight. -/
 theorem readAt_lighter {terminal : Terminal} {input rest : Position} {token : GrammarToken}
-    (read : readAt tokens terminal input = some (token, rest)) :
+    (read : readAt dialect tokens terminal input = some (token, rest)) :
     weightAt tokens rest < weightAt tokens input := by
   unfold readAt at read
   split at read
@@ -703,7 +708,7 @@ mutual
 
 /-- A success leaves no heavier an input than it found. -/
 theorem Evaluates.lighter {expression : PegExpression} {input : Position} {depth : Nat}
-    {result : Result} (derivation : Evaluates table tokens expression input depth result) :
+    {result : Result} (derivation : Evaluates table tokens dialect expression input depth result) :
     result.LighterThan tokens input :=
   match derivation with
   | .terminal read => Nat.le_of_lt (readAt_lighter read)
@@ -730,7 +735,7 @@ termination_by structural derivation
 
 theorem EvaluatesSequence.lighter {items : List PegExpression} {input : Position} {depth : Nat}
     {accumulated : List DerivationTree} {result : Result}
-    (derivation : EvaluatesSequence table tokens items input depth accumulated result) :
+    (derivation : EvaluatesSequence table tokens dialect items input depth accumulated result) :
     result.LighterThan tokens input :=
   match derivation with
   | .nil => Nat.le_refl _
@@ -741,7 +746,7 @@ termination_by structural derivation
 
 theorem EvaluatesChoice.lighter {alternatives : List PegExpression} {input : Position}
     {depth : Nat} {result : Result}
-    (derivation : EvaluatesChoice table tokens alternatives input depth result) :
+    (derivation : EvaluatesChoice table tokens dialect alternatives input depth result) :
     result.LighterThan tokens input :=
   match derivation with
   | .nil => trivial
@@ -751,7 +756,7 @@ termination_by structural derivation
 
 theorem EvaluatesLabeled.lighter {alternatives : List PegExpression} {input : Position}
     {depth : Nat} {pending : Option RefusalRule} {result : Result}
-    (derivation : EvaluatesLabeled table tokens alternatives input depth pending result) :
+    (derivation : EvaluatesLabeled table tokens dialect alternatives input depth pending result) :
     result.LighterThan tokens input :=
   match derivation with
   | .nil => labeledEnd_lighter
@@ -762,7 +767,7 @@ termination_by structural derivation
 
 theorem EvaluatesStar.lighter {inner : PegExpression} {input : Position} {depth : Nat}
     {accumulated : List DerivationTree} {result : Result}
-    (derivation : EvaluatesStar table tokens inner input depth accumulated result) :
+    (derivation : EvaluatesStar table tokens dialect inner input depth accumulated result) :
     result.LighterThan tokens input :=
   match derivation with
   | .more first _ again => Result.LighterThan.trans (Evaluates.lighter first)
@@ -775,7 +780,8 @@ termination_by structural derivation
 theorem EvaluatesAlternatives.lighter {nonterminal : Nonterminal}
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {result : NodeResult}
-    (derivation : EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative
+    (derivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
+        alternative
       pending input depth result) :
     result.LighterThan tokens input :=
   match derivation with
@@ -826,7 +832,7 @@ mutual
 analysis calls nullable (Ford 2004, §3.6), the list being closed. -/
 theorem Evaluates.nullable {nullable : List Nonterminal} (closed : NullableClosed table nullable)
     {expression : PegExpression} {input : Position} {depth : Nat} {result : Result}
-    (derivation : Evaluates table tokens expression input depth result)
+    (derivation : Evaluates table tokens dialect expression input depth result)
     (unread : result.Unread tokens input) : expression.nullableWith nullable = true :=
   match derivation, unread with
   | .terminal read, unread => by
@@ -887,7 +893,7 @@ termination_by structural derivation
 theorem EvaluatesSequence.nullable {nullable : List Nonterminal}
     (closed : NullableClosed table nullable) {items : List PegExpression} {input : Position}
     {depth : Nat} {accumulated : List DerivationTree} {result : Result}
-    (derivation : EvaluatesSequence table tokens items input depth accumulated result)
+    (derivation : EvaluatesSequence table tokens dialect items input depth accumulated result)
     (unread : result.Unread tokens input) :
     PegExpression.allNullableWith nullable items = true :=
   match derivation, unread with
@@ -905,7 +911,7 @@ termination_by structural derivation
 theorem EvaluatesChoice.nullable {nullable : List Nonterminal}
     (closed : NullableClosed table nullable) {alternatives : List PegExpression}
     {input : Position} {depth : Nat} {result : Result}
-    (derivation : EvaluatesChoice table tokens alternatives input depth result)
+    (derivation : EvaluatesChoice table tokens dialect alternatives input depth result)
     (unread : result.Unread tokens input) :
     PegExpression.anyNullableWith nullable alternatives = true :=
   match derivation, unread with
@@ -921,7 +927,7 @@ termination_by structural derivation
 theorem EvaluatesLabeled.nullable {nullable : List Nonterminal}
     (closed : NullableClosed table nullable) {alternatives : List PegExpression}
     {input : Position} {depth : Nat} {pending : Option RefusalRule} {result : Result}
-    (derivation : EvaluatesLabeled table tokens alternatives input depth pending result)
+    (derivation : EvaluatesLabeled table tokens dialect alternatives input depth pending result)
     (unread : result.Unread tokens input) :
     PegExpression.anyNullableWith nullable alternatives = true :=
   match derivation, unread with
@@ -942,7 +948,8 @@ theorem EvaluatesAlternatives.nullable {nullable : List Nonterminal}
     (closed : NullableClosed table nullable) {nonterminal : Nonterminal}
     {alternatives : List PegExpression} {labeled : Bool} {alternative : Nat}
     {pending : Option RefusalRule} {input : Position} {depth : Nat} {result : NodeResult}
-    (derivation : EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative
+    (derivation : EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled
+        alternative
       pending input depth result)
     (unread : result.Unread tokens input) :
     PegExpression.anyNullableWith nullable alternatives = true :=
