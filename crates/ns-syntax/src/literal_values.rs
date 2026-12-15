@@ -18,7 +18,8 @@ pub fn string_value(text: &str, dialect: Dialect) -> String {
 
 /// A symbol literal's value, over the spelling of a token the lexer accepted:
 /// `#name`, `#binary` or `#` and a quoted string, whose value is the
-/// string's.
+/// string's. NewspeakNext's arm is Newspeak3's until NewspeakNext's strings
+/// come, as `string_value`'s is.
 pub fn symbol_value(text: &str, dialect: Dialect) -> String {
     match dialect {
         Dialect::Newspeak3 => newspeak3_symbol_value(text),

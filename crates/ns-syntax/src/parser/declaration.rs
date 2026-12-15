@@ -2461,6 +2461,28 @@ mod class_tests {
         assert_eq!(argument.name, "b");
     }
 
+    // spec: lex.string.double-quoted
+    #[test]
+    fn a_double_quoted_category_keeps_its_doubled_quotes() {
+        let module = module(indoc! {"
+            \"a''b\"
+            class Empty usingPlatform: p = () ()
+        "});
+        let category = module.category.expect("a category");
+        assert_eq!(category.value, "a''b");
+        assert_eq!(category.text, "\"a''b\"");
+    }
+
+    // spec: lex.string.single-quoted
+    #[test]
+    fn a_single_quoted_category_undoubles_its_quotes() {
+        let module = module(indoc! {"
+            'a''b'
+            class Empty usingPlatform: p = () ()
+        "});
+        assert_eq!(module.category.expect("a category").value, "a'b");
+    }
+
     // spec: syntax.compilation-unit
     // spec: syntax.class-body
     #[test]
