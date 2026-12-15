@@ -88,9 +88,12 @@ and the lexer's decision stands, so that the tokens and the productions are
 always one dialect's. `Lexer::new` takes the dialect -- `dialect_of`'s for a
 whole source, the module's for a fragment of one, as the hints' edits, the
 debugger's call names and the parser's split of a closing `>` lex -- and the
-lexer branches on it for NewspeakNext's own numbers and bars
-(`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`,
-`r[lex.next.binary-selector]`), so that a split's rest is read as the
+lexer branches on it for NewspeakNext's own lexical structure -- its
+numbers and bars, its strings with their escapes and interpolations, its
+raw and multi-line strings and its quoted symbols, the `lex.next.*`
+rules (`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`,
+`r[lex.next.binary-selector]`, `r[lex.next.string]`) -- so that a
+split's rest is read as the
 module's own tokens are; `crates/ns-syntax/tests/dialects.rs`
 holds the lexer's decision to the parser's over every golden. The printer
 writes the id as the source wrote it. The category is the canonical IDE's

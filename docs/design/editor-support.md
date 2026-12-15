@@ -1655,6 +1655,13 @@ Components:
 - **Lexer** — hand-written Kotlin, a `LexerBase` that mirrors the Rust lexer
   function by function, so the two can be reviewed side by side and no
   generator step exists (JFlex was considered and rejected for that reason).
+  It reads both dialects: the dialect is the whole buffer's, decided before
+  its first token from its offset 0 as `lexer::dialect_of` decides it
+  (`NewspeakLexer.dialect`, `r[lex.next.dialect]`), and read again only
+  when the buffer changes, so that a token in the middle of a NewspeakNext
+  module is lexed as NewspeakNext whichever offset the editor starts at;
+  in NewspeakNext it reads the numbers, bars, strings, raw and multi-line
+  strings, interpolations and quoted symbols of the `lex.next.*` rules.
   Every `(* … *)` comment — nested ones included — and every string is a
   single token, so the lexer restarts in state 0 at any token boundary outside
   a NewspeakNext interpolation, which the platform's incremental lexing needs.
@@ -2305,9 +2312,10 @@ The server's own tests are described under its section, above ("Testing").
   against the Kotlin lexer over every `.ns` in `corpus/modules`, `goldens/`,
   the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`,
   and over the texts no source has: the formal model's lexical fixtures
-  (`formal-model/fixtures/lexical/`), and, when the formal model's gate
-  runs it, the texts `generate-lexical` and the programs
-  `generate-syntax` wrote for that run, named by
+  (`formal-model/fixtures/lexical/`) and syntax fixtures
+  (`formal-model/fixtures/syntax/`), each dialect's, and, when the formal
+  model's gate runs it, the texts `generate-lexical` wrote in each
+  dialect and the programs `generate-syntax` wrote for that run, named by
   `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`
   and compared in parallel batches
   (`formal-model.md`, "The differential run"): the dialect the Kotlin

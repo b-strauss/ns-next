@@ -533,3 +533,22 @@ entry a file in their order.
   comment holding a carriage return and a line feed inside a one-line
   string's interpolation, refused at the carriage return, and one on its
   line, which stands (`lex.next.string.one-line`).
+- `text-245.ns`, `(* c *) /// d\nNewspeakNext 1_0 0x1F`: the language id
+  after a block and a line comment, so NewspeakNext's numbers
+  (`lex.next.dialect`, `lex.next.number.separator`,
+  `lex.next.number.prefix`).
+- `text-246.ns`, `NewspeakNextX 1_0 0x1F`: another identifier first, so
+  Newspeak3's numbers and identifiers (`lex.next.dialect`).
+- `text-247.ns`, `NewspeakNext: 1_0 0x1F`: a keyword first, so Newspeak3
+  (`lex.next.dialect`).
+- `text-248.ns`, `'Cat' NewspeakNext 1_0 0x1F`: a string first, so
+  Newspeak3 (`lex.next.dialect`).
+- `text-249.ns`, `'a\\nb' 'a\nb'`: in Newspeak3 a `\\` read as itself and
+  a line feed inside a string, one string each
+  (`lex.string.single-quoted`).
+- `text-250.ns`, `NewspeakNext\n'a\\nb' 'c\\(d (* e *))f' r'g' #'h'`: the
+  same escape in NewspeakNext, a line feed's, and one-line literals whose
+  interpolation holds a comment on its line (`lex.next.string.escape`,
+  `lex.next.string.one-line`).
+- `text-251.ns`, `NewspeakNext\na 'a\nb'`: a line feed in a string,
+  refused where it stands (`lex.next.string.one-line`).

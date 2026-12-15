@@ -212,8 +212,10 @@ class LexerComparisonTest {
         /**
          * Every directory of the repository's own Newspeak sources, walked for
          * `.ns` files, and the texts no source has: the formal model's lexical
-         * fixtures -- near ties and every lexical refusal
-         * (`docs/design/formal-model.md`, "The differential run"). The build
+         * fixtures -- near ties and every lexical refusal -- and its syntax
+         * fixtures -- a refusal under every rule of the grammar and code
+         * bodies in both dialects (`docs/design/formal-model.md`, "The
+         * differential run"). The build
          * declares the same `.ns` files as the test's inputs
          * (`build.gradle.kts`), so a change to any of them reruns it.
          */
@@ -223,6 +225,7 @@ class LexerComparisonTest {
             "crates/ns-runtime/core-library",
             "benchmarks",
             "formal-model/fixtures/lexical",
+            "formal-model/fixtures/syntax",
         )
     }
 }

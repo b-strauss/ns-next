@@ -236,6 +236,7 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
         "crates/ns-runtime/core-library",
         "benchmarks",
         "formal-model/fixtures/lexical",
+        "formal-model/fixtures/syntax",
     )
     // The formal model's generated texts, which the `lean` gate writes
     // afresh at every run and names by this variable: given, the test
