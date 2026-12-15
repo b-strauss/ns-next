@@ -99,9 +99,11 @@ theorem lexFrom_ends {dialect : Dialect} {stack : List OpenInterpolation}
   | case2 => cases lexed
   | case3 _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
   | case4 => cases lexed
-  | case5 _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
-  | case6 _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case5 => cases lexed
+  | case6 _ _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
   | case7 => cases lexed
+  | case8 _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case9 => cases lexed
 
 /-- The last piece of a list, when it is a token, is the last of its
 tokens. -/

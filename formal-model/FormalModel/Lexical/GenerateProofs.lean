@@ -102,7 +102,7 @@ theorem lexFrom_spellingOf (atoms : List Atom)
     rw [noHead]
     simp only
     rw [reads]
-    simp only [countOpen_nil]
+    simp only [brokenLine_nil, countOpen_nil]
     have restChain : chainJoinable rest = true := by
       cases rest with
       | nil => rfl

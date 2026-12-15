@@ -1832,6 +1832,17 @@ def countOpen : List OpenInterpolation → Piece → List OpenInterpolation
 theorem countOpen_nil (piece : Piece) : countOpen [] piece = [] := by
   cases piece <;> rfl
 
+/-- The first line break of a piece read from `rest` at `position` to
+`stop` where the innermost open interpolation is a one-line string's,
+whose literal stands on one line (`lineBreakBetween`). -/
+def brokenLine (stack : List OpenInterpolation) (rest : List Char) (position stop : Nat) :
+    Option Nat :=
+  if innermostOneLine (stack.map Prod.fst) then lineBreakIn rest position stop else none
+
+/-- Outside every interpolation no piece is refused for its line break. -/
+theorem brokenLine_nil (rest : List Char) (position stop : Nat) :
+    brokenLine [] rest position stop = none := rfl
+
 /-- A string's head where the reading in `dialect` stands: only
 NewspeakNext's strings interpolate. -/
 def headAt (dialect : Dialect) (rest : List Char) (position : Nat) :
@@ -2432,14 +2443,20 @@ def lexFrom (dialect : Dialect) (stack : List OpenInterpolation) (previous : Opt
     | none =>
       match headed : headAt dialect (first :: others) position with
       | some (opened, scan) =>
-        let piece : Piece := .token ⟨.stringHead, position, scan.1, joins previous⟩
-        lexFrom dialect (opened :: stack) (some piece) (some first) scan.2 scan.1 (piece :: read)
+        match brokenLine stack (first :: others) position scan.1 with
+        | some lineBreak => .error ⟨.nextStringOneLine, lineBreak⟩
+        | none =>
+          let piece : Piece := .token ⟨.stringHead, position, scan.1, joins previous⟩
+          lexFrom dialect (opened :: stack) (some piece) (some first) scan.2 scan.1 (piece :: read)
       | none =>
         match chosen :
             longest (candidatesAt dialect previous previousFirst (first :: others) position) with
         | some found =>
-          lexFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
-            found.after found.stop (found.piece :: read)
+          match brokenLine stack (first :: others) position found.stop with
+          | some lineBreak => .error ⟨.nextStringOneLine, lineBreak⟩
+          | none =>
+            lexFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
+              found.after found.stop (found.piece :: read)
         | none => .error (refusalAt dialect (first :: others) position)
 termination_by bytesOf rest
 decreasing_by

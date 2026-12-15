@@ -624,10 +624,12 @@ closing line, one whose closing delimiter follows other text, and the
 refused `r#"""#`; and interpolations: one, two and nested ones a
 string reads, one the text ends in, alone and inside another, a string
 the text ends in after one, a line break after one in a one-line
-string, a multi-line string's line after one indented less than its
-closing line, a closing `"""` after one on its line, an unknown escape
-after one, and a quoted symbol's `\(`, which is no interpolation. A
-Newspeak3 text reads most of them as strings. -/
+string, a line break inside a one-line string's interpolation, in
+whitespace, after a line comment and in a multi-line string, a
+multi-line string's line after one indented less than its closing line,
+a closing `"""` after one on its line, an unknown escape after one, and
+a quoted symbol's `\(`, which is no interpolation. A Newspeak3 text
+reads most of them as strings. -/
 def nearMissStrings : List String :=
   ["'\\q'", "'\\(x)'", "'\\u{}'", "'\\u{1234567}'", "'\\u{110000}'", "'\\u{D800}'",
     "'\\u{dfff}'", "'\\u{41'", "'\\u41'", "\"a\nb\"", "'a\r\nb'", "#'\\x'", "#\"a\rb\"",
@@ -637,7 +639,8 @@ def nearMissStrings : List String :=
     "#\"\"\"\n  a\n  \"\"\"", "r'a", "r#\"a\"", "r##\"a\"#", "r\"a\nb\"",
     "r\"\"\"a\"\"\"", "r\"\"\"\n  a\n b\n  \"\"\"", "r\"\"\"\n  a \"\"\"\n  \"\"\"", "r#\"\"\"#",
     "'a\\(b)c\\(d)e'", "\"\\((a) b)\"", "'\\(\"\\(x)\")'", "'\\(x", "'\\(\"\\(x", "'\\(x)",
-    "'\\(x)\nb'", "\"\"\"\n  \\(x)\n b\n  \"\"\"", "\"\"\"\n  \\(x)\"\"\"", "'\\(x)\\q'", "#'\\(x)'"]
+    "'\\(x)\nb'", "'\\(\nx)'", "'\\(x /// c\n)'", "'\\(\"\"\"\n  a\n  \"\"\")'",
+    "\"\"\"\n  \\(x)\n b\n  \"\"\"", "\"\"\"\n  \\(x)\"\"\"", "'\\(x)\\q'", "#'\\(x)'"]
 
 /-- The near misses of one sequence, each drawn afresh. The inserted
 characters are the ones the exhaustive alphabet leaves out: `$`, an

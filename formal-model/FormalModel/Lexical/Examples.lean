@@ -68,7 +68,7 @@ interpolation is open, and no string's head stands in Newspeak3. -/
 theorem Step.outside {text : String} {previous : Option Piece} {position next : Nat}
     {piece : Piece} (lexeme : Lexeme .newspeak3 text previous position piece next) :
     Step .newspeak3 text [] previous position piece next [] :=
-  Step.lexeme rfl (fun next => by cases next) lexeme
+  Step.lexeme rfl (fun next => by cases next) lexeme (fun oneLine => by cases oneLine)
 
 /-- A Newspeak3 lexical refusal outside every interpolation is the
 reading's refusal. -/

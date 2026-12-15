@@ -494,7 +494,8 @@ entry a file in their order.
 - `text-231.ns`, `NewspeakNext\na '\\(b (c)`: an interpolation the text ends
   in, refused at its string's quote (`lex.next.string.interpolation`).
 - `text-232.ns`, `NewspeakNext\n'\\("\\(x`: two interpolations the text ends
-  in, the innermost refused first (`lex.next.string.interpolation`).
+  in, refused once, at the innermost string's head
+  (`lex.next.string.interpolation`).
 - `text-233.ns`, `NewspeakNext\na '\\(b)c`: a string the text ends in after an
   interpolation, refused at its opening quote (`lex.next.string`).
 - `text-234.ns`, `NewspeakNext\n'\\(b)\nc'`: a line break in a one-line
@@ -506,7 +507,9 @@ entry a file in their order.
   `lex.next.string.escape.invalid`).
 - `text-236.ns`, `NewspeakNext\n'\\(x (* ( *) /// )\n)'`: a comment's
   parentheses and a line comment inside a one-line string's interpolation,
-  none of them counted (`lex.next.string.interpolation`).
+  none of them counted, and the line break the line comment ends in
+  refused where it stands (`lex.next.string.interpolation`,
+  `lex.next.string.one-line`).
 - `text-237.ns`, `'\\(x)'`: the same characters in Newspeak3, one string
   (`lex.string.single-quoted`).
 - `text-238.ns`, `NewspeakNext\n"""\n  \\(x)"""`: a closing `"""` after an
@@ -517,3 +520,16 @@ entry a file in their order.
 - `text-240.ns`, `NewspeakNext\n"""\n  a\\(x)\\\n  """`: a continuation in a
   tail before the closing line, refused at its `\\`
   (`lex.next.string.continuation`).
+- `text-241.ns`, `NewspeakNext\nx: 'a\\(\n  b)c'.`: a line break in a one-line
+  string's interpolation, refused where it stands
+  (`lex.next.string.one-line`).
+- `text-242.ns`, `NewspeakNext\n'a\\("""\n  b\n  """)'`: a multi-line string
+  inside a one-line string's interpolation, refused at the line break its
+  opening needs (`lex.next.string.one-line`).
+- `text-243.ns`, `NewspeakNext\n"""\n  \\('\\(\nx)')\n  """`: a line break in a
+  one-line string's interpolation inside a multi-line string's
+  interpolation, refused where it stands (`lex.next.string.one-line`).
+- `text-244.ns`, `NewspeakNext\n'a\\(x (* \r\n *))b' 'c\\(d (* e *) )f'`: a block
+  comment holding a carriage return and a line feed inside a one-line
+  string's interpolation, refused at the carriage return, and one on its
+  line, which stands (`lex.next.string.one-line`).

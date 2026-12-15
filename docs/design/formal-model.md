@@ -765,7 +765,13 @@ named by the declarations that state it in a `-- spec:` line, about
   or to its refusal (`SegmentRefused`); the segmentation carries the
   interpolations open as a stack (`SegmentsFrom dialect text stack
   position previous result`), and an interpolation the text ends in is
-  refused at its string's opening quote (`RefusedAt.unclosed`). A
+  refused once, at the innermost string's opening quote
+  (`RefusedAt.unclosed`). Inside a one-line string's interpolation,
+  the innermost open (`innermostOneLine`), a lexeme or a head holds no
+  line break (`Step`'s premises) and one that holds one is refused at
+  its first (`lineBreakBetween`, `RefusedAt.brokenLexeme`,
+  `.brokenHead`), so that the whole literal stands on one line
+  (`r[lex.next.string.one-line]`). A
   multi-line string's indentation is judged once its closing line is
   read, over the lines of its text that begin outside an
   interpolation, so that a refusal may stand before pieces read after

@@ -853,6 +853,32 @@ def countParentheses : List Interpolation → Piece → List Interpolation
     else frame :: outer
   | stack, _ => stack
 
+/-- Whether the innermost open interpolation is a one-line string's,
+whose whole literal, the interpolation included, stands on one line
+(`r[lex.next.string.one-line]`). -/
+-- spec: lex.next.string.one-line
+-- spec: lex.next.string.interpolation
+def innermostOneLine : List Interpolation → Bool
+  | ⟨.quoted _, _, _, _⟩ :: _ => true
+  | _ => false
+
+/-- The first line break among the characters `rest`, which stand from
+byte `position`, before byte `stop`: a line feed or a carriage return. -/
+def lineBreakIn : List Char → Nat → Nat → Option Nat
+  | [], _, _ => none
+  | character :: others, position, stop =>
+    if stop ≤ position then none
+    else if character == '\n' || character == '\r' then some position
+    else lineBreakIn others (position + character.utf8Size) stop
+
+/-- The first line break of `text` from byte `start` to before byte
+`stop`. -/
+-- spec: lex.next.string.one-line
+def lineBreakBetween (text : String) (start stop : Nat) : Option Nat :=
+  match restAt text start with
+  | some rest => lineBreakIn rest start stop
+  | none => none
+
 /-- Outside every interpolation a piece leaves none open. -/
 theorem countParentheses_nil (piece : Piece) : countParentheses [] piece = [] := by
   cases piece <;> rfl
@@ -1492,19 +1518,24 @@ NewspeakNext a string's head, which opens an interpolation; or at the
 it, a middle or a tail. -/
 -- spec: lex.longest-token
 -- spec: lex.next.string.interpolation
+-- spec: lex.next.string.one-line
 inductive Step (dialect : Dialect) (text : String) (stack : List Interpolation)
     (previous : Option Piece) (position : Nat) : Piece → Nat → List Interpolation → Prop
   /-- `lex.longest-token`: a lexeme, `(` and `)` counted inside an
-  interpolation. -/
+  interpolation, and inside a one-line string's interpolation holding
+  no line break. -/
   | lexeme (notClosing : closesInterpolation stack text position = false)
       (noHead : dialect = .newspeakNext → ∀ stop frame, ¬InterpolationHead text position stop frame)
-      (lexeme : Lexeme dialect text previous position piece next) :
+      (lexeme : Lexeme dialect text previous position piece next)
+      (unbroken : innermostOneLine stack = true → lineBreakBetween text position next = none) :
       Step dialect text stack previous position piece next (countParentheses stack piece)
   /-- `lex.next.string.interpolation`: in NewspeakNext, a string's head,
-  which opens an interpolation. -/
+  which opens an interpolation, inside a one-line string's
+  interpolation holding no line break. -/
   | head (next : dialect = .newspeakNext)
       (notClosing : closesInterpolation stack text position = false)
-      (opens : InterpolationHead text position stop frame) :
+      (opens : InterpolationHead text position stop frame)
+      (unbroken : innermostOneLine stack = true → lineBreakBetween text position stop = none) :
       Step dialect text stack previous position (.token ⟨.stringHead, position, stop, joins previous⟩)
         stop (frame :: stack)
   /-- `lex.next.string.interpolation`: at the `)` that closes the
@@ -1516,12 +1547,15 @@ inductive Step (dialect : Dialect) (text : String) (stack : List Interpolation)
 
 /-- The refusal of the reading at `position`, after `previous`, with the
 interpolations `stack` open: a lexical refusal where the reading closes
-no interpolation and no string's head stands; at the `)` that closes the
-innermost interpolation, the refusal of the string's text after it; or,
-at the end of the text, the innermost interpolation still open, at its
+no interpolation and no string's head stands; inside a one-line
+string's interpolation, a lexeme or a string's head that holds a line
+break, at its first; at the `)` that closes the innermost
+interpolation, the refusal of the string's text after it; or, at the
+end of the text, the innermost interpolation still open, at its
 string's opening quote. -/
 -- spec: lex.longest-token
 -- spec: lex.next.string.interpolation
+-- spec: lex.next.string.one-line
 inductive RefusedAt (dialect : Dialect) (text : String) (stack : List Interpolation)
     (previous : Option Piece) (position : Nat) : Refusal → Prop
   /-- A lexical refusal (`LexicalRefusal`). -/
@@ -1529,6 +1563,22 @@ inductive RefusedAt (dialect : Dialect) (text : String) (stack : List Interpolat
       (noHead : dialect = .newspeakNext → ∀ stop frame, ¬InterpolationHead text position stop frame)
       (refusal : LexicalRefusal dialect text previous position refused) :
       RefusedAt dialect text stack previous position refused
+  /-- `lex.next.string.one-line`: inside a one-line string's
+  interpolation, a lexeme that holds a line break, refused at its first. -/
+  | brokenLexeme (oneLine : innermostOneLine stack = true)
+      (notClosing : closesInterpolation stack text position = false)
+      (noHead : dialect = .newspeakNext → ∀ stop frame, ¬InterpolationHead text position stop frame)
+      (lexeme : Lexeme dialect text previous position piece next)
+      (broken : lineBreakBetween text position next = some lineBreak) :
+      RefusedAt dialect text stack previous position ⟨.nextStringOneLine, lineBreak⟩
+  /-- `lex.next.string.one-line`: inside a one-line string's
+  interpolation, a string's head that holds a line break -- a
+  multi-line string's -- refused at its first. -/
+  | brokenHead (next : dialect = .newspeakNext) (oneLine : innermostOneLine stack = true)
+      (notClosing : closesInterpolation stack text position = false)
+      (opens : InterpolationHead text position stop frame)
+      (broken : lineBreakBetween text position stop = some lineBreak) :
+      RefusedAt dialect text stack previous position ⟨.nextStringOneLine, lineBreak⟩
   /-- `lex.next.string.interpolation` and the string's own rules: the
   string's text after the `)` that closes its interpolation refused. -/
   | segment (innermost : stack = frame :: outer) (closing : characterAt text position = some ')')

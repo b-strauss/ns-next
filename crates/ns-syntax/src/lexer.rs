@@ -150,17 +150,23 @@ impl<'a> Lexer<'a> {
             if self.position >= self.bytes.len() {
                 break;
             }
+            let start = self.position;
+            let diagnostics = self.diagnostics.len();
+            let one_line = self.in_one_line_interpolation();
             self.lex_one();
+            self.refuse_line_break_in_one_line_literal(one_line, start, diagnostics);
         }
-        // An interpolation the text ends in is refused at its string's
-        // head, the innermost first (`lex.next.string.interpolation`).
-        while let Some(open) = self.interpolations.pop() {
+        // An interpolation the text ends in is refused once, at the head of
+        // the innermost string still open (`lex.next.string.interpolation`):
+        // the reading stops there, as at every refusal the book states.
+        if let Some(open) = self.interpolations.last() {
             self.diagnostics.push(Diagnostic::refusal(
                 open.head,
                 "an interpolation is not closed by a `)` before the end of the text",
                 "lex.next.string.interpolation",
             ));
         }
+        self.interpolations.clear();
         self.push(TokenKind::EndOfInput, self.position, self.position);
         Lexed {
             tokens: self.tokens,
@@ -170,7 +176,10 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_trivia(&mut self) {
+        let one_line = self.in_one_line_interpolation();
         loop {
+            let start = self.position;
+            let diagnostics = self.diagnostics.len();
             match self.peek() {
                 // The run counted in a local, not `self.position` stored at
                 // every byte: indentation is most of a source's whitespace.
@@ -184,6 +193,49 @@ impl<'a> Lexer<'a> {
                 Some(b'/') if self.starts_line_comment(0) => self.skip_line_comment(),
                 _ => break,
             }
+            self.refuse_line_break_in_one_line_literal(one_line, start, diagnostics);
+        }
+    }
+
+    /// Whether the innermost open interpolation is a one-line string's.
+    fn in_one_line_interpolation(&self) -> bool {
+        matches!(
+            self.interpolations.last(),
+            Some(OpenInterpolation {
+                text: InterpolatedText::OneLine { .. },
+                ..
+            })
+        )
+    }
+
+    /// A one-line string stands on one line, its interpolations included
+    /// (`lex.next.string.one-line`, `lex.next.string.interpolation`): a
+    /// piece read from `start` inside a one-line string's interpolation,
+    /// `one_line`, that holds a line break is refused at its first -- in
+    /// whitespace, in a block comment, in a multi-line string, whose
+    /// opening needs one -- unless the piece was refused for its own
+    /// reason, which the diagnostics past `diagnostics` say. A line feed
+    /// or a carriage return byte is never part of a longer UTF-8
+    /// character, so the bytes are searched as they are.
+    fn refuse_line_break_in_one_line_literal(
+        &mut self,
+        one_line: bool,
+        start: usize,
+        diagnostics: usize,
+    ) {
+        if !one_line || self.diagnostics.len() != diagnostics {
+            return;
+        }
+        if let Some(offset) = self.bytes[start..self.position]
+            .iter()
+            .position(|byte| matches!(byte, b'\n' | b'\r'))
+        {
+            let line_break = start + offset;
+            self.diagnostics.push(Diagnostic::refusal(
+                Span::from_offsets(line_break, line_break + 1),
+                "a one-line string's interpolation holds no line break",
+                "lex.next.string.one-line",
+            ));
         }
     }
 

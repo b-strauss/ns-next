@@ -503,7 +503,19 @@ A string ends on the line it begins on, a raw one
 line feed or a carriage return before its closing quote is refused where
 it stands, `a line break ends a one-line string before its closing
 quote`, so that a string broken by a carriage return and a line feed is
-refused at the carriage return.
+refused at the carriage return. The whole literal stands on that line,
+its interpolations included
+([`lex.next.string.interpolation`](#r-lex.next.string.interpolation)):
+inside the interpolation of a one-line string, the innermost one open, a
+lexeme or a string's head that holds a line break is refused at its
+first, `a one-line string's interpolation holds no line break` -- a run
+of whitespace that holds one, a block comment `(* … *)` that spans
+lines, a multi-line string, whose opening needs one, raw or not, and a
+string's head that opens one -- unless it is refused for its own reason
+first. A block comment on the line stands there; a `///` comment cannot,
+since it ends in a line break or at the end of the source:
+`'a\(x (* note *) )b'` is read, `'a\(\n  x)b'` and `'a\(x /// note`
+followed by a line break are refused at the line break.
 
 r[lex.next.string.multi-line]
 In NewspeakNext a string literal may span several lines: `"""`
@@ -622,9 +634,11 @@ none of the expression's own `(` closes the interpolation:
 `'\((a + b) * c)'`. Such a string is read as several tokens: its
 *head*, from its opening quote or `"""` through the `\(` of its first
 interpolation; the tokens of each interpolation, read as tokens are
-anywhere -- whitespace, line breaks and comments among them, a one-line
-string's interpolation included -- a string among them holding
-interpolations of its own, so that interpolations nest; and after the
+anywhere -- whitespace and comments among them, but no line break in a
+one-line string's interpolation
+([`lex.next.string.one-line`](#r-lex.next.string.one-line)) -- a
+string among them holding interpolations of its own, so that
+interpolations nest; and after the
 `)` that closes each interpolation, a *middle*, from that `)` through
 the `\(` of the next interpolation, or the string's *tail*, from that
 `)` through its closing quote or `"""`. `"x = \(x)!"` is the head
@@ -640,13 +654,14 @@ lines of a multi-line string are the lines its text spans, across its
 interpolations, and its closing line's indentation judges every one of
 them ([`lex.next.string.indentation`](#r-lex.next.string.indentation));
 a line that begins inside an interpolation belongs to the expression
-and is not judged. After an interpolation the string's text is refused
+and is not judged; a multi-line string's interpolation may span lines. After an interpolation the string's text is refused
 as it would be there, a string the end of the source reaches before its
 closing quote at that quote and under its rule: `'\(b)c` under
 [`lex.next.string`](#r-lex.next.string). An interpolation that the end
 of the source reaches before its `)` is refused at its string's opening
 quote or `"""`, ``an interpolation is not closed by a `)` before the
-end of the text``; of several such, the innermost first. A raw string
+end of the text``; of several such, only the innermost string's head is
+refused, as the reading stops at every refusal. A raw string
 ([`lex.next.string.raw`](#r-lex.next.string.raw)) and a symbol's string
 ([`lex.next.symbol.quoted`](#r-lex.next.symbol.quoted)) hold no
 interpolation: in a raw string `\(` is two characters of its text, and

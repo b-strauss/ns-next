@@ -579,14 +579,20 @@ def readFrom (dialect : Dialect) (stack : List OpenInterpolation) (previous : Op
     | none =>
       match headed : headAt dialect (first :: others) position with
       | some (opened, scan) =>
-        let piece : Piece := .token ⟨.stringHead, position, scan.1, joins previous⟩
-        readFrom dialect (opened :: stack) (some piece) (some first) scan.2 scan.1 (piece :: read)
+        match brokenLine stack (first :: others) position scan.1 with
+        | some lineBreak => ⟨read.reverse, some ⟨.nextStringOneLine, lineBreak⟩⟩
+        | none =>
+          let piece : Piece := .token ⟨.stringHead, position, scan.1, joins previous⟩
+          readFrom dialect (opened :: stack) (some piece) (some first) scan.2 scan.1 (piece :: read)
       | none =>
         match chosen :
             longest (candidatesAt dialect previous previousFirst (first :: others) position) with
         | some found =>
-          readFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
-            found.after found.stop (found.piece :: read)
+          match brokenLine stack (first :: others) position found.stop with
+          | some lineBreak => ⟨read.reverse, some ⟨.nextStringOneLine, lineBreak⟩⟩
+          | none =>
+            readFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
+              found.after found.stop (found.piece :: read)
         | none => ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩
 termination_by bytesOf rest
 decreasing_by
@@ -617,21 +623,43 @@ theorem readFrom_result (stack : List OpenInterpolation) (previous : Option Piec
   | case4 stack previous previousFirst position read first others refused outer closing =>
     rw [readFrom, lexFrom, closing]
     rfl
-  | case5 stack previous previousFirst position read first others closing opened scan headed piece
-      inductionHypothesis =>
+  | case5 stack previous previousFirst position read first others closing opened scan headed line
+      broken =>
     rw [readFrom, lexFrom, closing]
     simp only
     rw [headed]
+    simp only
+    rw [broken]
+    rfl
+  | case6 stack previous previousFirst position read first others closing opened scan headed broken
+      piece inductionHypothesis =>
+    rw [readFrom, lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [broken]
     exact inductionHypothesis
-  | case6 stack previous previousFirst position read first others closing headed found chosen
-      inductionHypothesis =>
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
     rw [readFrom, lexFrom, closing]
     simp only
     rw [headed]
     simp only
     rw [chosen]
+    simp only
+    rw [broken]
+    rfl
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
+    rw [readFrom, lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [broken]
     exact inductionHypothesis
-  | case7 stack previous previousFirst position read first others closing headed none =>
+  | case9 stack previous previousFirst position read first others closing headed none =>
     rw [readFrom, lexFrom, closing]
     simp only
     rw [headed]
@@ -701,11 +729,23 @@ theorem readFrom_ordered {text : String} (stack : List OpenInterpolation)
     rw [readFrom, closing]
     intro token member
     exact readOrdered token (mem_tokensOf_reverse.mp member)
-  | case5 stack previous previousFirst position read first others closing opened scan headed piece
-      inductionHypothesis =>
+  | case5 stack previous previousFirst position read first others closing opened scan headed line
+      broken =>
     rw [readFrom, closing]
     simp only
     rw [headed]
+    simp only
+    rw [broken]
+    simp only
+    intro token member
+    exact readOrdered token (mem_tokensOf_reverse.mp member)
+  | case6 stack previous previousFirst position read first others closing opened scan headed broken
+      piece inductionHypothesis =>
+    rw [readFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [broken]
     simp only [piece] at inductionHypothesis
     have atFirst : characterAt text position = some first := by simp [characterAt_of located]
     refine inductionHypothesis (restAt_advances located (headAt_advances headed))
@@ -720,13 +760,27 @@ theorem readFrom_ordered {text : String} (stack : List OpenInterpolation)
       simp only [Token.ordered]
       omega
     · exact readOrdered token member
-  | case6 stack previous previousFirst position read first others closing headed found chosen
-      inductionHypothesis =>
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
     rw [readFrom, closing]
     simp only
     rw [headed]
     simp only
     rw [chosen]
+    simp only
+    rw [broken]
+    simp only
+    intro token member
+    exact readOrdered token (mem_tokensOf_reverse.mp member)
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
+    rw [readFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [broken]
     have candidate := candidatesAt_sound located firstOfPrevious (longest_mem chosen)
     have advances := candidatesAt_advance found (longest_mem chosen)
     have firstOfFound : ∀ token, some found.piece = some (.token token) →
@@ -744,7 +798,7 @@ theorem readFrom_ordered {text : String} (stack : List OpenInterpolation)
       simp only [Token.ordered]
       omega
     · exact readOrdered token member
-  | case7 stack previous previousFirst position read first others closing headed none =>
+  | case9 stack previous previousFirst position read first others closing headed none =>
     rw [readFrom, closing]
     simp only
     rw [headed]
@@ -837,6 +891,8 @@ theorem RefusedAt.stop_le_position {text : String} {previous : Option Piece} {st
     stop ≤ refused.position := by
   cases refusal with
   | lexical _ _ refusal => exact refusal.stop_le_position
+  | brokenLexeme oneLine => simp [innermostOneLine] at oneLine
+  | brokenHead _ oneLine => simp [innermostOneLine] at oneLine
   | segment innermost => cases innermost
   | unclosed innermost => cases innermost
 
@@ -915,8 +971,27 @@ theorem readFrom_refused {text : String} (stack : List OpenInterpolation)
     exact ⟨[], _, position, previous, by simp, StepChain.nil,
       RefusedAt.segment (outer := outer.map Prod.fst) rfl atFirst balanced
         (fails refused' scanned)⟩
-  | case5 stack previous previousFirst position read first others closing opened scan headed piece
-      inductionHypothesis =>
+  | case5 stack previous previousFirst position read first others closing opened scan headed line
+      broken =>
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some ⟨.nextStringOneLine, line⟩⟩ := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [broken]
+    rw [reads] at refusedHere ⊢
+    simp only [Option.some.injEq] at refusedHere
+    subst refusedHere
+    obtain ⟨next, found⟩ := headAt_some headed
+    obtain ⟨opens, _⟩ :=
+      (interpolationHeadEnd_sound (first :: others) position located).1 opened scan found
+    have notClosing := closingSegment_none located closing
+    obtain ⟨oneLine, between⟩ := brokenLine_some located broken
+    exact ⟨[], _, position, previous, by simp, StepChain.nil,
+      RefusedAt.brokenHead next oneLine notClosing opens between⟩
+  | case6 stack previous previousFirst position read first others closing opened scan headed broken
+      piece inductionHypothesis =>
     simp only [piece] at inductionHypothesis
     have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
         readFrom dialect (opened :: stack)
@@ -925,6 +1000,8 @@ theorem readFrom_refused {text : String} (stack : List OpenInterpolation)
       rw [readFrom, closing]
       simp only
       rw [headed]
+      simp only
+      rw [broken]
     rw [reads] at refusedHere ⊢
     obtain ⟨next, found⟩ := headAt_some headed
     obtain ⟨opens, openedLocated⟩ :=
@@ -943,9 +1020,30 @@ theorem readFrom_refused {text : String} (stack : List OpenInterpolation)
         subst same
         exact atFirst) nextLocated refusedHere
     have step := Step.head (stack := stack.map Prod.fst) (previous := previous) next notClosing opens
+      (brokenLine_none located broken)
     exact ⟨_ :: pieces, final, stop, last, by simp [kept], StepChain.cons step chain, refusal⟩
-  | case6 stack previous previousFirst position read first others closing headed found chosen
-      inductionHypothesis =>
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some ⟨.nextStringOneLine, line⟩⟩ := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [chosen]
+      simp only
+      rw [broken]
+    rw [reads] at refusedHere ⊢
+    simp only [Option.some.injEq] at refusedHere
+    subst refusedHere
+    have notClosing := closingSegment_none located closing
+    have noHead := headAt_none located headed
+    have lexeme := longest_lexeme located firstOfPrevious chosen
+    obtain ⟨oneLine, between⟩ := brokenLine_some located broken
+    exact ⟨[], _, position, previous, by simp, StepChain.nil,
+      RefusedAt.brokenLexeme oneLine notClosing noHead lexeme between⟩
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
     have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
         readFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
           found.after found.stop (found.piece :: read) := by
@@ -954,6 +1052,8 @@ theorem readFrom_refused {text : String} (stack : List OpenInterpolation)
       rw [headed]
       simp only
       rw [chosen]
+      simp only
+      rw [broken]
     rw [reads] at refusedHere ⊢
     have notClosing := closingSegment_none located closing
     have noHead := headAt_none located headed
@@ -970,11 +1070,11 @@ theorem readFrom_refused {text : String} (stack : List OpenInterpolation)
       rfl
     obtain ⟨pieces, final, stop, last, kept, chain, refusal⟩ :=
       inductionHypothesis next firstOfFound (countOpen_located stackLocated) refusedHere
-    have step := Step.lexeme notClosing noHead lexeme
+    have step := Step.lexeme notClosing noHead lexeme (brokenLine_none located broken)
     rw [← countOpen_map] at step
     exact ⟨found.piece :: pieces, final, stop, last, by simp [kept], StepChain.cons step chain,
       refusal⟩
-  | case7 stack previous previousFirst position read first others closing headed none =>
+  | case9 stack previous previousFirst position read first others closing headed none =>
     have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
         ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩ := by
       rw [readFrom, closing]

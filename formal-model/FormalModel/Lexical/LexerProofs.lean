@@ -3769,6 +3769,29 @@ end Interpolations
 
 /-! ## The segmentation -/
 
+/-- A piece the lexer refuses for its line break holds one where the
+relation says, inside a one-line string's interpolation. -/
+theorem brokenLine_some {text : String} {stack : List OpenInterpolation} {rest : List Char}
+    {position stop line : Nat} (located : restAt text position = some rest)
+    (broken : brokenLine stack rest position stop = some line) :
+    innermostOneLine (stack.map Prod.fst) = true ∧ lineBreakBetween text position stop = some line := by
+  unfold brokenLine at broken
+  split at broken
+  · rename_i oneLine
+    exact ⟨oneLine, by simp [lineBreakBetween, located, broken]⟩
+  · cases broken
+
+/-- A piece the lexer reads on holds no line break inside a one-line
+string's interpolation. -/
+theorem brokenLine_none {text : String} {stack : List OpenInterpolation} {rest : List Char}
+    {position stop : Nat} (located : restAt text position = some rest)
+    (broken : brokenLine stack rest position stop = none) :
+    innermostOneLine (stack.map Prod.fst) = true → lineBreakBetween text position stop = none := by
+  intro oneLine
+  unfold brokenLine at broken
+  simp only [oneLine, ↓reduceIte] at broken
+  simp [lineBreakBetween, located, broken]
+
 /-- The pieces read before, `read`, put in front of a reading's pieces;
 a refusal drops them. -/
 def prependRead (read : List Piece) : Except Refusal (List Piece) → Except Refusal (List Piece)
@@ -3847,8 +3870,21 @@ theorem lexFrom_sound {text : String} (stack : List OpenInterpolation) (previous
     rw [lexFrom, closing]
     exact ⟨_, SegmentsFrom.refuse (RefusedAt.segment (outer := outer.map Prod.fst) rfl atFirst
       balanced (fails refused scanned)), rfl⟩
-  | case5 stack previous previousFirst position read first others closing opened scan headed piece
-      inductionHypothesis =>
+  | case5 stack previous previousFirst position read first others closing opened scan headed line
+      broken =>
+    obtain ⟨next, found⟩ := headAt_some headed
+    obtain ⟨opens, _⟩ :=
+      (interpolationHeadEnd_sound (first :: others) position located).1 opened scan found
+    have notClosing := closingSegment_none located closing
+    obtain ⟨oneLine, between⟩ := brokenLine_some located broken
+    rw [lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [broken]
+    exact ⟨_, SegmentsFrom.refuse (RefusedAt.brokenHead next oneLine notClosing opens between), rfl⟩
+  | case6 stack previous previousFirst position read first others closing opened scan headed broken
+      piece inductionHypothesis =>
     simp only [piece] at inductionHypothesis
     obtain ⟨next, found⟩ := headAt_some headed
     obtain ⟨opens, openedLocated⟩ :=
@@ -3873,13 +3909,31 @@ theorem lexFrom_sound {text : String} (stack : List OpenInterpolation) (previous
     simp only
     rw [headed]
     simp only
+    rw [broken]
+    simp only
     rw [reads]
     have step := Step.head (stack := stack.map Prod.fst) (previous := previous) next notClosing opens
+      (brokenLine_none located broken)
     cases result with
     | ok pieces => exact ⟨_, SegmentsFrom.read step segments, by simp [prependRead]⟩
     | error refused => exact ⟨_, SegmentsFrom.readThenRefused step segments, rfl⟩
-  | case6 stack previous previousFirst position read first others closing headed found chosen
-      inductionHypothesis =>
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
+    have notClosing := closingSegment_none located closing
+    have noHead := headAt_none located headed
+    have lexeme := longest_lexeme located firstOfPrevious chosen
+    obtain ⟨oneLine, between⟩ := brokenLine_some located broken
+    rw [lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [broken]
+    exact ⟨_, SegmentsFrom.refuse (RefusedAt.brokenLexeme oneLine notClosing noHead lexeme between),
+      rfl⟩
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
     have notClosing := closingSegment_none located closing
     have noHead := headAt_none located headed
     have lexeme := longest_lexeme located firstOfPrevious chosen
@@ -3901,13 +3955,15 @@ theorem lexFrom_sound {text : String} (stack : List OpenInterpolation) (previous
     simp only
     rw [chosen]
     simp only
+    rw [broken]
+    simp only
     rw [reads]
-    have step := Step.lexeme notClosing noHead lexeme
+    have step := Step.lexeme notClosing noHead lexeme (brokenLine_none located broken)
     rw [← countOpen_map] at step
     cases result with
     | ok pieces => exact ⟨_, SegmentsFrom.read step segments, by simp [prependRead]⟩
     | error refused => exact ⟨_, SegmentsFrom.readThenRefused step segments, rfl⟩
-  | case7 stack previous previousFirst position read first others closing headed none =>
+  | case9 stack previous previousFirst position read first others closing headed none =>
     have notClosing := closingSegment_none located closing
     have noHead := headAt_none located headed
     rw [lexFrom, closing]
@@ -4734,8 +4790,8 @@ theorem lex_a_raw_line_indented_less_is_refused :
   decide +kernel
 
 /-- An interpolation is a string's head through its `\(`, the
-expression's own tokens -- whitespace, comments and line breaks among
-them -- and the string's tail from the `)` that closes it through the
+expression's own tokens -- whitespace and comments among them -- and
+the string's tail from the `)` that closes it through the
 closing quote; an escape before or after it is the escape it is, `\\(`
 an escaped `\` and a `(`, and Newspeak3 has none. -/
 -- spec: lex.next.string.interpolation
@@ -4747,11 +4803,10 @@ theorem lex_an_interpolation_is_a_head_its_tokens_and_a_tail :
       .token ⟨.decimalNumber, 4, 5, false⟩, .whitespace 5 6, .token ⟨.binarySelector, 6, 7, false⟩,
       .whitespace 7 8, .token ⟨.decimalNumber, 8, 9, false⟩, .whitespace 9 10,
       .token ⟨.stringTail, 10, 12, false⟩, .token ⟨.endOfInput, 12, 12, true⟩] ∧
-    lex .newspeakNext "'a\\(\n  x (* note *) /// line\n)b'" = .ok [
-      .token ⟨.stringHead, 0, 4, false⟩, .whitespace 4 7, .token ⟨.identifier, 7, 8, false⟩,
-      .whitespace 8 9, .comment 9 19 false, .whitespace 19 20, .comment 20 28 false,
-      .whitespace 28 29, .token ⟨.stringTail, 29, 32, false⟩,
-      .token ⟨.endOfInput, 32, 32, true⟩] ∧
+    lex .newspeakNext "'a\\( x (* note *) )b'" = .ok [.token ⟨.stringHead, 0, 4, false⟩,
+      .whitespace 4 5, .token ⟨.identifier, 5, 6, false⟩, .whitespace 6 7, .comment 7 17 false,
+      .whitespace 17 18, .token ⟨.stringTail, 18, 21, false⟩,
+      .token ⟨.endOfInput, 21, 21, true⟩] ∧
     lex .newspeakNext "'\\\\\\(x)\\n'" = .ok [.token ⟨.stringHead, 0, 5, false⟩,
       .token ⟨.identifier, 5, 6, true⟩, .token ⟨.stringTail, 6, 10, true⟩,
       .token ⟨.endOfInput, 10, 10, true⟩] ∧
@@ -4777,18 +4832,37 @@ theorem lex_parentheses_inside_an_interpolation_are_counted :
       .token ⟨.stringTail, 12, 14, false⟩, .token ⟨.endOfInput, 14, 14, true⟩] := by
   decide +kernel
 
-/-- A string inside an interpolation interpolates in its turn, of either
-quote or multi-line: each `)` closes the innermost interpolation open. -/
+/-- A string inside an interpolation interpolates in its turn, a
+one-line string inside a one-line or a multi-line string's: each `)`
+closes the innermost interpolation open. -/
 -- spec: lex.next.string.interpolation
 theorem lex_interpolations_nest :
     lex .newspeakNext "\"a\\(\"b\\(c)d\")e\"" = .ok [.token ⟨.stringHead, 0, 4, false⟩,
       .token ⟨.stringHead, 4, 8, true⟩, .token ⟨.identifier, 8, 9, true⟩,
       .token ⟨.stringTail, 9, 12, true⟩, .token ⟨.stringTail, 12, 15, true⟩,
       .token ⟨.endOfInput, 15, 15, true⟩] ∧
-    lex .newspeakNext "'a\\(\"\"\"\n  b\\(c)\n  \"\"\")'" = .ok [
-      .token ⟨.stringHead, 0, 4, false⟩, .token ⟨.stringHead, 4, 13, true⟩,
-      .token ⟨.identifier, 13, 14, true⟩, .token ⟨.stringTail, 14, 21, true⟩,
-      .token ⟨.stringTail, 21, 23, true⟩, .token ⟨.endOfInput, 23, 23, true⟩] := by
+    lex .newspeakNext "\"\"\"\n  a\\('b\\(c)d')\n  \"\"\"" = .ok [
+      .token ⟨.stringHead, 0, 9, false⟩, .token ⟨.stringHead, 9, 13, true⟩,
+      .token ⟨.identifier, 13, 14, true⟩, .token ⟨.stringTail, 14, 17, true⟩,
+      .token ⟨.stringTail, 17, 24, true⟩, .token ⟨.endOfInput, 24, 24, true⟩] := by
+  decide +kernel
+
+/-- A one-line string stands on one line, its interpolations included:
+inside one, a line break is refused where it stands, in whitespace, in
+a block comment, after a line comment, which always ends in one or the
+text's end, and in a multi-line string, raw or not, whose opening needs
+one; inside a multi-line string's own interpolation a one-line string's
+interpolation holds none either. -/
+-- spec: lex.next.string.one-line
+-- spec: lex.next.string.interpolation
+theorem lex_a_one_line_strings_interpolation_stands_on_its_line :
+    lex .newspeakNext "'a\\(\n x)b'" = .error ⟨.nextStringOneLine, 4⟩ ∧
+    lex .newspeakNext "'a\\(x\r\n)b'" = .error ⟨.nextStringOneLine, 5⟩ ∧
+    lex .newspeakNext "'a\\(x /// c\n)b'" = .error ⟨.nextStringOneLine, 11⟩ ∧
+    lex .newspeakNext "'a\\(x (* \n *))b'" = .error ⟨.nextStringOneLine, 9⟩ ∧
+    lex .newspeakNext "'a\\(\"\"\"\n  b\n  \"\"\")'" = .error ⟨.nextStringOneLine, 7⟩ ∧
+    lex .newspeakNext "'a\\(r\"\"\"\n  b\n  \"\"\")'" = .error ⟨.nextStringOneLine, 8⟩ ∧
+    lex .newspeakNext "\"\"\"\n  \\('\\(\nx)')\n  \"\"\"" = .error ⟨.nextStringOneLine, 11⟩ := by
   decide +kernel
 
 /-- The text between two interpolations is the string's middle. -/
@@ -4832,8 +4906,8 @@ theorem lex_raw_strings_and_symbols_do_not_interpolate :
     lex .newspeakNext "#\"\\(b)\"" = .error ⟨.nextStringEscapeInvalid, 2⟩ := by
   decide +kernel
 
-/-- An interpolation the text ends in is refused at its string's head,
-the innermost first; a string's text the text ends in after an
+/-- An interpolation the text ends in is refused once, at the head of
+the innermost string still open; a string's text the text ends in after an
 interpolation is refused at its opening quote, as an unterminated
 string is, and a line break ends a one-line string's text as before. -/
 -- spec: lex.next.string.interpolation

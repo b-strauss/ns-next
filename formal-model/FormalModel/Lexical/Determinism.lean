@@ -3847,16 +3847,26 @@ theorem Step.not_refused {text : String} {stack after : List Interpolation}
     (step : Step dialect text stack previous position piece next after)
     (refusal : RefusedAt dialect text stack previous position refused) : False := by
   cases step with
-  | lexeme notClosing _ lexeme =>
+  | lexeme notClosing noHead lexeme unbroken =>
     cases refusal with
     | lexical _ _ refusal => exact lexeme.not_refused refusal
+    | brokenLexeme oneLine _ _ otherLexeme broken =>
+      obtain ⟨rfl, rfl⟩ := lexeme.deterministic otherLexeme
+      rw [unbroken oneLine] at broken
+      cases broken
+    | brokenHead next _ _ opens _ => exact noHead next _ _ opens
     | segment innermost closing balanced _ =>
       rw [closesInterpolation_of innermost closing balanced] at notClosing
       cases notClosing
     | unclosed _ ends => exact Lexeme.not_at_end ends lexeme
-  | head next notClosing opens =>
+  | head next notClosing opens unbroken =>
     cases refusal with
     | lexical _ noHead _ => exact noHead next _ _ opens
+    | brokenLexeme _ _ noHead _ _ => exact noHead next _ _ opens
+    | brokenHead _ oneLine _ otherOpens broken =>
+      obtain ⟨rfl, rfl⟩ := opens.deterministic otherOpens
+      rw [unbroken oneLine] at broken
+      cases broken
     | segment innermost closing balanced _ =>
       rw [closesInterpolation_of innermost closing balanced] at notClosing
       cases notClosing
@@ -3866,6 +3876,12 @@ theorem Step.not_refused {text : String} {stack after : List Interpolation}
   | segment innermost closing balanced read =>
     cases refusal with
     | lexical notClosing _ _ =>
+      rw [closesInterpolation_of innermost closing balanced] at notClosing
+      cases notClosing
+    | brokenLexeme _ notClosing _ _ _ =>
+      rw [closesInterpolation_of innermost closing balanced] at notClosing
+      cases notClosing
+    | brokenHead _ _ notClosing _ _ =>
       rw [closesInterpolation_of innermost closing balanced] at notClosing
       cases notClosing
     | segment otherInnermost _ _ refusal =>
@@ -3880,16 +3896,52 @@ theorem RefusedAt.deterministic {text : String} {stack : List Interpolation}
     (first : RefusedAt dialect text stack previous position refused)
     (second : RefusedAt dialect text stack previous position other) : refused = other := by
   cases first with
-  | lexical notClosing _ refusal =>
+  | lexical notClosing noHead refusal =>
     cases second with
     | lexical _ _ otherRefusal => exact refusal.deterministic otherRefusal
+    | brokenLexeme _ _ _ lexeme _ => exact (lexeme.not_refused refusal).elim
+    | brokenHead next _ _ opens _ => exact (noHead next _ _ opens).elim
     | segment innermost closing balanced _ =>
       rw [closesInterpolation_of innermost closing balanced] at notClosing
       cases notClosing
     | unclosed _ ends => exact (LexicalRefusal.not_at_end ends refusal).elim
+  | brokenLexeme _ notClosing noHead lexeme broken =>
+    cases second with
+    | lexical _ _ refusal => exact (lexeme.not_refused refusal).elim
+    | brokenLexeme _ _ _ otherLexeme otherBroken =>
+      obtain ⟨rfl, rfl⟩ := lexeme.deterministic otherLexeme
+      rw [broken] at otherBroken
+      cases otherBroken
+      rfl
+    | brokenHead next _ _ opens _ => exact (noHead next _ _ opens).elim
+    | segment innermost closing balanced _ =>
+      rw [closesInterpolation_of innermost closing balanced] at notClosing
+      cases notClosing
+    | unclosed _ ends => exact (Lexeme.not_at_end ends lexeme).elim
+  | brokenHead next _ notClosing opens broken =>
+    cases second with
+    | lexical _ noHead _ => exact (noHead next _ _ opens).elim
+    | brokenLexeme _ _ noHead _ _ => exact (noHead next _ _ opens).elim
+    | brokenHead _ _ _ otherOpens otherBroken =>
+      obtain ⟨rfl, rfl⟩ := opens.deterministic otherOpens
+      rw [broken] at otherBroken
+      cases otherBroken
+      rfl
+    | segment innermost closing balanced _ =>
+      rw [closesInterpolation_of innermost closing balanced] at notClosing
+      cases notClosing
+    | unclosed _ ends =>
+      rcases opens.first with quote | quote <;> rw [isEnd_no_character ends] at quote <;>
+        cases quote
   | segment innermost closing balanced refusal =>
     cases second with
     | lexical notClosing _ _ =>
+      rw [closesInterpolation_of innermost closing balanced] at notClosing
+      cases notClosing
+    | brokenLexeme _ notClosing _ _ _ =>
+      rw [closesInterpolation_of innermost closing balanced] at notClosing
+      cases notClosing
+    | brokenHead _ _ notClosing _ _ =>
       rw [closesInterpolation_of innermost closing balanced] at notClosing
       cases notClosing
     | segment otherInnermost _ _ otherRefusal =>
@@ -3900,6 +3952,10 @@ theorem RefusedAt.deterministic {text : String} {stack : List Interpolation}
   | unclosed innermost ends =>
     cases second with
     | lexical _ _ refusal => exact (LexicalRefusal.not_at_end ends refusal).elim
+    | brokenLexeme _ _ _ lexeme _ => exact (Lexeme.not_at_end ends lexeme).elim
+    | brokenHead _ _ _ opens _ =>
+      rcases opens.first with quote | quote <;> rw [isEnd_no_character ends] at quote <;>
+        cases quote
     | segment _ closing _ _ => rw [isEnd_no_character ends] at closing; cases closing
     | unclosed otherInnermost _ =>
       rw [innermost] at otherInnermost
@@ -3920,6 +3976,8 @@ theorem SegmentsFrom.unique {text : String} {stack : List Interpolation} {positi
     | refuse refusal =>
       cases refusal with
       | lexical _ _ refusal => exact (LexicalRefusal.not_at_end ends refusal).elim
+      | brokenLexeme oneLine => simp [innermostOneLine] at oneLine
+      | brokenHead _ oneLine => simp [innermostOneLine] at oneLine
       | segment _ closing _ _ => rw [isEnd_no_character ends] at closing; cases closing
       | unclosed innermost _ => cases innermost
   | read step _ inductionHypothesis =>
@@ -3948,6 +4006,8 @@ theorem SegmentsFrom.unique {text : String} {stack : List Interpolation} {positi
     | finish ends =>
       cases refusal with
       | lexical _ _ refusal => exact (LexicalRefusal.not_at_end ends refusal).elim
+      | brokenLexeme oneLine => simp [innermostOneLine] at oneLine
+      | brokenHead _ oneLine => simp [innermostOneLine] at oneLine
       | segment _ closing _ _ => rw [isEnd_no_character ends] at closing; cases closing
       | unclosed innermost _ => cases innermost
     | read step _ => exact (step.not_refused quoted refusal).elim

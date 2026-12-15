@@ -906,10 +906,10 @@ fn an_interpolation_is_a_head_its_tokens_and_a_tail() {
             (StringTail, ")'"),
         ]
     );
-    // The expression's tokens are read as anywhere else: whitespace,
-    // comments and line breaks among them.
+    // The expression's tokens are read as anywhere else, whitespace and
+    // comments among them.
     assert_eq!(
-        kinds_in(Dialect::NewspeakNext, "'a\\(\n  x (* note *) /// line\n)b'"),
+        kinds_in(Dialect::NewspeakNext, r"'a\( x (* note *) )b'"),
         [
             (StringHead, r"'a\("),
             (Identifier, "x"),
@@ -966,8 +966,9 @@ fn parentheses_inside_an_interpolation_are_counted() {
     );
 }
 
-/// A string inside an interpolation interpolates in its turn: each `)`
-/// closes the innermost interpolation open.
+/// A string inside an interpolation interpolates in its turn, a one-line
+/// string inside a one-line or a multi-line string's: each `)` closes the
+/// innermost interpolation open.
 // spec: lex.next.string.interpolation
 #[test]
 fn interpolations_nest() {
@@ -982,18 +983,45 @@ fn interpolations_nest() {
             (StringTail, r#")e""#),
         ]
     );
-    // The other quote, and the multi-line form, nest alike.
-    let source = "'a\\(\"\"\"\n  b\\(c)\n  \"\"\")'";
+    // The other quote inside a multi-line string's interpolation.
+    let source = "\"\"\"\n  a\\('b\\(c)d')\n  \"\"\"";
     assert_eq!(
         kinds_in(Dialect::NewspeakNext, source),
         [
-            (StringHead, "'a\\("),
-            (StringHead, "\"\"\"\n  b\\("),
+            (StringHead, "\"\"\"\n  a\\("),
+            (StringHead, "'b\\("),
             (Identifier, "c"),
+            (StringTail, ")d'"),
             (StringTail, ")\n  \"\"\""),
-            (StringTail, ")'"),
         ]
     );
+}
+
+/// A one-line string stands on one line, its interpolations included:
+/// inside one, a line break is refused where it stands -- in whitespace,
+/// in a block comment, after a line comment, which always ends in one or
+/// the text's end, and in a multi-line string, raw or not, whose opening
+/// needs one; inside a multi-line string's
+/// own interpolation a one-line string's holds none either.
+// spec: lex.next.string.one-line
+// spec: lex.next.string.interpolation
+#[test]
+fn a_one_line_strings_interpolation_stands_on_its_line() {
+    for (source, line_break) in [
+        ("'a\\(\n x)b'", 4),
+        ("'a\\(x\r\n)b'", 5),
+        ("'a\\(x /// c\n)b'", 11),
+        ("'a\\(x (* \n *))b'", 9),
+        ("'a\\(\"\"\"\n  b\n  \"\"\")'", 7),
+        ("'a\\(r\"\"\"\n  b\n  \"\"\")'", 8),
+        ("\"\"\"\n  \\('\\(\nx)')\n  \"\"\"", 11),
+    ] {
+        assert_eq!(
+            refusals_in(Dialect::NewspeakNext, source),
+            [("lex.next.string.one-line", line_break)],
+            "{source:?}"
+        );
+    }
 }
 
 /// The text between two interpolations is the string's middle.
@@ -1080,8 +1108,8 @@ fn raw_strings_and_symbols_do_not_interpolate() {
     );
 }
 
-/// An interpolation the text ends in is refused at its string's head,
-/// the innermost first; a string's text the text ends in after an
+/// An interpolation the text ends in is refused once, at the head of the
+/// innermost string still open; a string's text the text ends in after an
 /// interpolation is refused at its opening quote, as an unterminated
 /// string is.
 // spec: lex.next.string.interpolation
@@ -1099,10 +1127,7 @@ fn an_unterminated_interpolation_is_refused_at_its_head() {
     );
     assert_eq!(
         refusals_in(Dialect::NewspeakNext, r#"'\("\(x"#),
-        [
-            ("lex.next.string.interpolation", 3),
-            ("lex.next.string.interpolation", 0)
-        ]
+        [("lex.next.string.interpolation", 3)]
     );
     assert_eq!(
         refusals_in(Dialect::NewspeakNext, r"a '\(b)c"),

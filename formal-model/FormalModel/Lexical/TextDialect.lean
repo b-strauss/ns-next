@@ -107,8 +107,14 @@ theorem readFrom_firstToken (stack : List OpenInterpolation) (previous : Option 
     simp [closingSegment] at closing
   | case5 stack previous previousFirst position read first others closing opened scan headed =>
     cases headed
-  | case6 stack previous previousFirst position read first others closing headed found chosen
-      inductionHypothesis =>
+  | case6 stack previous previousFirst position read first others closing opened scan headed =>
+    cases headed
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
+    subst outside
+    cases broken
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
     subst outside
     have reads : readFrom .newspeak3 [] previous previousFirst (first :: others) position read =
         readFrom .newspeak3 [] (some found.piece) (some first) found.after found.stop
@@ -118,7 +124,7 @@ theorem readFrom_firstToken (stack : List OpenInterpolation) (previous : Option 
       rw [headed]
       simp only
       rw [chosen]
-      simp only [countOpen_nil]
+      simp only [brokenLine_nil, countOpen_nil]
     have finds : firstTokenFrom .newspeak3 previous previousFirst (first :: others) position =
         match found.piece with
         | .token token => some token
@@ -132,7 +138,7 @@ theorem readFrom_firstToken (stack : List OpenInterpolation) (previous : Option 
     | cons head tail => simp
     | nil =>
       cases found.piece <;> simp [tokensOf]
-  | case7 stack previous previousFirst position read first others closing headed nothing =>
+  | case9 stack previous previousFirst position read first others closing headed nothing =>
     have reads : readFrom .newspeak3 stack previous previousFirst (first :: others) position read =
         ⟨read.reverse, some (refusalAt .newspeak3 (first :: others) position)⟩ := by
       rw [readFrom, closing]
