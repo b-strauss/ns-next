@@ -7,7 +7,8 @@ import FormalModel.Lexical.Projection
 `lake exe lexer-differential <dump.jsonl>` holds `ns-syntax`'s lexer to
 the proved lexer `lex` (`docs/design/formal-model.md`, "The differential
 run"). It reads the lines `ns-next-analyzer dump-tokens` prints, one JSON
-document a file: the file's name, its tokens with their UTF-8 byte
+document a file: the file's name, its dialect, which it does not compare
+while the model's lexer reads every text as Newspeak3, its tokens with their UTF-8 byte
 offsets (`"bytes": [start, end]`, `EndOfInput` left out), its comments
 with their kinds, bytes and metadata bits -- a block of `///` lines one
 comment a line, as the model reads them -- and its refusals, each lexer
@@ -50,6 +51,10 @@ namespace LexerDifferential
 /-- What `ns-syntax` read of one file, as the dump gives it. -/
 structure Dumped where
   file : String
+  /-- The dialect `ns-syntax` decided before the first token, `Newspeak3`
+  or `NewspeakNext`; read, and not compared, while the model's lexer reads
+  every text as Newspeak3. -/
+  dialect : String
   tokens : Array (String × Nat × Nat)
   refusals : Array (String × Nat)
   /-- The comments, each its kind (`Block` or `Line`), its bytes and
@@ -69,6 +74,7 @@ def readBytes (value : Json) : Except String (Nat × Nat) := do
 def readDumped (line : String) : Except String Dumped := do
   let document ← Json.parse line
   let file ← document.getObjValAs? String "file"
+  let dialect ← document.getObjValAs? String "dialect"
   let tokens ← (← (← document.getObjVal? "tokens").getArr?).mapM fun token => do
     let kind ← token.getObjValAs? String "kind"
     let (start, stop) ← readBytes (← token.getObjVal? "bytes")
@@ -80,7 +86,7 @@ def readDumped (line : String) : Except String Dumped := do
     let (start, stop) ← readBytes (← comment.getObjVal? "bytes")
     return (kind, start, stop, ← comment.getObjValAs? Bool "metadata")
   let diagnostics ← document.getObjValAs? Nat "diagnostics"
-  return { file, tokens, refusals, comments, diagnostics }
+  return { file, dialect, tokens, refusals, comments, diagnostics }
 
 /-- A token as both sides print it. -/
 def showToken (kind : String) (start stop : Nat) : String :=

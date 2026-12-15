@@ -1128,14 +1128,20 @@ pub(crate) fn call_name(mutator: &mut Mutator<'_>, call: RecordedCall) -> String
             .binary_search_by_key(&program_counter, |entry| entry.index)
             .ok()?;
         let entry = &metadata.sends[found];
-        let call = uncommented(text.get(entry.call.start as usize..entry.call.end as usize)?);
+        let dialect = ns_syntax::lexer::dialect_of(&text);
+        let call = uncommented(
+            text.get(entry.call.start as usize..entry.call.end as usize)?,
+            dialect,
+        );
         let receiver = entry
             .receiver
             .filter(|receiver| receiver.end <= entry.call.start);
         let named = match receiver {
             Some(receiver) => {
-                let receiver =
-                    uncommented(text.get(receiver.start as usize..receiver.end as usize)?);
+                let receiver = uncommented(
+                    text.get(receiver.start as usize..receiver.end as usize)?,
+                    dialect,
+                );
                 if entry.parenthesize_receiver {
                     format!("({receiver}) {call}")
                 } else {
@@ -1151,9 +1157,10 @@ pub(crate) fn call_name(mutator: &mut Mutator<'_>, call: RecordedCall) -> String
 
 /// `source`, a send's text, with every comment in it blanked out: a
 /// send's span starts and ends at a token, never inside a comment or a
-/// literal, so its text lexes alone as it does in its module.
-fn uncommented(source: &str) -> String {
-    let lexed = ns_syntax::lexer::Lexer::new(source).run_keeping_comments();
+/// literal, so its text lexes alone, in `dialect`, its module's, as it
+/// does in its module.
+fn uncommented(source: &str, dialect: ns_syntax::ast::Dialect) -> String {
+    let lexed = ns_syntax::lexer::Lexer::new(source, dialect).run_keeping_comments();
     let mut text = String::with_capacity(source.len());
     let mut from = 0;
     for comment in &lexed.comments {

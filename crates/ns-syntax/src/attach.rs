@@ -1979,7 +1979,8 @@ mod tests {
     /// attached: the module, the parser's tokens, the comments and the
     /// exclusions the parser recorded.
     pub(super) fn unattached(source: &str) -> (Module, Vec<Token>, Vec<Comment>, Exclusions) {
-        let lexed = crate::lexer::Lexer::new(source).run_keeping_comments();
+        let lexed = crate::lexer::Lexer::new(source, crate::lexer::dialect_of(source))
+            .run_keeping_comments();
         let mut parser = crate::parser::Parser::new(source, lexed.tokens);
         let module = parser.parse_module();
         let exclusions = parser.take_exclusions();

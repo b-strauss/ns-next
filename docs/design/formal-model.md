@@ -2217,7 +2217,8 @@ The lexer's comparison is built. `cargo xtask gates lean` runs
 then the compiled `lexer-differential` over it
 (`formal-model/Differential/Lexer.lean`,
 `xtask/src/lexer_differential.rs`). The runner reads of each document
-the file's name, its tokens' kinds and `"bytes": [start, end]` -- UTF-8
+the file's name, its dialect -- read and not compared, while the model's
+lexer reads every text as Newspeak3 -- its tokens' kinds and `"bytes": [start, end]` -- UTF-8
 byte offsets, `EndOfInput` left out -- and its `"refusals"`, each lexer
 diagnostic's `rule` and `bytes`; it lexes the file itself with
 `lexReading`, which is `lex` with the pieces before a refusal kept

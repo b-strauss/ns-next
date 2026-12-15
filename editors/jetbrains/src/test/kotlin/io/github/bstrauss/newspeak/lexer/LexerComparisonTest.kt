@@ -17,12 +17,18 @@ private data class ComparedToken(val kind: String, val start: Int, val end: Int)
 /** A comment as both lexers give it: its kind (`Block` or `Line`), its span and its metadata bit. */
 private data class ComparedComment(val kind: String, val start: Int, val end: Int, val metadata: Boolean)
 
-/** What `dump-tokens` answers of one file: its tokens, its comments and how many diagnostics it has. */
-private data class Dumped(val tokens: List<ComparedToken>, val comments: List<ComparedComment>, val diagnostics: Int)
+/** What `dump-tokens` answers of one file: its dialect, its tokens, its comments and how many diagnostics it has. */
+private data class Dumped(
+    val dialect: String,
+    val tokens: List<ComparedToken>,
+    val comments: List<ComparedComment>,
+    val diagnostics: Int,
+)
 
 /**
  * The Kotlin lexer against `ns-syntax`'s, over every module the repository
- * holds: every significant token must agree in kind and span, every comment
+ * holds: the dialect read before the first token must agree, every
+ * significant token in kind and span, every comment
  * in kind, span and whether it is a metadata comment -- the Kotlin side's
  * [NewspeakDocComments.isMetadataText] against `ns-syntax`'s
  * `Metadata::read` -- and whitespace and comments must fill exactly the
@@ -107,7 +113,8 @@ class LexerComparisonTest {
                         comment.get("metadata").asBoolean,
                     )
                 }
-                entry.get("file").asString to Dumped(tokens, comments, entry.get("diagnostics").asInt)
+                entry.get("file").asString to
+                    Dumped(entry.get("dialect").asString, tokens, comments, entry.get("diagnostics").asInt)
             }
         } finally {
             Files.deleteIfExists(output)
@@ -158,9 +165,10 @@ class LexerComparisonTest {
         for (file in files) {
             // Read exactly as the Rust lexer reads it: no line-ending conversion.
             val text = Files.readString(file)
-            val (rustTokens, rustComments, diagnostics) = expected.getValue(file.toString())
+            val (rustDialect, rustTokens, rustComments, diagnostics) = expected.getValue(file.toString())
             val lexer = NewspeakLexer()
             lexer.start(text, 0, text.length, 0)
+            assertEquals("$file: dialect", rustDialect, lexer.dialect.languageId)
             val significant = mutableListOf<ComparedToken>()
             val comments = mutableListOf<ComparedComment>()
             var badCharacters = 0

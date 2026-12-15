@@ -256,7 +256,7 @@ fn in_corpus(path: &Path) -> bool {
 /// inside every kind of construct the corpus holds. With `mid_token`, the
 /// middle of each token too: a string, comment or keyword half typed.
 fn cut_points(path: &Path, text: &str, mid_token: bool) -> Vec<usize> {
-    let (tokens, _) = ns_syntax::lexer::Lexer::new(text).run();
+    let (tokens, _) = ns_syntax::lexer::Lexer::new(text, ns_syntax::lexer::dialect_of(text)).run();
     let stride = if in_corpus(path) {
         (tokens.len() / 64).max(1)
     } else {

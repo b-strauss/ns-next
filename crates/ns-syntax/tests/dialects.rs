@@ -1,9 +1,16 @@
 //! The language id selects the dialect a module is written in
 //! (`docs/spec/language/grammar.md`, "Modules"): Newspeak3 or NewspeakNext,
-//! which derive the same trees until a production says otherwise.
+//! which derive the same trees until a production says otherwise. The
+//! lexer decides the dialect before the first token (`lex.next.dialect`,
+//! `docs/spec/language/lexical-structure.md`, "NewspeakNext"), as the
+//! parser does from the language id.
+
+use std::path::{Path, PathBuf};
 
 use indoc::{formatdoc, indoc};
+use ns_syntax::TokenKind;
 use ns_syntax::ast::{Dialect, Module};
+use ns_syntax::lexer::{Lexer, dialect_of};
 
 fn parsed(source: &str) -> Module {
     match ns_syntax::parse(source) {
@@ -140,4 +147,104 @@ fn a_code_body_standing_alone_parses_in_either_dialect() {
     let three = ns_syntax::parse_code_body(source, Dialect::Newspeak3).expect("parses");
     let next = ns_syntax::parse_code_body(source, Dialect::NewspeakNext).expect("parses");
     assert_eq!(three, next);
+}
+
+/// `source`'s tokens lexed in `dialect`, each its kind and its text, the
+/// end of input left out.
+fn kinds_in(dialect: Dialect, source: &str) -> Vec<(TokenKind, &str)> {
+    let (tokens, diagnostics) = Lexer::new(source, dialect).run();
+    assert!(diagnostics.is_empty(), "{source:?}: {diagnostics:?}");
+    tokens
+        .iter()
+        .filter(|token| token.kind != TokenKind::EndOfInput)
+        .map(|token| (token.kind, token.span.text(source)))
+        .collect()
+}
+
+/// The sources whose dialect the tests below decide, each with the dialect
+/// its first token selects.
+const DECIDED: [(&str, Dialect); 7] = [
+    ("NewspeakNext class A = ()()", Dialect::NewspeakNext),
+    ("Newspeak3 class A = ()()", Dialect::Newspeak3),
+    ("class A = ()()", Dialect::Newspeak3),
+    ("'Cat' class A = ()()", Dialect::Newspeak3),
+    (
+        "(* c *) /// d\nNewspeakNext class A = ()()",
+        Dialect::NewspeakNext,
+    ),
+    (
+        "  \r\n\tNewspeakNext\nclass A = ()()",
+        Dialect::NewspeakNext,
+    ),
+    ("NewspeakNextX class A = ()()", Dialect::Newspeak3),
+];
+
+// spec: lex.next.dialect
+// spec: syntax.language-id
+#[test]
+fn the_dialect_is_read_from_the_first_token() {
+    for (source, dialect) in DECIDED {
+        assert_eq!(dialect_of(source), dialect, "{source:?}");
+    }
+    // Only an identifier spelled `NewspeakNext` selects it: a keyword, a
+    // longer word or a word inside a comment does not.
+    for source in [
+        "NewspeakNext: class A = ()()",
+        "(* NewspeakNext *) class A = ()()",
+        "/// NewspeakNext\nclass A = ()()",
+        "newspeakNext class A = ()()",
+        "",
+    ] {
+        assert_eq!(dialect_of(source), Dialect::Newspeak3, "{source:?}");
+    }
+}
+
+/// Every `.ns` file under `directory`, recursively (`ns-syntax` cannot
+/// depend on `ns-tooling`, which has the same walk).
+fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(directory).expect("a readable directory") {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            collect(&path, files);
+        } else if path.extension().is_some_and(|extension| extension == "ns") {
+            files.push(path);
+        }
+    }
+}
+
+// spec: lex.next.dialect
+// spec: syntax.language-id
+#[test]
+fn the_lexer_and_the_parser_decide_the_same_dialect() {
+    let mut files = Vec::new();
+    collect(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../goldens"),
+        &mut files,
+    );
+    assert!(files.len() > 400, "found only {} goldens", files.len());
+    let goldens: Vec<String> = files
+        .iter()
+        .map(|path| std::fs::read_to_string(path).expect("a readable golden"))
+        .collect();
+    let sources = DECIDED
+        .iter()
+        .map(|(source, _)| *source)
+        .chain(goldens.iter().map(String::as_str));
+    for source in sources {
+        assert_eq!(
+            dialect_of(source),
+            ns_syntax::parse_for_editor(source).module.dialect,
+            "{source}"
+        );
+    }
+}
+
+// spec: lex.next.dialect
+#[test]
+fn a_text_of_newspeak3_lexemes_lexes_alike_in_both_dialects() {
+    let source = "x: 1 + 2.5e3. ^ #at:put: , 'it''s' , \"a\" | y ::= 16rFF |";
+    assert_eq!(
+        kinds_in(Dialect::Newspeak3, source),
+        kinds_in(Dialect::NewspeakNext, source)
+    );
 }

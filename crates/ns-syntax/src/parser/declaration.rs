@@ -2864,7 +2864,8 @@ mod class_tests {
                 /// b
             ) ()
         "};
-        let lexed = crate::lexer::Lexer::new(source).run_keeping_comments();
+        let lexed = crate::lexer::Lexer::new(source, crate::lexer::dialect_of(source))
+            .run_keeping_comments();
         let texts: Vec<String> = lexed
             .comments
             .iter()

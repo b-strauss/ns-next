@@ -1,5 +1,7 @@
-//! Single-pass lexer for Newspeak3 source.
+//! Single-pass lexer for Newspeak source, in the dialect a module's first
+//! token selects (`dialect_of`).
 
+use crate::ast::Dialect;
 use crate::comment::{
     Comment, CommentKind, continues_line_block, first_line_break, first_of_either,
 };
@@ -10,6 +12,9 @@ use crate::token::{Token, TokenKind};
 pub struct Lexer<'a> {
     source: &'a str,
     bytes: &'a [u8],
+    /// The dialect the source is lexed in, decided before its first token
+    /// (`dialect_of`, `r[lex.next.dialect]`).
+    dialect: Dialect,
     position: usize,
     tokens: Vec<Token>,
     comments: Vec<Comment>,
@@ -40,21 +45,58 @@ const WORDS_WITH_TOKENS: [(&str, TokenKind); 4] = [
     ("protected", TokenKind::Protected),
 ];
 
+/// The dialect `source` is written in, decided before its first token is
+/// lexed: NewspeakNext when its first token after whitespace and comments
+/// is the identifier `NewspeakNext`, Newspeak3 otherwise
+/// (`r[lex.next.dialect]`). It is the decision the parser makes from the
+/// module's language id (`Module::dialect`, `r[syntax.language-id]`), made
+/// here from the characters alone, since the lexer must know the dialect
+/// before it reads the tokens the parser decides from. A source longer
+/// than a span can address is Newspeak3, as the module answered for it is.
+pub fn dialect_of(source: &str) -> Dialect {
+    if crate::source_too_long(source.len()).is_some() {
+        return Dialect::Newspeak3;
+    }
+    let mut lexer = Lexer::new(source, Dialect::Newspeak3);
+    lexer.skip_trivia();
+    let starts_word = lexer
+        .peek()
+        .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic());
+    if starts_word {
+        lexer.lex_word();
+        if let Some(token) = lexer.tokens.last()
+            && token.kind == TokenKind::Identifier
+            && token.span.text(source) == "NewspeakNext"
+        {
+            return Dialect::NewspeakNext;
+        }
+    }
+    Dialect::Newspeak3
+}
+
 /// Whether `byte` can start a binary selector.
 fn starts_binary_selector(byte: u8) -> bool {
     byte == b'-' || SPECIAL.contains(&byte)
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(source: &'a str) -> Lexer<'a> {
+    /// A lexer of `source` in `dialect`, which is [`dialect_of`]'s for a
+    /// module and the dialect of the module it stands in for a fragment.
+    pub fn new(source: &'a str, dialect: Dialect) -> Lexer<'a> {
         Lexer {
             source,
             bytes: source.as_bytes(),
+            dialect,
             position: 0,
             tokens: Vec::new(),
             comments: Vec::new(),
             diagnostics: Vec::new(),
         }
+    }
+
+    /// The dialect this lexer reads its source in.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     pub fn run(self) -> (Vec<Token>, Vec<Diagnostic>) {
@@ -584,7 +626,7 @@ mod tests {
     use crate::token::TokenKind::*;
 
     fn kinds(source: &str) -> Vec<crate::token::TokenKind> {
-        let (tokens, diagnostics) = Lexer::new(source).run();
+        let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert!(
             diagnostics.is_empty(),
             "unexpected diagnostics: {diagnostics:?}"
@@ -598,7 +640,7 @@ mod tests {
     #[test]
     fn comment_spans_are_kept_on_request() {
         let source = "a (* outer (* inner *) still *) 'not (* a comment' (* open";
-        let lexed = Lexer::new(source).run_keeping_comments();
+        let lexed = Lexer::new(source, Dialect::Newspeak3).run_keeping_comments();
         let texts: Vec<&str> = lexed
             .comments
             .iter()
@@ -690,7 +732,7 @@ mod tests {
         // §5.4.3 gives Newspeak one assignment form, the setter send. Both the
         // spaced and the glued spelling are named, not split into `:` and `=`.
         for (source, start, end) in [("x := 1", 2, 4), ("x:=1", 1, 3)] {
-            let (_, diagnostics) = Lexer::new(source).run();
+            let (_, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
             let diagnostic = &diagnostics[0];
             assert_eq!(
@@ -817,7 +859,7 @@ mod tests {
     #[test]
     fn a_minus_only_starts_a_binary_selector() {
         let source = "a +-1 -> b --c";
-        let (tokens, diagnostics) = Lexer::new(source).run();
+        let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let texts: Vec<&str> = tokens.iter().map(|token| token.span.text(source)).collect();
         assert_eq!(texts, vec!["a", "+", "-1", "->", "b", "-", "-", "c", ""]);
@@ -840,7 +882,7 @@ mod tests {
     #[test]
     fn each_part_of_a_number_is_taken_only_when_complete() {
         let texts = |source: &'static str| -> Vec<&'static str> {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             tokens.iter().map(|token| token.span.text(source)).collect()
         };
@@ -862,7 +904,7 @@ mod tests {
     #[test]
     fn a_symbols_keywords_each_end_in_a_colon() {
         let texts = |source: &'static str| -> Vec<&'static str> {
-            let (tokens, _) = Lexer::new(source).run();
+            let (tokens, _) = Lexer::new(source, Dialect::Newspeak3).run();
             tokens.iter().map(|token| token.span.text(source)).collect()
         };
         assert_eq!(texts("#at:put"), vec!["#at:", "put", ""]);
@@ -873,7 +915,7 @@ mod tests {
     // spec: lex.string.single-quoted
     #[test]
     fn strings_with_escaped_quote() {
-        let (tokens, diagnostics) = Lexer::new("'it''s'").run();
+        let (tokens, diagnostics) = Lexer::new("'it''s'", Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty());
         assert_eq!(tokens[0].kind, String);
         assert_eq!(tokens[0].span.text("'it''s'"), "'it''s'");
@@ -891,7 +933,7 @@ mod tests {
     // spec: lex.literal-array-refused
     #[test]
     fn a_literal_array_is_refused_by_name() {
-        let (_, diagnostics) = Lexer::new("#(1)").run();
+        let (_, diagnostics) = Lexer::new("#(1)", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert!(
             diagnostics[0]
@@ -917,7 +959,7 @@ mod tests {
     #[test]
     fn a_one_character_double_quoted_string_may_be_a_double_quote() {
         let source = r#"(char: """) x"#;
-        let (tokens, diagnostics) = Lexer::new(source).run();
+        let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let strings: Vec<_> = tokens
             .iter()
@@ -941,20 +983,20 @@ mod tests {
     // spec: lex.string.double-quoted
     #[test]
     fn unterminated_double_quoted_string_is_diagnostic() {
-        let (_tokens, diagnostics) = Lexer::new("\"oops").run();
+        let (_tokens, diagnostics) = Lexer::new("\"oops", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1);
     }
 
     // spec: lex.string.single-quoted
     #[test]
     fn unterminated_string_is_diagnostic() {
-        let (_tokens, diagnostics) = Lexer::new("'oops").run();
+        let (_tokens, diagnostics) = Lexer::new("'oops", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1);
     }
 
     /// Every comment of `source` as its kind and the text its span covers.
     fn comments_of(source: &str) -> Vec<(CommentKind, &str)> {
-        Lexer::new(source)
+        Lexer::new(source, Dialect::Newspeak3)
             .run_keeping_comments()
             .comments
             .iter()
@@ -991,7 +1033,7 @@ mod tests {
     #[test]
     fn a_line_comment_ends_every_selector_before_it() {
         let texts = |source: &'static str| -> Vec<(crate::token::TokenKind, &'static str)> {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
             tokens
                 .into_iter()
@@ -1042,7 +1084,7 @@ mod tests {
     // spec: lex.symbol
     #[test]
     fn a_hash_before_a_line_comment_names_no_symbol() {
-        let (_, diagnostics) = Lexer::new("#/// x").run();
+        let (_, diagnostics) = Lexer::new("#/// x", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(diagnostics[0].message, "expected symbol after `#`");
     }
@@ -1057,7 +1099,7 @@ mod tests {
     #[test]
     fn a_symbols_keyword_ends_only_in_a_keywords_colon() {
         let read = |source: &'static str| {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             let tokens: Vec<_> = tokens
                 .iter()
                 .map(|token| (token.kind, token.span.text(source)))
@@ -1118,7 +1160,7 @@ mod tests {
     #[test]
     fn a_symbols_further_keyword_begins_as_an_identifier() {
         let read = |source: &'static str| {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             tokens
                 .iter()
@@ -1154,7 +1196,7 @@ mod tests {
     #[test]
     fn a_hash_before_two_bars_names_a_symbol() {
         let read = |source: &'static str| {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             tokens
                 .iter()
@@ -1252,7 +1294,7 @@ mod tests {
     // spec: lex.comment.block
     #[test]
     fn unterminated_comment_is_diagnostic() {
-        let (_t, diagnostics) = Lexer::new("a (* oops").run();
+        let (_t, diagnostics) = Lexer::new("a (* oops", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1);
     }
 
@@ -1292,7 +1334,7 @@ mod tests {
     #[test]
     fn stray_non_ascii_character_is_one_codepoint_aligned_diagnostic() {
         let source = "é";
-        let (_tokens, diagnostics) = Lexer::new(source).run();
+        let (_tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         // Span is codepoint-aligned: `text` must not panic and covers the character.
         assert_eq!(diagnostics[0].span.text(source), "é");
@@ -1303,7 +1345,7 @@ mod tests {
     #[test]
     fn a_double_quoted_string_may_hold_a_multibyte_character() {
         for source in ["\"é\"", "\"éé\""] {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             let strings: Vec<_> = tokens.iter().filter(|token| token.kind == String).collect();
             assert_eq!(strings.len(), 1);
@@ -1316,7 +1358,8 @@ mod tests {
     fn literalmessage_pragma_comment_is_plain_trivia() {
         // `(* :literalmessage: ... *)` is an ordinary block comment: no tokens,
         // no diagnostics.
-        let (tokens, diagnostics) = Lexer::new("(* :literalmessage: foo bar *)").run();
+        let (tokens, diagnostics) =
+            Lexer::new("(* :literalmessage: foo bar *)", Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             tokens
@@ -1330,7 +1373,7 @@ mod tests {
     #[test]
     fn lexes_vendored_grammar_without_error() {
         let source = std::fs::read_to_string("../../corpus/reference/NewspeakGrammar.ns").unwrap();
-        let (_tokens, diagnostics) = Lexer::new(&source).run();
+        let (_tokens, diagnostics) = Lexer::new(&source, Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:#?}");
     }
 }

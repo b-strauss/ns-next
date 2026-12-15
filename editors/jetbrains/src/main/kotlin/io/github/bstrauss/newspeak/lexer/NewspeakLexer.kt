@@ -5,6 +5,12 @@ import com.intellij.psi.TokenType
 import com.intellij.psi.tree.IElementType
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
 
+/** `ns_syntax::ast::Dialect`: the dialect a module is written in, by its language id. */
+enum class NewspeakDialect(val languageId: String) {
+    NEWSPEAK3("Newspeak3"),
+    NEWSPEAK_NEXT("NewspeakNext"),
+}
+
 /**
  * The Newspeak lexer, mirroring `crates/ns-syntax/src/lexer.rs` function by
  * function; read the two side by side. The differences, and why, are in
@@ -20,11 +26,43 @@ class NewspeakLexer : LexerBase() {
     private var currentType: IElementType? = null
     private var position = 0
 
+    /** The dialect the buffer is lexed in, decided before its first token ([readDialect]). */
+    var dialect = NewspeakDialect.NEWSPEAK3
+        private set
+
     override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int) {
         this.buffer = buffer
+        // The dialect is the whole buffer's, read from its offset 0 whatever
+        // offset lexing restarts at.
+        bufferEnd = buffer.length
+        dialect = readDialect()
         bufferEnd = endOffset
         tokenEnd = startOffset
         advance()
+    }
+
+    /**
+     * `dialect_of`: NewspeakNext when the buffer's first token after
+     * whitespace and comments is the identifier `NewspeakNext`, Newspeak3
+     * otherwise (`r[lex.next.dialect]`).
+     */
+    private fun readDialect(): NewspeakDialect {
+        position = 0
+        while (position < bufferEnd) {
+            val character = buffer[position]
+            when {
+                isAsciiWhitespace(character) -> position += 1
+                character == '(' && peek(1) == '*' -> lexBlockComment()
+                character == '/' && startsLineComment(0) -> lexLineComment()
+                else -> break
+            }
+        }
+        val character = peek() ?: return NewspeakDialect.NEWSPEAK3
+        if (character != '_' && !isAsciiLetter(character)) return NewspeakDialect.NEWSPEAK3
+        val start = position
+        val isNewspeakNext =
+            lexWord() == Types.IDENTIFIER && buffer.subSequence(start, position).toString() == "NewspeakNext"
+        return if (isNewspeakNext) NewspeakDialect.NEWSPEAK_NEXT else NewspeakDialect.NEWSPEAK3
     }
 
     /** Every token boundary is a restart point: the lexer carries no state across tokens. */

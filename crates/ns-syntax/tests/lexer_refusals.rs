@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use ns_syntax::ast::Dialect;
 use ns_syntax::lexer::Lexer;
 
 /// The identifiers of the rules of the book's lexical structure, read as
@@ -25,7 +26,7 @@ fn lexical_rules() -> BTreeSet<String> {
 /// `source` lexes with one diagnostic, refused under `rule` at the byte
 /// offset `start`, and the book declares `rule`.
 fn assert_refused(source: &str, rule: &str, start: u32) {
-    let (_, diagnostics) = Lexer::new(source).run();
+    let (_, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("{source:?}: one diagnostic, not {diagnostics:?}");
     };

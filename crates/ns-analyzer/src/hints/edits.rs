@@ -5,6 +5,7 @@
 
 use ns_syntax::Span;
 use ns_syntax::ast::{Expression, SlotDeclaration, Statement};
+use ns_syntax::lexer::dialect_of;
 use ns_syntax::token::TokenKind;
 
 /// The text of `span` replaced by `text`; an empty span inserts.
@@ -81,7 +82,8 @@ pub(super) fn bare_period(text: &str, slot: &SlotDeclaration) -> Option<Span> {
         return None;
     }
     let from = declaration_end(slot) as usize;
-    let (tokens, _) = ns_syntax::lexer::Lexer::new(&text[from..slot.span.end as usize]).run();
+    let (tokens, _) =
+        ns_syntax::lexer::Lexer::new(&text[from..slot.span.end as usize], dialect_of(text)).run();
     let period = tokens.iter().find(|token| token.kind == TokenKind::Dot)?;
     let start = from + period.span.start as usize;
     Some(Span::from_offsets(start, start + 1))
@@ -111,7 +113,7 @@ pub(super) fn initializer(
 ) -> String {
     let written = &text[value.span.start as usize..value.span.end as usize];
     // Lexed, not searched: a quote in a comment opens no literal.
-    let (tokens, _) = ns_syntax::lexer::Lexer::new(written).run();
+    let (tokens, _) = ns_syntax::lexer::Lexer::new(written, dialect_of(text)).run();
     let in_a_literal = |offset: usize| {
         tokens.iter().any(|token| {
             matches!(token.kind, TokenKind::String | TokenKind::Symbol)
@@ -179,8 +181,11 @@ pub(super) fn assignment_operator(text: &str, slot: &SlotDeclaration) -> Option<
         .map_or(slot.name.span.end, |annotation| annotation.span.end) as usize;
     // Lexed, not searched: a comment between the name and the initializer
     // may spell `::=` itself.
-    let (tokens, _) =
-        ns_syntax::lexer::Lexer::new(&text[from..initializer.span.start as usize]).run();
+    let (tokens, _) = ns_syntax::lexer::Lexer::new(
+        &text[from..initializer.span.start as usize],
+        dialect_of(text),
+    )
+    .run();
     let operator = tokens
         .iter()
         .find(|token| token.kind == TokenKind::ColonColonEquals)?;

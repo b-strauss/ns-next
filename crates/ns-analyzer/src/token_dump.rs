@@ -3,7 +3,9 @@
 
 use ns_syntax::{CommentKind, Metadata, Span, TokenKind};
 
-/// `text`'s tokens with UTF-16 offsets and UTF-8 byte offsets, `EndOfInput`
+/// `text`'s dialect, as the lexer decides it before the first token
+/// (`ns_syntax::lexer::dialect_of`), its tokens, lexed in that dialect, with
+/// UTF-16 offsets and UTF-8 byte offsets, `EndOfInput`
 /// left out, its comments the same way, each with its kind and whether
 /// `ns-syntax` reads it as a metadata comment (`Metadata::read`), the
 /// number of lexer diagnostics, and the refusals: each lexer diagnostic's
@@ -18,7 +20,8 @@ use ns_syntax::{CommentKind, Metadata, Span, TokenKind};
 /// plugin's comparison needs them.
 pub fn dump(text: &str) -> Result<serde_json::Value, String> {
     check_length(text.len())?;
-    let lexed = ns_syntax::lexer::Lexer::new(text).run_keeping_comments();
+    let dialect = ns_syntax::lexer::dialect_of(text);
+    let lexed = ns_syntax::lexer::Lexer::new(text, dialect).run_keeping_comments();
     let (tokens, diagnostics) = (lexed.tokens, lexed.diagnostics);
     // UTF-16 offsets of every byte offset a token starts or ends at, by one
     // pass over the text rather than one per token.
@@ -69,6 +72,7 @@ pub fn dump(text: &str) -> Result<serde_json::Value, String> {
         })
         .collect();
     Ok(serde_json::json!({
+        "dialect": format!("{dialect:?}"),
         "tokens": entries,
         "comments": comments,
         "diagnostics": diagnostics.len(),
@@ -159,6 +163,7 @@ mod tests {
         assert_eq!(
             dumped,
             serde_json::json!({
+                "dialect": "Newspeak3",
                 "tokens": [
                     {"kind": "String", "start": 0, "end": 3, "bytes": [0, 4]},
                     {"kind": "Keyword", "start": 4, "end": 8, "bytes": [5, 9]},
@@ -168,6 +173,21 @@ mod tests {
                 "refusals": [],
             })
         );
+    }
+
+    /// The dialect is dumped as the lexer decides it before the first
+    /// token, a comment before the language id passed over.
+    // spec: lex.next.dialect
+    #[test]
+    fn the_dialect_is_dumped() {
+        for (source, dialect) in [
+            ("/// a\nNewspeakNext class A = () ()", "NewspeakNext"),
+            ("Newspeak3 class A = () ()", "Newspeak3"),
+            ("class A = () ()", "Newspeak3"),
+        ] {
+            let dumped = dump(source).expect("dumped");
+            assert_eq!(dumped["dialect"], dialect, "{source:?}");
+        }
     }
 
     /// Every comment is dumped with its kind, its offsets and whether

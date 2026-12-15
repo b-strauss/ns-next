@@ -164,10 +164,12 @@ impl Writer {
 }
 
 /// Whether `previous` written right before a `>` lexes as another token
-/// than itself: `#+>` is one symbol.
+/// than itself: `#+>` is one symbol. Read as Newspeak3 reads it, the one
+/// dialect whose pattern literals the printer writes.
 fn swallows(previous: &str) -> bool {
     let joined = format!("{previous}>");
-    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined).run();
+    let (tokens, diagnostics) =
+        crate::lexer::Lexer::new(&joined, crate::ast::Dialect::Newspeak3).run();
     !diagnostics.is_empty()
         || tokens.first().is_none_or(|first| {
             first.span.text(&joined) != previous || first.kind == TokenKind::EndOfInput

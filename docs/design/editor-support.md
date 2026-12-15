@@ -209,7 +209,10 @@ Modules:
   command. With no command, an unknown one or arguments after `lsp` it prints
   its usage on stderr and exits with status 2; it never starts the server
   without `lsp`. `lsp` speaks LSP on stdin and stdout. `dump-tokens <files…>`
-  prints each file's tokens and comments as JSON (`token_dump.rs`), for
+  prints each file's dialect, as the lexer decides it before the first
+  token (`dialect`, `Newspeak3` or `NewspeakNext`;
+  `ns_syntax::lexer::dialect_of`), and its tokens and comments, lexed in
+  that dialect, as JSON (`token_dump.rs`), for
   the lexer comparison: UTF-16 offsets, the unit the plugin's documents
   use, and the UTF-8 byte offsets (`bytes`) beside them; each comment
   with its kind, `Block` or `Line`, a block of `///` lines one entry a
@@ -2285,7 +2288,9 @@ The server's own tests are described under its section, above ("Testing").
   `generate-syntax` wrote for that run, named by
   `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`
   and compared in parallel batches
-  (`formal-model.md`, "The differential run"): kind and span of every
+  (`formal-model.md`, "The differential run"): the dialect the Kotlin
+  lexer reads from the buffer's offset 0 before its first token
+  (`NewspeakLexer.dialect`) must be the dump's; kind and span of every
   token must agree, the tokens of a refused text included; kind, span and metadata bit of every comment, the
   Kotlin side's `NewspeakDocComments.isMetadataText` held to
   `Metadata::read`; and the Kotlin lexer's whitespace and comment tokens

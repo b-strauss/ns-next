@@ -73,8 +73,18 @@ otherwise, and none does yet (`r[syntax.dialect]`): the parser carries the
 dialect as one field, set by the module's id, or for a code body standing
 alone by `parse_code_body`'s caller -- the debugger's evaluation passes the
 dialect of the module text its frame's metadata is compiled again from
-(`DeclarationChain::dialect`) -- and nothing branches on it yet. The printer
-writes the id as the source wrote it. The category is the canonical IDE's
+(`DeclarationChain::dialect`) -- and nothing branches on it yet. The lexer
+decides the same dialect before the module's first token, from the
+characters alone (`lexer::dialect_of`, `r[lex.next.dialect]`): the first
+token after whitespace and comments, the identifier `NewspeakNext`,
+selects NewspeakNext, anything else Newspeak3, so that a lexical rule of
+NewspeakNext's own can hold from the first token on. `Lexer::new` takes
+the dialect -- `dialect_of`'s for a whole source, the module's for a
+fragment of one, as the hints' edits, the debugger's call names and the
+parser's split of a closing `>` lex -- and the lexer, too, branches on
+nothing yet; `crates/ns-syntax/tests/dialects.rs` holds the lexer's
+decision to the parser's over every golden. The printer writes the id
+as the source wrote it. The category is the canonical IDE's
 grouping of modules, which the specification itself calls a temporary
 expedient, and nothing here reads it. The modules the repository writes --
 the core library, the benchmarks, the tests' inline modules -- leave both

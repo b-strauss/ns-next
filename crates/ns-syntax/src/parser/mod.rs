@@ -521,7 +521,7 @@ impl<'a> Parser<'a> {
         let rest = &self.source[rest_start..original.span.end as usize];
         // The rest of a binary selector's characters are special characters
         // alone, which the lexer reads without any context.
-        let (lexed, _) = crate::lexer::Lexer::new(rest).run();
+        let (lexed, _) = crate::lexer::Lexer::new(rest, self.dialect).run();
         let rest_tokens: Vec<Token> = lexed
             .into_iter()
             .filter(|token| token.kind != TokenKind::EndOfInput)

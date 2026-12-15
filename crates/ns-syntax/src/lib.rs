@@ -27,13 +27,14 @@ pub use printer::{LineEnding, format, print_module};
 pub use span::Span;
 pub use token::{Token, TokenKind};
 
-/// Lex `source` into tokens. Returns `Err` if any error-severity diagnostic was
+/// Lex `source` into tokens, in the dialect its first token selects
+/// (`lexer::dialect_of`). Returns `Err` if any error-severity diagnostic was
 /// produced, or if `source` is longer than a `Span` can address.
 pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return Err(vec![diagnostic]);
     }
-    let (tokens, diagnostics) = lexer::Lexer::new(source).run();
+    let (tokens, diagnostics) = lexer::Lexer::new(source, lexer::dialect_of(source)).run();
     if has_error(&diagnostics) {
         Err(diagnostics)
     } else {
@@ -54,7 +55,7 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     }
     // Lexer-error gate: the parser assumes well-formed string/symbol lexemes,
     // so a token stream that carried lexer errors must not reach it.
-    let lexed = lexer::Lexer::new(source).run_keeping_comments();
+    let lexed = lexer::Lexer::new(source, lexer::dialect_of(source)).run_keeping_comments();
     if has_error(&lexed.diagnostics) {
         return Err(lexed.diagnostics);
     }
@@ -83,7 +84,7 @@ pub fn parse_code_body(
     if let Some(diagnostic) = source_too_long(source.len()) {
         return Err(vec![diagnostic]);
     }
-    let (tokens, lexer_diagnostics) = lexer::Lexer::new(source).run();
+    let (tokens, lexer_diagnostics) = lexer::Lexer::new(source, dialect).run();
     if has_error(&lexer_diagnostics) {
         return Err(lexer_diagnostics);
     }
@@ -130,7 +131,7 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
             diagnostics: vec![diagnostic],
         };
     }
-    let lexed = lexer::Lexer::new(source).run_keeping_comments();
+    let lexed = lexer::Lexer::new(source, lexer::dialect_of(source)).run_keeping_comments();
     let mut parser = parser::Parser::new(source, lexed.tokens.clone());
     let mut module = parser.parse_module();
     let exclusions = parser.take_exclusions();

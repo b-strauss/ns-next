@@ -306,3 +306,29 @@ symbol ← "#" (singleQuotedString | keyword+ | identifier | symbolSelector)
 r[lex.literal-array-refused]
 `#(` is refused where it stands, `` `#( ... )` is not Newspeak syntax; a
 tuple is written `{ element. element }` ``: Newspeak has no literal array.
+
+## NewspeakNext
+
+A module is written in one of two dialects, Newspeak3 or NewspeakNext
+([`syntax.dialect`](grammar.md#r-syntax.dialect)). NewspeakNext's
+lexical structure is Newspeak3's, every rule of this chapter above,
+except where a rule of this section says otherwise; this section's
+rules hold in NewspeakNext alone.
+
+r[lex.next.dialect]
+The dialect a source is lexed in is decided before its first token is
+read: a source whose first token after whitespace and comments is the
+identifier `NewspeakNext` is lexed as NewspeakNext, and every other
+source as Newspeak3 -- one whose first token is `Newspeak3`, another
+identifier such as `NewspeakNextX`, a keyword such as `NewspeakNext:`,
+a string or a word other than an identifier, one that has no token, and
+one longer than [`lex.source`](#r-lex.source) allows. The decision is
+the one the language id makes
+([`syntax.language-id`](grammar.md#r-syntax.language-id)), read from the
+characters, so that the lexer knows the dialect before it reads the
+tokens the parser decides from: `NewspeakNext class A = () ()` and
+`(* c *) /// d` followed by `NewspeakNext class A = () ()` on the next
+line are NewspeakNext, `Newspeak3 class A = () ()`, `class A = () ()`
+and `'Cat' class A = () ()` Newspeak3. A text that is no module, a code
+body the debugger evaluates, is lexed in the dialect of the module it
+stands in.
