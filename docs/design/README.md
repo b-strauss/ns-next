@@ -500,8 +500,8 @@ grammar's differential run, every run refused after 60 seconds
 (`xtask/src/long_inputs.rs`), the lexer's differential run, which
 holds `ns-syntax`'s lexer to the proved one over every source of the
 corpus, the goldens, the core library and the benchmarks and over the
-fixtures of `formal-model/fixtures/lexical`
-(`xtask/src/lexer_differential.rs`), the grammar's differential run,
+fixtures of `formal-model/fixtures/lexical` and
+`formal-model/fixtures/syntax` (`xtask/src/lexer_differential.rs`), the grammar's differential run,
 which holds `ns-syntax`'s parser to the reference parser, its abstract
 syntax or its refusal's rule, and the editor's recovery to its two
 properties over the same sources and the fixtures of

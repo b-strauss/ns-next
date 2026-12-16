@@ -2445,8 +2445,8 @@ text begins -- and both lexers stop reading there.
 
 The lexer's comparison is built. `cargo xtask gates lean` runs
 `ns-next-analyzer dump-tokens` over every `.ns` under `corpus`,
-`goldens`, `crates/ns-runtime/core-library`, `benchmarks` and
-`formal-model/fixtures/lexical` into
+`goldens`, `crates/ns-runtime/core-library`, `benchmarks`,
+`formal-model/fixtures/lexical` and `formal-model/fixtures/syntax` into
 `target/formal-model/dump-tokens.jsonl`, one JSON document a file, and
 then the compiled `lexer-differential` over it
 (`formal-model/Differential/Lexer.lean`,
@@ -2619,10 +2619,10 @@ text and every program the model met. The texts are written at every run
 and never committed; without the variable, as in the commit gate, the
 test compares the sources and the fixtures alone.
 
-The last run, on 2026-12-15: the sources and the fixtures, 1,176 files,
-848,651 tokens, 24,189 comments and 57 refusals; the generated texts of
-both dialects, 742,665 files, 3,527,742 tokens, 307,764 comments and
-302,516 refusals, the counts of the random ones varying with the seed;
+The last run, on 2026-12-16: the sources and the fixtures, 1,356 files,
+850,665 tokens, 24,195 comments and 94 refusals; the generated texts of
+both dialects, 742,665 files, 3,546,627 tokens, 291,275 comments and
+305,155 refusals, the counts of the random ones varying with the seed;
 no disagreement. The generated texts took 126 seconds on the
 development machine, their writing 79 and the model's comparison 47.
 

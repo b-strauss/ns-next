@@ -206,8 +206,8 @@ the model is built, three and a half of them the generated inputs, and
   refusal and characters no module holds, byte for byte
   (`.gitattributes`), formatted by no one; its `README.md` says what
   each pins.
-- `fixtures/syntax/`, texts the grammar's differential run compares
-  beside the repository's modules: a refusal under every rule a text
+- `fixtures/syntax/`, texts the grammar's differential run compares,
+  and the lexer's too, beside the repository's modules: a refusal under every rule a text
   can break, the headers and their dialects, the ordered choices, the
   split `>`, the `-` beside a number, and code bodies under
   `code-bodies/<dialect>/`; its `README.md` says what each pins.
