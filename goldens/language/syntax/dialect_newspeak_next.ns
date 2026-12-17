@@ -10,6 +10,9 @@ NewspeakNext
 /// declarations read and run as Newspeak3's do. Greeter's factory argument
 /// reaches its superclass clause's message, Greeting is applied to Named
 /// in Greeter and in Plain, and Greeting's `greet` reads Named's `name`.
+/// `extends`, `with` and `object` are names where the token after them
+/// says so: Box's factory is `extends`, its slot `object` and its method
+/// `with`, and adding what `with` answers leaves the total as it is.
 class DialectNewspeakNext extends Object new {} {
   class Counter {
     |
@@ -53,6 +56,16 @@ class DialectNewspeakNext extends Object new {} {
 
   class Plain extends Named prefix: 'plain' with Greeting label: 'hi'.
 
+  class Box extends {
+    |
+      object ::= 0.
+    |
+  } {
+    public with {
+      ^object.
+    }
+  }
+
   public main: platform args: arguments {
     |
       counter = Counter new.
@@ -62,6 +75,7 @@ class DialectNewspeakNext extends Object new {} {
       total:: total + index.
       counter increment.
     }.
+    total:: total + Box extends with.
     platform transcript
         show: total printString;
         newLine;

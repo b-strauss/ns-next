@@ -1391,3 +1391,78 @@ fn an_editor_keeps_the_name_of_a_half_written_newspeaknext_header() {
         assert!(!parse.diagnostics.is_empty(), "{source}");
     }
 }
+
+/// At a member's start `class` before a name begins a nested class and
+/// before anything else names a method, an access modifier before it or
+/// not; `lazy` before a `{` names a method too.
+// spec: syntax.next.unreserved-word
+// spec: syntax.unreserved-word
+#[test]
+fn class_before_a_brace_names_a_method_and_before_a_name_a_class() {
+    same_tree(
+        "class { ^1 } class Inner { } { }",
+        "class = ( ^1 ) class Inner = ( ) ( )",
+    );
+    same_tree("public class { ^2 }", "public class = ( ^2 )");
+    same_tree("lazy { ^3 }", "lazy = ( ^3 )");
+    same_tree("class: x { ^x }", "class: x = ( ^x )");
+}
+
+/// In the class header `extends` before a `{` is the factory's unary
+/// pattern `extends`, and before anything else begins the superclass
+/// clause, whose name may be `extends` itself.
+// spec: syntax.next.unreserved-word
+// spec: syntax.next.class-declaration
+#[test]
+fn extends_before_a_brace_is_the_factory_message_extends() {
+    same_class("class A extends { } { }", "class A extends = ( ) ( )");
+    same_class(
+        "class A extends extends S { } { }",
+        "class A = extends S ( ) ( )",
+    );
+    same_class(
+        "class A extends extends { } { }",
+        "class A = extends ( ) ( )",
+    );
+    let module = parsed("NewspeakNext\nclass A extends { } { }\n");
+    assert!(module.root_class.superclass.is_none());
+}
+
+/// In a superclass or mixin clause `with` before a `{` is a unary message
+/// `with`, after which the class body follows, and before anything else
+/// begins the next mixin application.
+// spec: syntax.next.unreserved-word
+// spec: syntax.next.mixin-application
+#[test]
+fn with_before_a_brace_is_the_unary_message_with() {
+    same_class("class A extends S with { } { }", "class A = S with ( ) ( )");
+    same_class(
+        "class A extends S new: a with { } { }",
+        "class A = S new: a with ( ) ( )",
+    );
+    same_class(
+        "class A extends S with M with { } { }",
+        "class A = S <: M with ( ) ( )",
+    );
+    same_class(
+        "class A extends S with with M { } { }",
+        "class A = S <: with M ( ) ( )",
+    );
+}
+
+/// `object` is a name wherever it begins no object literal: before a
+/// message, as an argument, as a slot, a parameter, a method and a
+/// superclass.
+// spec: syntax.next.unreserved-word
+#[test]
+fn object_is_a_name_where_it_begins_no_object_literal() {
+    same_statements("object foo", "object foo");
+    same_statements("^x at: object", "^x at: object");
+    same_statements("object foo: object. ^object", "object foo: object. ^object");
+    same_tree("object { ^object }", "object = ( ^object )");
+    same_class(
+        "class A { | object = 1. | } { }",
+        "class A = ( | object = 1. | ) ( )",
+    );
+    same_class("class A extends object { } { }", "class A = object ( ) ( )");
+}

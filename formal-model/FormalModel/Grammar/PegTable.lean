@@ -112,6 +112,18 @@ def messageBegins : PegExpression :=
       .sequence [.token .doubleBar, .star (.touching (.rule .specialToken)),
         .notFollowedBy (.touching (.rule .specialToken)), operandBegins]]]
 
+/-- `"object" ("{" | "extends")`: where a NewspeakNext object literal
+begins (`r[syntax.next.unreserved-word]`). -/
+def objectLiteralBegins : PegExpression :=
+  .sequence [.word "object", .choice [.token .leftBrace, .word "extends"]]
+
+/-- `!("object" ("{" | "extends"))^syntax.gap.object-literal` before a
+NewspeakNext primary's name: `object` before a `{` or `extends` begins an
+object literal, which ns-next does not parse, refused where it stands
+(`r[syntax.next.unreserved-word]`, `r[syntax.gap.object-literal]`). -/
+def objectLiteralRefused : PegExpression :=
+  .throwing (.notFollowedBy objectLiteralBegins) .gapObjectLiteral
+
 /-- The book's PEG in `dialect` (`r[syntax.peg]`), production by
 production. -/
 -- spec: syntax.peg
@@ -163,6 +175,7 @@ production. -/
 -- spec: syntax.next.class-declaration
 -- spec: syntax.next.inheritance-clause
 -- spec: syntax.next.mixin-application
+-- spec: syntax.next.unreserved-word
 def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .compilationUnit =>
     let guard : PegExpression :=
@@ -194,7 +207,10 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name,
         .optional (.rule .classTypeParameters), .optional (.rule .classFactory),
         .throwing (.rule .inheritanceListAndOrBody) .nextClassDeclaration]
-  | .classFactory => .sequence [.notFollowedBy (.word "extends"), .rule .messagePattern]
+  | .classFactory =>
+    .choice [
+      .sequence [.notFollowedBy (.word "extends"), .rule .messagePattern],
+      .sequence [.word "extends", .followedBy (.token .leftBrace)]]
   | .inheritanceListAndOrBody =>
     match dialect with
     | .newspeak3 =>
@@ -243,10 +259,14 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .sequence [.rule .genericKeyword, .rule .clauseKeywordArgument,
           .star (.sequence [.token .keyword, .rule .clauseKeywordArgument])],
         .sequence [.plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
-          .star (.rule .clauseUnaryMessage), .star (.rule .clauseBinaryMessage)])]]
+          .star (.rule .clauseUnaryMessage), .star (.rule .clauseBinaryMessage)])],
+        .sequence [.word "with", .followedBy (.token .leftBrace)]]
   | .clauseUnaryMessage =>
-    .sequence [.optional (.token .eventualSendOperator), .terminal .nameButNotWith,
-      .optional (.rule .typeArguments), .notFollowedBy (.token .colon)]
+    .choice [
+      .sequence [.optional (.token .eventualSendOperator), .terminal .nameButNotWith,
+        .optional (.rule .typeArguments), .notFollowedBy (.token .colon)],
+      .sequence [.optional (.token .eventualSendOperator), .word "with",
+        .followedBy (.token .leftBrace)]]
   | .clauseBinaryMessage =>
     .sequence [.optional (.token .eventualSendOperator), .rule .binaryOperator, .rule .primary,
       .star (.rule .clauseUnaryMessage)]
@@ -498,7 +518,12 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .cascade])
   | .primary =>
     .choice [
-      .level (.sequence [.terminal .nameButNotReserved, .optional (.rule .typeArguments)]),
+      (match dialect with
+        | .newspeak3 =>
+          .level (.sequence [.terminal .nameButNotReserved, .optional (.rule .typeArguments)])
+        | .newspeakNext =>
+          .level (.sequence [objectLiteralRefused, .terminal .nameButNotReserved,
+            .optional (.rule .typeArguments)])),
       .level (.sequence [.word "self", .optional (.rule .typeArguments)]),
       .level (.rule .literal),
       .level (.rule .block),

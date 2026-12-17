@@ -393,7 +393,7 @@ def premisePredicates : List (String × PegExpression) :=
   premise_predicates% [accessModifierPredicate, newspeakNextPredicate,
     classOrAccessModifierPredicate, inheritancePrefixPredicate, joinedSpecialTokenPredicate,
     languageIdFollowsPredicate, languageIdBeginsPredicate, classHeadPredicate,
-    messageBeginsPredicate, extendsPredicate]
+    messageBeginsPredicate, extendsPredicate, leftBracePredicate, objectLiteralPredicate]
 
 /-- The predicate proved for `function`. -/
 def predicateOf (function : String) : Except String PegExpression :=

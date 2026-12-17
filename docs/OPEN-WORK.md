@@ -14,7 +14,8 @@ the formal model's grammar layer; [issue
 [formal-model.md](design/formal-model.md), decision 33). The language id
 already selects the dialect -- `Newspeak3` or none, or `NewspeakNext`,
 whose grammar is its own where a `syntax.next.*` rule says, so far its
-class header, bodies, closures, tuples and type arguments, and
+class header, bodies, closures, tuples, type arguments and contextual
+words, and
 Newspeak3's elsewhere -- and the formal model,
 `ns-syntax`, the dumps and the differential runs carry it, so that
 NewspeakNext's own productions are added without rebuilding them. Which

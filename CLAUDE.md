@@ -32,8 +32,11 @@ Rust 1.100.0, edition 2024, seven crates:
   `=`, its superclass clause after `extends` and each mixin application
   after `with`, which ends the clause's message, its class bodies and
   method bodies in braces without `=`, its closures in braces, its
-  tuples in brackets and a `[` after a name opening type arguments
-  (`Dialect::brackets`) -- and Newspeak3's elsewhere, and any other id
+  tuples in brackets, a `[` after a name opening type arguments
+  (`Dialect::brackets`) and its contextual words, `extends` before a
+  `{` a factory's pattern, `with` before a `{` a clause's unary message
+  and `object` before a `{` or `extends` an object literal, refused as
+  a gap, each a name elsewhere -- and Newspeak3's elsewhere, and any other id
   is refused; the lexer decides the
   same dialect before the first token (`lexer::dialect_of`) and reads
   NewspeakNext's lexical structure, which is its own -- its numbers,

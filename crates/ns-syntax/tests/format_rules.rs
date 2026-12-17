@@ -1847,3 +1847,31 @@ fn a_newspeaknext_class_header_formats_to_its_layout() {
         "}
     );
 }
+
+/// The contextual words print as written: `class` and `lazy` naming a
+/// method, `extends` the factory's pattern, `with` a unary message before
+/// the class body and `object` a name.
+// spec: syntax.next.unreserved-word
+#[test]
+fn newspeaknext_contextual_words_print_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A extends {} {
+          class Inner extends S with {} {}
+
+          class Mixed extends S with M with {} {}
+
+          class {
+            ^object foo: object.
+          }
+
+          public class: object {
+            ^object.
+          }
+
+          lazy {
+            ^1.
+          }
+        }
+    "});
+}

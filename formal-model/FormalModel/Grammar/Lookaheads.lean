@@ -399,6 +399,50 @@ def extendsPredicate : PremisePredicate beginsWithExtends where
     rw [terminal_succeeds_iff (by decide)]
     cases position.input tokens <;> simp [beginsWithExtends, Terminal.accepts]
 
+/-- `"{"`, what `beginsWithLeftBrace` asks: the word before it is a
+factory's or a message's, not a clause's (`r[syntax.next.unreserved-word]`). -/
+-- spec: syntax.next.unreserved-word
+def leftBracePredicate : PremisePredicate beginsWithLeftBrace where
+  expression := .token .leftBrace
+  declarative dialect input := by
+    rw [show (∃ rest, Reads dialect (.token .leftBrace) input rest) ↔
+        ∃ rest token, input = token :: rest ∧ Terminal.accepts (.kind .leftBrace) token = true
+        from exists_congr fun _ => reads_terminal (by decide)]
+    cases input <;> simp [beginsWithLeftBrace, Terminal.accepts, and_assoc, exists_eq_left']
+  parsed dialect tokens position depth := by
+    rw [terminal_succeeds_iff (by decide)]
+    cases position.input tokens <;> simp [beginsWithLeftBrace, Terminal.accepts]
+
+/-- `"object" ("{" | "extends")`, what `beginsWithObjectLiteral` asks:
+where an object literal begins, `object` names nothing
+(`r[syntax.next.unreserved-word]`). -/
+-- spec: syntax.next.unreserved-word
+def objectLiteralPredicate : PremisePredicate beginsWithObjectLiteral where
+  expression := objectLiteralBegins
+  declarative dialect input := by
+    rcases input with _ | ⟨first, _ | ⟨second, later⟩⟩ <;>
+      simp [objectLiteralBegins, Reads, ReadsSequence, ReadsChoice, matches_whole_iff,
+        Terminal.accepts, beginsWithObjectLiteral, TokenCondition.isWord]
+    constructor
+    · rintro ⟨object, brace | extendsWord⟩
+      · exact ⟨later, _, ⟨first, ⟨rfl, rfl⟩, object⟩, .inl ⟨second, rfl, brace⟩⟩
+      · exact ⟨later, _, ⟨first, ⟨rfl, rfl⟩, object⟩, .inr ⟨second, rfl, extendsWord⟩⟩
+    · rintro ⟨rest, middle, ⟨token, ⟨rfl, rfl⟩, object⟩, ⟨token', same, brace⟩ | ⟨token', same,
+        extendsWord⟩⟩ <;>
+        (simp only [List.cons.injEq] at same; obtain ⟨rfl, rfl⟩ := same)
+      · exact ⟨object, .inl brace⟩
+      · exact ⟨object, .inr extendsWord⟩
+  parsed dialect tokens position depth := by
+    constructor
+    · intro begins
+      obtain ⟨_, _, succeeded⟩ := objectLiteralBegins_succeeds (table := grammarTable dialect)
+        (dialect := dialect) (depth := depth) begins
+      exact ⟨_, _, _, succeeded⟩
+    · rintro ⟨_, _, _, succeeded⟩
+      cases begins : beginsWithObjectLiteral (position.input tokens)
+      · cases Evaluates.deterministic succeeded (objectLiteralBegins_fails begins)
+      · rfl
+
 /-- `("class" | accessModifier)`, what `beginsWithClassOrAccessModifier`
 asks. -/
 def classOrAccessModifierPredicate : PremisePredicate beginsWithClassOrAccessModifier where

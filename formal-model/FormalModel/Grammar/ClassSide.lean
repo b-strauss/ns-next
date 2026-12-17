@@ -431,6 +431,7 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
     have secondWhole := secondTail.append secondLater
     cases primary with
     | primaryName items
+    | primaryNameNext items _
     | primarySelf items
     | primarySuper items _ =>
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
@@ -500,7 +501,8 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
         exact walk firstAfter secondAfter
       | blockNext blockItems =>
         exact (blockItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
-    | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
+    | primaryName items | primaryNameNext items _ | primarySelf items | primarySuper items _
+    | primaryParenthesized items
     | primaryOuter items =>
       exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
@@ -572,7 +574,8 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
           (firstInside := blockInside) (secondInside := tupleTypeInside)
           (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
         exact walk firstAfter secondAfter
-    | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
+    | primaryName items | primaryNameNext items _ | primarySelf items | primarySuper items _
+    | primaryParenthesized items
     | primaryOuter items =>
       exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorParenthesized factorItems =>
@@ -585,7 +588,8 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
         (firstInside := [.rule .expression]) (secondInside := [.rule .typeExpr])
         (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
       exact walk firstAfter secondAfter
-    | primaryName items | primarySelf items | primarySuper items _ | primaryBlock items
+    | primaryName items | primaryNameNext items _ | primarySelf items | primarySuper items _
+    | primaryBlock items
     | primaryOuter items =>
       exact (items.clash factorItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
@@ -647,7 +651,8 @@ theorem primary_against_classBody {input firstRest after : List GrammarToken}
           | choiceFirst chosen =>
             exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
           | choiceLater none => cases none
-    | primaryName items | primarySelf items | primarySuper items _ | primaryBlock items
+    | primaryName items | primarySelf items | primarySuper items _
+    | primaryBlock items
     | primaryOuter items =>
       exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
@@ -701,7 +706,8 @@ theorem primary_against_classBody {input firstRest after : List GrammarToken}
           | choiceFirst chosen =>
             exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
           | choiceLater none => cases none
-    | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
+    | primaryNameNext items _ | primarySelf items | primarySuper items _
+    | primaryParenthesized items
     | primaryOuter items =>
       exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
@@ -1789,6 +1795,9 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
       List.getElem?_cons_zero, Option.some.injEq, List.getElem?_nil, reduceCtorEq] at found <;>
     subst found
   · -- a name and its type arguments
+    split at evaluated
+    rotate_left
+    · cases three
     obtain ⟨_, inner⟩ := evaluated.level_success rfl
     have primaryHas := inner.success_has
     obtain ⟨_, _, _, nameEvaluated, afterName⟩ :=
@@ -1801,13 +1810,13 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases clause with
     | inheritanceClausePrefixed items =>
       exact (heads_disjoint (items.head_has (by decide)) primaryHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritanceClausePlain items _ =>
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
       rw [placedName] at same
       cases same
-      exact plain_built three (has_false_of_apart primaryHas (by cases dialect <;> decide))
-        (has_false_of_apart primaryHas (by cases dialect <;> decide))
+      exact plain_built three (has_false_of_apart primaryHas (by decide))
+        (has_false_of_apart primaryHas (by decide))
         (readAt_other (fun _ => rfl) (fun _ => rfl) nameRead (by
           simp only [Terminal.accepts, TokenCondition.isNameButNotReserved, Bool.and_eq_true]
             at accepted

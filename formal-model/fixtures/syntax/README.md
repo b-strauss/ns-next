@@ -397,6 +397,73 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-128.ns`, `NewspeakNext class A extends S foo bar {} {}`:
   a superclass clause sending two messages, refused at the second
   (`syntax.next.inheritance-clause`).
+- `modules/text-129.ns`, `NewspeakNext class A {} { class { ^1 } class Inner {} {} public class { ^2 } lazy { ^3 } }`:
+  `class` before a `{` a method's unary pattern and before a name a
+  nested class, an access modifier before it alike, and `lazy` before a
+  `{` a method (`syntax.next.unreserved-word`).
+- `modules/text-130.ns`, `NewspeakNext class A extends {} {}`: `extends`
+  before a `{`, the factory's unary pattern, and the superclass `Object`
+  (`syntax.next.unreserved-word`, `syntax.next.class-declaration`).
+- `modules/text-131.ns`, `NewspeakNext class A extends extends S {} {}`:
+  the superclass clause `extends S`, a class named `extends` sent `S`
+  (`syntax.next.unreserved-word`).
+- `modules/text-132.ns`, `NewspeakNext class A extends extends {} {}`:
+  the superclass named `extends` (`syntax.next.unreserved-word`).
+- `modules/text-133.ns`, `NewspeakNext class A extends S with {} {}`:
+  `with` before a `{`, the clause's unary message
+  (`syntax.next.unreserved-word`, `syntax.next.inheritance-clause`).
+- `modules/text-134.ns`, `NewspeakNext class A extends S with M with {} {}`:
+  the mixin application `M with`, its clause sending `with`
+  (`syntax.next.unreserved-word`, `syntax.next.mixin-application`).
+- `modules/text-135.ns`, `NewspeakNext class A extends S with with M {} {}`:
+  a mixin application of a class named `with`, sent `M`
+  (`syntax.next.unreserved-word`).
+- `modules/text-136.ns`, `NewspeakNext class A extends object {} {}`:
+  `object` before a `{` where a clause's name stands, which is no
+  primary, a name (`syntax.next.unreserved-word`).
+- `modules/text-137.ns`, `NewspeakNext class A {} { m { object foo. ^object } }`:
+  `object` before a name and before a `}`, a name
+  (`syntax.next.unreserved-word`).
+- `modules/text-138.ns`, `NewspeakNext class A {} { m { ^object {} {} } }`:
+  an object literal, refused (`syntax.gap.object-literal`).
+- `modules/text-139.ns`, `NewspeakNext class A {} { m { ^object extends P {} {} } }`:
+  an object literal with a superclass, refused
+  (`syntax.gap.object-literal`).
+- `modules/text-140.ns`, `NewspeakNext class A extends S new: object {} {}`:
+  `object` before a `{` as the clause's keyword argument, an object
+  literal, refused (`syntax.next.unreserved-word`,
+  `syntax.gap.object-literal`).
+- `modules/text-141.ns`, `NewspeakNext class A {} { m { ^`, 127 `(`,
+  `object`, 127 `)` and ` } }`: `object` a name at the 128th level
+  (`syntax.next.unreserved-word`, `syntax.nesting-limit`).
+- `modules/text-142.ns`, the same with `object {} {}` inside, an object
+  literal at the 128th level, refused (`syntax.gap.object-literal`).
+- `modules/text-143.ns`, the same as `text-141.ns` with 128 `(`,
+  refused at the 129th level (`syntax.nesting-limit`).
+- `modules/text-144.ns`, the same as `text-142.ns` with 128 `(`, the
+  level refusing before the object literal does
+  (`syntax.nesting-limit`).
+- `modules/text-145.ns`, `NewspeakNext class A {} { `, 127 nested
+  `class C extends {} { `, `class D extends S with {} {} `, and the
+  braces closing them: factories `extends` and a message `with` in
+  classes nested as deep as the limit allows
+  (`syntax.next.unreserved-word`, `syntax.nesting-limit`).
+- `modules/text-146.ns`, the same with 128 nested classes, refused at
+  the level past the limit (`syntax.nesting-limit`).
+- `modules/text-147.ns`, `NewspeakNext class A extends`, with no
+  newline: `extends` at the end of input, which no `{` follows, a
+  superclass clause without its name, refused
+  (`syntax.next.inheritance-clause`).
+- `modules/text-148.ns`, `NewspeakNext class A extends S with`, with no
+  newline: `with` at the end of input, a mixin application without its
+  clause, refused (`syntax.next.mixin-application`).
+- `modules/text-149.ns`, `NewspeakNext class A {} { m { ^object`, with
+  no newline: `object` at the end of input a name, the method refused
+  where its `}` is expected (`syntax.next.unreserved-word`,
+  `syntax.next.method`).
+- `modules/text-150.ns`, `NewspeakNext class A {} { m { ^object {`,
+  with no newline: an object literal begun at the input's last token,
+  refused (`syntax.gap.object-literal`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -469,3 +536,17 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-017.ns`, the same with the closures
   nested 128 deep, a run of 128 `{`, refused at the level past the
   limit (`syntax.nesting-limit`).
+- `code-bodies/NewspeakNext/body-018.ns`, `^object`: `object` before
+  the end of input, a name (`syntax.next.unreserved-word`).
+- `code-bodies/NewspeakNext/body-019.ns`, `^object {`, with no newline:
+  an object literal begun at the input's last token, refused
+  (`syntax.gap.object-literal`).
+- `code-bodies/NewspeakNext/body-020.ns`, `object extends`, with no
+  newline: an object literal at a statement's start, refused
+  (`syntax.gap.object-literal`).
+- `code-bodies/NewspeakNext/body-021.ns`, `object := 1`: `object` a name
+  before `:=`, refused as `x := 1` is (`syntax.next.unreserved-word`,
+  `lex.assignment-refused`).
+- `code-bodies/NewspeakNext/body-022.ns`, `^(object) foo: object`:
+  `object` before a `)` and before the end of input, a name
+  (`syntax.next.unreserved-word`).

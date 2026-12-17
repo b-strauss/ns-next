@@ -58,6 +58,8 @@ def refusedUnder (result : ParseResult) (rule : RefusalRule) : Bool :=
   .nextInheritanceClause
 #guard refusedUnder (parse .newspeakNext .compilationUnit nextMixinWithoutEndTokens)
   .nextMixinApplication
+#guard refusedUnder (parse .newspeakNext .compilationUnit nextObjectArgumentTokens)
+  .gapObjectLiteral
 -- `class A = Object new foo () ()`: `foo` stands where the body begins.
 #guard refusedUnder (parse .newspeak3 .compilationUnit classTwoMessagesTokens)
   .inheritanceClause
@@ -203,6 +205,41 @@ def nestedClasses (count : Nat) (member : String) : String :=
   s!"class A = () ( m: p <A> ^<A> where \{ X <: x:: {repeated 127 "returnType of ( "}receiverType{repeated 127 " )"} } = ( ^p ) )"
 #guard module
     s!"class A = () ( m: p <A> ^<A> where \{ X <: x:: {repeated 128 "returnType of ( "}receiverType{repeated 128 " )"} } = ( ^p ) )" ==
+  .thrown .nestingLimit
+
+-- NewspeakNext's contextual words, each decided by the token after it
+-- (`r[syntax.next.unreserved-word]`): `class` before a `{` names a
+-- method and before a name a class, `extends` before a `{` is a factory
+-- pattern, `with` before a `{` a unary message of a superclass clause,
+-- and `object` before a `{` or `extends` begins an object literal, a
+-- gap, and is a name everywhere else.
+#guard accepted "NewspeakNext class A { } { class { ^1 } class Inner { } { } }"
+#guard accepted "NewspeakNext class A { } { public class { ^1 } }"
+#guard accepted "NewspeakNext class A { } { lazy { ^1 } }"
+#guard accepted "NewspeakNext class A extends { } { }"
+#guard accepted "NewspeakNext class A extends extends S { } { }"
+#guard accepted "NewspeakNext class A extends extends { } { }"
+#guard accepted "NewspeakNext class A extends S with { } { }"
+#guard accepted "NewspeakNext class A extends S with M with { } { }"
+#guard accepted "NewspeakNext class A extends S with with M { } { }"
+#guard accepted "NewspeakNext class A extends object { } { }"
+#guard accepted "NewspeakNext class A { } { m { ^object foo } }"
+#guard accepted "NewspeakNext class A { } { m { ^object } }"
+#guard module "NewspeakNext class A { } { m { ^object { } { } } }" == .thrown .gapObjectLiteral
+#guard module "NewspeakNext class A { } { m { ^object extends P { } { } } }" ==
+  .thrown .gapObjectLiteral
+#guard module "NewspeakNext class A { } { m { ^3 + object { } { } } }" ==
+  .thrown .gapObjectLiteral
+#guard module "NewspeakNext class A extends S new: object { } { }" == .thrown .gapObjectLiteral
+-- At the nesting limit: `object` is the 128th level inside 127
+-- parentheses, and the 129th inside 128, where the level refuses it
+-- before the gap does.
+#guard accepted s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 127 "("}object{repeated 127 ")"} } }"
+#guard module s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 127 "("}object \{ } \{ }{repeated 127 ")"} } }" ==
+  .thrown .gapObjectLiteral
+#guard module s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 128 "("}object{repeated 128 ")"} } }" ==
+  .thrown .nestingLimit
+#guard module s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 128 "("}object \{ } \{ }{repeated 128 ")"} } }" ==
   .thrown .nestingLimit
 
 -- Nested parts that more than one alternative begins with, read once by

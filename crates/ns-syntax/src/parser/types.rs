@@ -895,7 +895,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the identifier `word` stands at token `position`.
-    fn word_at(&self, position: usize, word: &str) -> bool {
+    pub(super) fn word_at(&self, position: usize, word: &str) -> bool {
         self.tokens
             .get(position)
             .is_some_and(|token| token.kind == TokenKind::Identifier && self.text(*token) == word)

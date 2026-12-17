@@ -399,6 +399,7 @@ message (NewspeakNext) → (name but not "with") [typeArguments]
                        | binaryOperator primary clauseUnaryMessage*
                        | genericKeyword clauseKeywordArgument (keyword clauseKeywordArgument)*
                        | (keyword primary clauseUnaryMessage* clauseBinaryMessage*)+
+                       | "with" &"{"
 ```
 
 ```text
@@ -415,6 +416,7 @@ message (NewspeakNext) ← (name but not "with") [typeArguments] !":"
                        | binaryOperator primary clauseUnaryMessage*
                        | genericKeyword clauseKeywordArgument (keyword clauseKeywordArgument)*
                        | (keyword primary^syntax.primary clauseUnaryMessage* clauseBinaryMessage*)+
+                       | "with" &"{"
 ```
 <!-- end generated -->
 
@@ -1275,13 +1277,20 @@ arguments with it, and `super` without a message is no primary.
 
 <!-- generated: syntax.primary -->
 ```text
-primary → (name but not reservedWord) [typeArguments]
-        | "self" [typeArguments]
-        | literal
-        | block
-        | "(" expression ")"
-        | "super" [typeArguments] &messageBegins
-        | outerSend
+primary (Newspeak3) → (name but not reservedWord) [typeArguments]
+                    | "self" [typeArguments]
+                    | literal
+                    | block
+                    | "(" expression ")"
+                    | "super" [typeArguments] &messageBegins
+                    | outerSend
+primary (NewspeakNext) → !("object" ("{" | "extends")) (name but not reservedWord) [typeArguments]
+                       | "self" [typeArguments]
+                       | literal
+                       | block
+                       | "(" expression ")"
+                       | "super" [typeArguments] &messageBegins
+                       | outerSend
 literal → number
         | string
         | symbol
@@ -1291,13 +1300,20 @@ literal → number
 ```
 
 ```text
-primary ← level((name but not reservedWord) [typeArguments])
-        | level("self" [typeArguments])
-        | level(literal)
-        | level(block)
-        | level("(" expression^syntax.primary ")"^syntax.primary)
-        | level("super" [typeArguments]) &messageBegins^syntax.super
-        | outerSend
+primary (Newspeak3) ← level((name but not reservedWord) [typeArguments])
+                    | level("self" [typeArguments])
+                    | level(literal)
+                    | level(block)
+                    | level("(" expression^syntax.primary ")"^syntax.primary)
+                    | level("super" [typeArguments]) &messageBegins^syntax.super
+                    | outerSend
+primary (NewspeakNext) ← level(!("object" ("{" | "extends"))^syntax.gap.object-literal (name but not reservedWord) [typeArguments])
+                       | level("self" [typeArguments])
+                       | level(literal)
+                       | level(block)
+                       | level("(" expression^syntax.primary ")"^syntax.primary)
+                       | level("super" [typeArguments]) &messageBegins^syntax.super
+                       | outerSend
 literal ← number
         | string
         | symbol
@@ -1529,10 +1545,15 @@ mixin applications
 ([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause),
 [`syntax.next.mixin-application`](#r-syntax.next.mixin-application)):
 `class A {} {}`, `class A x: a {} {}`, `class A x: a extends S new: a
-{} {}`. No pattern begins with `extends`, which begins the superclass
-clause wherever it follows the class's name or its type parameters, so
-`class A extends S {} {}` has the factory `new`, and a declaration is
-read one way only: no reading is tried and dropped as Newspeak3's are
+{} {}`. `extends` after the class's name or its type parameters begins
+the superclass clause, but before a `{`, where it is the unary pattern
+`extends` ([`syntax.next.unreserved-word`](#r-syntax.next.unreserved-word)):
+`class A extends S {} {}` has the factory `new` and the superclass `S`,
+`class A extends {} {}` the factory `extends` and the superclass
+`Object`, and `class A extends extends S {} {}` the factory `new` and the
+superclass clause `extends S`. No other pattern begins with `extends`,
+and a declaration is read one way only: no reading is tried and dropped
+as Newspeak3's are
 ([`syntax.class-declaration`](#r-syntax.class-declaration)). A
 declaration without `extends` has the superclass `Object`, as
 Newspeak3's `class A = () ()`, and one without a message pattern the
@@ -1547,10 +1568,12 @@ is `=` with the parameter `S`, and `class A = S new {} {}` is refused at
 <!-- generated: syntax.next.class-declaration -->
 ```text
 classFactory → !"extends" messagePattern
+             | "extends" &"{"
 ```
 
 ```text
 classFactory ← !"extends" messagePattern
+             | "extends" &"{"
 ```
 <!-- end generated -->
 
@@ -1558,7 +1581,9 @@ r[syntax.next.inheritance-clause]
 `extends` is followed by a superclass clause, Newspeak3's
 ([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)) but for
 `with`, and then by a class body or by mixin applications. In the
-clause's message `with` is never a unary message: it begins the next
+clause's message `with` is a unary message only before a `{`
+([`syntax.next.unreserved-word`](#r-syntax.next.unreserved-word)),
+`class A extends S with {} {}`; anywhere else it begins the next
 mixin application wherever a unary message would stand, the unary
 messages of the message's arguments included, so that
 `class A extends S new: a with M {} {}` sends `new:` with the argument
@@ -1570,19 +1595,20 @@ a class body nor `with`, the declaration is refused under this rule:
 and reads `<` and `:`; `class B extends S.` at the `.`, which ends only
 a mixin application; `class A extends S foo bar {} {}` at `bar`, a
 second message, `a superclass clause sends at most one message to the
-class it names (§6.1)`; and so are a clause without its name,
-`class A extends 3 {} {}`, and `class A extends {} {}`, whose `extends`
-begins a superclass clause.
+class it names (§6.1)`; and so is a clause without its name,
+`class A extends 3 {} {}`.
 
 <!-- generated: syntax.next.inheritance-clause -->
 ```text
 clauseUnaryMessage → ["<-:"] (name but not "with") [typeArguments]
+                   | ["<-:"] "with" &"{"
 clauseBinaryMessage → ["<-:"] binaryOperator primary clauseUnaryMessage*
 clauseKeywordArgument → primary clauseUnaryMessage* clauseBinaryMessage*
 ```
 
 ```text
 clauseUnaryMessage ← ["<-:"] (name but not "with") [typeArguments] !":"
+                   | ["<-:"] "with" &"{"
 clauseBinaryMessage ← ["<-:"] binaryOperator primary clauseUnaryMessage*
 clauseKeywordArgument ← primary^syntax.primary clauseUnaryMessage* clauseBinaryMessage*
 ```
@@ -1655,6 +1681,32 @@ anything after it is read and committed at its `[`: `typeArguments ←
 follows, so a primary's tuple is never tried there.
 Parentheses group an expression alone in both dialects: `(3 + 4) * 2`.
 
+r[syntax.next.unreserved-word]
+NewspeakNext's words `class`, `public`, `protected`, `private`, `lazy`,
+`extends`, `with` and `object` reserve nothing beyond what Newspeak3's
+do ([`syntax.reserved-word`](#r-syntax.reserved-word)): each is a name
+wherever a name may stand, and the token after it decides where it is
+the word. At a member's start, `class` before a name begins a nested
+class and before a `{` is a method's unary pattern,
+`class Inner {} {}` and `class { ^1 }`, an access modifier before it
+alike, `public class { ^1 }`; an access modifier and `lazy` decide as
+Newspeak3's do ([`syntax.slot-definition`](#r-syntax.slot-definition),
+[`syntax.lazy-slot`](#r-syntax.lazy-slot)), `lazy { ^1 }` a method.
+After a class's name or its type parameters, `extends` before a `{` is
+the factory's unary pattern `extends` and before anything else begins
+the superclass clause
+([`syntax.next.class-declaration`](#r-syntax.next.class-declaration)).
+In a superclass clause's message, `with` before a `{` is the unary
+message `with`, and before anything else begins a mixin application
+([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause)).
+Where a primary stands, `object` before a `{` or `extends` begins an
+object literal, refused as the gap
+[`syntax.gap.object-literal`](#r-syntax.gap.object-literal) says,
+`^object {} {}` and `x: object extends P {} {}`, and before anything
+else is a name, `object foo`, `^object`; so `object := 1` is refused as
+`x := 1` is. Two tokens decide `class`, `extends`, `with` and `object`:
+no reading of them is tried and dropped.
+
 ## Gaps
 
 r[syntax.gap.object-literal]
@@ -1665,7 +1717,11 @@ them: the production is reachable from no other, so Bracha does not say
 where one may stand, and it is ambiguous with a parenthesized expression
 and a keyword send. This is a gap. The grammar writes the production
 as Bracha does, a name where he writes an identifier, and no other
-production reaches it.
+production reaches it. In NewspeakNext, `object` before a `{` or
+`extends` where a primary stands begins an object literal
+([`syntax.next.unreserved-word`](#r-syntax.next.unreserved-word)), which
+is refused under this rule, ``object literals are not supported
+(§5.1.10)``.
 
 <!-- generated: syntax.gap.object-literal -->
 ```text

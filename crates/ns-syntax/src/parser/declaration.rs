@@ -1316,26 +1316,29 @@ impl<'a> Parser<'a> {
     /// and a clause for each mixin application
     /// (`r[syntax.next.mixin-application]`), and the class body, or a `.`
     /// after a mixin application. No `=` stands in the header, and no
-    /// declaration is read two ways: a pattern never begins with
-    /// `extends`, and nothing after the name but a pattern, `extends` and
-    /// the body's `{` begins the rest.
+    /// declaration is read two ways: the one pattern that begins with
+    /// `extends` is the unary `extends` before the body's `{`
+    /// (`r[syntax.next.unreserved-word]`), and nothing after the name but
+    /// a pattern, `extends` and the body's `{` begins the rest.
     fn parse_next_class_declaration_rest(&mut self, head: ClassHead) -> ClassDeclaration {
-        // `[!"extends" messagePattern]`: a pattern that fails without a
-        // label is no factory, and what follows the name decides; one that
-        // throws is the refusal.
-        let (factory, factory_types) =
-            if self.at_word("extends") || self.at_kind(TokenKind::LeftBrace) {
+        // `[classFactory]`: a pattern that fails without a label is no
+        // factory, and what follows the name decides; one that throws is
+        // the refusal. `extends` begins the superclass clause, but before a
+        // `{` it is the unary pattern `extends` (`r[syntax.next.unreserved-word]`).
+        let at_clause =
+            self.at_word("extends") && self.kind_at(self.position + 1) != TokenKind::LeftBrace;
+        let (factory, factory_types) = if at_clause || self.at_kind(TokenKind::LeftBrace) {
+            (None, PatternTypes::default())
+        } else {
+            let checkpoint = self.checkpoint();
+            let (pattern, types) = self.parse_message_pattern();
+            if self.first_failure_throws(checkpoint) == Some(false) {
+                self.restore(checkpoint);
                 (None, PatternTypes::default())
             } else {
-                let checkpoint = self.checkpoint();
-                let (pattern, types) = self.parse_message_pattern();
-                if self.first_failure_throws(checkpoint) == Some(false) {
-                    self.restore(checkpoint);
-                    (None, PatternTypes::default())
-                } else {
-                    (pattern, types)
-                }
-            };
+                (pattern, types)
+            }
+        };
         let superclass = if self.at_word("extends") {
             self.bump();
             self.parse_superclass_clause(

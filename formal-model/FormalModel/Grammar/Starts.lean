@@ -94,7 +94,15 @@ def startsOf : PegExpression → Starts
     let innerStarts := startsOf inner
     ⟨innerStarts.mayNotFail, 0, innerStarts.throws, innerStarts.mayThrow⟩
   | .throwing inner _ =>
-    ⟨ShapeSet.everything, (startsOf inner).consumes, ShapeSet.everything, true⟩
+    -- `!x^r` throws only where `x` may succeed or throws itself, so
+    -- that a refusal standing before an alternative's first token
+    -- (`r[syntax.gap.object-literal]`) leaves the other first tokens
+    -- to decide.
+    let throws := match inner with
+      | .notFollowedBy refused =>
+        (startsOf refused).mayNotFail ||| (startsOf refused).throws
+      | _ => ShapeSet.everything
+    ⟨ShapeSet.everything, (startsOf inner).consumes, throws, true⟩
   | .touching inner => startsOf inner
   | .level inner => ⟨ShapeSet.everything, (startsOf inner).consumes, ShapeSet.everything, true⟩
   | .opensLevel inner =>
@@ -150,7 +158,7 @@ structure Obeys (tokens : Array GrammarToken) (starts : Starts) (input : Positio
   throws : starts.throws.has (shapeAt tokens input) = false → NotThrown result
   never : starts.mayThrow = false → NotThrown result
 
-theorem headShape_lt : (input : List GrammarToken) → headShape input < 59
+theorem headShape_lt : (input : List GrammarToken) → headShape input < 60
   | [] => by decide
   | token :: _ => shapeOf_lt token
 
@@ -459,10 +467,33 @@ theorem Evaluates.obeys (closedNodes : StartsClosed table nodes nullable)
       cases result <;> simp_all [followedByResult, NotThrown]
     · have notThrown := innerObeys.never (by simpa [startsOf] using notMay)
       cases result <;> simp_all [followedByResult, NotThrown]
-  | .throwing inner _, _, .throwing (result := result) evaluated => by
+  | .throwing (.notFollowedBy refused) _, _,
+      .throwing (.notFollowedBy (result := refusedResult) refusedEvaluated) => by
+    have refusedObeys := Evaluates.obeys closedNodes closedNullable refusedEvaluated
+    refine ⟨fun outside => not_has_everything (by simpa [startsOf] using outside),
+      fun _ => ?_, fun outside => ?_, fun notMay => by simp [startsOf] at notMay⟩
+    · cases refusedResult <;> simp [notFollowedByResult, throwingResult, Stays]
+    · simp only [startsOf] at outside
+      obtain ⟨notSucceeds, _⟩ := has_or_false outside
+      have failed := refusedObeys.mayNotFail notSucceeds
+      subst failed
+      simp [notFollowedByResult, throwingResult, NotThrown]
+  | .throwing (.terminal _) _, _, .throwing (result := result) evaluated
+  | .throwing (.nonterminal _) _, _, .throwing (result := result) evaluated
+  | .throwing (.sequence _) _, _, .throwing (result := result) evaluated
+  | .throwing (.choice _) _, _, .throwing (result := result) evaluated
+  | .throwing (.labeledChoice _) _, _, .throwing (result := result) evaluated
+  | .throwing (.star _) _, _, .throwing (result := result) evaluated
+  | .throwing (.plus _) _, _, .throwing (result := result) evaluated
+  | .throwing (.optional _) _, _, .throwing (result := result) evaluated
+  | .throwing (.followedBy _) _, _, .throwing (result := result) evaluated
+  | .throwing (.throwing _ _) _, _, .throwing (result := result) evaluated
+  | .throwing (.touching _) _, _, .throwing (result := result) evaluated
+  | .throwing (.level _) _, _, .throwing (result := result) evaluated
+  | .throwing (.opensLevel _) _, _, .throwing (result := result) evaluated => by
     have innerObeys := Evaluates.obeys closedNodes closedNullable evaluated
-    refine ⟨fun outside => not_has_everything (by simpa [startsOf] using outside), fun outside => ?_,
-      fun outside => not_has_everything (by simpa [startsOf] using outside),
+    refine ⟨fun outside => not_has_everything (by simpa [startsOf] using outside),
+      fun outside => ?_, fun outside => not_has_everything (by simpa [startsOf] using outside),
       fun notMay => by simp [startsOf] at notMay⟩
     have stays := innerObeys.consumes (by simpa [startsOf] using outside)
     cases result <;> simp_all [throwingResult, Stays]

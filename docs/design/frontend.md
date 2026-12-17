@@ -90,6 +90,12 @@ wherever a unary message would stand outside the parentheses and
 closures its arguments open (`Parser::at_mixin_word`;
 `r[syntax.next.class-declaration]`,
 `r[syntax.next.inheritance-clause]`, `r[syntax.next.mixin-application]`).
+NewspeakNext's contextual words are names but where the token after
+them decides otherwise (`r[syntax.next.unreserved-word]`): `extends`
+before a `{` is the factory's unary pattern and `with` before a `{` a
+clause's unary message, and `object` before a `{` or `extends`, where a
+primary stands, begins an object literal, refused as a gap
+(`Parser::at_object_literal`).
 The printer writes a module in its
 dialect's brackets, so that a NewspeakNext module formats as NewspeakNext. The lexer decides the same dialect before the module's first token,
 from the characters alone (`lexer::dialect_of`, `r[lex.next.dialect]`): the

@@ -1070,7 +1070,8 @@ def readNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
   | .message, 0 => readUnaryMessage children
   | .message, 1 => readBinaryMessage children
   | .message, 2 => readGenericKeywordMessage children
-  | .message, _ => readKeywordMessage children
+  | .message, 3 => readKeywordMessage children
+  | .message, _ => readUnaryMessage children
   | .mixinApplications, _ => do
     let (instanceSide, classSide) ← (← children.getLast?).sides?
     return .classParts none (children.filterMap Fragment.inheritanceClause?) instanceSide
@@ -1255,7 +1256,8 @@ def readNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
     some (.messages (children.filterMap Fragment.message?) (children.findSome? Fragment.cascade?))
   | .unaryMessage, _ => readUnaryMessage children
   | .binaryMessage, _ => readBinaryMessage children
-  | .classFactory, _ => children.head?
+  | .classFactory, 0 => children.head?
+  | .classFactory, _ => some (.patternWithTypes (.unary "extends" none) none none)
   | .clauseUnaryMessage, _ => readUnaryMessage children
   | .clauseBinaryMessage, _ => readBinaryMessage children
   | .clauseKeywordArgument, _ => do return .expression (← keywordArgument children)

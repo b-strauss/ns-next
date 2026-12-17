@@ -1835,6 +1835,160 @@ theorem messageBegins_success {children : List DerivationTree} {rest : Position}
       rw [inputIs] at afterOperator
       simp_all [beginsWithMessage, Terminal.accepts]
 
+/-- A sequence whose last part is `&"{"` leaves an input a `{` begins. -/
+theorem EvaluatesSequence.brace_last {parts : List PegExpression}
+    {accumulated : List DerivationTree} {input rest : Position} {depth newDepth : Nat}
+    {children : List DerivationTree}
+    (evaluated : EvaluatesSequence (grammarTable dialect) tokens dialect
+      (parts ++ [.followedBy (.token .leftBrace)]) input depth accumulated
+      (.success children rest newDepth)) :
+    beginsWithLeftBrace (rest.input tokens) = true := by
+  induction parts generalizing input depth accumulated with
+  | nil =>
+    obtain ⟨_, aheadRest, _, aheadEvaluated, ended⟩ := EvaluatesSequence.cons_success evaluated rfl
+    obtain ⟨_, restIs, _⟩ := EvaluatesSequence.nil_success ended rfl
+    obtain ⟨⟨_, _, _, braceEvaluated⟩, _, aheadAt⟩ :=
+      Evaluates.followedBy_success aheadEvaluated rfl
+    obtain ⟨token, inputIs, accepted⟩ := Evaluates.terminal_whole (by simp) braceEvaluated
+    rw [restIs, aheadAt, inputIs]
+    simpa [beginsWithLeftBrace, Terminal.accepts] using accepted
+  | cons part later inductionHypothesis =>
+    obtain ⟨_, _, _, _, more⟩ := EvaluatesSequence.cons_success evaluated rfl
+    exact inductionHypothesis more
+
+/-- A class's factory pattern `extends`: `&"{"` succeeded after it
+(`r[syntax.next.unreserved-word]`). -/
+theorem bridge_classFactoryExtends
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question size)
+    (found : (grammarTable dialect .classFactory).alternativesOf.1[1]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
+      (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens dialect question expression input depth)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives dialect .classFactory (input.input tokens) (rest.input tokens)
+      (.node .classFactory 1 (.ofReversed children .nil)) := by
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+  subst found
+  have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
+  exact .classFactoryExtends
+    (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived)
+    (EvaluatesSequence.brace_last (parts := [.word "extends"])
+      (Evaluates.sequence_success evaluated))
+
+/-- A NewspeakNext superclass clause's unary message `with`: `&"{"`
+succeeded after it (`r[syntax.next.unreserved-word]`). -/
+theorem bridge_messageWith
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question size)
+    (found : (grammarTable dialect .message).alternativesOf.1[4]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
+      (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens dialect question expression input depth)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives dialect .message (input.input tokens) (rest.input tokens)
+      (.node .message 4 (.ofReversed children .nil)) := by
+  cases dialect
+  · simp [grammarTable, PegExpression.alternativesOf] at found
+  · simp only [grammarTable, PegExpression.alternativesOf] at found
+    simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+    subst found
+    have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
+    exact .messageWithNext
+      (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived)
+      (EvaluatesSequence.brace_last (parts := [.word "with"])
+        (Evaluates.sequence_success evaluated))
+
+/-- The unary message `with` in a NewspeakNext superclass clause's
+message: `&"{"` succeeded after it (`r[syntax.next.unreserved-word]`). -/
+theorem bridge_clauseUnaryMessageWith
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question size)
+    (found : (grammarTable dialect .clauseUnaryMessage).alternativesOf.1[1]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
+      (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens dialect question expression input depth)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives dialect .clauseUnaryMessage (input.input tokens) (rest.input tokens)
+      (.node .clauseUnaryMessage 1 (.ofReversed children .nil)) := by
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+  subst found
+  have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
+  exact .clauseUnaryMessageWith
+    (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived)
+    (EvaluatesSequence.brace_last
+      (parts := [.optional (.token .eventualSendOperator), .word "with"])
+      (Evaluates.sequence_success evaluated))
+
+/-- `"object" ("{" | "extends")` succeeds where `beginsWithObjectLiteral`
+holds. -/
+theorem objectLiteralBegins_succeeds {table : Nonterminal → PegExpression} {position : Position}
+    {depth : Nat} (begins : beginsWithObjectLiteral (position.input tokens) = true) :
+    ∃ children rest, Evaluates table tokens dialect objectLiteralBegins position depth
+      (.success children rest depth) := by
+  cases placed : position.input tokens with
+  | nil => rw [placed] at begins; cases begins
+  | cons first later =>
+    cases later with
+    | nil => rw [placed] at begins; simp [beginsWithObjectLiteral] at begins
+    | cons second others =>
+      rw [placed] at begins
+      simp only [beginsWithObjectLiteral, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at begins
+      obtain ⟨isObject, secondIs⟩ := begins
+      obtain ⟨objectRest, objectRead, objectPlaced⟩ :=
+        Evaluates.terminal_accepts (table := table) (dialect := dialect)
+          (terminal := .word "object") (depth := depth) placed
+          (by simpa [Terminal.accepts] using isObject)
+      rcases secondIs with brace | extendsWord
+      · obtain ⟨_, braceRead, _⟩ := Evaluates.terminal_accepts (table := table)
+          (dialect := dialect) (terminal := .kind .leftBrace) (depth := depth) objectPlaced
+          (by simp [Terminal.accepts, brace])
+        exact ⟨_, _, .sequence (.cons objectRead
+          (.cons (.choice (.decided braceRead (by simp [Result.failed]))) .nil))⟩
+      · obtain ⟨_, extendsRead, _⟩ := Evaluates.terminal_accepts (table := table)
+          (dialect := dialect) (terminal := .word "extends") (depth := depth) objectPlaced
+          (by simpa [Terminal.accepts] using extendsWord)
+        obtain ⟨_, found, _⟩ := Position.next_of_input objectPlaced
+        have notBrace : second.kind ≠ .leftBrace := by
+          simp only [TokenCondition.isWord, Bool.and_eq_true, beq_iff_eq] at extendsWord
+          rw [extendsWord.1]
+          decide
+        have braceFails : Evaluates table tokens dialect (.token .leftBrace) objectRest depth
+            .failure :=
+          .terminalFails (by simp [readAt, found, Terminal.accepts, Terminal.split, notBrace])
+        exact ⟨_, _, .sequence (.cons objectRead
+          (.cons (.choice (.failed braceFails (.decided extendsRead (by simp [Result.failed]))))
+            .nil))⟩
+
+/-- A primary's name: in NewspeakNext `!("object" ("{" | "extends"))`
+passed before it, so no object literal begins it
+(`r[syntax.next.unreserved-word]`). -/
+theorem bridge_primaryName
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question size)
+    (found : (grammarTable dialect .primary).alternativesOf.1[0]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
+      (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens dialect question expression input depth)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives dialect .primary (input.input tokens) (rest.input tokens)
+      (.node .primary 0 (.ofReversed children .nil)) := by
+  have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
+  cases dialect <;> simp only [grammarTable, PegExpression.alternativesOf] at found <;>
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at found <;> subst found
+  · exact .primaryName (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived)
+  · refine .primaryNameNext (by
+      simpa [PegExpression.items, PegExpression.itemsOfSequence, objectLiteralRefused] using
+        derived) ?_
+    obtain ⟨_, inner⟩ := Evaluates.level_success evaluated rfl
+    obtain ⟨_, _, _, refusedEvaluated, _⟩ :=
+      EvaluatesSequence.cons_success (Evaluates.sequence_success inner) rfl
+    have notEvaluated := Evaluates.throwing_success refusedEvaluated rfl
+    obtain ⟨beginsFails, _, _⟩ := Evaluates.notFollowedBy_success notEvaluated rfl
+    cases begins : beginsWithObjectLiteral (input.input tokens)
+    · rfl
+    · obtain ⟨_, _, succeeded⟩ := objectLiteralBegins_succeeds (table := grammarTable .newspeakNext)
+        (dialect := .newspeakNext) (depth := depth + 1) begins
+      cases Evaluates.deterministic beginsFails succeeded
+
 /-- `super` and its type arguments, a message's first tokens following
 (`r[syntax.super]`): the lookahead `&messageBegins` succeeded after
 them. -/
@@ -2595,9 +2749,12 @@ def pegPoint : Nonterminal → Nat → Bool
   | .instanceSide, _ => true
   | .lazySlot, _ => true
   | .method, _ => true
+  | .primary, 0 => true
   | .primary, 5 => true
   | .doubleBarSelector, _ => true
   | .classFactory, _ => true
+  | .message, 4 => true
+  | .clauseUnaryMessage, 1 => true
   | _, _ => false
 
 /-- Every other alternative's erased items are its constructor's: a
@@ -2686,6 +2843,13 @@ theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
       exact bridge_doubleBarSelector calls found evaluated asked small
     case classFactory.zero =>
       exact bridge_classFactory calls found evaluated asked small
+    case classFactory.succ.zero =>
+      exact bridge_classFactoryExtends calls found evaluated asked small
+    case primary.zero => exact bridge_primaryName calls found evaluated asked small
+    case message.succ.succ.succ.succ.zero =>
+      exact bridge_messageWith calls found evaluated asked small
+    case clauseUnaryMessage.succ.zero =>
+      exact bridge_clauseUnaryMessageWith calls found evaluated asked small
 
 /-- Every success of a nonterminal derives its tree: by induction on the
 tree's weight. The question the run's

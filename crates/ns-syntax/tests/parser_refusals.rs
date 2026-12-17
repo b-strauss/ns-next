@@ -1499,3 +1499,49 @@ fn a_newspeaknext_mixin_application_is_refused_without_its_clause_or_end() {
         "syntax.next.inheritance-clause",
     );
 }
+
+/// `object` before a `{` or `extends` begins a NewspeakNext object literal,
+/// which ns-next does not parse: it is refused where it stands, wherever
+/// an operand begins. Before anything else `object` is a name, refused
+/// only where a name is.
+// spec: syntax.next.unreserved-word
+// spec: syntax.gap.object-literal
+#[test]
+fn a_newspeaknext_object_literal_is_refused_as_a_gap() {
+    assert_refused(
+        &in_next_class("m { ^object { } { } }"),
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+    assert_refused(
+        &in_next_class("m { ^object extends P with M { } { } }"),
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+    assert_refused(
+        &in_next_class("m { ^3 + object { } { } }"),
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S new: object { } { }",
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+}
+
+/// `object` before anything but a `{` or `extends` is a name, refused only
+/// where any name is: `object := 1` as `x := 1`.
+// spec: syntax.next.unreserved-word
+#[test]
+fn a_newspeaknext_object_is_refused_only_where_a_name_is() {
+    let refusals = |name: &str| {
+        let Err(diagnostics) = ns_syntax::parse(&in_next_class(&format!("m {{ {name} := 1 }}")))
+        else {
+            panic!("{name} := 1 is refused");
+        };
+        (diagnostics[0].rule, diagnostics[0].message.clone())
+    };
+    assert_eq!(refusals("object"), refusals("x"));
+    assert_ne!(refusals("object").0, "syntax.gap.object-literal");
+}

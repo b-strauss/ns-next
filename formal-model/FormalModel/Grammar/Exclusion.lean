@@ -215,13 +215,13 @@ theorem firstAlternativeExcluded_of {bound : Nat}
       simpa using seeded
     by_cases isClass : nonterminal = .classDeclaration
     · subst isClass
-      exact (classSide_excluded taken derived ((by decide : ∀ shape, shape < 59 →
+      exact (classSide_excluded taken derived ((by decide : ∀ shape, shape < 60 →
         (seedShapes .classDeclaration).has shape = false → shape = 39) _ (headShape_lt after)
         unseeded)).elim
     · have isSlot : nonterminal = .slotSection := by
         cases nonterminal <;> simp_all [hasNegativePremise]
       subst isSlot
-      have everything := (by decide : ∀ shape, shape < 59 → (seedShapes .slotSection).has shape =
+      have everything := (by decide : ∀ shape, shape < 60 → (seedShapes .slotSection).has shape =
         true) _ (headShape_lt after)
       rw [unseeded] at everything
       cases everything

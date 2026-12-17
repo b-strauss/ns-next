@@ -546,6 +546,25 @@ def beginsWithExtends : List GrammarToken → Bool
   | first :: _ => TokenCondition.isWord "extends" first
   | [] => false
 
+/-- `"{"` at the tokens' start: what follows `extends` where it is a
+class's factory pattern and `with` where it is a superclass clause's
+unary message, the words' second token deciding
+(`r[syntax.next.unreserved-word]`). -/
+-- spec: syntax.next.unreserved-word
+def beginsWithLeftBrace : List GrammarToken → Bool
+  | first :: _ => first.kind == .leftBrace
+  | [] => false
+
+/-- `"object" ("{" | "extends")` at the tokens' start: what begins a
+NewspeakNext object literal, which no primary named `object` is
+(`r[syntax.next.unreserved-word]`, `r[syntax.gap.object-literal]`). -/
+-- spec: syntax.next.unreserved-word
+def beginsWithObjectLiteral : List GrammarToken → Bool
+  | first :: second :: _ =>
+    TokenCondition.isWord "object" first &&
+      (second.kind == .leftBrace || TokenCondition.isWord "extends" second)
+  | _ => false
+
 /-- Whether the tokens begin with a special token joined to the token
 before it, which a `||` selector reads as its own
 (`r[syntax.double-bar-selector]`). -/
@@ -678,7 +697,14 @@ language, the constructor carries it as a premise:
   (`!("outer" | "self" | "super")`, `beginsWithInheritancePrefix`);
 - a NewspeakNext class's factory pattern only where it begins with no
   `extends`, which begins the superclass clause (`!"extends"`,
-  `beginsWithExtends`);
+  `beginsWithExtends`), or the pattern `extends` before a `{`
+  (`"extends" &"{"`, `beginsWithLeftBrace`), and a NewspeakNext
+  superclass clause's unary message `with` only before a `{`
+  (`"with" &"{"`) -- the two tokens deciding the contextual words
+  (`r[syntax.next.unreserved-word]`);
+- a NewspeakNext primary named `object` only where no `{` or `extends`
+  follows it, which begins an object literal
+  (`!("object" ("{" | "extends"))`, `beginsWithObjectLiteral`);
 - an access modifier's commitment: a slot, a lazy slot's name after
   `lazy` and a method begin with no access modifier unless they take it
   as theirs (`!accessModifier`, `"lazy" [accessModifier]`,
@@ -745,6 +771,7 @@ where the node stands is checked by `Valid` (`Placed`, decision 39).
 -- spec: syntax.next.class-declaration
 -- spec: syntax.next.inheritance-clause
 -- spec: syntax.next.mixin-application
+-- spec: syntax.next.unreserved-word
 inductive Derives :
     Dialect → Nonterminal → List GrammarToken → List GrammarToken → DerivationTree → Prop where
   /-- `compilationUnit → &"NewspeakNext" languageId [classCategory]
@@ -826,6 +853,13 @@ inductive Derives :
       (items : DerivesItems dialect [.rule .messagePattern] input rest children)
       (noExtends : beginsWithExtends input = false) :
       Derives dialect .classFactory input rest (.node .classFactory 0 children)
+  /-- `classFactory → "extends" &"{"`: the unary pattern `extends`, which
+  a `{` follows, the class body's (`r[syntax.next.unreserved-word]`). -/
+  | classFactoryExtends {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect [.word "extends"] input rest children)
+      (brace : beginsWithLeftBrace rest = true) :
+      Derives dialect .classFactory input rest (.node .classFactory 1 children)
   /-- `inheritanceListAndOrBody → classBody`. -/
   | inheritanceListAndOrBodyBody {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
@@ -949,6 +983,14 @@ inductive Derives :
       (items : DerivesItems .newspeakNext
         (Item.clauseKeywordPart ++ [.many Item.clauseKeywordPart]) input rest children) :
       Derives .newspeakNext .message input rest (.node .message 3 children)
+  /-- `message → "with" &"{"`, a NewspeakNext superclass clause's unary
+  message `with`, which a `{` follows, the class body's
+  (`r[syntax.next.unreserved-word]`). -/
+  | messageWithNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext [.word "with"] input rest children)
+      (brace : beginsWithLeftBrace rest = true) :
+      Derives .newspeakNext .message input rest (.node .message 4 children)
   /-- `clauseUnaryMessage → ["<-:"] nameButNotWith [typeArguments]`: a
   unary message in a NewspeakNext superclass clause's message, never
   `with` (`r[syntax.next.inheritance-clause]`). -/
@@ -958,6 +1000,15 @@ inductive Derives :
         [.optional [.token .eventualSendOperator], .terminal .nameButNotWith,
           .optional [.rule .typeArguments]] input rest children) :
       Derives dialect .clauseUnaryMessage input rest (.node .clauseUnaryMessage 0 children)
+  /-- `clauseUnaryMessage → ["<-:"] "with" &"{"`: the unary message
+  `with` in a NewspeakNext superclass clause's message, which a `{`
+  follows, the class body's (`r[syntax.next.unreserved-word]`). -/
+  | clauseUnaryMessageWith {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect [.optional [.token .eventualSendOperator], .word "with"]
+        input rest children)
+      (brace : beginsWithLeftBrace rest = true) :
+      Derives dialect .clauseUnaryMessage input rest (.node .clauseUnaryMessage 1 children)
   /-- `clauseBinaryMessage → ["<-:"] binaryOperator primary
   clauseUnaryMessage*`. -/
   | clauseBinaryMessage {dialect : Dialect} {input rest : List GrammarToken}
@@ -1640,12 +1691,23 @@ inductive Derives :
         [.token .semicolon, .cascadeMessage, .many [.token .semicolon, .cascadeMessage]]
         input rest children) :
       Derives dialect .cascade input rest (.node .cascade 0 children)
-  /-- `primary → (name but not reservedWord) [typeArguments]`. -/
-  | primaryName {dialect : Dialect} {input rest : List GrammarToken}
+  /-- `primary → (name but not reservedWord) [typeArguments]`, in
+  Newspeak3. -/
+  | primaryName {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.terminal .nameButNotReserved, .optional [.rule .typeArguments]] input rest children) :
-      Derives dialect .primary input rest (.node .primary 0 children)
+      Derives .newspeak3 .primary input rest (.node .primary 0 children)
+  /-- `primary → !("object" ("{" | "extends")) (name but not
+  reservedWord) [typeArguments]`, in NewspeakNext, where `object` before
+  a `{` or `extends` begins an object literal and no primary
+  (`r[syntax.next.unreserved-word]`). -/
+  | primaryNameNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.terminal .nameButNotReserved, .optional [.rule .typeArguments]] input rest children)
+      (noObjectLiteral : beginsWithObjectLiteral input = false) :
+      Derives .newspeakNext .primary input rest (.node .primary 0 children)
   /-- `primary → "self" [typeArguments]`. -/
   | primarySelf {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}

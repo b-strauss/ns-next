@@ -1671,13 +1671,39 @@ def nextMixinWithoutEndTokens : List GrammarToken :=
 
 /-- NewspeakNext's mixin applications end at a `.` or a class body
 (`r[syntax.next.mixin-application]`): `class A extends S with M`, ended
-by neither, is no module; `with` is no unary message of the superclass
-clause, so the clause does not take it. -/
+by neither, is no module; `with` before a name is no unary message of
+the superclass clause, so the clause does not take it. -/
 -- spec: syntax.next.mixin-application
 theorem next_mixin_without_end_refused (tree : DerivationTree) :
     ¬ Valid .newspeakNext .compilationUnit nextMixinWithoutEndTokens tree := by
   rintro ⟨_, last, _, derivation, _⟩
   unfold nextMixinWithoutEndTokens at derivation
+  refute_derivation
+
+/-- The terminals of `NewspeakNext class A extends S new: object {} {}`. -/
+def nextObjectArgumentTokens : List GrammarToken :=
+  [⟨.identifier, "NewspeakNext", 0, 12, false⟩,
+    ⟨.classWord, "class", 13, 18, false⟩,
+    ⟨.identifier, "A", 19, 20, false⟩,
+    ⟨.identifier, "extends", 21, 28, false⟩,
+    ⟨.identifier, "S", 29, 30, false⟩,
+    ⟨.keyword, "new:", 31, 35, false⟩,
+    ⟨.identifier, "object", 36, 42, false⟩,
+    ⟨.leftBrace, "{", 43, 44, false⟩,
+    ⟨.rightBrace, "}", 44, 45, true⟩,
+    ⟨.leftBrace, "{", 46, 47, false⟩,
+    ⟨.rightBrace, "}", 47, 48, true⟩,
+    ⟨.endOfInput, "", 48, 48, true⟩]
+
+/-- `object` before a `{` begins an object literal and names nothing
+(`r[syntax.next.unreserved-word]`): `class A extends S new: object {} {}`
+is no module, though a name `object` as the clause's argument would be
+followed by the class body. -/
+-- spec: syntax.next.unreserved-word
+theorem next_object_before_brace_names_nothing (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .compilationUnit nextObjectArgumentTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextObjectArgumentTokens at derivation
   refute_derivation
 
 end FormalModel.Grammar.Examples

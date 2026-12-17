@@ -323,19 +323,31 @@ Two decisions with the user on 2026-12-11:
   a constructor of `Derives` and an arm of `grammarTable` of its own,
   its refusals labeled with its `syntax.next.*` rule -- and its class
   header: the declaration without `=` and its factory pattern, which no
-  `extends` begins (`classFactory`, a PEG point), the superclass clause
-  after `extends` with its mixin applications after `with` inside
-  NewspeakNext's `inheritanceListAndOrBody`, and the clause's messages
-  that never take `with` as a unary message (`message`'s NewspeakNext
-  alternatives over `clauseUnaryMessage`, `clauseBinaryMessage` and
-  `clauseKeywordArgument`, the terminal `nameButNotWith`). A production
+  `extends` begins but the unary pattern `extends` before a `{`
+  (`classFactory`, a PEG point at both alternatives), the superclass
+  clause after `extends` with its mixin applications after `with`
+  inside NewspeakNext's `inheritanceListAndOrBody`, and the clause's
+  messages, which take `with` as a unary message only before a `{`
+  (`message`'s NewspeakNext alternatives over `clauseUnaryMessage`,
+  `clauseBinaryMessage` and `clauseKeywordArgument`, the terminal
+  `nameButNotWith`, and the PEG points `messageWithNext` and
+  `clauseUnaryMessageWith`, whose premise `beginsWithLeftBrace` is the
+  `&"{"`) -- and its contextual words: a primary that is a name, a PEG
+  point of its own, is no `object` before a `{` or `extends`
+  (`primaryNameNext`'s premise `beginsWithObjectLiteral`), where the PEG
+  throws `syntax.gap.object-literal` before the name
+  (`r[syntax.next.unreserved-word]`). A production
   only NewspeakNext reaches stands in Newspeak3's table too, since every
   production has an alternative in both, so the mixin applications have
   no production of their own: its superclass clause followed by `with`
   would put `with` in Newspeak3's follow of the clause, whose message may
-  send `with`. `extends` and `with` are shapes of their own, 57 and 58,
-  after every other kind's, so that no shape was renumbered
-  (`headerWords`), and the class-side lemma, about Newspeak3's second
+  send `with`. `extends`, `with` and `object` are shapes of their own,
+  57, 58 and 59, after every other kind's, so that no shape was
+  renumbered (`headerWords`); the PEG's analysis reads a throw over a
+  negative predicate, `!x^r`, as throwing only where `x` may succeed or
+  throw (`startsOf`), so that the object literal's refusal before the
+  primary's name leaves the other first tokens to settle the primary's
+  alternatives; and the class-side lemma, about Newspeak3's second
   alternative, takes the dialect to be Newspeak3 where it compares the
   declaration's pieces (`ClassSide.lean`). The tables the
   kernel checks the PEG against stay one over both dialects where a
@@ -1707,13 +1719,16 @@ a throw or a level to what it holds, `x+` to `x` followed by `x*` -- and
 meaning, that a success derives its erased items wherever every
 nonterminal it called derives its tree (`CallsDerive`). Where the
 relation's constructor is the alternative's items, `derives_of_items`
-makes the node at once; at the eleven PEG points (`pegPoint`) a bridge
+makes the node at once; at the PEG points (`pegPoint`) a bridge
 reads the premise off the predicate the PEG checked: the compilation
 unit's guard and the language id it did or did not find
 (`bridge_compilationUnit`, `languageId_failure_not_begins`), the
 language id's two forms, the inheritance clause without a prefix, the
 access modifier a method, a lazy slot or a slot definition did not take,
 the first tokens of the message after `super` (`messageBegins_success`),
+the `{` after a factory's `extends` and a clause's unary `with`
+(`EvaluatesSequence.brace_last`), the object literal a primary's name
+does not begin (`bridge_primaryName`),
 the end of a `||` selector's joined special tokens, and an instance
 side's members, each a nested class or read behind `!([accessModifier]
 "class" name)` -- where no class head begins the input, so from
@@ -2242,7 +2257,17 @@ lockstep clause (`instanceSideExclusion_holds`). And
 inside the primary's level and the `&` where `beginsWithMessage` says a
 message's first tokens follow (`messageBegins_succeeds`), and its
 earlier alternatives, each a level, fail inside it, since `super`'s
-shape begins none of them. The class declaration's and the slot
+shape begins none of them; `primary_name_pointComplete` reads the name
+and its type arguments inside the level, in NewspeakNext after the `!`
+that `beginsWithObjectLiteral` passes (`objectLiteralBegins_fails`).
+`classFactory_extends_pointComplete`, `message_with_pointComplete` and
+`clauseUnaryMessage_with_pointComplete` read `extends` or `with` and the
+`&"{"` (`leftBrace_succeeds`), their earlier alternatives failing at the
+word: the factory's `!"extends"`, a clause's `(name but not "with")`
+after the same `<-:`, and the message's other alternatives by its shape
+but the generic keyword's, which reads `with` and fails at the `{`
+where its type arguments' `[` is expected
+(`genericKeyword_fails_at_brace`). The class declaration's and the slot
 section's second alternatives are proved by one theorem,
 `secondAlternative_pointComplete`: the node's negative premise
 (`FirstAlternativeTooDeep`, below) says no reading through the first

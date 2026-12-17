@@ -150,6 +150,18 @@ impl<'a> Parser<'a> {
                         expression
                     }
                     _ => {
+                        // `object {` and `object extends` begin a NewspeakNext
+                        // object literal, which ns-next does not parse yet
+                        // (`r[syntax.next.unreserved-word]`,
+                        // `r[syntax.gap.object-literal]`); `object` before
+                        // anything else is a name.
+                        if self.at_object_literal() {
+                            self.push_refusal(
+                                token.span,
+                                "object literals are not supported (§5.1.10)",
+                                "syntax.gap.object-literal",
+                            );
+                        }
                         let identifier = self.identifier();
                         self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)))
                     }
@@ -672,8 +684,22 @@ impl<'a> Parser<'a> {
     /// Whether the cursor is at a `with` a NewspeakNext superclass
     /// clause's message reads as the start of the next mixin application,
     /// never as a unary message (`Parser::mixin_word_depth`).
+    /// A `with` before a `{` is a unary message `with`, which the class
+    /// body follows (`r[syntax.next.unreserved-word]`): two tokens decide.
     pub(super) fn at_mixin_word(&self) -> bool {
-        self.mixin_word_depth == Some(self.depth) && self.at_word("with")
+        self.mixin_word_depth == Some(self.depth)
+            && self.at_word("with")
+            && self.kind_at(self.position + 1) != TokenKind::LeftBrace
+    }
+
+    /// Whether a NewspeakNext object literal begins at the cursor: `object`
+    /// before a `{` or `extends`, two tokens deciding
+    /// (`r[syntax.next.unreserved-word]`).
+    fn at_object_literal(&self) -> bool {
+        self.dialect == Dialect::NewspeakNext
+            && self.at_word("object")
+            && (self.kind_at(self.position + 1) == TokenKind::LeftBrace
+                || self.word_at(self.position + 1, "extends"))
     }
 
     fn parse_unary_messages(&mut self, mut receiver: Expression) -> Expression {
