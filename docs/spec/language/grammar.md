@@ -1687,9 +1687,10 @@ NewspeakNext's words `class`, `public`, `protected`, `private`, `lazy`,
 do ([`syntax.reserved-word`](#r-syntax.reserved-word)): each is a name
 wherever a name may stand, and the token after it decides where it is
 the word. At a member's start, `class` before a name begins a nested
-class and before a `{` is a method's unary pattern,
-`class Inner {} {}` and `class { ^1 }`, an access modifier before it
-alike, `public class { ^1 }`; an access modifier and `lazy` decide as
+class and before anything else is a method's pattern,
+`class Inner {} {}` beside `class { ^1 }`, `class[T] { ^1 }` and
+`class: x { ^x }`, an access modifier before it alike,
+`public class { ^1 }`; an access modifier and `lazy` decide as
 Newspeak3's do ([`syntax.slot-definition`](#r-syntax.slot-definition),
 [`syntax.lazy-slot`](#r-syntax.lazy-slot)), `lazy { ^1 }` a method.
 After a class's name or its type parameters, `extends` before a `{` is
@@ -1704,7 +1705,10 @@ object literal, refused as the gap
 [`syntax.gap.object-literal`](#r-syntax.gap.object-literal) says,
 `^object {} {}` and `x: object extends P {} {}`, and before anything
 else is a name, `object foo`, `^object`; so `object := 1` is refused as
-`x := 1` is. Two tokens decide `class`, `extends`, `with` and `object`:
+`x := 1` is. A keyword argument is a primary's place, so
+`class A extends S new: object {} {}` is refused as an object literal,
+and a name `object` there is written `new: (object)`; a superclass's
+name is no primary, so `class A extends object {} {}` is accepted. Two tokens decide `class`, `extends`, `with` and `object`:
 no reading of them is tried and dropped.
 
 ## Gaps
