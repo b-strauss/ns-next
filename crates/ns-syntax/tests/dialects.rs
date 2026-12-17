@@ -1452,6 +1452,18 @@ fn with_before_a_brace_is_the_unary_message_with() {
     );
 }
 
+/// After `outer` the `with` is the enclosing class's name, which an outer
+/// send requires, never the next mixin application.
+// spec: syntax.next.unreserved-word
+// spec: syntax.outer.send
+#[test]
+fn with_after_outer_names_the_enclosing_class() {
+    same_class(
+        "class A { } { class B extends S with M at: outer with arg. }",
+        "class A = ( ) ( class B = S <: M at: outer with arg. )",
+    );
+}
+
 /// `object` is a name wherever it begins no object literal: before a
 /// message, as an argument, as a slot, a parameter, a method and a
 /// superclass.

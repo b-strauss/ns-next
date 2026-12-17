@@ -1572,6 +1572,46 @@ fn a_newspeaknext_object_literal_is_refused_as_a_gap() {
     );
 }
 
+/// After a superclass clause's one message a `with` begins a mixin
+/// application even before a `{`, refused there as a `with` followed by no
+/// clause; only a clause without a message sends it `with`.
+// spec: syntax.next.unreserved-word
+// spec: syntax.next.mixin-application
+// spec: syntax.type
+#[test]
+fn a_with_after_a_clauses_message_begins_a_mixin_application() {
+    assert_refused(
+        "NewspeakNext\nclass A extends S new with { } { }",
+        "expected a name to name a superclass, found LeftBrace",
+        "syntax.next.mixin-application",
+    );
+    // A generic keyword commits at its `[`, a `with`'s too.
+    let Err(diagnostics) = ns_syntax::parse("NewspeakNext\nclass A extends S with [ (x ] { } { }")
+    else {
+        panic!("type arguments that do not derive are refused");
+    };
+    assert_eq!(diagnostics[0].rule, "syntax.type");
+}
+
+/// A reserved word is refused as a superclass's name after the
+/// parenthesized receiver and as a unary message in a mixin application's
+/// message, as it is anywhere a name or a selector stands.
+// spec: syntax.reserved-word
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_reserved_word_is_refused_in_a_newspeaknext_clause() {
+    assert_refused(
+        "NewspeakNext\nclass A extends (a) true { } { }",
+        "`true` is a reserved word",
+        "syntax.reserved-word",
+    );
+    assert_refused(
+        &in_next_class("class B extends S with M at: super outer."),
+        "`outer` is a reserved word",
+        "syntax.reserved-word",
+    );
+}
+
 /// `object` before anything but a `{` or `extends` is a name, refused only
 /// where any name is: `object := 1` as `x := 1`.
 // spec: syntax.next.unreserved-word

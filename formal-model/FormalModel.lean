@@ -15,6 +15,7 @@ import FormalModel.Lexical.TextDialect
 import FormalModel.Lexical.Generate
 import FormalModel.Lexical.GenerateSteps
 import FormalModel.Lexical.GenerateProofs
+import FormalModel.Lexical.GenerateInterpolations
 import FormalModel.Grammar.Alphabet
 import FormalModel.Grammar.Syntax
 import FormalModel.Grammar.Derivation

@@ -58,11 +58,14 @@ def setterTarget (token : GrammarToken) : String :=
 
 /-- The rules of the reserved-word condition a node breaks
 (`r[syntax.reserved-word]`): a reserved word naming a parameter, a block
-parameter, a slot or a temporary (`slotName`), a class, a superclass, an
+parameter, a slot or a temporary (`slotName`), a class, a superclass --
+the name after a NewspeakNext clause's parenthesized receiver among
+them --, an
 enclosing class after `outer` in a superclass clause or an outer send, a
 type parameter or a method (a unary message pattern's selector),
 assigned by a setter keyword, or standing as a unary message's selector,
-a superclass clause's among them.
+a superclass clause's among them -- in NewspeakNext a
+`clauseUnaryMessage`.
 The places of a type -- a type primary's name, a where clause entry's
 name and its message form's unary selector -- and a generic keyword's
 name take one, and `primary`'s name never derives one. -/
@@ -72,6 +75,7 @@ def reservedWordRefused : Nonterminal → Nat → DerivationForest → Bool
   | .slotName, _, children => reservedName children.firstLeaf
   | .classDeclaration, _, children => reservedName children.leafAfterClass
   | .inheritanceClause, _, children => reservedName children.firstLeaf
+  | .receiverClause, 1, children => reservedName (children.leaves[2]?)
   | .inheritancePrefix, 0, children => reservedName (children.leaves[1]?)
   | .typeParameter, _, children => reservedName children.firstLeaf
   | .classTypeParameters, 0, children => children.leaves.any TokenCondition.isReservedWord
@@ -83,6 +87,9 @@ def reservedWordRefused : Nonterminal → Nat → DerivationForest → Bool
     children.leaves.any fun token =>
       token.kind == .setterKeyword && Lexical.isReservedWord (setterTarget token)
   | .unaryMessage, _, children =>
+    children.leaves.any fun token =>
+      token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
+  | .clauseUnaryMessage, _, children =>
     children.leaves.any fun token =>
       token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
   | .message, 0, children => children.leaves.any TokenCondition.isReservedWord

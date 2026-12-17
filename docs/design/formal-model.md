@@ -964,7 +964,8 @@ named by the declarations that state it in a `-- spec:` line, about
   production states one rule and takes no dialect: a NewspeakNext rule
   that differs is a `LexicalName` of its own, `lex.next.*`.
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
-  `GenerateProofs.lean`): "The differential run", below.
+  `GenerateProofs.lean`, `GenerateInterpolations.lean`): "The
+  differential run", below.
 
 Every theorem the lexical model declares depends on Lean's standard
 axioms only.
@@ -2609,7 +2610,7 @@ NewspeakNext text beginning with its language id and a line feed
 (`dialectHeader`), so that both lexers read it in its dialect. Random
 sequences of *atoms* -- a token, a run of whitespace or a comment, each
 spelled concretely -- drawn with Plausible's `Gen` from a catalogue of
-133 read alike in both dialects, for Newspeak3 its `||`, `<:`,
+137 read alike in both dialects, for Newspeak3 its `||`, `<:`,
 `'it''s'` and `"""` besides (`newspeak3Atoms`), and for NewspeakNext 12
 numbers of its own (`nextNumberAtoms`) -- separators in every run of a
 number, each base prefix, `0x0` -- which Newspeak3 reads as several
@@ -2820,25 +2821,47 @@ tab and comments, `arrange` putting a space where two would touch; the
 first two programs hold a unary and a binary chain of 20,000 messages,
 as long as
 [issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)'s.
-A draft is written only where a decidable check holds -- its atoms
-in the catalogue of the dialect its text is read in, its arrangement
-one `arrange` joins, its text within the source limit, and the reference parser accepting its tree -- and such a
+A NewspeakNext program draws interpolated strings too: their heads,
+middles and tails are no atoms of the catalogue, since how a middle or a
+tail is read depends on the interpolations open around it, but
+`interpolationAtoms` beside it (`Lexical/Generate.lean`) -- a head of
+either quote, a middle and a tail of either quote, each with an empty
+text, one character and one outside ASCII, none holding a `\`, a quote
+or a line break -- and the walk takes primary's interpolation
+alternative as any other, its tail of the innermost open string's
+quote, and between two tokens inside an interpolation draws only a
+space, a tab or a comment of one line, since a one-line string holds no
+line break (`separatorChoicesOnOneLine`). A draft is written only where
+a decidable check holds -- its atoms the catalogue's of the dialect its
+text is read in or, in NewspeakNext, an interpolated string's parts
+(`programAtomsOf`), its arrangement one `arrange` joins, its
+interpolations closing in order as the lexer's stack would read them
+(`interpolationsClose`: a head opens one, a middle or a tail stands where
+its expression holds no `(` open, a tail is of its string's quote, and
+inside one no atom holds a line break), its text within the source
+limit, and the reference parser accepting its tree -- and such a
 program prints as a text `parseText` accepts with exactly the tree the
 walk built (`parseText_print`, `GenerateProofs.lean`, and with it a
 `Valid` tree in the dialect its id selects), so a failed comparison is
-never the generator's fault; about half the drafts fail the check,
+never the generator's fault; about two drafts in five fail the check,
 most of them at a `super` or a label the walk does not look ahead for.
-An interpolated string is drawn in no program: the catalogue has no
-atom of a head, a middle or a tail, whose reading depends on the
-interpolations open around it and so on no atom alone, and a draft whose
-walk takes NewspeakNext's interpolation alternative finds no atom there
-and fails the check; the fixtures and the long inputs hold
-interpolations, to the nesting limit and past it.
-Beside each program stand four near misses, about which nothing is
+The lexical part of that rests on `lex_print_interpolated`
+(`Lexical/GenerateInterpolations.lean`): the reading follows the
+lexer's stack of open interpolations with the generator's own
+(`Represents`, `interpolationStep`), a catalogue atom inside an
+interpolation read as outside it -- no `)` of its own closes the
+interpolation, a `(` and a `)` counted, none holding a line break --, a
+head opening an interpolation of its quote, and a middle or a tail,
+its `)` reached where the expression holds no `(` open, reading the
+string's text to its `\(` or its quote whatever follows.
+Beside each program stand six near misses, about which nothing is
 claimed: a token deleted, two neighbouring tokens swapped, a name made a
-reserved word, and a header no dialect has -- `class`, an access
+reserved word, a header no dialect has -- `class`, an access
 modifier or another name as the language id, in place of the program's
-own or before its first token. No program the walk draws is so headed:
+own or before its first token --, an interpolation left open, its
+string's last tail deleted or, in a program with none, a head put before
+a token, and an interpolation's `)` dropped, a middle's or a tail's or,
+in a program with neither, a `)` token deleted. No program the walk draws is so headed:
 such an id selects no dialect, and the text is refused
 (`r[syntax.language-id.unknown]`), so the headers stand among the near
 misses, beside the fixtures that pin each. And every sequence of up to
@@ -2864,8 +2887,8 @@ hypothesis; SmallCheck); four tokens would write 39 times as many
 files. The gate draws 10,000 programs from a seed fresh at every run,
 which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
 with the near misses and the 304,400 framed sequences into
-`target/formal-model/generated-programs/`, 354,400 files, never
-committed, and compares 415,280, the code bodies once in each dialect;
+`target/formal-model/generated-programs/`, 374,400 files, never
+committed, and compares 435,280, the code bodies once in each dialect;
 `generate-syntax` exits with status 1 and the gate fails where fewer
 were written than asked, as for the texts. They are compared as the
 sources are, by `dump-syntax` and `syntax-differential`, and then, with
@@ -2873,14 +2896,13 @@ the texts, by the plugin's `lexerComparisonTest`, to which
 `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-15: 10,000 programs from 19,056 drafts, 3,345
-headed by `Newspeak3`, 3,337 by `NewspeakNext` and 3,318 by none, and
-40,000 near misses, the 304,400 sequences, 415,280 compared, 34,839
-accepted and 380,441 refused, the counts varying with the seed; no
-disagreement. The programs took about 95 seconds on the development
-machine, their writing 50 and the model's comparison 46; the plugin's
-one run over the texts and the programs took 72 seconds, the build of
-the debug binary it starts 43 of them. The runs before it
+The last run, on 2026-12-17: 10,000 programs from 16,376 drafts, 3,327
+headed by `Newspeak3`, 3,387 by `NewspeakNext` and 3,286 by none, and
+60,000 near misses, the 304,400 sequences, 435,280 compared, 32,377
+accepted and 402,903 refused, the counts varying with the seed; no
+disagreement. The programs' writing took 53 seconds on the development
+machine, and the plugin's one run over the texts and the programs 76.
+The runs before it
 found the defects of `ns-syntax` the book's grammar named -- a refusal
 under another rule than the one its PEG meets first, a text accepted
 the grammar derives nothing from -- and one language question, decision

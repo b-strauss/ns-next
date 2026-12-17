@@ -43,7 +43,7 @@ pub const PLUGIN_PROGRAMS_VARIABLE: &str = "NS_NEXT_GENERATED_SYNTAX_PROGRAMS";
 
 /// How many near misses the generator writes beside each random program:
 /// `nearMissesPerProgram` in `Grammar/Generate.lean`.
-const NEAR_MISSES_PER_PROGRAM: u64 = 4;
+const NEAR_MISSES_PER_PROGRAM: u64 = 6;
 
 /// How many tokens the reduced token alphabet holds: `tokenAlphabet` in
 /// `Grammar/Generate.lean`, whose length a theorem there pins.
@@ -142,16 +142,16 @@ mod tests {
     use super::*;
 
     /// The count the gate holds `generate-syntax` to: every program with
-    /// its four near misses, and the sequences of lengths 0 to 3 over 39
+    /// its six near misses, and the sequences of lengths 0 to 3 over 39
     /// tokens in each of five frames: a code body, and a class header and
     /// an instance side in a module of each dialect.
     #[test]
     fn the_expected_files_count_programs_near_misses_and_framed_sequences() {
         assert_eq!(expected_files(0, 0), 5);
-        assert_eq!(expected_files(10, 1), 50 + 5 * 40);
+        assert_eq!(expected_files(10, 1), 70 + 5 * 40);
         assert_eq!(
             expected_files(10_000, 3),
-            50_000 + 5 * (1 + 39 + 39 * 39 + 39 * 39 * 39)
+            70_000 + 5 * (1 + 39 + 39 * 39 + 39 * 39 * 39)
         );
     }
 

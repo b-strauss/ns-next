@@ -23,8 +23,10 @@ in three families:
   drawn in that dialect's programs, two of every run's programs
   holding a chain of messages as long
   as [issue 277](../../../docs/issues/0277-valid-method-whose-body-is-one-long-chain.md)'s;
-  each derivation is printed as the lexical catalogue's atoms with
-  whitespace or a comment between two tokens, and kept only where the
+  each derivation is printed as the lexical catalogue's atoms, and in
+  NewspeakNext an interpolated string's parts (`programAtomsOf`), with
+  whitespace or a comment between two tokens, of one line inside a
+  one-line string's interpolation, and kept only where the
   reference parser reads the printed tokens back as exactly the tree
   the walk derived (`claimCheck`), so that every program written is
   one `parseText_print` speaks of (`GenerateProofs.lean`);
@@ -177,13 +179,15 @@ lexical generator proves (`lex_print`). -/
 def GeneratedProgram.tokens (program : GeneratedProgram) : List GrammarToken :=
   tokensOf program.text (reading program.atoms)
 
-/-- What a written program is claimed to be: atoms of the catalogue of
-the dialect its text is read in (`catalogueOf`), every two neighbours
-of which may touch, a text within the lexer's bound, and terminals the
-reference parser accepts with exactly the program's tree. -/
+/-- What a written program is claimed to be: atoms a program of the
+dialect its text is read in prints (`programAtomsOf`), every two
+neighbours of which may touch and every interpolation of which closes
+in order (`interpolationsClose`), a text within the lexer's bound, and
+terminals the reference parser accepts with exactly the program's tree. -/
 def GeneratedProgram.Claimed (program : GeneratedProgram) : Prop :=
-  (∀ atom ∈ program.atoms, atom ∈ catalogueOf (dialectOfText program.text)) ∧
+  (∀ atom ∈ program.atoms, atom ∈ programAtomsOf (dialectOfText program.text)) ∧
     chainJoinable program.atoms = true ∧
+    interpolationsClose program.atoms = true ∧
     program.text.utf8ByteSize ≤ maximumSourceBytes ∧
     (parseModule program.tokens).Accepted program.tree
 
@@ -192,8 +196,9 @@ loop. -/
 def claimCheck (program : GeneratedProgram) : Bool :=
   -- The dialect is decided once: the text is as long as the program.
   let dialect := dialectOfText program.text
-  program.atoms.all (fun atom => decide (atom ∈ catalogueOf dialect)) &&
+  program.atoms.all (fun atom => decide (atom ∈ programAtomsOf dialect)) &&
     chainJoinable program.atoms &&
+    interpolationsClose program.atoms &&
     decide (program.text.utf8ByteSize ≤ maximumSourceBytes) &&
     acceptsTree (parseModule program.tokens) program.tree
 
@@ -201,7 +206,8 @@ theorem claimCheck_claimed {program : GeneratedProgram} (checked : claimCheck pr
     program.Claimed := by
   unfold claimCheck at checked
   simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at checked
-  exact ⟨checked.1.1.1, checked.1.1.2, checked.1.2, acceptsTree_accepted checked.2⟩
+  exact ⟨checked.1.1.1.1, checked.1.1.1.2, checked.1.1.2, checked.1.2,
+    acceptsTree_accepted checked.2⟩
 
 /-- A program that holds its claim, the only kind the generator yields. -/
 abbrev ClaimedProgram := { program : GeneratedProgram // program.Claimed }
@@ -218,10 +224,11 @@ def atomsOfKind (kind : TokenKind) : List Atom :=
   catalogue.filter fun atom => atom.kind == .token kind
 
 /-- The token atoms of a kind a program of `dialect` may hold, in the
-order of its catalogue (`catalogueOf`): Newspeak3's `||` and `<:`, and
-NewspeakNext's `||` and the selectors its bars begin. -/
+order of the atoms it prints (`programAtomsOf`): Newspeak3's `||` and
+`<:`, NewspeakNext's `||`, the selectors its bars begin and an
+interpolated string's heads, middles and tails. -/
 def atomsOfKindIn (dialect : Dialect) (kind : TokenKind) : List Atom :=
-  (catalogueOf dialect).filter fun atom => atom.kind == .token kind
+  (programAtomsOf dialect).filter fun atom => atom.kind == .token kind
 
 /-- The catalogue's identifier spelled `spelling`, none where it has
 none. -/
@@ -309,7 +316,8 @@ take, whether the last one is a token, how many tokens there are,
 whether the next token touches the one before, the chain still to
 place, whether the walk ran out of fuel, whether the module's
 class has not begun, whose access modifier is refused
-(`r[syntax.module-class-access]`), and the program's header. -/
+(`r[syntax.module-class-access]`), the program's header, and the quotes
+of the interpolated strings open, innermost first. -/
 structure Emission where
   reversedAtoms : List Atom := []
   position : Nat := 0
@@ -320,6 +328,7 @@ structure Emission where
   failed : Bool := false
   beforeModuleClass : Bool := true
   header : Header := .none
+  interpolations : List Char := []
 
 /-- The emission with `atom` printed after it. -/
 def Emission.emit (emission : Emission) (atom : Atom) : Emission :=
@@ -339,9 +348,15 @@ def Emission.emitToken (emission : Emission) (atom : Atom) : Emission × Grammar
     | _ => .identifier
   let token : GrammarToken := ⟨kind, String.ofList atom.spelling, emission.position,
     emission.position + bytesOf atom.spelling, emission.afterToken⟩
+  let interpolations :=
+    match kind, atom.spelling.head?, emission.interpolations with
+    | .stringHead, some quote, strings => quote :: strings
+    | .stringTail, _, _ :: outer => outer
+    | _, _, strings => strings
   ({ emission.emit atom with
       tokenCount := emission.tokenCount + 1, touchNext := false,
-      beforeModuleClass := emission.beforeModuleClass && kind != .classWord }, token)
+      beforeModuleClass := emission.beforeModuleClass && kind != .classWord,
+      interpolations }, token)
 
 /-- The separators a draw may put between two tokens, from the
 catalogue: whitespace of three kinds, a comment, the empty comment, and
@@ -351,6 +366,14 @@ def separatorChoices : List (List Atom) :=
     [whitespaceAtom " "], [whitespaceAtom " "], [whitespaceAtom " "], [whitespaceAtom "\n"],
     [whitespaceAtom "\n"], [whitespaceAtom "\t"], [commentAtom false "(* x *)"],
     [commentAtom false "(**)"], [lineCommentAtom "/// x", whitespaceAtom "\n"]]
+
+/-- The separators a draw may put between two tokens inside a one-line
+string's interpolation, which holds no line break
+(`r[lex.next.string.interpolation]`): a space, a tab and the comments
+of one line. -/
+def separatorChoicesOnOneLine : List (List Atom) :=
+  [[whitespaceAtom " "], [whitespaceAtom " "], [whitespaceAtom " "], [whitespaceAtom " "],
+    [whitespaceAtom "\t"], [commentAtom false "(* x *)"], [commentAtom false "(**)"]]
 
 /-- The emission with `separator` printed where the last token allows its
 first character, a space otherwise, which every token allows. -/
@@ -370,9 +393,12 @@ def drawToken (atom : Atom) : Draw GrammarToken := do
   let emission ← get
   let separated ←
     if emission.reversedAtoms.isEmpty || emission.touchNext then pure emission
-    else do
+    else if emission.interpolations.isEmpty then do
       let index ← (Gen.chooseNatLt 0 separatorChoices.length (by decide) : Gen _)
       pure (emission.separate (separatorChoices.getD index.val []))
+    else do
+      let index ← (Gen.chooseNatLt 0 separatorChoicesOnOneLine.length (by decide) : Gen _)
+      pure (emission.separate (separatorChoicesOnOneLine.getD index.val []))
   let (next, token) := separated.emitToken atom
   set next
   return token
@@ -585,7 +611,11 @@ def walk (bounds : Bounds) (fuel : Nat) (place : Place) (expression : PegExpress
     Draw (List DerivationTree) :=
   match expression with
   | .terminal terminal => do
-    match ← (drawElement (terminalAtoms (← get).header.dialect terminal) : Gen _) with
+    let emission ← get
+    -- A tail closes the innermost interpolation, so it is of its quote.
+    let atoms := (terminalAtoms emission.header.dialect terminal).filter fun atom =>
+      atom.kind != .token .stringTail || atom.spelling.getLast? == emission.interpolations.head?
+    match ← (drawElement atoms : Gen _) with
     | some atom => return [.leaf (← drawToken atom)]
     | none =>
       modify fun emission => { emission with failed := true }
@@ -714,9 +744,12 @@ def unknownHeaderAtoms : List Atom :=
     atomsOfKind .privateWord ++ identifierAtom "zA9_"
 
 /-- The near misses of a program, each drawn afresh: a token deleted, a
-token swapped with the next one, a reserved word in place of a name, and
-a language id no dialect has in place of the program's own or before its
-first token where it has none; nothing is claimed about them. -/
+token swapped with the next one, a reserved word in place of a name, a
+language id no dialect has in place of the program's own or before its
+first token where it has none, an interpolation left open -- its string's
+last tail deleted, or a head put before a token where no string
+interpolates -- and an interpolation's `)` dropped -- a middle's or a
+tail's, or else a `)` token deleted; nothing is claimed about them. -/
 def nearMisses (atoms : List Atom) : Gen (List Mutation) := do
   let array := atoms.toArray
   let tokens := tokenIndices array
@@ -744,11 +777,29 @@ def nearMisses (atoms : List Atom) : Gen (List Mutation) := do
       if array.getD first (whitespaceAtom " ") ∈ languageIdAtoms then array.set! first header
       else (array.toList.take first ++ [header, whitespaceAtom " "] ++ array.toList.drop first).toArray
     | _, _ => array
+  let kindAt := fun (kind : TokenKind) =>
+    tokens.toList.filter fun index => (array.getD index (whitespaceAtom " ")).kind == .token kind
+  let tails := kindAt .stringTail
+  let insertedAt ← drawElement tokens.toList
+  let unclosed := match tails.getLast?, insertedAt with
+    | some index, _ => array.eraseIdxIfInBounds index
+    | none, some index =>
+      (array.toList.take index ++ (InterpolationShape.head '"' []).atom :: array.toList.drop index).toArray
+    | none, none => array
+  let closers ← drawElement (kindAt .stringMiddle ++ tails)
+  let parenthesisAt ← drawElement (kindAt .rightParenthesis)
+  let dropped := match closers, parenthesisAt with
+    | some index, _ =>
+      let closer := array.getD index (whitespaceAtom " ")
+      array.set! index { closer with spelling := closer.spelling.drop 1 }
+    | none, some index => array.eraseIdxIfInBounds index
+    | none, none => array
   return [⟨"deleted", spellingOfArray deleted⟩, ⟨"swapped", spellingOfArray swapped⟩,
-    ⟨"reserved", spellingOfArray reserved⟩, ⟨"header", spellingOfArray headed⟩]
+    ⟨"reserved", spellingOfArray reserved⟩, ⟨"header", spellingOfArray headed⟩,
+    ⟨"unclosed", spellingOfArray unclosed⟩, ⟨"dropped", spellingOfArray dropped⟩]
 
 /-- How many near misses `nearMisses` makes of each program. -/
-def nearMissesPerProgram : Nat := 4
+def nearMissesPerProgram : Nat := 6
 
 /-! ## Random programs -/
 

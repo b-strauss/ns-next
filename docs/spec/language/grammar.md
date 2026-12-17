@@ -1944,7 +1944,13 @@ the superclass clause
 ([`syntax.next.class-declaration`](#r-syntax.next.class-declaration)).
 In a superclass clause's message, `with` before a `{` is the unary
 message `with`, and before anything else begins a mixin application
-([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause)).
+([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause));
+after the clause's one message, `with` begins a mixin application
+before a `{` too, so `class A extends S new with {} {}` is refused as
+a `with` followed by no clause
+([`syntax.next.mixin-application`](#r-syntax.next.mixin-application)),
+and after `outer` it is the enclosing class's name,
+`class B extends S with M at: outer with arg.`
 Where a primary stands, `object` before a `{` or `extends` begins an
 object literal, refused as the gap
 [`syntax.gap.object-literal`](#r-syntax.gap.object-literal) says,

@@ -1703,7 +1703,13 @@ impl<'a> Parser<'a> {
     /// binaryMsg`): at most one message to the class the receiver names, whose
     /// arguments may be any binary or unary expressions.
     fn parse_trailing_sends(&mut self, out: &mut Vec<MessageSend>, end_rule: &'static str) {
-        if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
+        // A generic keyword commits at its `[`: type arguments that do not
+        // derive throw their label (`r[syntax.type]`), after a NewspeakNext
+        // `with` too, which no unary message takes.
+        if self.at_kind(TokenKind::Keyword)
+            || self.at_generic_keyword()
+            || self.at_throwing_type_arguments()
+        {
             let start = self.current().span;
             let (selector, selector_spans, arguments, type_arguments, end) =
                 self.parse_keyword_parts(start);
@@ -1752,7 +1758,13 @@ impl<'a> Parser<'a> {
                 arguments: vec![argument],
             });
         }
-        if (self.at_name() && !self.at_mixin_word())
+        // After the message a `with` begins the next mixin application
+        // even before a `{`, where the mixin application refuses it
+        // (`r[syntax.next.mixin-application]`): only a clause without a
+        // message sends it `with`.
+        let mixin_word_after_message =
+            self.mixin_word_depth == Some(self.depth) && self.at_word("with");
+        if (self.at_name() && !mixin_word_after_message)
             || self.at_binary_operator()
             || self.at_kind(TokenKind::Keyword)
         {

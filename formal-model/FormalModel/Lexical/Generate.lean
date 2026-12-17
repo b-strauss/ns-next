@@ -176,7 +176,9 @@ def wordAtoms : List Atom :=
     tokenAtom .identifier "arg" .word, tokenAtom .identifier "of" .word,
     tokenAtom .identifier "message" .word, tokenAtom .identifier "receiverType" .word,
     tokenAtom .identifier "returnType" .word, tokenAtom .identifier "Newspeak3" .word,
-    tokenAtom .identifier "NewspeakNext" .word,
+    tokenAtom .identifier "NewspeakNext" .word, tokenAtom .identifier "extends" .word,
+    tokenAtom .identifier "with" .word, tokenAtom .identifier "object" .word,
+    tokenAtom .identifier "satisfies" .word,
     tokenAtom .classWord "class" .word, tokenAtom .publicWord "public" .word,
     tokenAtom .protectedWord "protected" .word, tokenAtom .privateWord "private" .word,
     tokenAtom .symbol "#a" .word, tokenAtom .symbol "#class" .word,
@@ -376,7 +378,7 @@ set_option maxRecDepth 4096 in
 /-- The catalogue's size, which `docs/design/formal-model.md` states
 ("The differential run"): an atom added or removed fails this line, so
 that the document is corrected with it. -/
-theorem catalogue_length : catalogue.length = 133 := rfl
+theorem catalogue_length : catalogue.length = 137 := rfl
 
 /-- The atoms a generated sequence of `dialect` is drawn from: the
 catalogue, read alike in both dialects, and each dialect's own besides:
@@ -415,6 +417,119 @@ def firstCharacters : List Char :=
     '-', '+', '<', '=', '/',
     '*', ',', '@', '~', '\\', '&', '%', '?', '|', '(', ')', '[', ']', '{', '}', '^', '.', ';',
     ':', '>', '0', '1', '2', '3', '\'', '"', ' ', '\n', '\t', '\r', '\x0c']
+
+/-! ## Interpolated strings
+
+A NewspeakNext one-line string's interpolation is read as a head, the
+expression's own tokens and a middle or a tail
+(`r[lex.next.string.interpolation]`): how a middle or a tail is read
+depends on the interpolations open around it, so neither is an atom of
+the catalogue, which an atom reads as itself wherever it stands.
+The generated programs (`Grammar/Generate.lean`) print them in the
+order an interpolation's expression gives them, which `interpolationStep`
+follows: a head opens an interpolation, a middle stands only where the
+innermost one's expression has no `(` open, a tail closes it, of the
+string's own quote, and inside one no atom holds a line break, since
+the string stands on one line. Their texts hold no `\`, quote or line
+break, so that each is read to its `\(` or its quote whatever follows. -/
+
+/-- The parts of an interpolated string a generated program prints: a
+head of a quote, a middle, and a tail of a quote, each with its text. -/
+inductive InterpolationShape where
+  | head (quote : Char) (text : List Char)
+  | middle (text : List Char)
+  | tail (quote : Char) (text : List Char)
+  deriving DecidableEq, Repr
+
+/-- The characters an interpolated string's quote may be. -/
+def interpolationQuotes : List Char := ['\'', '"']
+
+/-- A text that no scanner of a one-line string stops in: no `\`, no
+quote of either kind and no line break. -/
+def isPlainText (text : List Char) : Bool :=
+  text.all fun character =>
+    character != '\\' && !interpolationQuotes.contains character && !isLineBreak character
+
+/-- Whether a shape is one `lexFrom_spellingOf_interpolated` speaks of:
+its quote one of a string's, its text plain. -/
+def InterpolationShape.isWellFormed : InterpolationShape → Bool
+  | .head quote text | .tail quote text => interpolationQuotes.contains quote && isPlainText text
+  | .middle text => isPlainText text
+
+/-- A shape's atom: a head is its quote, its text and `\(`; a middle `)`,
+its text and `\(`; a tail `)`, its text and its quote. What follows any
+of them leaves it as it is. -/
+def InterpolationShape.atom : InterpolationShape → Atom
+  | .head quote text => ⟨.token .stringHead, quote :: text ++ ['\\', '('], .anything⟩
+  | .middle text => ⟨.token .stringMiddle, ')' :: text ++ ['\\', '('], .anything⟩
+  | .tail quote text => ⟨.token .stringTail, ')' :: text ++ [quote], .anything⟩
+
+/-- The interpolated strings' parts a generated program prints: heads
+and tails of either quote, with an empty text, one character and one
+outside ASCII, and middles alike. -/
+def interpolationShapes : List InterpolationShape :=
+  [.head '\'' [], .head '\'' ['a'], .head '"' [], .head '"' ['é', ' '],
+    .middle [], .middle ['a', ' ', 'b'], .middle ['€'],
+    .tail '\'' [], .tail '\'' ['a'], .tail '"' [], .tail '"' [' ', 'é']]
+
+/-- Every shape is well formed. -/
+theorem interpolationShapes_wellFormed :
+    ∀ shape ∈ interpolationShapes, shape.isWellFormed = true := by
+  decide
+
+/-- The atoms of an interpolated string's parts. -/
+def interpolationAtoms : List Atom :=
+  interpolationShapes.map InterpolationShape.atom
+
+/-- The interpolations open where a sequence stands, innermost first:
+each one's quote and how many `(` its expression holds open. -/
+abbrev OpenStrings := List (Char × Nat)
+
+/-- The interpolations open after `atom`, or none where it may not stand:
+a head opens one; a middle stands where the innermost has no `(` open;
+a tail, of the innermost one's quote, closes it there; a `(` and a `)`
+inside one are counted, a `)` that would close it standing for none;
+and any other atom holds no line break inside one. -/
+def interpolationStep (strings : OpenStrings) (atom : Atom) : Option OpenStrings :=
+  if atom.kind == .token .stringHead then
+    atom.spelling.head?.map fun quote => (quote, 0) :: strings
+  else if atom.kind == .token .stringMiddle then
+    match strings with
+    | (quote, 0) :: outer => some ((quote, 0) :: outer)
+    | _ => none
+  else if atom.kind == .token .stringTail then
+    match strings with
+    | (quote, 0) :: outer => if atom.spelling.getLast? == some quote then some outer else none
+    | _ => none
+  else if atom.kind == .token .leftParenthesis then
+    match strings with
+    | (quote, count) :: outer => some ((quote, count + 1) :: outer)
+    | [] => some []
+  else if atom.kind == .token .rightParenthesis then
+    match strings with
+    | (quote, count + 1) :: outer => some ((quote, count) :: outer)
+    | (_, 0) :: _ => none
+    | [] => some []
+  else
+    match strings with
+    | [] => some []
+    | _ :: _ => if atom.spelling.any isLineBreak then none else some strings
+
+/-- The interpolations open after a sequence, from `strings`. -/
+def interpolationsAfter (strings : OpenStrings) : List Atom → Option OpenStrings
+  | [] => some strings
+  | atom :: rest => (interpolationStep strings atom).bind fun next => interpolationsAfter next rest
+
+/-- Whether every interpolation a sequence opens it closes, in order. -/
+def interpolationsClose (atoms : List Atom) : Bool :=
+  interpolationsAfter [] atoms == some []
+
+/-- The atoms a generated program of `dialect` prints: its catalogue's,
+and in NewspeakNext, whose strings interpolate, an interpolated string's
+parts besides (`Grammar/Generate.lean`). -/
+def programAtomsOf : Dialect → List Atom
+  | .newspeak3 => catalogueOf .newspeak3
+  | .newspeakNext => catalogueOf .newspeakNext ++ interpolationAtoms
 
 /-! ## Printing and reading -/
 

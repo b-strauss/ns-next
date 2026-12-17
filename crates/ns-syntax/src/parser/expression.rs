@@ -856,9 +856,6 @@ impl<'a> Parser<'a> {
             let eventual = self.eat_eventual_send_operator(None, |parser| {
                 parser.at_name() && !parser.at_mixin_word()
             });
-            if !self.at_name() || self.at_mixin_word() {
-                return receiver;
-            }
             // The name after `outer` is the enclosing class's
             // (`r[syntax.outer.send]`), though the tree sends it to
             // `outer` as a unary message: the refusal names that place.
@@ -866,6 +863,13 @@ impl<'a> Parser<'a> {
                 &receiver.kind,
                 ExpressionKind::Identifier(identifier) if identifier.name == "outer"
             );
+            // A `with` that would begin the next mixin application is the
+            // enclosing class's name after `outer`, which `outerSend →
+            // "outer" [typeArguments] name` requires
+            // (`r[syntax.next.mixin-application]`).
+            if !self.at_name() || (self.at_mixin_word() && !names_enclosing_class) {
+                return receiver;
+            }
             // `unaryMessage ← ["<-:"] name [typeArguments] !":"`: a
             // name, type arguments and `:` are a generic keyword, the
             // keyword message's (`r[syntax.generic-keyword]`) -- but for the

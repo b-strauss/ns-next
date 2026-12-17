@@ -671,6 +671,22 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   Panel () () )`: Newspeak3 reads the parentheses as the class header,
   and the name where the instance side begins is refused
   (`syntax.class-body`).
+- `modules/text-215.ns`, `NewspeakNext class W extends (a) true {} {}`:
+  a reserved word naming the superclass after the parentheses, refused
+  (`syntax.reserved-word`).
+- `modules/text-216.ns`, `NewspeakNext class A {} { class W extends B
+  with C at: super outer. }`: a reserved word as a unary message in a
+  mixin application's message, refused (`syntax.reserved-word`).
+- `modules/text-217.ns`, `NewspeakNext class A {} { class W extends B
+  with C at: outer with arg. }`: the `with` after `outer` names the
+  enclosing class, never the next mixin application
+  (`syntax.next.mixin-application`, `syntax.outer.send`).
+- `modules/text-218.ns`, `NewspeakNext class W extends B b with {} {}`:
+  after the clause's message a `with` begins a mixin application even
+  before a `{`, refused there (`syntax.next.mixin-application`).
+- `modules/text-219.ns`, `NewspeakNext class A extends S with [ (x ] {}
+  {}`: a `with` before type arguments that do not derive is a generic
+  keyword committed at its `[`, refused there (`syntax.type`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):

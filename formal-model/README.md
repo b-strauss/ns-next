@@ -96,7 +96,10 @@ the model is built, three and a half of them the generated inputs, and
   texts are spelled in (`Generate.lean`), each atom read as itself
   before whatever may follow it (`GenerateSteps.lean`), and every
   arranged sequence read back as its pieces (`lex_print_arranged`,
-  `GenerateProofs.lean`).
+  `GenerateProofs.lean`), and a NewspeakNext program's atoms with the
+  interpolated strings' parts among them read back as their pieces
+  where every interpolation closes (`lex_print_interpolated`,
+  `GenerateInterpolations.lean`).
 - `FormalModel/Grammar/`, the grammar, in the order the root imports it:
   - the alphabet, the lexer's tokens with their spellings, and the two
     token splits, each proved to cover the token it splits
