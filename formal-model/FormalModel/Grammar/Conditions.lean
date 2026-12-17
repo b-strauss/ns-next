@@ -48,52 +48,55 @@ def DerivationForest.leafAfterClass (children : DerivationForest) : Option Gramm
 
 /-! ## The conditions at a node -/
 
-/-- Whether a token is a reserved word standing where a name stands. -/
-def reservedName (token : Option GrammarToken) : Bool :=
-  token.any TokenCondition.isReservedWord
-
 /-- The name a setter keyword assigns: its text without `::`. -/
 def setterTarget (token : GrammarToken) : String :=
   String.ofList (token.text.toList.reverse.dropWhile (· == ':')).reverse
 
-/-- The rules of the reserved-word condition a node breaks
-(`r[syntax.reserved-word]`): a reserved word naming a parameter, a block
-parameter, a slot or a temporary (`slotName`), a class, a superclass --
-the name after a NewspeakNext clause's parenthesized receiver among
-them --, an
-enclosing class after `outer` in a superclass clause or an outer send, a
-type parameter or a method (a unary message pattern's selector),
-assigned by a setter keyword, or standing as a unary message's selector,
-a superclass clause's among them -- in NewspeakNext a
-`clauseUnaryMessage`.
+/-- The reserved word a node's reserved-word condition finds, the token
+its refusal points at (`r[syntax.reserved-word]`): a reserved word
+naming a parameter, a block parameter, a slot or a temporary
+(`slotName`), a class, a superclass -- the name after a NewspeakNext
+clause's parenthesized receiver among them --, an enclosing class after
+`outer` in a superclass clause or an outer send, a type parameter or a
+method (a unary message pattern's selector), assigned by a setter
+keyword, or standing as a unary message's selector, a superclass
+clause's among them -- in NewspeakNext a `clauseUnaryMessage`.
 The places of a type -- a type primary's name, a where clause entry's
 name and its message form's unary selector -- and a generic keyword's
-name take one, and `primary`'s name never derives one. -/
--- spec: syntax.reserved-word
-def reservedWordRefused : Nonterminal → Nat → DerivationForest → Bool
-  | .parameter, _, children => reservedName children.firstLeaf
-  | .slotName, _, children => reservedName children.firstLeaf
-  | .classDeclaration, _, children => reservedName children.leafAfterClass
-  | .inheritanceClause, _, children => reservedName children.firstLeaf
-  | .receiverClause, 1, children => reservedName (children.leaves[2]?)
-  | .inheritancePrefix, 0, children => reservedName (children.leaves[1]?)
-  | .typeParameter, _, children => reservedName children.firstLeaf
-  | .classTypeParameters, 0, children => children.leaves.any TokenCondition.isReservedWord
-  | .selectorTypeParameters, _, children =>
-    children.leaves.any TokenCondition.isReservedWord
-  | .unaryPattern, _, children => reservedName children.firstLeaf
-  | .outerSend, _, children => reservedName (children.leaves[1]?)
+name take one, and `primary`'s name never derives one. The condition
+and the place its refusal is ordered by are this one function, so that
+neither names a token the other does not. -/
+def reservedWordToken : Nonterminal → Nat → DerivationForest → Option GrammarToken
+  | .parameter, _, children => children.firstLeaf.filter TokenCondition.isReservedWord
+  | .slotName, _, children => children.firstLeaf.filter TokenCondition.isReservedWord
+  | .classDeclaration, _, children =>
+    children.leafAfterClass.filter TokenCondition.isReservedWord
+  | .inheritanceClause, _, children => children.firstLeaf.filter TokenCondition.isReservedWord
+  | .receiverClause, 1, children => children.leaves[2]?.filter TokenCondition.isReservedWord
+  | .inheritancePrefix, 0, children => children.leaves[1]?.filter TokenCondition.isReservedWord
+  | .typeParameter, _, children => children.firstLeaf.filter TokenCondition.isReservedWord
+  | .classTypeParameters, 0, children => children.leaves.find? TokenCondition.isReservedWord
+  | .selectorTypeParameters, _, children => children.leaves.find? TokenCondition.isReservedWord
+  | .unaryPattern, _, children => children.firstLeaf.filter TokenCondition.isReservedWord
+  | .outerSend, _, children => children.leaves[1]?.filter TokenCondition.isReservedWord
   | .expression, _, children =>
-    children.leaves.any fun token =>
+    children.leaves.find? fun token =>
       token.kind == .setterKeyword && Lexical.isReservedWord (setterTarget token)
   | .unaryMessage, _, children =>
-    children.leaves.any fun token =>
+    children.leaves.find? fun token =>
       token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
   | .clauseUnaryMessage, _, children =>
-    children.leaves.any fun token =>
+    children.leaves.find? fun token =>
       token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
-  | .message, 0, children => children.leaves.any TokenCondition.isReservedWord
-  | _, _, _ => false
+  | .message, 0, children => children.leaves.find? TokenCondition.isReservedWord
+  | _, _, _ => none
+
+/-- Whether a node breaks the reserved-word condition
+(`r[syntax.reserved-word]`): `reservedWordToken` finds a reserved word. -/
+-- spec: syntax.reserved-word
+def reservedWordRefused (nonterminal : Nonterminal) (alternative : Nat)
+    (children : DerivationForest) : Bool :=
+  (reservedWordToken nonterminal alternative children).isSome
 
 /-- Whether the language id of a compilation unit names no dialect
 (`r[syntax.language-id.unknown]`). -/

@@ -271,21 +271,7 @@ conditions a tree breaks are ordered: the reserved word, the language
 id, the module class's access modifier, the number. -/
 def conditionToken (nonterminal : Nonterminal) (alternative : Nat)
     (children : DerivationForest) : RefusalRule → Option GrammarToken
-  | .reservedWord =>
-    match nonterminal, alternative with
-    | .classDeclaration, _ => children.leafAfterClass
-    | .inheritancePrefix, _ => children.leaves[1]?
-    | .outerSend, _ => children.leaves[1]?
-    | .classTypeParameters, _ => children.leaves.find? TokenCondition.isReservedWord
-    | .selectorTypeParameters, _ => children.leaves.find? TokenCondition.isReservedWord
-    | .expression, _ =>
-      children.leaves.find? fun token =>
-        token.kind == .setterKeyword && Lexical.isReservedWord (setterTarget token)
-    | .unaryMessage, _ =>
-      children.leaves.find? fun token =>
-        token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
-    | .message, 0 => children.leaves.find? TokenCondition.isReservedWord
-    | _, _ => children.firstLeaf
+  | .reservedWord => reservedWordToken nonterminal alternative children
   | .languageIdUnknown =>
     match children.childAt 0 with
     | some (.node _ _ idChildren) => idChildren.firstLeaf

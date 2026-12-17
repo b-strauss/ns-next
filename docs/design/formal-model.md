@@ -2821,6 +2821,15 @@ tab and comments, `arrange` putting a space where two would touch; the
 first two programs hold a unary and a binary chain of 20,000 messages,
 as long as
 [issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)'s.
+The catalogue holds `extends`, `with`, `object` and `satisfies`, which
+NewspeakNext's grammar reads by their text and the lexer reads as
+names: without an atom of each the walk finds none where a class
+header's superclass clause or mixin application, an object literal or a
+type parameter's bound begins and the draft fails the check, so that
+before they were added no program held a clause. With them a
+NewspeakNext program draws class headers with `extends` and `with`
+clauses, the parenthesized receiver of either among them, and the
+words where they are names.
 A NewspeakNext program draws interpolated strings too: their heads,
 middles and tails are no atoms of the catalogue, since how a middle or a
 tail is read depends on the interpolations open around it, but

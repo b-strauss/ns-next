@@ -687,6 +687,19 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-219.ns`, `NewspeakNext class A extends S with [ (x ] {}
   {}`: a `with` before type arguments that do not derive is a generic
   keyword committed at its `[`, refused there (`syntax.type`).
+- `modules/text-220.ns`, `NewspeakNext class W extends (37r1) true {}
+  {}`: a malformed number in the parentheses before a reserved word
+  naming the superclass, refused at the number, the earlier
+  (`syntax.literal.number`, `syntax.reserved-word`).
+- `modules/text-221.ns`, `NewspeakNext class W extends (x foo: 37r1)
+  self {} {}`: the same in a keyword argument
+  (`syntax.literal.number`).
+- `modules/text-222.ns`, `NewspeakNext class W extends S with (37r1)
+  true {} {}`: the same in a mixin application's receiver
+  (`syntax.literal.number`).
+- `modules/text-223.ns`, `NewspeakNext class W extends (x) X with (37r1)
+  true {} {}`: the same after a parenthesized superclass receiver
+  (`syntax.literal.number`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
