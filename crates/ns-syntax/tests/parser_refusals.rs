@@ -1272,7 +1272,7 @@ fn a_language_id_is_read_as_its_production_says() {
 // spec: syntax.statements
 #[test]
 fn an_interpolation_is_refused_until_the_grammar_takes_it() {
-    let source = format!("NewspeakNext\n{}", in_method(r"^ 'a\(x)b'"));
+    let source = in_next_class(r"m { ^ 'a\(x)b' }");
     let Err(diagnostics) = ns_syntax::parse(&source) else {
         panic!("{source:?} is refused");
     };
@@ -1282,5 +1282,131 @@ fn an_interpolation_is_refused_until_the_grammar_takes_it() {
         &source,
         "expected an expression, found StringHead",
         "syntax.statements",
+    );
+}
+
+/// `members` as the instance side of a NewspeakNext class `A`.
+fn in_next_class(members: &str) -> String {
+    format!("NewspeakNext\nclass A = {{}} {{ {members} }}")
+}
+
+/// NewspeakNext's class body is three groups in braces: a class written
+/// in Newspeak3's parentheses is refused where the braces are expected,
+/// every group's refusal under the class body's rule.
+// spec: syntax.next.class-body
+#[test]
+fn a_newspeaknext_class_body_is_refused_in_parentheses() {
+    assert_refused(
+        "NewspeakNext\nclass A = () ()",
+        "expected a name to name a superclass, found LeftParenthesis",
+        "syntax.class-declaration",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A = {}",
+        "expected the instance side's `{ ... }` after the class header (§6.3)",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A = {} {} : ()",
+        "expected LeftBrace, found LeftParenthesis",
+        "syntax.next.class-body",
+    );
+}
+
+/// No `=` stands before a NewspeakNext method's body, and a body in
+/// parentheses is none: `foo = { }` and `foo ( | t | )` are no members,
+/// refused where the instance side's `}` is expected.
+// spec: syntax.next.method
+#[test]
+fn a_newspeaknext_method_is_refused_with_an_equals_or_parentheses() {
+    assert_refused(
+        &in_next_class("foo = { }"),
+        "expected a method, nested class, or lazy slot declaration",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        &in_next_class("foo ( | t | )"),
+        "expected a method, nested class, or lazy slot declaration",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A = {} { foo { ^1 ",
+        "expected `}` to end the method body, found EndOfInput",
+        "syntax.next.method",
+    );
+}
+
+/// A NewspeakNext closure closes with its `}`, and a `]` in its body
+/// closes nothing.
+// spec: syntax.next.block
+#[test]
+fn a_newspeaknext_closure_is_refused_unclosed() {
+    assert_refused(
+        &in_next_class("foo { ^{:x | x ] }"),
+        "expected `.` between statements, found RightBracket",
+        "syntax.next.block",
+    );
+    assert_refused(
+        &in_next_class("foo { ^{:x x} }"),
+        "expected Bar, found Identifier",
+        "syntax.next.block",
+    );
+}
+
+/// A `)` ends a NewspeakNext closure's or method's body, as a `]` ends
+/// a Newspeak3 method's: no statement begins at it, and the body's `}`
+/// is refused there, the parse going on past it.
+// spec: syntax.next.block
+// spec: syntax.next.method
+#[test]
+fn a_newspeaknext_body_ends_at_a_parenthesis() {
+    assert_refused(
+        &in_next_class("foo { ^(x: {) }"),
+        "expected RightBrace, found RightParenthesis",
+        "syntax.next.block",
+    );
+    assert_refused(
+        &in_next_class("foo { x ) }"),
+        "expected `}` to end the method body, found RightParenthesis",
+        "syntax.next.method",
+    );
+    for text in [
+        "NewspeakNext class a=(lazy a:{)()",
+        "NewspeakNext class a=(a:{)()",
+    ] {
+        assert!(ns_syntax::parse(text).is_err(), "{text}");
+        let _ = ns_syntax::parse_for_editor(text);
+    }
+}
+
+/// `{1. 2}` is a closure in NewspeakNext, never a tuple: as a tuple's
+/// place it is read as a closure, and a tuple's brackets that do not
+/// close are refused under the tuple's rule.
+// spec: syntax.next.tuple
+#[test]
+fn a_newspeaknext_tuple_is_refused_unclosed() {
+    assert_refused(
+        &in_next_class("foo { ^[1. 2 }"),
+        "expected `.` between a tuple's elements, found RightBrace",
+        "syntax.next.tuple",
+    );
+    assert_refused(
+        &in_next_class("foo { ^[1 2] }"),
+        "expected `.` between a tuple's elements, found Number",
+        "syntax.next.tuple",
+    );
+}
+
+/// `[` after a name opens type arguments in NewspeakNext too, so a tuple
+/// there is refused as type arguments are.
+// spec: syntax.next.type-arguments
+#[test]
+fn a_newspeaknext_bracket_after_a_name_is_read_as_type_arguments() {
+    let Err(diagnostics) = ns_syntax::parse(&in_next_class("foo { ^x [1. 2] }")) else {
+        panic!("a tuple after a name is refused");
+    };
+    assert!(
+        !["syntax.tuple", "syntax.next.tuple"].contains(&diagnostics[0].rule),
+        "{diagnostics:?}"
     );
 }

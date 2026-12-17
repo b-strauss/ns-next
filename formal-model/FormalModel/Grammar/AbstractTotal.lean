@@ -564,11 +564,12 @@ theorem fits_doubleBarSelector {fragments : List Fragment}
   simp [buildNode, readNode, readAll, equal]
   constructor
 
-/-- A block's parameters before its code body. -/
-theorem fits_block {fragments : List Fragment}
-    (matched : FragmentsMatch [.token .leftBracket,
+/-- A block's parameters before its code body, in either dialect's
+brackets. -/
+theorem fits_block {fragments : List Fragment} {opening closing : TokenKind}
+    (matched : FragmentsMatch [.token opening,
       .optional [.token .colon, .rule .parameter, .many [.token .colon, .rule .parameter],
-        .terminal .expectedBar], .rule .codeBody, .token .rightBracket] fragments) :
+        .terminal .expectedBar], .rule .codeBody, .token closing] fragments) :
     Fits .block (buildNode reading .block 0 fragments) := by
   invert_fragments
   all_goals first
@@ -852,6 +853,8 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
   case doubleBarSelector =>
     exact fits_of_build (fun _ matched => fits_doubleBarSelector matched) ‹_›
   case block =>
+    exact fits_of_build (fun _ matched => fits_block matched) ‹_›
+  case blockNext =>
     exact fits_of_build (fun _ matched => fits_block matched) ‹_›
   case mixinApplications =>
     exact fits_of_build (fun _ matched => fits_mixinApplications matched) ‹_›

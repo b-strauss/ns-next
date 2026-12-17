@@ -409,12 +409,10 @@ fn spaced(before_previous: Option<&Written>, previous: &Written, next: &Written)
 }
 
 /// Whether `previous` and `next` written without a space lex back as the
-/// same two tokens, read as Newspeak3 reads them, the one dialect whose
-/// types the printer writes.
+/// same two tokens, read in the dialect of the module being printed.
 fn joins_cleanly(previous: &Written, next: &Written) -> bool {
     let joined = format!("{}{}", previous.text, next.text);
-    let (tokens, diagnostics) =
-        crate::lexer::Lexer::new(&joined, crate::ast::Dialect::Newspeak3).run();
+    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined, super::dialect()).run();
     if !diagnostics.is_empty() {
         return false;
     }

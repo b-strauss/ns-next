@@ -44,16 +44,18 @@ impl<'a> Parser<'a> {
     /// `statementSequence → expression [dot statements]` and
     /// `returnStatement → hat expression [dot]`: statements separated by
     /// single dots, a trailing one allowed, nothing after a return, and no
-    /// dot that ends no statement. Stops at `]`, `)` or the end of input.
+    /// dot that ends no statement. Stops where a body closes
+    /// (`Parser::at_body_close`): at `]`, `)` or the end of input in
+    /// Newspeak3, at `}` or the end of input in NewspeakNext.
     pub(crate) fn parse_code_body(&mut self) -> CodeBody {
         let start = self.current().span;
         let (temporaries, temporaries_delimiters) = self.parse_temporaries();
         let mut statements = Vec::new();
         loop {
+            if self.at_body_close() {
+                break;
+            }
             match self.peek() {
-                TokenKind::RightBracket | TokenKind::RightParenthesis | TokenKind::EndOfInput => {
-                    break;
-                }
                 TokenKind::Caret => {
                     let caret = self.bump();
                     // `statements ← "^" expression^syntax.statements ["."]`
@@ -302,7 +304,9 @@ impl<'a> Parser<'a> {
             FreeClosers::new(&self.tokens.iter().copied().collect::<Vec<_>>())
         });
         let from = free_closers.first_at(end);
-        let (inside, steps) = closes_an_opened_block_or_tuple(opened, free_closers, from, stop);
+        let owner_closer = self.dialect.brackets().body.close;
+        let (inside, steps) =
+            closes_an_opened_block_or_tuple(opened, free_closers, from, stop, owner_closer);
         // One step per parenthesis of the statement's that closes after the
         // member: few, but as many as the statement opened, so paid for.
         self.recovery_work_left = self.recovery_work_left.saturating_sub(steps);
@@ -373,13 +377,22 @@ impl<'a> Parser<'a> {
         }
         let _ = self.parse_access_modifier();
         let _ = self.parse_message_pattern();
-        self.expect(TokenKind::Equals, "syntax.method");
-        self.expect(TokenKind::LeftParenthesis, "syntax.method");
+        let brackets = self.dialect.brackets();
+        if brackets.equals_before_body {
+            self.expect(
+                TokenKind::Equals,
+                self.dialect.bracket_rule("syntax.method"),
+            );
+        }
+        self.expect(
+            brackets.body.open,
+            self.dialect.bracket_rule("syntax.method"),
+        );
         let _ = self.parse_code_body();
         if self.diagnostics.len() != diagnostics {
             return None;
         }
-        if self.at_kind(TokenKind::RightParenthesis) {
+        if self.at_kind(brackets.body.close) {
             return Some(self.bump().span.end);
         }
         (self.at_kind(TokenKind::EndOfInput) || self.at_member_start())
@@ -416,21 +429,23 @@ impl<'a> Parser<'a> {
     }
 
     /// After an error in a statement: skip to the `.` that ends it and past
-    /// it. A stray `}` that closes nothing is skipped as well, so the body
-    /// always moves on.
+    /// it. A stray closer that closes nothing and ends no body -- a tuple's
+    /// -- is skipped as well, so the body always moves on.
     fn skip_rest_of_statement(&mut self) {
-        if !self.skip_balanced(&[TokenKind::Dot]) && self.at_kind(TokenKind::RightBrace) {
+        let stray = self.dialect.brackets().tuple.close;
+        if !self.skip_balanced(&[TokenKind::Dot]) && self.at_kind(stray) {
             self.bump();
         }
         self.eat(TokenKind::Dot);
     }
 
     /// After a statement nothing may follow: skip to the body's close, or to
-    /// a member start, stray `}` included.
+    /// a member start, a stray tuple's closer included.
     fn skip_rest_of_body(&mut self) {
+        let stray = self.dialect.brackets().tuple.close;
         loop {
             self.skip_balanced(&[]);
-            if !self.at_kind(TokenKind::RightBrace) {
+            if !self.at_kind(stray) {
                 break;
             }
             self.bump();
@@ -643,9 +658,20 @@ impl<'a> Parser<'a> {
         let start = self.current().span;
         let access = self.parse_access_modifier();
         let (pattern, types) = self.parse_message_pattern();
-        self.expect(TokenKind::Equals, "syntax.method");
-        let open = self.expect(TokenKind::LeftParenthesis, "syntax.method");
-        let body = self.with_closer_rule("syntax.method", |parser| parser.parse_code_body());
+        let brackets = self.dialect.brackets();
+        if brackets.equals_before_body {
+            self.expect(
+                TokenKind::Equals,
+                self.dialect.bracket_rule("syntax.method"),
+            );
+        }
+        let open = self.expect(
+            brackets.body.open,
+            self.dialect.bracket_rule("syntax.method"),
+        );
+        let body = self.with_closer_rule(self.dialect.bracket_rule("syntax.method"), |parser| {
+            parser.parse_code_body()
+        });
         let close = self.close_method_body();
         let end = close.map_or_else(|| self.previous_span(), |token| token.span);
         pattern.map(|pattern| MethodDeclaration {
@@ -663,25 +689,28 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A method body's `)`. When it is missing and a member starts here, the
-    /// method ends where its body did, so the member after it is read as
-    /// one -- the method being typed keeps the class around it. Otherwise
-    /// what is left is skipped, balanced, up to the method's `)`.
+    /// A method body's `)` (`}` in NewspeakNext). When it is missing and a
+    /// member starts here, the method ends where its body did, so the
+    /// member after it is read as one -- the method being typed keeps the
+    /// class around it. Otherwise what is left is skipped, balanced, up to
+    /// the method's closer.
     fn close_method_body(&mut self) -> Option<Token> {
-        if self.at_kind(TokenKind::RightParenthesis) {
+        let body = self.dialect.brackets().body;
+        if self.at_kind(body.close) {
             return Some(self.bump());
         }
         let token = self.current();
         self.push_refusal(
             token.span,
             &format!(
-                "expected `)` to end the method body, found {}",
+                "expected `{}` to end the method body, found {}",
+                body.close_text,
                 self.found(token)
             ),
-            "syntax.method",
+            self.dialect.bracket_rule("syntax.method"),
         );
         self.skip_rest_of_body();
-        self.eat_token(TokenKind::RightParenthesis)
+        self.eat_token(body.close)
     }
 
     /// `slotDecls → simSlotDecls | seqSlotDecls` (§6.3.2), `| slotDef* |`
@@ -1158,7 +1187,7 @@ impl<'a> Parser<'a> {
             }
         } else if !self.eat(TokenKind::Equals) {
             FactoryHead::FailsWithoutLabel
-        } else if self.at_kind(TokenKind::LeftParenthesis) {
+        } else if self.at_kind(self.dialect.brackets().body.open) {
             FactoryHead::Reaches
         } else if !self.at_superclass_clause_start() {
             FactoryHead::FailsWithoutLabel
@@ -1166,7 +1195,7 @@ impl<'a> Parser<'a> {
             let _ = self
                 .parse_superclass_clause("syntax.class-declaration", "syntax.inheritance-clause");
             if self.first_derivation_failure_since(checkpoint).is_none()
-                && (self.at_kind(TokenKind::LeftParenthesis)
+                && (self.at_kind(self.dialect.brackets().body.open)
                     || self.at_kind(TokenKind::MixinOperator))
             {
                 FactoryHead::Reaches
@@ -1204,7 +1233,8 @@ impl<'a> Parser<'a> {
             (None, PatternTypes::default())
         };
         self.expect(TokenKind::Equals, "syntax.class-declaration");
-        let superclass = if self.at_kind(TokenKind::LeftParenthesis) {
+        let body = self.dialect.brackets().body;
+        let superclass = if self.at_kind(body.open) {
             None
         } else {
             self.parse_superclass_clause("syntax.class-declaration", "syntax.inheritance-clause")
@@ -1278,34 +1308,41 @@ impl<'a> Parser<'a> {
         } else {
             "syntax.class-declaration"
         };
-        let instance_open = self.expect(TokenKind::LeftParenthesis, body_rule);
+        // NewspeakNext writes the three groups in braces
+        // (`r[syntax.next.class-body]`).
+        let instance_open = self.expect(body.open, body_rule);
         let (header_slots, slot_delimiters, initializer_expressions, g1_span) =
             self.parse_header_body();
         let g1_end = self.end_of_group();
-        self.expect(TokenKind::RightParenthesis, "syntax.class-header");
+        self.expect(body.close, self.dialect.bracket_rule("syntax.class-header"));
 
         // --- G2: sideDecl body `( ( classDecl | lazySlotDecl | methodDecl )* )` ---
         // §6.3's `classBody → classHeader sideDecl [classSideDecl]`: the
         // instance side is not optional, however empty.
-        let (members, g2_end, members_delimiters, instance_close) =
-            if self.at_kind(TokenKind::LeftParenthesis) {
-                let open = self.bump();
-                let members = self.parse_side_body();
-                let end = self.end_of_group();
-                let close = self.expect(TokenKind::RightParenthesis, "syntax.instance-side");
-                let delimiters = Delimiters {
-                    open: open.span,
-                    close: close.map(|token| token.span),
-                };
-                (members, end, Some(delimiters), close)
-            } else {
-                self.push_refusal(
-                    self.current().span,
-                    "expected the instance side's `( ... )` after the class header (§6.3)",
-                    "syntax.class-body",
-                );
-                (Vec::new(), g1_end, None, None)
+        let (members, g2_end, members_delimiters, instance_close) = if self.at_kind(body.open) {
+            let open = self.bump();
+            let members = self.parse_side_body();
+            let end = self.end_of_group();
+            let close = self.expect(
+                body.close,
+                self.dialect.bracket_rule("syntax.instance-side"),
+            );
+            let delimiters = Delimiters {
+                open: open.span,
+                close: close.map(|token| token.span),
             };
+            (members, end, Some(delimiters), close)
+        } else {
+            self.push_refusal(
+                self.current().span,
+                &format!(
+                    "expected the instance side's `{} ... {}` after the class header (§6.3)",
+                    body.open_text, body.close_text
+                ),
+                self.dialect.bracket_rule("syntax.class-body"),
+            );
+            (Vec::new(), g1_end, None, None)
+        };
 
         let instance_side = ClassBody {
             header_slots,
@@ -1323,17 +1360,17 @@ impl<'a> Parser<'a> {
 
         // --- G3: classSideDecl body `: ( methodDecl* )` ---
         let class_side = if self.eat(TokenKind::Colon) {
-            let open = self.expect(TokenKind::LeftParenthesis, "syntax.class-side");
-            let mut body = self.parse_class_side_body();
-            let close = self.expect(TokenKind::RightParenthesis, "syntax.class-side");
-            body.delimiters = open.map(|open| Delimiters {
+            let open = self.expect(body.open, self.dialect.bracket_rule("syntax.class-side"));
+            let mut side = self.parse_class_side_body();
+            let close = self.expect(body.close, self.dialect.bracket_rule("syntax.class-side"));
+            side.delimiters = open.map(|open| Delimiters {
                 open: open.span,
                 close: close.map(|token| token.span),
             });
-            if let (true, Some(delimiters)) = (body.members.is_empty(), body.delimiters) {
+            if let (true, Some(delimiters)) = (side.members.is_empty(), side.delimiters) {
                 self.record_exclusion(|exclusions| exclusions.empty_class_sides.push(delimiters));
             }
-            Some(body)
+            Some(side)
         } else {
             None
         };
@@ -1513,33 +1550,33 @@ impl<'a> Parser<'a> {
             };
         self.record_if_empty(&slots, slot_delimiters);
         let mut initializer_expressions = Vec::new();
+        let close = self.dialect.brackets().body.close;
         loop {
             match self.peek() {
-                TokenKind::RightParenthesis | TokenKind::EndOfInput => break,
+                kind if kind == close || kind == TokenKind::EndOfInput => break,
                 // `initExprs → [expression (dot expression)* [dot]]`.
                 TokenKind::Dot => {
                     let dot = self.bump();
                     self.push_refusal(
                         dot.span,
                         "a `.` ends an initializer expression, and none is here",
-                        "syntax.class-header",
+                        self.dialect.bracket_rule("syntax.class-header"),
                     );
                 }
                 _ => {
                     let before = self.position;
-                    let expression = self.with_expression_rule("syntax.class-header", |parser| {
-                        parser.parse_expression()
-                    });
+                    let expression = self.with_expression_rule(
+                        self.dialect.bracket_rule("syntax.class-header"),
+                        |parser| parser.parse_expression(),
+                    );
                     if !self.eat(TokenKind::Dot)
-                        && !matches!(
-                            self.peek(),
-                            TokenKind::RightParenthesis | TokenKind::EndOfInput
-                        )
+                        && !self.at_kind(close)
+                        && !self.at_kind(TokenKind::EndOfInput)
                     {
                         self.push_refusal(
                             self.current().span,
                             "expected `.` between initializer expressions (§6.3)",
-                            "syntax.class-header",
+                            self.dialect.bracket_rule("syntax.class-header"),
                         );
                     }
                     if self.position == before {
@@ -1549,8 +1586,11 @@ impl<'a> Parser<'a> {
                         let token = self.bump();
                         self.push_refusal(
                             token.span,
-                            "expected an init expression or `)`",
-                            "syntax.class-header",
+                            &format!(
+                                "expected an init expression or `{}`",
+                                self.dialect.brackets().body.close_text
+                            ),
+                            self.dialect.bracket_rule("syntax.class-header"),
                         );
                     } else {
                         initializer_expressions.push(Statement::of_expression(expression));
@@ -1573,10 +1613,10 @@ impl<'a> Parser<'a> {
     /// class comment here is malformed (those belong to G1).
     fn parse_side_body(&mut self) -> Vec<Member> {
         let mut members = Vec::new();
+        let close = self.dialect.brackets().body.close;
         loop {
-            match self.peek() {
-                TokenKind::RightParenthesis | TokenKind::EndOfInput => break,
-                _ => {}
+            if self.at_kind(close) || self.at_kind(TokenKind::EndOfInput) {
+                break;
             }
             let before = self.position;
             match self.peek() {
@@ -1587,7 +1627,7 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         dot.span,
                         "no `.` stands between a class's members (§6.3)",
-                        "syntax.instance-side",
+                        self.dialect.bracket_rule("syntax.instance-side"),
                     );
                 }
                 // A `| parameter ... = (...)` binary-operator method named `|`
@@ -1598,7 +1638,7 @@ impl<'a> Parser<'a> {
                         token.span,
                         "a `|...|` slot section is not allowed in the class body \
                          (grammar line 199); it belongs in the class header",
-                        "syntax.instance-side",
+                        self.dialect.bracket_rule("syntax.instance-side"),
                     );
                 }
                 _ if self.at_nested_class() => {
@@ -1654,11 +1694,11 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         token.span,
                         "expected a method, nested class, or lazy slot declaration",
-                        "syntax.instance-side",
+                        self.dialect.bracket_rule("syntax.instance-side"),
                     );
                     // One error for the whole run, up to the next member.
-                    if !self.skip_balanced(&[]) && !self.at_kind(TokenKind::RightParenthesis) {
-                        self.bump(); // a stray `]` or `}`
+                    if !self.skip_balanced(&[]) && !self.at_kind(close) {
+                        self.bump(); // a stray closer of another kind
                     }
                 }
             }
@@ -1668,7 +1708,7 @@ impl<'a> Parser<'a> {
                 self.push_refusal(
                     token.span,
                     "unexpected token in class body",
-                    "syntax.instance-side",
+                    self.dialect.bracket_rule("syntax.instance-side"),
                 );
             }
         }
@@ -1681,10 +1721,10 @@ impl<'a> Parser<'a> {
     fn parse_class_side_body(&mut self) -> ClassBody {
         let start = self.current().span;
         let mut members = Vec::new();
+        let close = self.dialect.brackets().body.close;
         loop {
-            match self.peek() {
-                TokenKind::RightParenthesis | TokenKind::EndOfInput => break,
-                _ => {}
+            if self.at_kind(close) || self.at_kind(TokenKind::EndOfInput) {
+                break;
             }
             let before = self.position;
             match self.peek() {
@@ -1693,7 +1733,7 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         dot.span,
                         "no `.` stands between a class side's methods (§6.3)",
-                        "syntax.class-side",
+                        self.dialect.bracket_rule("syntax.class-side"),
                     );
                 }
                 _ if self.looks_like_method() => {
@@ -1704,11 +1744,11 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         token.span,
                         "expected a method declaration",
-                        "syntax.class-side",
+                        self.dialect.bracket_rule("syntax.class-side"),
                     );
                     // One error for the whole run, up to the next method.
-                    if !self.skip_balanced(&[]) && !self.at_kind(TokenKind::RightParenthesis) {
-                        self.bump(); // a stray `]` or `}`
+                    if !self.skip_balanced(&[]) && !self.at_kind(close) {
+                        self.bump(); // a stray closer of another kind
                     }
                 }
             }
@@ -1717,7 +1757,7 @@ impl<'a> Parser<'a> {
                 self.push_refusal(
                     token.span,
                     "unexpected token on the class side",
-                    "syntax.class-side",
+                    self.dialect.bracket_rule("syntax.class-side"),
                 );
             }
         }
@@ -1734,10 +1774,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Where a class's `( … )` group ends: its `)`, or, when recovery found
-    /// none, the last token it consumed.
+    /// Where a class's `( … )` group ends: its `)` (`}` in NewspeakNext),
+    /// or, when recovery found none, the last token it consumed.
     fn end_of_group(&self) -> crate::span::Span {
-        if self.at_kind(TokenKind::RightParenthesis) {
+        if self.at_kind(self.dialect.brackets().body.close) {
             self.current().span
         } else {
             self.previous_span()
@@ -1934,12 +1974,23 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the cursor is at what ends a code body: its `)` or `]`, or
-    /// the end of input.
+    /// the end of input, in Newspeak3, where a method's body closes with
+    /// `)` and a block's with `]`; its `}`, a `)` or the end of input in
+    /// NewspeakNext, where both close with `}`. Every closer but the
+    /// tuple's ends a body, since no statement begins at it and the
+    /// statements' loop could not get past it; a stray tuple's closer is
+    /// skipped instead (`skip_rest_of_statement`).
     pub(super) fn at_body_close(&self) -> bool {
-        matches!(
-            self.peek(),
-            TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::EndOfInput
-        )
+        match self.dialect {
+            Dialect::Newspeak3 => matches!(
+                self.peek(),
+                TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::EndOfInput
+            ),
+            Dialect::NewspeakNext => matches!(
+                self.peek(),
+                TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::EndOfInput
+            ),
+        }
     }
 
     /// Whether a member of a side is read as a method: `method ←
@@ -1970,10 +2021,15 @@ impl<'a> Parser<'a> {
         let is_method = match self.first_failure_throws(checkpoint) {
             Some(throws) => throwing_counts && throws,
             None => {
+                let brackets = self.dialect.brackets();
                 pattern.is_some()
-                    && self.at_kind(TokenKind::Equals)
-                    && self.tokens.get(self.position + 1).map(|token| token.kind)
-                        == Some(TokenKind::LeftParenthesis)
+                    && if brackets.equals_before_body {
+                        self.at_kind(TokenKind::Equals)
+                            && self.tokens.get(self.position + 1).map(|token| token.kind)
+                                == Some(brackets.body.open)
+                    } else {
+                        self.at_kind(brackets.body.open)
+                    }
             }
         };
         self.restore(checkpoint);
@@ -2024,12 +2080,16 @@ impl OpenGroups {
 /// `inside_block_or_tuple`'s question, from the token at `from` on, the
 /// tokens from `stop` on read as the end of input: whether a `]` or a `}`
 /// closes one of the groups `opened` before `from`, a `)` that closes one
-/// passed over. Answers how many free closers it looked at, too.
+/// passed over, since parentheses group an expression in either dialect.
+/// A free closer is the owner's -- a method body's or a class side's,
+/// `owner_closer`, `)` in Newspeak3 and `}` in NewspeakNext -- and leaves
+/// the member one. Answers how many free closers it looked at, too.
 fn closes_an_opened_block_or_tuple(
     opened: &OpenGroups,
     free_closers: &FreeClosers,
     mut from: usize,
     stop: u32,
+    owner_closer: TokenKind,
 ) -> (bool, usize) {
     let mut open_below = opened.depth;
     let mut steps = 0;
@@ -2042,7 +2102,7 @@ fn closes_an_opened_block_or_tuple(
             return (false, steps);
         }
         match opened.innermost_below(kind, open_below) {
-            None => return (kind != TokenKind::RightParenthesis, steps),
+            None => return (kind != owner_closer, steps),
             Some(_) if kind != TokenKind::RightParenthesis => return (true, steps),
             Some(group) => {
                 open_below = group;
@@ -4645,6 +4705,7 @@ mod recovery_work_tests {
                                 &free_closers,
                                 after,
                                 bound as u32,
+                                TokenKind::RightParenthesis,
                             );
                             assert_eq!(
                                 answer,

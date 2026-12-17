@@ -3,6 +3,7 @@
 
 use crate::comment::CommentKind;
 use crate::span::Span;
+use crate::token::TokenKind;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
@@ -49,6 +50,92 @@ impl Dialect {
             _ => None,
         }
     }
+
+    /// The brackets the dialect writes its groups in: Newspeak3's class
+    /// bodies and method bodies in parentheses, its blocks in brackets and
+    /// its tuples in braces, a method's body after an `=`; NewspeakNext's
+    /// bodies and blocks in braces and its tuples in brackets, a method's
+    /// body right after its pattern (`r[syntax.next.class-body]`,
+    /// `r[syntax.next.method]`, `r[syntax.next.block]`,
+    /// `r[syntax.next.tuple]`).
+    pub fn brackets(self) -> Brackets {
+        let parentheses = Bracket {
+            open: TokenKind::LeftParenthesis,
+            close: TokenKind::RightParenthesis,
+            open_text: "(",
+            close_text: ")",
+        };
+        let square = Bracket {
+            open: TokenKind::LeftBracket,
+            close: TokenKind::RightBracket,
+            open_text: "[",
+            close_text: "]",
+        };
+        let braces = Bracket {
+            open: TokenKind::LeftBrace,
+            close: TokenKind::RightBrace,
+            open_text: "{",
+            close_text: "}",
+        };
+        match self {
+            Dialect::Newspeak3 => Brackets {
+                body: parentheses,
+                block: square,
+                tuple: braces,
+                equals_before_body: true,
+            },
+            Dialect::NewspeakNext => Brackets {
+                body: braces,
+                block: braces,
+                tuple: square,
+                equals_before_body: false,
+            },
+        }
+    }
+
+    /// The rule a refusal at a class body's, a method's, a block's or a
+    /// tuple's brackets names, given Newspeak3's: Newspeak3's own, and in
+    /// NewspeakNext the rule of the construct its brackets are, a class
+    /// body's every group under `r[syntax.next.class-body]`, as the
+    /// formal model's reference parser labels them.
+    pub fn bracket_rule(self, newspeak3: &'static str) -> &'static str {
+        match self {
+            Dialect::Newspeak3 => newspeak3,
+            Dialect::NewspeakNext => match newspeak3 {
+                "syntax.class-header"
+                | "syntax.class-body"
+                | "syntax.instance-side"
+                | "syntax.class-side" => "syntax.next.class-body",
+                "syntax.method" => "syntax.next.method",
+                "syntax.block" => "syntax.next.block",
+                "syntax.tuple" => "syntax.next.tuple",
+                other => other,
+            },
+        }
+    }
+}
+
+/// One kind of group: the token that opens it and the one that closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bracket {
+    pub open: TokenKind,
+    pub close: TokenKind,
+    pub open_text: &'static str,
+    pub close_text: &'static str,
+}
+
+/// The groups a dialect writes in brackets of their own (`Dialect::brackets`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Brackets {
+    /// A class's header, its instance side and its class side, and a
+    /// method's body.
+    pub body: Bracket,
+    /// A block, the closure a primary writes.
+    pub block: Bracket,
+    /// A tuple.
+    pub tuple: Bracket,
+    /// Whether an `=` stands between a method's pattern and its body.
+    pub equals_before_body: bool,
 }
 
 /// The module's category string (§8.1's `classCategory`).

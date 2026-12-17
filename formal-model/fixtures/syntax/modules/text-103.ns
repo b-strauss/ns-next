@@ -1,5 +1,5 @@
-NewspeakNext class A = () ( m = ( ^"""
+NewspeakNext class A = {} { m { ^"""
     a\ 
     b \	
     c
-    """ ) )
+    """ } }

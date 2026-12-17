@@ -12988,6 +12988,32 @@ mod evaluation {
         ) : ()
     "};
 
+    /// `EVALUATING` as NewspeakNext writes it, its groups, bodies and
+    /// closures in braces.
+    const EVALUATING_NEXT: &str = indoc! {"
+        NewspeakNext
+        class Evaluating = Object new {
+          | other = Other new. |
+        } {
+          class Other = Object new {} {
+            private secret {
+              ^7
+            }
+          }
+          public run {
+            | count ::= 41. |
+            self sink: count.
+            ^count
+          }
+          sink: value {
+            ^value
+          }
+          private secret {
+            ^5
+          }
+        } : {}
+    "};
+
     ns_runtime::for_each_lowering! {
         /// An expression reads a local of the stopped frame.
         fn an_evaluation_reads_a_local(lowering) {
@@ -13005,19 +13031,16 @@ mod evaluation {
 
     ns_runtime::for_each_lowering! {
         /// An expression in a frame of a module headed `NewspeakNext` is
-        /// read in that module's dialect, which reads it as Newspeak3 does.
+        /// read in that module's dialect: its closure in braces.
         // spec: syntax.dialect
+        // spec: syntax.next.block
         fn an_evaluation_in_a_newspeak_next_module_reads_a_local(lowering) {
-            let source = indoc::formatdoc! {"
-                NewspeakNext
-                {EVALUATING}
-            "};
             let (label, answer) = stopped_at(
-                &source,
+                EVALUATING_NEXT,
                 lowering,
                 "Evaluating",
                 "self sink: count.",
-                |remote| value_label(remote, 0, "| more ::= 1. | count + more"),
+                |remote| value_label(remote, 0, "| more ::= 1. | {count + more} value"),
             );
             assert_eq!(label, "42");
             assert_eq!(answer, 41);

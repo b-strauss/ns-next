@@ -139,7 +139,7 @@ theorem OccursIn.placed_of_flat {expression : PegExpression} {later after : List
 /-- A flat part of a point's alternative whose places a constructor's
 items list: `Follows.point` follows every one. -/
 theorem placesFollowed_of_point {owner : Nonterminal} {root : PegExpression} {items : List Item}
-    (listed : items ∈ pointItems owner) (entry : pointPlacement owner = Placement.entry)
+    (listed : items ∈ pointItems dialect owner) (entry : pointPlacement owner = Placement.entry)
     (flat : root.flat = true)
     (covered : ∀ place ∈ occurrencesIn root [], place ∈ occurrencesInItems items []) :
     PlacesFollowed dialect start owner root := by
@@ -152,9 +152,9 @@ theorem placesFollowed_of_point {owner : Nonterminal} {root : PegExpression} {it
 /-- A flat part of a point's alternative that the first token settles:
 its places stand where one of the constructor's item lists has them,
 and the residue of its obligations is empty. -/
-theorem sites_of_point (startEnds : (relationFollow start).has 53 = true)
+theorem sites_of_point (startEnds : (relationFollow dialect start).has 53 = true)
     {owner : Nonterminal} {root : PegExpression} {items : List Item}
-    (listed : items ∈ pointItems owner) (entry : pointPlacement owner = Placement.entry)
+    (listed : items ∈ pointItems dialect owner) (entry : pointPlacement owner = Placement.entry)
     (flat : root.flat = true)
     (covered : ∀ place ∈ occurrencesIn root [], place ∈ occurrencesInItems items [])
     (empty : residue dialect owner Placement.entry root [] = []) :
@@ -509,16 +509,41 @@ section SlotsAndMethods
 
 variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
+/-- A method's parts after its access modifier: `messagePattern "="
+"(" codeBody ")"` in Newspeak3, `messagePattern "{" codeBody "}"` in
+NewspeakNext (`r[syntax.next.method]`). -/
+def methodBodyParts : Dialect → List PegExpression
+  | .newspeak3 =>
+    [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
+      .throwing (.token .rightParenthesis) .method]
+  | .newspeakNext =>
+    [.rule .messagePattern, .token .leftBrace, .rule .codeBody,
+      .throwing (.token .rightBrace) .nextMethod]
+
+/-- The items of `methodBodyParts`, as the method's constructors read
+them. -/
+def methodBodyItems : Dialect → List Item
+  | .newspeak3 =>
+    [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
+      .token .rightParenthesis]
+  | .newspeakNext => [.rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace]
+
+theorem methodBodyItems_of_parts (dialect : Dialect) :
+    methodBodyItems dialect = PegExpression.itemsOfSequence (methodBodyParts dialect) := by
+  cases dialect <;> rfl
+
 /-- The obligations of a method's parts after its access modifier: its
 two nonterminals stand where `pointItems` lists them. -/
-theorem method_body_sites (startEnds : (relationFollow start).has 53 = true) :
+theorem method_body_sites (startEnds : (relationFollow dialect start).has 53 = true) :
     SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start) .method
-      Placement.entry
-      [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
-        .throwing (.token .rightParenthesis) .method] [] :=
-  sites_of_point startEnds (root := .sequence _) (items := [.rule .messagePattern, .token .equals,
-    .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis]) (by simp [pointItems]) rfl
-    rfl (by places_listed) (by cases dialect <;> decide)
+      Placement.entry (methodBodyParts dialect) [] := by
+  cases dialect
+  · exact sites_of_point startEnds (root := .sequence _) (items := methodBodyItems .newspeak3)
+      (by simp [pointItems, methodBodyItems]) rfl rfl
+      (by simp only [methodBodyParts, methodBodyItems]; places_listed) (by decide)
+  · exact sites_of_point startEnds (root := .sequence _) (items := methodBodyItems .newspeakNext)
+      (by simp [pointItems, methodBodyItems]) rfl rfl
+      (by simp only [methodBodyParts, methodBodyItems]; places_listed) (by decide)
 
 /-- An access modifier's terminal fails where none begins the input. -/
 theorem accessModifier_fails {position : Position} {depth : Nat}
@@ -540,10 +565,24 @@ theorem accessModifier_fails {position : Position} {depth : Nat}
     simp only [beginsWithAccessModifier] at noModifier
     simp [readAt, found, Terminal.accepts, Terminal.split, noModifier]
 
+/-- A method's derivation reads its access modifier and its parts after
+it, or its parts alone where no access modifier begins it, in either
+dialect. -/
+theorem method_derives_cases {input rest : List GrammarToken} {children : DerivationForest}
+    (derived : Derives dialect .method input rest (.node .method 0 children)) :
+    DerivesItems dialect (.terminal .accessModifier :: methodBodyItems dialect) input rest
+        children ∨
+      (DerivesItems dialect (methodBodyItems dialect) input rest children ∧
+        beginsWithAccessModifier input = false) := by
+  cases derived with
+  | methodWithModifier items | methodWithModifierNext items => exact .inl items
+  | methodWithoutModifier items noModifier | methodWithoutModifierNext items noModifier =>
+    exact .inr ⟨items, noModifier⟩
+
 /-- A method: the PEG's optional access modifier takes the one the
 constructor reads, and none where it says none stands first. -/
 -- spec: syntax.method
-theorem method_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+theorem method_pointComplete (startEnds : (relationFollow dialect start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .method 0 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -555,8 +594,7 @@ theorem method_pointComplete (startEnds : (relationFollow start).has 53 = true) 
   have childrenStanding := Placed.flat_children standing rfl
   have body := fun {bodyInput : List GrammarToken} {bodyChildren : DerivationForest}
       {bodyPosition : Position} {accumulated : List DerivationTree}
-      (bodyDerived : DerivesItems dialect [.rule .messagePattern, .token .equals,
-        .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis] bodyInput rest
+      (bodyDerived : DerivesItems dialect (methodBodyItems dialect) bodyInput rest
         bodyChildren)
       (bodyHeavy : inputWeight bodyInput ≤ weight)
       (bodySmall : ∀ child ∈ bodyChildren.toList, child.walkWeight < size)
@@ -565,15 +603,12 @@ theorem method_pointComplete (startEnds : (relationFollow start).has 53 = true) 
       (bodyPlaced : bodyPosition.input tokens = bodyInput) =>
     EvaluatesSequence.complete_flat calls closed within (ownerDepth := depth)
       (placement := Placement.entry) (Placement.entry_allows depth)
-      (parts := [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
-        .throwing (.token .rightParenthesis) .method]) rfl (by cases dialect <;> decide)
-      (method_body_sites startEnds) bodyDerived bodyHeavy (Continued.ofFollow follows) bodySmall
+      (parts := methodBodyParts dialect) (by cases dialect <;> rfl) (by cases dialect <;> decide)
+      (method_body_sites startEnds) (methodBodyItems_of_parts dialect ▸ bodyDerived) bodyHeavy (Continued.ofFollow follows) bodySmall
       bodyShallow bodyStanding bodyPlaced (accumulated := accumulated)
-  cases derived with
-  | methodWithModifier items =>
-    obtain ⟨afterModifier, modifierChildren, bodyChildren, modifierPart, bodyPart, rfl⟩ :=
-      DerivesItems.split items [.terminal .accessModifier] [.rule .messagePattern, .token .equals,
-        .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis] rfl
+  rcases method_derives_cases derived with items | ⟨items, noModifier⟩
+  · obtain ⟨afterModifier, modifierChildren, bodyChildren, modifierPart, bodyPart, rfl⟩ :=
+      DerivesItems.split items [.terminal .accessModifier] (methodBodyItems dialect) rfl
     rw [DerivationForest.toList_append] at small shallow childrenStanding
     obtain ⟨-, bodyStanding⟩ := ChildrenStand.split modifierPart childrenStanding
     have bodyHeavy := Nat.le_trans (DerivesItems.lighter modifierPart) heavy
@@ -595,17 +630,16 @@ theorem method_pointComplete (startEnds : (relationFollow start).has 53 = true) 
           (fun child member => shallow child (List.mem_append_right _ member)) bodyStanding
           modifierPlaced (accumulated := [.leaf modifierToken])
         exact ⟨restPosition, EvaluatesNode.of_first
-          (by simp [grammarTable, PegExpression.alternativesOf])
+          (by cases dialect <;> simp [grammarTable, PegExpression.alternativesOf, methodBodyParts])
           (Evaluates.sequence (.cons modifierOptional bodyEvaluated)), restPlaced⟩
-  | methodWithoutModifier items noModifier =>
-    have modifierOptional : Evaluates (grammarTable dialect) tokens dialect
+  · have modifierOptional : Evaluates (grammarTable dialect) tokens dialect
         (.optional (.terminal .accessModifier)) position depth (.success [] position depth) :=
       Evaluates.optional (accessModifier_fails (by rw [placed]; exact noModifier))
     obtain ⟨restPosition, bodyEvaluated, restPlaced⟩ := body items heavy small shallow
       childrenStanding placed
       (accumulated := [])
     exact ⟨restPosition, EvaluatesNode.of_first
-      (by simp [grammarTable, PegExpression.alternativesOf])
+      (by cases dialect <;> simp [grammarTable, PegExpression.alternativesOf, methodBodyParts])
       (Evaluates.sequence (.cons modifierOptional bodyEvaluated)), restPlaced⟩
 
 /-- One terminal fails where another, read whole and accepting no token
@@ -641,7 +675,7 @@ theorem initializerOperator_sites {follow : Follow} {owner : Nonterminal} {place
     simp_all [Terminal.accepts])
 
 /-- The obligations of a lazy slot's parts after its words. -/
-theorem lazySlot_body_sites (startEnds : (relationFollow start).has 53 = true) :
+theorem lazySlot_body_sites (startEnds : (relationFollow dialect start).has 53 = true) :
     SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start)
       .lazySlot Placement.entry
       [.rule .slotName, .throwing initializerOperator .lazySlot,
@@ -675,7 +709,7 @@ theorem terminal_of_derived {terminal : Terminal} {input after : List GrammarTok
 constructor reads, its optional access modifier none where the
 constructor says none follows `lazy`. -/
 -- spec: syntax.lazy-slot
-theorem lazySlot_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+theorem lazySlot_pointComplete (startEnds : (relationFollow dialect start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .lazySlot 0 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -821,7 +855,7 @@ abbrev slotInitializerExpression : PegExpression :=
 
 /-- The obligations of a slot definition's initializer, which the first
 token settles. -/
-theorem slotInitializer_sites (startEnds : (relationFollow start).has 53 = true) :
+theorem slotInitializer_sites (startEnds : (relationFollow dialect start).has 53 = true) :
     Sites (grammarTable dialect) tokens dialect (Follows dialect start)
       .slotDefinition Placement.entry slotInitializerExpression [] :=
   sites_of_point startEnds (root := slotInitializerExpression)
@@ -832,7 +866,7 @@ theorem slotInitializer_sites (startEnds : (relationFollow start).has 53 = true)
 modifier the constructor reads, and fails where it says none stands,
 where the second reads the slot's name. -/
 -- spec: syntax.slot-definition
-theorem slotDefinition_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+theorem slotDefinition_pointComplete (startEnds : (relationFollow dialect start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .slotDefinition 0 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -1049,7 +1083,7 @@ abbrev plainClauseTail : PegExpression :=
 
 /-- The obligations of a superclass clause's name, type arguments and
 message, which the first token settles. -/
-theorem plainClauseTail_sites (startEnds : (relationFollow start).has 53 = true) :
+theorem plainClauseTail_sites (startEnds : (relationFollow dialect start).has 53 = true) :
     Sites (grammarTable dialect) tokens dialect (Follows dialect start)
       .inheritanceClause Placement.entry plainClauseTail [] :=
   sites_of_point startEnds (root := plainClauseTail)
@@ -1059,7 +1093,7 @@ theorem plainClauseTail_sites (startEnds : (relationFollow start).has 53 = true)
 /-- A superclass clause without a prefix: the `!` passes and the first
 alternative fails, since no prefix word begins it. -/
 -- spec: syntax.inheritance-clause
-theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow dialect start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .inheritanceClause 1 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -1194,14 +1228,56 @@ theorem DerivesItems.readsSurely_le {items : List Item} {input rest : List Gramm
     omega
 termination_by structural derived
 
-/-- A lazy slot or a method reads at least three terminals. -/
+/-- A method without an access modifier in NewspeakNext reads three
+terminals at least -- its pattern reads one, then `{` and `}` -- or
+begins with its `{` where its pattern read nothing, which no class head
+begins. -/
+theorem method_next_frontier_long {input rest : List GrammarToken}
+    {children : DerivationForest}
+    (items : DerivesItems dialect
+      [.rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace] input rest
+      children) :
+    3 ≤ children.frontier.length ∨ beginsWithClassHead input = false := by
+  obtain ⟨middle, patternChildren, bodyChildren, patternPart, bodyPart, rfl⟩ :=
+    DerivesItems.split items [.rule .messagePattern]
+      [.token .leftBrace, .rule .codeBody, .token .rightBrace] rfl
+  have bodyLong : 2 ≤ bodyChildren.frontier.length :=
+    Nat.le_trans (by decide) (DerivesItems.readsSurely_le bodyPart)
+  rw [DerivationForest.frontier_append, List.length_append]
+  cases patternFrontier : patternChildren.frontier with
+  | cons first later =>
+    left
+    simp only [List.length_cons]
+    omega
+  | nil =>
+    right
+    have consumed := DerivesItems.consumes patternPart
+    rw [patternFrontier] at consumed
+    simp only [consumeAll, Option.some.injEq] at consumed
+    subst consumed
+    cases bodyPart with
+    | terminal matched _ =>
+      cases matched with
+      | whole accepted =>
+        simp only [Terminal.accepts, beq_iff_eq] at accepted
+        unfold beginsWithClassHead
+        split <;> simp_all [TokenCondition.isAccessModifier]
+
+/-- A lazy slot or a method reads at least three terminals, or no class
+head begins its input (`method_next_frontier_long`). -/
 theorem member_frontier_long {nonterminal : Nonterminal} {input rest : List GrammarToken}
     {tree : DerivationTree} (which : nonterminal = .lazySlot ∨ nonterminal = .method)
-    (derives : Derives dialect nonterminal input rest tree) : 3 ≤ tree.frontier.length := by
-  rcases which with rfl | rfl <;> cases derives <;>
-    · simp only [DerivationTree.frontier]
-      refine Nat.le_trans ?_ (DerivesItems.readsSurely_le ‹DerivesItems _ _ _ _ _›)
-      decide
+    (derives : Derives dialect nonterminal input rest tree) :
+    3 ≤ tree.frontier.length ∨ beginsWithClassHead input = false := by
+  rcases which with rfl | rfl <;> cases derives
+  case methodWithoutModifierNext =>
+    simp only [DerivationTree.frontier]
+    exact method_next_frontier_long ‹DerivesItems _ _ _ _ _›
+  all_goals
+    left
+    simp only [DerivationTree.frontier]
+    refine Nat.le_trans ?_ (DerivesItems.readsSurely_le ‹DerivesItems _ _ _ _ _›)
+    decide
 
 /-- A token no split applies to is read whole, as the terminal it is. -/
 theorem consumeTerminal_unsplit {first terminal : GrammarToken} {later after : List GrammarToken}
@@ -1278,9 +1354,11 @@ theorem committed_member_not_head {nonterminal : Nonterminal} {input rest : List
   cases headIs : beginsWithClassHead input with
   | false => rfl
   | true =>
-    have frontierHead := beginsWithClassHead_of_reading (Derives.consumes derives)
-      (member_frontier_long which derives) headIs
-    rcases which with rfl | rfl <;> cases derives <;> simp_all [memberCommitted]
+    rcases member_frontier_long which derives with long | notHead
+    · have frontierHead := beginsWithClassHead_of_reading (Derives.consumes derives) long headIs
+      rcases which with rfl | rfl <;> cases derives <;> simp_all [memberCommitted]
+    · rw [notHead] at headIs
+      cases headIs
 
 /-- The class head's parts succeed only where a class head begins the
 input. -/
@@ -1358,7 +1436,7 @@ def instanceSideExclusion : Obligation :=
 /-- The lockstep clause settles the instance side's exclusion: where the
 method derives, the lazy slot's PEG fails or throws step by step against
 the method's derivation. -/
-theorem instanceSideExclusion_holds (startEnds : (relationFollow start).has 53 = true) :
+theorem instanceSideExclusion_holds (startEnds : (relationFollow dialect start).has 53 = true) :
     instanceSideExclusion.Holds dialect tokens start .instanceSide := by
   have places : PlacesFollowed dialect start .instanceSide (.star instanceMember) :=
     placesFollowed_of_point (items := [.many instanceMember.items])
@@ -1389,7 +1467,7 @@ with no class head by the constructor's premise, behind `nestedClass`'s
 plain failure and `!([accessModifier] "class" name)` -- and stops at
 the `)` that follows, given the lazy slot's exclusion by the method. -/
 -- spec: syntax.instance-side
-theorem instanceSide_pointComplete (startEnds : (relationFollow start).has 53 = true)
+theorem instanceSide_pointComplete (startEnds : (relationFollow dialect start).has 53 = true)
     (exclusion : instanceSideExclusion.Holds dialect tokens start .instanceSide) :
     PointComplete dialect tokens (Follows dialect start) .instanceSide 0 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
@@ -1500,7 +1578,7 @@ variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 constructor's items list, at a point whose nonterminals stand inside
 that level: `Follows.point` follows every place. -/
 theorem placesFollowed_of_level_point {owner : Nonterminal} {inner : PegExpression}
-    {items : List Item} (listed : items ∈ pointItems owner)
+    {items : List Item} (listed : items ∈ pointItems dialect owner)
     (deeper : pointPlacement owner = Placement.entry.deeper) (flat : inner.flat = true)
     (covered : ∀ place ∈ occurrencesIn inner [], place ∈ occurrencesInItems items []) :
     PlacesFollowed dialect start owner (.level inner) := by
@@ -1721,7 +1799,7 @@ arguments inside the level the primary opens, and the `&` the
 constructor's `beginsWithMessage` passes; the earlier alternatives fail
 at `super`, which none of them begins with. -/
 -- spec: syntax.super
-theorem primary_super_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+theorem primary_super_pointComplete (startEnds : (relationFollow dialect start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .primary 5 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -1938,7 +2016,7 @@ it says none begins, and the class category and the class declaration
 read on. -/
 -- spec: syntax.compilation-unit
 -- spec: syntax.language-id
-theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53 = true) :
+theorem compilationUnit_pointComplete (startEnds : (relationFollow dialect start).has 53 = true) :
     PointComplete dialect tokens (Follows dialect start) .compilationUnit 0 := by
   intro weight size bounded calls input rest children position depth heavy light derived follows
     bound
@@ -1948,14 +2026,14 @@ theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53
   have small := small_of_node light
   have shallow := shallow_of_flat_node bound
   have childrenStanding := Placed.flat_children standing rfl
-  have sitesOf : ∀ items called later, items ∈ pointItems .compilationUnit →
+  have sitesOf : ∀ items called later, items ∈ pointItems dialect .compilationUnit →
       (called, later) ∈ occurrencesInItems items [] →
       Sites (grammarTable dialect) tokens dialect (Follows dialect start) .compilationUnit
         Placement.entry (.rule called) later :=
     fun _ _ _ listed occurs _ _ _ allows ⟨_, _, placeDerived, placeShallow, placeFollows⟩ =>
       .point listed occurs placeDerived placeShallow placeFollows
         (by simpa [pointPlacement] using allows)
-  have laterSites : ∀ items, items ∈ pointItems .compilationUnit →
+  have laterSites : ∀ items, items ∈ pointItems dialect .compilationUnit →
       (.classCategory, [.rule .classDeclaration]) ∈ occurrencesInItems items [] →
       (.classDeclaration, []) ∈ occurrencesInItems items [] →
       SitesSequence (grammarTable dialect) tokens dialect (Follows dialect start)
@@ -1975,7 +2053,7 @@ theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53
     rw [DerivationForest.toList_append] at small shallow childrenStanding
     obtain ⟨lidStanding, laterStanding⟩ := ChildrenStand.split lidItems childrenStanding
     have listed : [.rule .languageId, .optional [.rule .classCategory], .rule .classDeclaration]
-        ∈ pointItems .compilationUnit := by simp [pointItems]
+        ∈ pointItems dialect .compilationUnit := by simp [pointItems]
     obtain ⟨lidRest, lidEvaluated, lidPlaced⟩ :=
       Evaluates.complete_flat calls closed within (ownerDepth := depth)
         (placement := Placement.entry) (Placement.entry_allows depth)
@@ -2020,7 +2098,7 @@ theorem compilationUnit_pointComplete (startEnds : (relationFollow start).has 53
     exact reached
   | compilationUnitWithoutLanguageId items noLanguageId =>
     have listed : [.optional [.rule .classCategory], .rule .classDeclaration]
-        ∈ pointItems .compilationUnit := by simp [pointItems]
+        ∈ pointItems .newspeak3 .compilationUnit := by simp [pointItems]
     obtain ⟨sequenceRest, sequenceEvaluated, sequencePlaced⟩ :=
       EvaluatesSequence.complete_flat calls closed within (Placement.entry_allows depth)
         (parts := [.optional (.rule .classCategory), .rule .classDeclaration]) rfl rfl
@@ -2150,7 +2228,7 @@ abbrev declarationWithoutFactory : PegExpression :=
 /-- A class declaration without a message pattern, where no declaration
 with one nests within the limit from where it stands. -/
 -- spec: syntax.class-declaration
-theorem classDeclaration_second_pointComplete (startEnds : (relationFollow start).has 53 = true)
+theorem classDeclaration_second_pointComplete (startEnds : (relationFollow dialect start).has 53 = true)
     {bound : Nat} (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
     (bounded : bound ≤ inputWeight tokens.toList) :
     PointCompleteUpTo dialect tokens (Follows dialect start) bound .classDeclaration 1 :=
@@ -2171,7 +2249,7 @@ abbrev sequentialSection : PegExpression :=
 /-- A sequential slot section, where no simultaneous one nests within
 the limit from where it stands. -/
 -- spec: syntax.slot-section
-theorem slotSection_second_pointComplete (startEnds : (relationFollow start).has 53 = true)
+theorem slotSection_second_pointComplete (startEnds : (relationFollow dialect start).has 53 = true)
     {bound : Nat} (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
     (bounded : bound ≤ inputWeight tokens.toList) :
     PointCompleteUpTo dialect tokens (Follows dialect start) bound .slotSection 1 :=
@@ -2218,7 +2296,7 @@ alternative, whose success would be such a reading within the limit,
 does not succeed. -/
 -- spec: syntax.peg
 theorem points_upTo {dialect : Dialect} {start : Nonterminal} {tokens : Array GrammarToken}
-    (startEnds : (relationFollow start).has 53 = true) {bound : Nat}
+    (startEnds : (relationFollow dialect start).has 53 = true) {bound : Nat}
     (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
     (bounded : bound ≤ inputWeight tokens.toList) :
     ∀ nonterminal alternative, pegPoint nonterminal alternative = true →

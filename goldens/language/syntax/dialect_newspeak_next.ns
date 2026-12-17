@@ -1,37 +1,38 @@
 NewspeakNext
 'Dialects'
-/// A module headed NewspeakNext is written in the dialect NewspeakNext,
-/// which derives what Newspeak3 derives until a production says otherwise
-/// (the book's syntax.dialect): its slots, nested classes, blocks,
-/// cascades and typed declarations read and run as Newspeak3's do.
-class DialectNewspeakNext = Object new () (
-  class Counter = Object new (
+/// A module headed NewspeakNext is written in the dialect NewspeakNext
+/// (the book's syntax.dialect): a class's three groups, a method's body
+/// and a closure stand in braces, a tuple in brackets, and no `=` stands
+/// before a method's body; its slots, nested classes, cascades and typed
+/// declarations read and run as Newspeak3's do.
+class DialectNewspeakNext = Object new {} {
+  class Counter = Object new {
     |
       tally <Integer> ::= 0.
     |
-  ) (
-    public increment = (
+  } {
+    public increment {
       tally:: tally + 1.
-    )
+    }
 
-    public count ^<Integer> = (
+    public count ^<Integer> {
       ^tally.
-    )
-  )
+    }
+  }
 
-  public main: platform args: arguments = (
+  public main: platform args: arguments {
     |
       counter = Counter new.
       total ::= 0.
     |
-    1 to: 3 do: [:index |
+    [1. 2. 3] do: {:index |
       total:: total + index.
       counter increment.
-    ].
+    }.
     platform transcript
         show: total printString;
         newLine;
         show: counter count printString;
         newLine.
-  )
-)
+  }
+}

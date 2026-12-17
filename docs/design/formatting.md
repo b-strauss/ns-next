@@ -361,6 +361,19 @@ asks for nothing to be decided (a long line left long).
     indented.
 25. **Spacing between tokens.** One space around a binary operator, one
     after a keyword, none before `.` or `;`, `receiver <-: message`.
+26. **A NewspeakNext module in its own brackets.** Every rule above lays
+    out a NewspeakNext module as it lays out Newspeak3's, each bracket
+    written as the module's dialect writes it: a class body's three
+    groups and a method's body in braces, no `=` between a method's
+    pattern and its body, a closure in braces and a tuple in brackets
+    (`r[syntax.next.class-body]`, `r[syntax.next.method]`,
+    `r[syntax.next.block]`, `r[syntax.next.tuple]`). A rule that names
+    `(`, `[` or `{` names the bracket in that role, and a method's
+    opened-up body opens at the end of its pattern's line, `foo {`.
+    Whether two tokens touching would lex as one is asked in the
+    module's dialect (`joins_cleanly`, `swallows`). *Why:* the dialect
+    changes the brackets and nothing the layout decides; one layout for
+    both keeps a module's shape when it moves to NewspeakNext.
 
 Open: [issue 422](../issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md),
 some tokens of a type or a `where` clause are spaced against rule 20.

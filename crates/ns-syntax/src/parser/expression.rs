@@ -85,8 +85,11 @@ impl<'a> Parser<'a> {
                 });
                 expression
             }
-            TokenKind::LeftBracket => self.parse_block(),
-            TokenKind::LeftBrace => self.parse_dynamic_array(),
+            // Newspeak3 writes a block in brackets and a tuple in braces,
+            // NewspeakNext the other way round (`r[syntax.next.block]`,
+            // `r[syntax.next.tuple]`).
+            kind if kind == self.dialect.brackets().block.open => self.parse_block(),
+            kind if kind == self.dialect.brackets().tuple.open => self.parse_dynamic_array(),
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
                 bare(ExpressionKind::Literal(self.parse_literal()))
             }
@@ -389,16 +392,19 @@ impl<'a> Parser<'a> {
                     other => unreachable!("a number, a string or a symbol reads as {other:?}"),
                 })
             }
-            TokenKind::LeftBrace => {
+            kind if kind == self.dialect.brackets().tuple.open => {
                 Some(PatternLiteral::Tuple(Box::new(self.parse_dynamic_array())))
             }
             _ => None,
         }
     }
 
+    /// `block → "[" [blockParameters] codeBody "]"`, in braces in
+    /// NewspeakNext (`r[syntax.next.block]`).
     fn parse_block(&mut self) -> Expression {
+        let brackets = self.dialect.brackets().block;
         let left_bracket = self
-            .expect(TokenKind::LeftBracket, "syntax.block")
+            .expect(brackets.open, self.dialect.bracket_rule("syntax.block"))
             .unwrap_or(self.current());
         let mut parameters = Vec::new();
         // `blockParameters → blockParameter+ vbar`, `blockParameter → colon
@@ -419,10 +425,12 @@ impl<'a> Parser<'a> {
             }));
         }
         if has_parameters {
-            self.expect_bar("syntax.block");
+            self.expect_bar(self.dialect.bracket_rule("syntax.block"));
         }
-        let body = self.with_closer_rule("syntax.block", |parser| parser.parse_code_body());
-        let right_bracket = self.expect(TokenKind::RightBracket, "syntax.block");
+        let body = self.with_closer_rule(self.dialect.bracket_rule("syntax.block"), |parser| {
+            parser.parse_code_body()
+        });
+        let right_bracket = self.expect(brackets.close, self.dialect.bracket_rule("syntax.block"));
         let end = right_bracket.map_or_else(|| self.previous_span(), |token| token.span);
         let span = left_bracket.span.merge(end);
         bare(ExpressionKind::Block(Box::new(BlockExpression {
@@ -437,15 +445,27 @@ impl<'a> Parser<'a> {
         })))
     }
 
+    /// `tuple → "{" [expression ("." expression)* ["."]] "}"`, in brackets
+    /// in NewspeakNext (`r[syntax.next.tuple]`). The elements end at any
+    /// closer or the end of input in either dialect.
     fn parse_dynamic_array(&mut self) -> Expression {
-        let left_brace = self.bump(); // {
+        let close = self.dialect.brackets().tuple.close;
+        let left_brace = self.bump(); // the opener
         let mut elements = Vec::new();
-        while !self.at_kind(TokenKind::RightBrace) && !self.at_body_close() {
+        while !matches!(
+            self.peek(),
+            TokenKind::RightBrace
+                | TokenKind::RightBracket
+                | TokenKind::RightParenthesis
+                | TokenKind::EndOfInput
+        ) {
             let before = self.position;
             elements.push(
-                self.with_expression_rule("syntax.tuple", |parser| parser.parse_expression()),
+                self.with_expression_rule(self.dialect.bracket_rule("syntax.tuple"), |parser| {
+                    parser.parse_expression()
+                }),
             );
-            if self.eat(TokenKind::Dot) || self.at_kind(TokenKind::RightBrace) {
+            if self.eat(TokenKind::Dot) || self.at_kind(close) {
                 continue;
             }
             // An element that consumed nothing has reported its token
@@ -458,17 +478,17 @@ impl<'a> Parser<'a> {
                         "expected `.` between a tuple's elements, found {}",
                         self.found(token)
                     ),
-                    "syntax.tuple",
+                    self.dialect.bracket_rule("syntax.tuple"),
                 );
             }
-            // The skip stops at the tuple's own `}`, which closes no group it
+            // The skip stops at the tuple's own closer, which closes no group it
             // skipped, and at an enclosing body's close: the tuple keeps the
             // elements after the junk and never takes its owner's bracket.
             if !self.skip_balanced(&[TokenKind::Dot]) || !self.eat(TokenKind::Dot) {
                 break;
             }
         }
-        let right_brace = self.expect(TokenKind::RightBrace, "syntax.tuple");
+        let right_brace = self.expect(close, self.dialect.bracket_rule("syntax.tuple"));
         let end = right_brace.map_or_else(|| self.previous_span(), |token| token.span);
         bare(ExpressionKind::DynamicArray {
             elements,

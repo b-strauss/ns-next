@@ -1,1 +1,1 @@
-NewspeakNext 'Category' class A = () ( m = ( ^1 ) )
+NewspeakNext 'Category' class A = {} { m { ^1 } }

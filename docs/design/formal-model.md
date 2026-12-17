@@ -317,8 +317,17 @@ Two decisions with the user on 2026-12-11:
   `lexReading` and the generator, every theorem about them stated for
   every dialect ("The lexical model") -- and its grammar derives in it
   (`Derives dialect`). NewspeakNext's rules come to Rust and to the
-  model together, a rule at a time; until one does, the two dialects
-  read every text alike and derive the same trees. The lexer's decision
+  model together, a rule at a time; the two dialects derive the same
+  trees but where a rule of NewspeakNext's own says otherwise -- its
+  brackets: the class body, the method, the closure and the tuple, each
+  a constructor of `Derives` and an arm of `grammarTable` of its own,
+  its refusals labeled with its `syntax.next.*` rule. The tables the
+  kernel checks the PEG against stay one over both dialects where a
+  fact about them must hold whatever the dialect -- the first shapes
+  (`relationLookahead`) and the PEG's analysis (`grammarStarts`) -- and
+  are one a dialect where a dialect's closing bracket must not count
+  in the other: the follow (`relationFollow`) and the PEG points'
+  constructors (`pointItems`). The lexer's decision
   of the dialect rests only on the pieces before the first token, which
   every dialect reads alike whatever its rules (`LeadsWith.inDialect`).
 - **An unknown language id is refused** (decision 34,
@@ -2032,8 +2041,9 @@ alternatives' soundness up to the point's weight
 (`FirstAlternativesSoundBelow`, "The negative premises answered") --
 and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
-what each nonterminal's derivations begin with, and `relationFollow`,
-what each may leave, both computed once and checked closed by the kernel
+what each nonterminal's derivations begin with in either dialect, and
+`relationFollow`, what each may leave in a dialect, both computed once
+and checked closed by the kernel
 (`derives_accounted`, `follows_accounted`); a shape is a token's kind,
 an identifier or a binary selector the grammar names by its text counted
 apart (`Grammar/Shapes.lean`), and a name that is not reserved has no
@@ -2279,8 +2289,8 @@ clause needs none: the types it calls by the induction's hypothesis
 stand wherever they derive (`Derives.stands`).
 
 **The literal tables.** The kernel checks the three tables the analyses
-read -- `relationLookahead`, `relationFollow` and `grammarStarts` -- as
-literals, far faster than it would run the iterations that find them,
+read -- `relationLookahead`, `relationFollow`'s table for each dialect
+and `grammarStarts` -- as literals, far faster than it would run the iterations that find them,
 and checks each table closed, which keeps it sound whatever it holds.
 `Grammar/Tables.lean` computes the least solution each literal must be,
 by the same iterations in Lean's interpreter, and holds every literal to

@@ -29,13 +29,13 @@ def grammarStarts : Nonterminal → Starts
   | .languageId => ⟨1006764030, 1006764030, 0, false⟩
   | .classCategory => ⟨3377699720527872, 3377699720527872, 0, false⟩
   | .classDeclaration => ⟨1006632960, 1006632960, 1006632960, true⟩
-  | .inheritanceListAndOrBody => ⟨2080505854, 2080505854, 2080505854, true⟩
+  | .inheritanceListAndOrBody => ⟨19260375038, 19260375038, 19260375038, true⟩
   | .inheritanceClause => ⟨1006764030, 1006764030, 1006764030, true⟩
   | .inheritancePrefix => ⟨28, 28, 4, true⟩
   | .message => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
   | .mixinApplications => ⟨70368744177664, 70368744177664, 70368744177664, true⟩
-  | .classBody => ⟨1073741824, 1073741824, 1073741824, true⟩
-  | .classHeader => ⟨144115188075855871, 8878580000096254, 135107849234677759, true⟩
+  | .classBody => ⟨18253611008, 18253611008, 18253611008, true⟩
+  | .classHeader => ⟨144115188075855871, 8878580000096254, 135107851382161407, true⟩
   | .instanceSide => ⟨144115188075855871, 34085900648446, 34085900648446, true⟩
   | .nestedClass => ⟨1006632960, 1006632960, 1006632960, true⟩
   | .classSide => ⟨144115188075855871, 34085900648446, 34085900648446, true⟩
@@ -93,15 +93,15 @@ def grammarStarts : Nonterminal → Starts
   | .specialToken => ⟨34084877107200, 34084877107200, 0, false⟩
   | .cascade => ⟨274877906944, 274877906944, 274877906944, true⟩
   | .primary => ⟨144115188075855871, 8734543926525950, 144115188075855871, true⟩
-  | .literal => ⟨8734537551081472, 8734537551081472, 8813272920064, true⟩
+  | .literal => ⟨8734541846048768, 8734541846048768, 8817567887360, true⟩
   | .number => ⟨844424930263040, 844424930263040, 0, false⟩
   | .outerSend => ⟨144115188075855871, 4, 144115188075855871, true⟩
-  | .tuple => ⟨17179869184, 17179869184, 17179869184, true⟩
-  | .block => ⟨4294967296, 4294967296, 4294967296, true⟩
+  | .tuple => ⟨21474836480, 21474836480, 21474836480, true⟩
+  | .block => ⟨21474836480, 21474836480, 21474836480, true⟩
   | .pattern => ⟨8796093022208, 8796093022208, 8796093022208, true⟩
-  | .patternLiteral => ⟨8725741458030592, 8725741458030592, 17179869184, true⟩
-  | .patternValue => ⟨8734537551347712, 8734537551347712, 8813272891392, true⟩
-  | .objectLiteral => ⟨2080505854, 2080505854, 2080505854, true⟩
+  | .patternLiteral => ⟨8725745752997888, 8725745752997888, 21474836480, true⟩
+  | .patternValue => ⟨8734541846315008, 8734541846315008, 8817567858688, true⟩
+  | .objectLiteral => ⟨19260375038, 19260375038, 19260375038, true⟩
 
 /-- Whether `grammarStarts` is closed under a table's productions. -/
 def startsClosedCheck (dialect : Dialect) : Bool :=
@@ -128,7 +128,7 @@ def failsChecked (dialect : Dialect) (owner : Nonterminal) (expression : PegExpr
     (later : List Item) : Bool :=
   ShapeSet.disjoint (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
     expression).mayNotFail
-    (lookaheadSet owner later)
+    (lookaheadSet dialect owner later)
 
 /-- What the first-token check settles at a shape of the lookahead, at
 any depth. -/
@@ -136,7 +136,7 @@ theorem fails_of_checked_at {dialect : Dialect} {tokens : Array GrammarToken} {o
     {expression : PegExpression} {later : List Item}
     {position : Position} {depth : Nat}
     (checked : failsChecked dialect owner expression later = true)
-    (member : (lookaheadSet owner later).has (shapeAt tokens position) = true) :
+    (member : (lookaheadSet dialect owner later).has (shapeAt tokens position) = true) :
     Evaluates (grammarTable dialect) tokens dialect expression position depth .failure := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
@@ -365,7 +365,7 @@ def plainUnfoldings (dialect : Dialect) (nonterminal : Nonterminal) : List (List
 /-- What a derivation of a nonterminal unfolds to: the items of an
 alternative that is no PEG point, or of a point's constructor. -/
 def unfoldings (dialect : Dialect) (nonterminal : Nonterminal) : List (List Item) :=
-  plainUnfoldings dialect nonterminal ++ pointItems nonterminal
+  plainUnfoldings dialect nonterminal ++ pointItems dialect nonterminal
 
 /-- A derivation of a nonterminal the clause unfolds derives one of its
 unfoldings, with the node's children. -/
@@ -863,9 +863,9 @@ variable {dialect : Dialect} {start owner : Nonterminal} {size depth : Nat}
   {chosen later : List Item} {input final : List GrammarToken}
 
 /-- The first shape of the input is one the items' lookahead allows. -/
-theorem Laid.lookahead (startEnds : (relationFollow start).has 53 = true)
+theorem Laid.lookahead (startEnds : (relationFollow dialect start).has 53 = true)
     (laid : Laid dialect start owner size depth chosen later input final) :
-    (lookaheadSet owner (chosen ++ later)).has (headShape input) = true := by
+    (lookaheadSet dialect owner (chosen ++ later)).has (headShape input) = true := by
   obtain ⟨_, _, _, chosenDerived, -, -, laterDerived, -, follows, -⟩ := laid
   exact lookaheadSet_has (chosenDerived.append laterDerived) (follows_accounted startEnds follows)
 
@@ -1538,7 +1538,7 @@ def callerPlaces (dialect : Dialect) (owner : Nonterminal) :
         ((placementsIn expression [] Placement.entry).filter (·.1 == owner)).map fun place =>
           (caller, place.2.1, place.2.2 == Placement.entry)
       | none => []) ++
-    ((pointItems caller).flatMap fun items =>
+    ((pointItems dialect caller).flatMap fun items =>
       ((occurrencesInItems items []).filter (·.1 == owner)).map fun place =>
         (caller, place.2, pointPlacement caller == Placement.entry))
 
@@ -1795,7 +1795,7 @@ follow. -/
 def callerStep (dialect : Dialect) (next : Lockstep) (armed pending : List Goal) (goal : Goal) :
     Bool :=
   (goal.chosen ++ goal.later).isEmpty && seedShapes goal.owner == 0 &&
-    (!(relationFollow goal.owner).has 53 || endChecked dialect goal) &&
+    (!(relationFollow dialect goal.owner).has 53 || endChecked dialect goal) &&
     (callerPlaces dialect goal.owner).all fun (caller, after, flat) =>
       next armed pending
         { goal with owner := caller, shared := goal.shared && flat, chosen := [], later := after }
@@ -2042,7 +2042,7 @@ theorem pushed_sound (sound : GoalSound dialect tokens start armed (goal :: pend
     · exact pendingHold hypothesis inPending
 
 /-- The first token settles it. -/
-theorem firstToken_sound (startEnds : (relationFollow start).has 53 = true) {part : PegExpression}
+theorem firstToken_sound (startEnds : (relationFollow dialect start).has 53 = true) {part : PegExpression}
     {rest : List PegExpression} (headed : goal.expressions = part :: rest)
     (notSucceeds : (goal.aim != .succeeds) = true)
     (checked : failsChecked dialect goal.owner part (goal.chosen ++ goal.later) = true) :
@@ -2103,7 +2103,7 @@ theorem choice_sound (sound : NextSound dialect tokens start next)
         final position depth ownerDepth light consumedBelow headroomBelow sharedBelow laid placed
         failed (EvaluatesLoose.of_cases lower alternativeEvaluated outcome)
 
-theorem optional_sound (startEnds : (relationFollow start).has 53 = true)
+theorem optional_sound (startEnds : (relationFollow dialect start).has 53 = true)
     (sound : NextSound dialect tokens start next) {inner : PegExpression}
     {rest : List PegExpression} (headed : goal.expressions = .optional inner :: rest)
     (checked :
@@ -2191,7 +2191,7 @@ theorem outcome_of_bare {parts : List PegExpression} {failed : Option (Option Re
     exact .inl ⟨_, _, _, rfl, more⟩
   · cases result <;> cases other <;> simp_all [Result.bare, Result.failed]
 
-theorem star_sound (startEnds : (relationFollow start).has 53 = true)
+theorem star_sound (startEnds : (relationFollow dialect start).has 53 = true)
     (sound : NextSound dialect tokens start next) {inner : PegExpression}
     {rest : List PegExpression} (headed : goal.expressions = .star inner :: rest)
     (readsSomething : inner.nullableWith (nullableNonterminals (grammarTable dialect)) = false)
@@ -2550,7 +2550,7 @@ input, where the owner is the start symbol, ends a run whose first
 expression fails there, and at a place the run goes on against the items
 after it, at the place's nonterminal, the depth no shallower where the
 place stands at its alternative's depth. -/
-theorem callerStep_sound (startEnds : (relationFollow start).has 53 = true)
+theorem callerStep_sound (startEnds : (relationFollow dialect start).has 53 = true)
     (sound : NextSound dialect tokens start next)
     (checked : callerStep dialect next armed pending goal = true) :
     GoalSound dialect tokens start armed pending goal := by
@@ -2594,7 +2594,7 @@ theorem callerStep_sound (startEnds : (relationFollow start).has 53 = true)
         by simpa using followed⟩
       placed failed evaluated
 
-theorem pegStep_sound (startEnds : (relationFollow start).has 53 = true)
+theorem pegStep_sound (startEnds : (relationFollow dialect start).has 53 = true)
     (sound : NextSound dialect tokens start next) {part : PegExpression}
     {rest : List PegExpression} (headed : goal.expressions = part :: rest)
     (checked : pegStep dialect next armed pending goal part rest = true) :
@@ -2664,7 +2664,7 @@ theorem loopStep_sound {part : PegExpression}
   · exact stepped
 
 /-- The lockstep clause is sound, at every fuel. -/
-theorem lockstep_sound (startEnds : (relationFollow start).has 53 = true) :
+theorem lockstep_sound (startEnds : (relationFollow dialect start).has 53 = true) :
     ∀ fuel, NextSound dialect tokens start (lockstep dialect fuel)
   | 0, _, _, _, checked => by simp [lockstep] at checked
   | fuel + 1, armed, pending, goal, checked => by

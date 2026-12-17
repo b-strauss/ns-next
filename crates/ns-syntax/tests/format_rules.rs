@@ -1719,3 +1719,92 @@ fn a_comment_after_a_pattern_s_joined_selector_stays_after_it() {
         formats_to_a_fixed_point(input, expected);
     }
 }
+
+/// `text` is a NewspeakNext module the printer writes back as it is.
+fn prints_as_written(text: &str) {
+    let module = ns_syntax::parse(text).unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"));
+    assert_eq!(ns_syntax::print_module(&module, LineEnding::LineFeed), text);
+}
+
+/// A NewspeakNext module is printed in its own brackets: its class's
+/// three groups, its methods' bodies and its closures in braces, without
+/// an `=` before a method's body, and its tuples in brackets, laid out as
+/// Newspeak3's are.
+// spec: syntax.next.class-body
+// spec: syntax.next.method
+// spec: syntax.next.block
+// spec: syntax.next.tuple
+// spec: syntax.next.type-arguments
+#[test]
+fn a_newspeaknext_module_prints_in_its_own_brackets() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A = {
+          |
+            slot = 1.
+          |
+          slot.
+        } {
+          class Inner = Object new {} {}
+
+          public at: index put: value {}
+
+          public empty {
+            ^{}.
+          }
+
+          public run: list <List[Integer]> ^<Tuple> {
+            |
+              values = [1. 2. [3]].
+            |
+            list do: {:each | each}.
+            ^[values. {:x | x}. List[Integer] new. (1 + 2) * 3].
+          }
+
+          public long {
+            ^[
+              'a long element that does not fit on one line with the others'.
+              'and another one that makes the tuple too long'.
+            ].
+          }
+        } : {
+          public make {
+            ^self new.
+          }
+        }
+    "});
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A = {} {
+          /// A method's doc comment.
+          m (* before the body *) {
+            ^{:x |
+              |
+                t
+              |
+              t:: x.
+              t.
+            }.
+          }
+        }
+    "});
+}
+
+/// A NewspeakNext module written in another layout is printed in the one
+/// layout, its own brackets kept.
+// spec: syntax.next.method
+// spec: syntax.next.block
+#[test]
+fn a_newspeaknext_module_formats_to_its_layout() {
+    assert_eq!(
+        formatted("NewspeakNext class A = {} { m { ^{:x | x} value: [1.2] } }"),
+        indoc! {"
+            NewspeakNext
+            class A = {} {
+              m {
+                ^{:x | x} value: [1.2].
+              }
+            }
+        "}
+    );
+}

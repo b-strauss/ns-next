@@ -1,0 +1,1 @@
+NewspeakNext class A = { | a = [1. 2]. | a } { m: x { ^{:y | y} value: x } n { ^List[E] new } } : { make { ^self new } }

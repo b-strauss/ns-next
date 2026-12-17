@@ -4,10 +4,10 @@ import FormalModel.Grammar.SiteCheck
 # The literal tables, computed
 
 The analyses over the grammar that the kernel checks (`FirstFollow.lean`,
-`Lockstep.lean`, `SiteCheck.lean`) read three tables written out as
-literals -- `relationLookahead`, `relationFollow` and `grammarStarts` --
-since the kernel checks a literal far faster than it runs the fixpoint
-iteration that finds it. The kernel checks each table
+`Lockstep.lean`, `SiteCheck.lean`) read tables written out as literals
+-- `relationLookahead`, `relationFollow`'s table for each dialect and
+`grammarStarts` -- since the kernel checks a literal far faster than it
+runs the fixpoint iteration that finds it. The kernel checks each table
 closed, which keeps it sound whatever it holds; this module computes the
 least solution each literal must be, by the iteration that produced it,
 and `#guard` holds every literal to it, so that a grammar change that
@@ -53,12 +53,12 @@ def bothDialects : List Dialect := [.newspeak3, .newspeakNext]
 /-! ## The first shapes -/
 
 /-- The item lists a nonterminal's derivations read: its alternatives'
-items in either dialect and the items of its constructors at the PEG
-points (`pointItems`). -/
+items and the items of its constructors at the PEG points (`pointItems`)
+in either dialect. -/
 def derivedItemLists (nonterminal : Nonterminal) : List (List Item) :=
-  (bothDialects.flatMap fun dialect =>
-    (grammarTable dialect nonterminal).alternativesOf.1.map PegExpression.items) ++
-    pointItems nonterminal
+  bothDialects.flatMap fun dialect =>
+    (grammarTable dialect nonterminal).alternativesOf.1.map PegExpression.items ++
+      pointItems dialect nonterminal
 
 /-- One round of the first shapes: each nonterminal's lookahead from its
 item lists' over the table so far. -/
@@ -72,34 +72,33 @@ def computedLookahead : Array Lookahead :=
 
 /-! ## The follow -/
 
-/-- Every place a nonterminal stands, with its owner and the items after
-it: in an alternative that is no PEG point, in either dialect, and in a
-PEG point's constructor -- the places `followClosed` checks. -/
-def followPlaces : List (Nonterminal × Nonterminal × List Item) :=
+/-- Every place a nonterminal stands in a dialect, with its owner and the
+items after it: in an alternative that is no PEG point and in a PEG
+point's constructor -- the places `followClosed` checks. -/
+def followPlaces (dialect : Dialect) : List (Nonterminal × Nonterminal × List Item) :=
   allNonterminals.flatMap fun owner =>
-    (bothDialects.flatMap fun dialect =>
-      let alternatives := (grammarTable dialect owner).alternativesOf.1
-      (List.range alternatives.length).flatMap fun index =>
+    let alternatives := (grammarTable dialect owner).alternativesOf.1
+    ((List.range alternatives.length).flatMap fun index =>
         if pegPoint owner index then [] else
         match alternatives[index]? with
         | some expression => (occurrencesIn expression []).map fun place => (owner, place)
         | none => []) ++
-    (pointItems owner).flatMap fun items =>
+    (pointItems dialect owner).flatMap fun items =>
       (occurrencesInItems items []).map fun place => (owner, place)
 
-/-- One round of the follow: what each place adds to its nonterminal's
-entry, over the lookahead of the items after it. -/
-def followStep (table : Array ShapeSet) : Array ShapeSet :=
-  followPlaces.foldl (fun table (owner, called, after) =>
+/-- One round of a dialect's follow: what each place adds to its
+nonterminal's entry, over the lookahead of the items after it. -/
+def followStep (dialect : Dialect) (table : Array ShapeSet) : Array ShapeSet :=
+  (followPlaces dialect).foldl (fun table (owner, called, after) =>
     let lookahead := itemsLookahead relationLookahead after
     let added := if lookahead.nullable then lookahead.first ||| lookupTable 0 table owner
       else lookahead.first
     table.modify called.ctorIdx (· ||| added)) table
 
-/-- The least solution of the follow, from both start symbols' end of
-input. -/
-def computedFollow : Array ShapeSet :=
-  iterateTable followStep tableRounds (tabulate fun nonterminal =>
+/-- The least solution of a dialect's follow, from both start symbols'
+end of input. -/
+def computedFollow (dialect : Dialect) : Array ShapeSet :=
+  iterateTable (followStep dialect) tableRounds (tabulate fun nonterminal =>
     (if nonterminal == .compilationUnit || nonterminal == .codeBody then 2 ^ 53 else 0) |||
       seedShapes nonterminal)
 
@@ -128,8 +127,10 @@ def tableMatches {α : Type} [BEq α] (fallback : α) (computed : Array α)
 
 #guard lookaheadStep computedLookahead == computedLookahead
 #guard tableMatches ⟨0, false⟩ computedLookahead relationLookahead
-#guard followStep computedFollow == computedFollow
-#guard tableMatches 0 computedFollow relationFollow
+#guard followStep .newspeak3 (computedFollow .newspeak3) == computedFollow .newspeak3
+#guard tableMatches 0 (computedFollow .newspeak3) relationFollowNewspeak3
+#guard followStep .newspeakNext (computedFollow .newspeakNext) == computedFollow .newspeakNext
+#guard tableMatches 0 (computedFollow .newspeakNext) relationFollowNewspeakNext
 #guard startsStep computedStarts == computedStarts
 #guard tableMatches Starts.none computedStarts grammarStarts
 
@@ -151,8 +152,10 @@ def tablesSource : List String :=
   ["-- relationLookahead (FirstFollow.lean)"] ++
     tableSource ⟨0, false⟩ (fun lookahead => s!"⟨{lookahead.first}, {lookahead.nullable}⟩")
       computedLookahead ++
-  ["", "-- relationFollow (FirstFollow.lean)"] ++
-    tableSource 0 (fun shapes => s!"{shapes}") computedFollow ++
+  ["", "-- relationFollowNewspeak3 (FirstFollow.lean)"] ++
+    tableSource 0 (fun shapes => s!"{shapes}") (computedFollow .newspeak3) ++
+  ["", "-- relationFollowNewspeakNext (FirstFollow.lean)"] ++
+    tableSource 0 (fun shapes => s!"{shapes}") (computedFollow .newspeakNext) ++
   ["", "-- grammarStarts (Lockstep.lean)"] ++
     tableSource Starts.none (fun starts =>
       s!"⟨{starts.mayNotFail}, {starts.consumes}, {starts.throws}, {starts.mayThrow}⟩") computedStarts
@@ -160,7 +163,8 @@ def tablesSource : List String :=
 /-- Whether every literal is its computed table. -/
 def tablesCurrent : Bool :=
   tableMatches ⟨0, false⟩ computedLookahead relationLookahead &&
-    tableMatches 0 computedFollow relationFollow &&
+    tableMatches 0 (computedFollow .newspeak3) relationFollowNewspeak3 &&
+    tableMatches 0 (computedFollow .newspeakNext) relationFollowNewspeakNext &&
     tableMatches Starts.none computedStarts grammarStarts
 
 /- Silent while the literals are current; otherwise the build fails

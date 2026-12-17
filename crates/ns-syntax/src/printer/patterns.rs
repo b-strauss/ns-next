@@ -111,7 +111,7 @@ impl Writer {
                 self.items.push(Item::Token {
                     written: expression_alone(tuple),
                     // What a `>` after it touches.
-                    text: "}".to_string(),
+                    text: super::brackets().tuple.close_text.to_string(),
                     space,
                 });
                 self.items.push(Item::Comments(after(&tuple.comments)));
@@ -164,12 +164,11 @@ impl Writer {
 }
 
 /// Whether `previous` written right before a `>` lexes as another token
-/// than itself: `#+>` is one symbol. Read as Newspeak3 reads it, the one
-/// dialect whose pattern literals the printer writes.
+/// than itself: `#+>` is one symbol. Read in the dialect of the module
+/// being printed.
 fn swallows(previous: &str) -> bool {
     let joined = format!("{previous}>");
-    let (tokens, diagnostics) =
-        crate::lexer::Lexer::new(&joined, crate::ast::Dialect::Newspeak3).run();
+    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined, super::dialect()).run();
     !diagnostics.is_empty()
         || tokens.first().is_none_or(|first| {
             first.span.text(&joined) != previous || first.kind == TokenKind::EndOfInput

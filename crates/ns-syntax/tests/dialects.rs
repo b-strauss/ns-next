@@ -50,11 +50,26 @@ fn no_id_and_newspeak3_select_newspeak3() {
     );
 }
 
+/// `BODY` as NewspeakNext writes it, its bodies and closures in braces.
+const BODY_NEXT: &str = indoc! {"
+    class Root usingPlatform: platform = {
+      | count ::= 0. |
+    } {
+      public run {
+        | total ::= 0. |
+        1 to: 3 do: {:index | total:: total + index}.
+        ^ total + count
+      }
+    }
+"};
+
 // spec: syntax.language-id
 // spec: syntax.dialect
 #[test]
 fn newspeak_next_selects_its_dialect_and_derives_what_newspeak3_derives() {
-    let next = parsed(&headed("NewspeakNext"));
+    let next = parsed(&formatdoc! {"
+        NewspeakNext
+        {BODY_NEXT}"});
     let three = parsed(&headed("Newspeak3"));
     assert_eq!(next.dialect, Dialect::NewspeakNext);
     assert_eq!(
@@ -72,8 +87,8 @@ fn newspeak_next_selects_its_dialect_and_derives_what_newspeak3_derives() {
 // spec: syntax.language-id
 #[test]
 fn the_printer_writes_the_language_id_as_written() {
-    for id in ["Newspeak3", "NewspeakNext"] {
-        let source = headed(id);
+    for (id, body) in [("Newspeak3", BODY), ("NewspeakNext", BODY_NEXT)] {
+        let source = format!("{id}\n{body}");
         let formatted = ns_syntax::format(&source).expect("formats");
         assert!(formatted.starts_with(&format!("{id}\n")), "{formatted}");
     }
@@ -434,20 +449,20 @@ fn numbers_read_by_each_dialect() {
 fn a_newspeaknext_module_parses_its_numbers() {
     let source = indoc! {"
         NewspeakNext
-        class Root = () (
-          public run = (
-            ^ {1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 2.5e1_0}
-          )
-        )
+        class Root = {} {
+          public run {
+            ^ [1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 2.5e1_0]
+          }
+        }
     "};
     parsed(source);
     let refused = ns_syntax::parse(indoc! {"
         NewspeakNext
-        class Root = () (
-          public run = (
+        class Root = {} {
+          public run {
             ^ 4_0r1
-          )
-        )
+          }
+        }
     "})
     .expect_err("a radix past 36");
     assert_eq!(refused[0].rule, "syntax.literal.number");
@@ -1143,4 +1158,134 @@ fn an_unterminated_interpolation_is_refused_at_its_head() {
         refusals_in(Dialect::NewspeakNext, "'\\(b)\nc'"),
         [("lex.next.string.one-line", 5), ("lex.next.string", 7)]
     );
+}
+
+/// `next`'s members, in a NewspeakNext module's root class, derive the
+/// tree `newspeak3`'s derive in a Newspeak3 module's, but for the
+/// dialect and the positions: the two dialects write one tree in
+/// brackets of their own.
+fn same_tree(next: &str, newspeak3: &str) {
+    let next_module = parsed(&format!("NewspeakNext\nclass Root = {{}} {{\n{next}\n}}\n"));
+    let three_module = parsed(&format!("Newspeak3\nclass Root = () (\n{newspeak3}\n)\n"));
+    assert_eq!(next_module.dialect, Dialect::NewspeakNext);
+    assert_eq!(
+        next_module.without_positions().root_class,
+        three_module.without_positions().root_class,
+        "{next:?} and {newspeak3:?}"
+    );
+}
+
+/// `statements` as the body of a method `m`, in `dialect`'s brackets.
+fn in_a_method(dialect: Dialect, statements: &str) -> String {
+    match dialect {
+        Dialect::Newspeak3 => format!("m = ( {statements} )"),
+        Dialect::NewspeakNext => format!("m {{ {statements} }}"),
+    }
+}
+
+/// `next` and `newspeak3`, each the statements of a method, derive the
+/// same tree.
+fn same_statements(next: &str, newspeak3: &str) {
+    same_tree(
+        &in_a_method(Dialect::NewspeakNext, next),
+        &in_a_method(Dialect::Newspeak3, newspeak3),
+    );
+}
+
+/// A class's header, its instance side and its class side are three
+/// groups in braces, as Newspeak3's are in parentheses.
+// spec: syntax.next.class-body
+#[test]
+fn a_class_body_is_three_groups_in_braces() {
+    same_tree(
+        "class Inner = { | a = 1. | a } { m { ^a } } : { make { ^self new } }",
+        "class Inner = ( | a = 1. | a ) ( m = ( ^a ) ) : ( make = ( ^self new ) )",
+    );
+    same_tree(
+        "class Inner = Object new { } { }",
+        "class Inner = Object new ( ) ( )",
+    );
+    let module = parsed(indoc! {"
+        NewspeakNext
+        class Root = {
+          | count ::= 0. |
+        } {
+          public count { ^count }
+        } : {
+          public make { ^self new }
+        }
+    "});
+    assert_eq!(module.root_class.instance_side.members.len(), 1);
+}
+
+/// A method's body stands in braces right after its pattern, no `=`
+/// before it.
+// spec: syntax.next.method
+#[test]
+fn a_method_body_stands_in_braces_after_its_pattern() {
+    same_tree("foo { ^1 }", "foo = ( ^1 )");
+    same_tree("at: i put: v { }", "at: i put: v = ( )");
+    same_tree(
+        "public + other ^<Integer> { | t | t:: other. ^t }",
+        "public + other ^<Integer> = ( | t | t:: other. ^t )",
+    );
+}
+
+/// A closure is written in braces, `{}` the empty one.
+// spec: syntax.next.block
+#[test]
+fn a_closure_is_written_in_braces() {
+    same_statements("^{:x | x}", "^[:x | x]");
+    same_statements("^{}", "^[]");
+    same_statements("^{:x :y | | t | t:: x. y}", "^[:x :y | | t | t:: x. y]");
+    same_statements("1 to: 3 do: {:each | each}", "1 to: 3 do: [:each | each]");
+}
+
+/// A tuple is written in brackets, `[]` the empty one.
+// spec: syntax.next.tuple
+#[test]
+fn a_tuple_is_written_in_brackets() {
+    same_statements("^[1. 2]", "^{1. 2}");
+    same_statements("^[]", "^{}");
+    same_statements("^[[1]. {2}]", "^{{1}. [2]}");
+}
+
+/// `{1. 2}` is a closure of two statements in NewspeakNext, never a tuple.
+// spec: syntax.next.block
+// spec: syntax.next.tuple
+#[test]
+fn braces_holding_elements_are_a_closure() {
+    same_statements("^{1. 2}", "^[1. 2]");
+}
+
+/// `[` after a name or a selector opens type arguments as it does in
+/// Newspeak3; elsewhere it opens a tuple.
+// spec: syntax.next.type-arguments
+// spec: syntax.next.tuple
+#[test]
+fn a_bracket_after_a_name_opens_type_arguments() {
+    same_statements("^List[E] new", "^List[E] new");
+    same_statements("^List [E]", "^List [E]");
+    same_statements("^3 + [E]", "^3 + {E}");
+    same_statements("^x at: [1. 2]", "^x at: {1. 2}");
+    same_statements("[1. 2]", "{1. 2}");
+}
+
+/// Parentheses group an expression and nothing else.
+// spec: syntax.next.class-body
+// spec: syntax.next.method
+#[test]
+fn parentheses_group_an_expression() {
+    same_statements("^(1 + 2) * 3", "^(1 + 2) * 3");
+}
+
+/// A NewspeakNext code body standing alone reads its closures and tuples
+/// in NewspeakNext's brackets.
+// spec: syntax.next.block
+// spec: syntax.next.tuple
+#[test]
+fn a_code_body_reads_the_dialects_brackets() {
+    let next = ns_syntax::parse_code_body("^{:x | [x]}", Dialect::NewspeakNext).expect("parses");
+    let three = ns_syntax::parse_code_body("^[:x | {x}]", Dialect::Newspeak3).expect("parses");
+    assert_eq!(next, three);
 }

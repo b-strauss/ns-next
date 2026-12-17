@@ -1,5 +1,5 @@
-NewspeakNext class A = () ( m = ( ^r#"""
+NewspeakNext class A = {} { m { ^r#"""
     C:\temp\
       \n """ "q"
 
-    """# ) )
+    """# } }

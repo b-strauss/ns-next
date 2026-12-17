@@ -1,1 +1,1 @@
-NewspeakNext class A = S <: M ()
+NewspeakNext class A = S <: M {}

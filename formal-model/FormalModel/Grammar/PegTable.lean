@@ -19,11 +19,17 @@ since entering a 129th level throws however the reading would go on
 choice numbers the production's alternatives as `Derives` numbers its
 constructors; an inner choice is told apart by its children.
 
-The dialects share every production but the compilation unit's: a
-module is derived in the dialect its language id selects
-(`r[syntax.dialect]`, `selectedDialect`), so the NewspeakNext table
-reads a module only where its language id is `NewspeakNext`, and the
-Newspeak3 table every other module.
+The dialects share every production but the compilation unit's and
+those of their brackets -- the class body's, the method's, the tuple's
+and the block's, NewspeakNext's in braces and brackets and labeled with
+its `syntax.next.*` rules (`r[syntax.next.class-body]`,
+`r[syntax.next.method]`, `r[syntax.next.tuple]`,
+`r[syntax.next.block]`) -- and the predicates that look for where a
+statement or a header's expression ends. A module is derived in the
+dialect its language id selects (`r[syntax.dialect]`,
+`selectedDialect`), so the NewspeakNext table reads a module only where
+its language id is `NewspeakNext`, and the Newspeak3 table every other
+module.
 -/
 
 namespace FormalModel.Grammar
@@ -38,19 +44,27 @@ def typeOperator : PegExpression :=
 def initializerOperator : PegExpression :=
   .choice [.token .equals, .token .colonColonEquals]
 
-/-- `!(")" | "." | end)`: where a class header's initializer expression
-can begin. The book's `[expression ...]` derives the same either way,
+/-- `!(")" | "." | end)`, `!("}" | "." | end)` in NewspeakNext: where a
+class header's initializer expression can begin, before what closes the
+header. The book's `[expression ...]` derives the same either way,
 since no expression begins with these; the predicate places where the
 reading commits to an expression, and so where its primary enters a
 level (`r[syntax.nesting-limit]`), where `ns-syntax` does. -/
-def headerExpressionBegins : PegExpression :=
-  .notFollowedBy (.choice [.token .rightParenthesis, .token .dot, .token .endOfInput])
+def headerExpressionBegins : Dialect → PegExpression
+  | .newspeak3 =>
+    .notFollowedBy (.choice [.token .rightParenthesis, .token .dot, .token .endOfInput])
+  | .newspeakNext =>
+    .notFollowedBy (.choice [.token .rightBrace, .token .dot, .token .endOfInput])
 
-/-- `!("]" | ")" | "." | end)`: where a statement can begin, as
-`headerExpressionBegins` places a header's expression. -/
-def statementBegins : PegExpression :=
-  .notFollowedBy (.choice [.token .rightBracket, .token .rightParenthesis, .token .dot,
-    .token .endOfInput])
+/-- `!("]" | ")" | "." | end)`, `!("}" | "." | end)` in NewspeakNext:
+where a statement can begin, before what closes a method's body or a
+block's, as `headerExpressionBegins` places a header's expression. -/
+def statementBegins : Dialect → PegExpression
+  | .newspeak3 =>
+    .notFollowedBy (.choice [.token .rightBracket, .token .rightParenthesis, .token .dot,
+      .token .endOfInput])
+  | .newspeakNext =>
+    .notFollowedBy (.choice [.token .rightBrace, .token .dot, .token .endOfInput])
 
 /-- `!("}" | "]" | ")" | end)`: where a tuple's element can begin, as
 `headerExpressionBegins` places a header's expression. -/
@@ -127,6 +141,10 @@ production. -/
 -- spec: syntax.pattern
 -- spec: syntax.nesting-limit
 -- spec: syntax.gap.object-literal
+-- spec: syntax.next.class-body
+-- spec: syntax.next.method
+-- spec: syntax.next.tuple
+-- spec: syntax.next.block
 def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .compilationUnit =>
     let guard : PegExpression :=
@@ -182,16 +200,25 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .throwing (.rule .inheritanceClause) .mixinApplication]),
       .throwing (.choice [.token .dot, .rule .classBody]) .mixinApplication]
   | .classBody =>
-    .sequence [.token .leftParenthesis, .rule .classHeader,
-      .throwing (.token .rightParenthesis) .classHeader,
-      .throwing (.token .leftParenthesis) .classBody, .rule .instanceSide,
-      .throwing (.token .rightParenthesis) .instanceSide,
-      .optional (.sequence [.token .colon, .throwing (.token .leftParenthesis) .classSide,
-        .rule .classSide, .throwing (.token .rightParenthesis) .classSide])]
+    match dialect with
+    | .newspeak3 =>
+      .sequence [.token .leftParenthesis, .rule .classHeader,
+        .throwing (.token .rightParenthesis) .classHeader,
+        .throwing (.token .leftParenthesis) .classBody, .rule .instanceSide,
+        .throwing (.token .rightParenthesis) .instanceSide,
+        .optional (.sequence [.token .colon, .throwing (.token .leftParenthesis) .classSide,
+          .rule .classSide, .throwing (.token .rightParenthesis) .classSide])]
+    | .newspeakNext =>
+      .sequence [.token .leftBrace, .rule .classHeader,
+        .throwing (.token .rightBrace) .nextClassBody,
+        .throwing (.token .leftBrace) .nextClassBody, .rule .instanceSide,
+        .throwing (.token .rightBrace) .nextClassBody,
+        .optional (.sequence [.token .colon, .throwing (.token .leftBrace) .nextClassBody,
+          .rule .classSide, .throwing (.token .rightBrace) .nextClassBody])]
   | .classHeader =>
     .sequence [.optional (.rule .slotSection),
-      .optional (.sequence [headerExpressionBegins, .rule .expression,
-        .star (.sequence [.token .dot, headerExpressionBegins, .rule .expression]),
+      .optional (.sequence [headerExpressionBegins dialect, .rule .expression,
+        .star (.sequence [.token .dot, headerExpressionBegins dialect, .rule .expression]),
         .optional (.token .dot)])]
   | .instanceSide =>
     .star (.choice [.rule .nestedClass,
@@ -230,8 +257,13 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .rule .slotName, .throwing initializerOperator .lazySlot,
       .throwing (.rule .expression) .lazySlot, .throwing (.token .dot) .lazySlot]
   | .method =>
-    .sequence [.optional (.terminal .accessModifier), .rule .messagePattern, .token .equals,
-      .token .leftParenthesis, .rule .codeBody, .throwing (.token .rightParenthesis) .method]
+    match dialect with
+    | .newspeak3 =>
+      .sequence [.optional (.terminal .accessModifier), .rule .messagePattern, .token .equals,
+        .token .leftParenthesis, .rule .codeBody, .throwing (.token .rightParenthesis) .method]
+    | .newspeakNext =>
+      .sequence [.optional (.terminal .accessModifier), .rule .messagePattern,
+        .token .leftBrace, .rule .codeBody, .throwing (.token .rightBrace) .nextMethod]
   | .messagePattern =>
     .sequence [
       .labeledChoice [.rule .keywordPattern, .rule .binaryPattern, .rule .unaryPattern],
@@ -361,7 +393,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
     .choice [
       .sequence [.token .caret, .throwing (.rule .expression) .statements,
         .optional (.token .dot)],
-      .sequence [statementBegins, .rule .expression,
+      .sequence [statementBegins dialect, .rule .expression,
         .optional (.sequence [.token .dot, .rule .statements])],
       .throwing (.notFollowedBy (.token .dot)) .statements]
   | .expression =>
@@ -427,17 +459,33 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
     .sequence [.level (.sequence [.word "outer", .optional (.rule .typeArguments)]),
       .throwing (.terminal .name) .outerSend, .optional (.rule .typeArguments)]
   | .tuple =>
-    .sequence [.token .leftBrace,
-      .optional (.sequence [elementBegins, .rule .expression,
-        .star (.sequence [.token .dot, elementBegins, .rule .expression]),
-        .optional (.token .dot)]),
-      .throwing (.token .rightBrace) .tuple]
+    match dialect with
+    | .newspeak3 =>
+      .sequence [.token .leftBrace,
+        .optional (.sequence [elementBegins, .rule .expression,
+          .star (.sequence [.token .dot, elementBegins, .rule .expression]),
+          .optional (.token .dot)]),
+        .throwing (.token .rightBrace) .tuple]
+    | .newspeakNext =>
+      .sequence [.token .leftBracket,
+        .optional (.sequence [elementBegins, .rule .expression,
+          .star (.sequence [.token .dot, elementBegins, .rule .expression]),
+          .optional (.token .dot)]),
+        .throwing (.token .rightBracket) .nextTuple]
   | .block =>
-    .sequence [.token .leftBracket,
-      .optional (.sequence [
-        .plus (.sequence [.token .colon, .throwing (.rule .parameter) .messagePattern]),
-        .throwing (.terminal .expectedBar) .block]),
-      .rule .codeBody, .throwing (.token .rightBracket) .block]
+    match dialect with
+    | .newspeak3 =>
+      .sequence [.token .leftBracket,
+        .optional (.sequence [
+          .plus (.sequence [.token .colon, .throwing (.rule .parameter) .messagePattern]),
+          .throwing (.terminal .expectedBar) .block]),
+        .rule .codeBody, .throwing (.token .rightBracket) .block]
+    | .newspeakNext =>
+      .sequence [.token .leftBrace,
+        .optional (.sequence [
+          .plus (.sequence [.token .colon, .throwing (.rule .parameter) .messagePattern]),
+          .throwing (.terminal .expectedBar) .nextBlock]),
+        .rule .codeBody, .throwing (.token .rightBrace) .nextBlock]
   | .pattern =>
     .sequence [.followedBy (.token .lessThan), .level (.sequence [.token .lessThan,
       .throwing (.choice [.word "_", .rule .patternLiteral,

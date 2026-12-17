@@ -224,6 +224,7 @@ theorem items_of_derives {dialect : Dialect} {nonterminal : Nonterminal}
   cases derived <;> simp only [pegPoint, Bool.true_eq_false] at plain <;>
     first
       | exact ⟨_, rfl, by assumption⟩
+      | (cases dialect <;> exact ⟨_, rfl, by assumption⟩)
       | skip
   case statementsNone => exact ⟨_, rfl, .done⟩
   case sendExpressionPrimary items =>

@@ -854,15 +854,25 @@ inductive Derives :
           .choice [[.token .dot], [.rule .classBody]]] input rest children) :
       Derives dialect .mixinApplications input rest (.node .mixinApplications 0 children)
   /-- `classBody → "(" classHeader ")" "(" instanceSide ")" [":" "("
-  classSide ")"]`. -/
-  | classBody {dialect : Dialect} {input rest : List GrammarToken}
+  classSide ")"]`, in Newspeak3. -/
+  | classBody {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.token .leftParenthesis, .rule .classHeader, .token .rightParenthesis,
           .token .leftParenthesis, .rule .instanceSide, .token .rightParenthesis,
           .optional [.token .colon, .token .leftParenthesis, .rule .classSide,
             .token .rightParenthesis]] input rest children) :
-      Derives dialect .classBody input rest (.node .classBody 0 children)
+      Derives .newspeak3 .classBody input rest (.node .classBody 0 children)
+  /-- `classBody → "{" classHeader "}" "{" instanceSide "}" [":" "{"
+  classSide "}"]`, in NewspeakNext (`r[syntax.next.class-body]`). -/
+  | classBodyNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.token .leftBrace, .rule .classHeader, .token .rightBrace,
+          .token .leftBrace, .rule .instanceSide, .token .rightBrace,
+          .optional [.token .colon, .token .leftBrace, .rule .classSide,
+            .token .rightBrace]] input rest children) :
+      Derives .newspeakNext .classBody input rest (.node .classBody 0 children)
   /-- `classHeader → [slotSection] [expression ("." expression)* ["."]]`. -/
   | classHeader {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
@@ -962,25 +972,43 @@ inductive Derives :
           .choice [[.token .equals], [.token .colonColonEquals]], .rule .expression,
           .token .dot] input rest children) :
       Derives dialect .lazySlot input rest (.node .lazySlot 0 children)
-  /-- `method → accessModifier messagePattern "=" "(" codeBody ")"`. -/
-  | methodWithModifier {dialect : Dialect} {input rest : List GrammarToken}
+  /-- `method → accessModifier messagePattern "=" "(" codeBody ")"`, in
+  Newspeak3. -/
+  | methodWithModifier {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.terminal .accessModifier, .rule .messagePattern, .token .equals,
           .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis]
         input rest children) :
-      Derives dialect .method input rest (.node .method 0 children)
+      Derives .newspeak3 .method input rest (.node .method 0 children)
   /-- `method → !accessModifier messagePattern "=" "(" codeBody ")"`,
-  where
+  in Newspeak3, where
   `[accessModifier]` takes an access modifier whenever one stands
   first. -/
-  | methodWithoutModifier {dialect : Dialect} {input rest : List GrammarToken}
+  | methodWithoutModifier {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
           .token .rightParenthesis] input rest children)
       (noModifier : beginsWithAccessModifier input = false) :
-      Derives dialect .method input rest (.node .method 0 children)
+      Derives .newspeak3 .method input rest (.node .method 0 children)
+  /-- `method → accessModifier messagePattern "{" codeBody "}"`, in
+  NewspeakNext (`r[syntax.next.method]`). -/
+  | methodWithModifierNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.terminal .accessModifier, .rule .messagePattern, .token .leftBrace,
+          .rule .codeBody, .token .rightBrace] input rest children) :
+      Derives .newspeakNext .method input rest (.node .method 0 children)
+  /-- `method → !accessModifier messagePattern "{" codeBody "}"`, in
+  NewspeakNext, as Newspeak3's. -/
+  | methodWithoutModifierNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace]
+        input rest children)
+      (noModifier : beginsWithAccessModifier input = false) :
+      Derives .newspeakNext .method input rest (.node .method 0 children)
   /-- `messagePattern → (keywordPattern | binaryPattern | unaryPattern)
   [returnType] [whereClause]`. -/
   | messagePattern {dialect : Dialect} {input rest : List GrammarToken}
@@ -1583,23 +1611,43 @@ inductive Derives :
         [.word "outer", .optional [.rule .typeArguments], .terminal .name,
           .optional [.rule .typeArguments]] input rest children) :
       Derives dialect .outerSend input rest (.node .outerSend 0 children)
-  /-- `tuple → "{" [expression ("." expression)* ["."]] "}"`. -/
-  | tuple {dialect : Dialect} {input rest : List GrammarToken}
+  /-- `tuple → "{" [expression ("." expression)* ["."]] "}"`, in
+  Newspeak3. -/
+  | tuple {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.token .leftBrace,
           .optional [.rule .expression, .many [.token .dot, .rule .expression],
             .optional [.token .dot]], .token .rightBrace] input rest children) :
-      Derives dialect .tuple input rest (.node .tuple 0 children)
-  /-- `block → "[" [(":" parameter)+ expectedBar] codeBody "]"`, the
-  `expectedBar` a `|` or half of a `||` (`r[syntax.vertical-bar]`). -/
-  | block {dialect : Dialect} {input rest : List GrammarToken}
+      Derives .newspeak3 .tuple input rest (.node .tuple 0 children)
+  /-- `tuple → "[" [expression ("." expression)* ["."]] "]"`, in
+  NewspeakNext (`r[syntax.next.tuple]`). -/
+  | tupleNext {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeakNext
+        [.token .leftBracket,
+          .optional [.rule .expression, .many [.token .dot, .rule .expression],
+            .optional [.token .dot]], .token .rightBracket] input rest children) :
+      Derives .newspeakNext .tuple input rest (.node .tuple 0 children)
+  /-- `block → "[" [(":" parameter)+ expectedBar] codeBody "]"`, in
+  Newspeak3, the `expectedBar` a `|` or half of a `||`
+  (`r[syntax.vertical-bar]`). -/
+  | block {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeak3
         [.token .leftBracket,
           .optional [.token .colon, .rule .parameter, .many [.token .colon, .rule .parameter],
             .terminal .expectedBar], .rule .codeBody, .token .rightBracket] input rest children) :
-      Derives dialect .block input rest (.node .block 0 children)
+      Derives .newspeak3 .block input rest (.node .block 0 children)
+  /-- `block → "{" [(":" parameter)+ expectedBar] codeBody "}"`, in
+  NewspeakNext (`r[syntax.next.block]`). -/
+  | blockNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.token .leftBrace,
+          .optional [.token .colon, .rule .parameter, .many [.token .colon, .rule .parameter],
+            .terminal .expectedBar], .rule .codeBody, .token .rightBrace] input rest children) :
+      Derives .newspeakNext .block input rest (.node .block 0 children)
   /-- `pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+)
   closingAngle`, a `>` or the first character of a binary selector that
   begins with one. -/

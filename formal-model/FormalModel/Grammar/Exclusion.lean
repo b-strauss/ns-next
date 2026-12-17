@@ -194,7 +194,7 @@ theorem firstAlternativeExcluded_of {bound : Nat}
     have placed : Placed (validReadings tokens) dialect depth (position.input tokens)
         (.node nonterminal 0 children) :=
       placed_levels_agree negative derived (by omega) (by omega) placedBelow
-    have startEnds := relationFollow_start_ends (start := .compilationUnit) rfl
+    have startEnds := relationFollow_start_ends (dialect := dialect) (start := .compilationUnit) rfl
     obtain ⟨restPosition, node, _⟩ := calls_complete_upTo (nodeSites_of_start startEnds)
       (points_upTo startEnds sound bounded) (inputWeight (position.input tokens)) light
       (DerivationTree.walkWeight (.node nonterminal 0 children) + 1) nonterminal _ after _

@@ -7,9 +7,44 @@ mod expressions;
 mod patterns;
 mod types;
 
-use crate::ast::Module;
+use std::cell::Cell;
+
+use crate::ast::{Brackets, Dialect, Module};
 use crate::diagnostic::Diagnostic;
 use document::layout;
+
+thread_local! {
+    /// The dialect of the module being printed, which decides the
+    /// brackets every group is written in and how a joined pair of tokens
+    /// lexes back; `print_module` sets it for its walk.
+    static PRINTED_DIALECT: Cell<Dialect> = const { Cell::new(Dialect::Newspeak3) };
+}
+
+/// The dialect of the module being printed.
+fn dialect() -> Dialect {
+    PRINTED_DIALECT.with(Cell::get)
+}
+
+/// The brackets the module being printed writes its groups in.
+fn brackets() -> Brackets {
+    dialect().brackets()
+}
+
+/// Sets the printed dialect for as long as it lives, and puts back the one
+/// before it however the walk ends.
+struct PrintingIn(Dialect);
+
+impl PrintingIn {
+    fn new(dialect: Dialect) -> PrintingIn {
+        PrintingIn(PRINTED_DIALECT.with(|printed| printed.replace(dialect)))
+    }
+}
+
+impl Drop for PrintingIn {
+    fn drop(&mut self) {
+        PRINTED_DIALECT.with(|printed| printed.set(self.0));
+    }
+}
 
 /// The width every printed line is held to, in `char`s.
 const WIDTH: u32 = 100;
@@ -60,6 +95,7 @@ impl LineEnding {
 /// block. A tree `parse` answered reads back with every comment where it
 /// was.
 pub fn print_module(module: &Module, line_ending: LineEnding) -> String {
+    let _printing = PrintingIn::new(module.dialect);
     let document = declarations::module(module);
     let mut printed = layout(&document, WIDTH, line_ending.as_str());
     // The document ends at the root class's last token, never at a line

@@ -771,13 +771,16 @@ fn empty_block(block: &BlockExpression) -> Document {
     let mut parts = opening(block, &mut tokens);
     let closing = tokens.next_closer();
     parts.push(indent(LEVEL, closing));
-    parts.push(text("]"));
+    parts.push(text(super::brackets().block.close_text));
     concat(parts)
 }
 
 /// `[` and the parameters with their `|`, the comments among them.
 fn opening(block: &BlockExpression, tokens: &mut OwnTokens) -> Vec<Document> {
-    let mut parts = vec![tokens.next_opener(), text("[")];
+    let mut parts = vec![
+        tokens.next_opener(),
+        text(super::brackets().block.open_text),
+    ];
     for (index, each) in block.parameters.iter().enumerate() {
         parts.push(tokens.next());
         parts.push(text(if index == 0 { ":" } else { " :" }));
@@ -838,19 +841,20 @@ fn block_frame(parts: &BlockParts, forced: bool) -> Document {
         ]),
     ));
     frame.push(soft_line());
-    frame.push(text("]"));
+    frame.push(text(super::brackets().block.close_text));
     frame.push(Document::BlockEnd);
     group(concat(frame))
 }
 
 /// `{a. b. c}` on one line when it fits, else `{` at the line end, one
-/// element per line one level in, `}` back at the line's indentation.
-/// `tokens` are the tuple expression's.
+/// element per line one level in, `}` back at the line's indentation; in
+/// brackets in NewspeakNext. `tokens` are the tuple expression's.
 fn tuple(elements: &[Expression], tokens: &mut OwnTokens) -> Document {
-    let mut frame = vec![tokens.next_opener(), text("{")];
+    let brackets = super::brackets().tuple;
+    let mut frame = vec![tokens.next_opener(), text(brackets.open_text)];
     if elements.is_empty() {
         frame.push(indent(LEVEL, tokens.next_closer()));
-        frame.push(text("}"));
+        frame.push(text(brackets.close_text));
         return concat(frame);
     }
     let count = elements.len();
@@ -879,7 +883,7 @@ fn tuple(elements: &[Expression], tokens: &mut OwnTokens) -> Document {
     if forces_break(&inner) {
         frame.push(Document::BreakParent);
     }
-    frame.extend([indent(LEVEL, inner), soft_line(), text("}")]);
+    frame.extend([indent(LEVEL, inner), soft_line(), text(brackets.close_text)]);
     group(concat(frame))
 }
 

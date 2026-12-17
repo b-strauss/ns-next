@@ -25,6 +25,7 @@ const COMMENT_PREVIEW_CHARACTERS: usize = 60;
 pub fn folds(module: &ast::Module, comments: &[Comment], text: &str) -> Vec<Fold> {
     let mut collector = Collector {
         text,
+        brackets: module.dialect.brackets(),
         folds: Vec::new(),
     };
     collector.class(&module.root_class);
@@ -82,10 +83,18 @@ fn comment_preview(comment: Comment, text: &str) -> String {
 
 struct Collector<'a> {
     text: &'a str,
+    /// The module's dialect's brackets, which the placeholders write.
+    brackets: ast::Brackets,
     folds: Vec<Fold>,
 }
 
 impl Collector<'_> {
+    /// A body's placeholder, `(...)`, `{...}` in NewspeakNext.
+    fn body_placeholder(&self) -> String {
+        let body = self.brackets.body;
+        format!("{}...{}", body.open_text, body.close_text)
+    }
+
     fn push(&mut self, span: Span, collapsed_text: String, comment: bool) {
         let folded = self
             .text
@@ -121,7 +130,7 @@ impl Collector<'_> {
             open: delimiters.open,
             close: class_side.map_or(delimiters.close, |class_side| class_side.close),
         });
-        self.bracketed(whole, class.span.end, "(...)");
+        self.bracketed(whole, class.span.end, &self.body_placeholder());
         let class_side_folds = class_side.filter(|class_side| {
             let end = class_side.close.map_or(class.span.end, |close| close.end);
             !self.on_one_line(class_side.open.start, end)
@@ -149,7 +158,11 @@ impl Collector<'_> {
             self.class(nested);
         }
         if let Some(class_side) = &class.class_side {
-            self.bracketed(class_side.delimiters, class_side.span.end, "(...)");
+            self.bracketed(
+                class_side.delimiters,
+                class_side.span.end,
+                &self.body_placeholder(),
+            );
             for method in class_side.methods() {
                 self.method(method);
             }
@@ -184,9 +197,9 @@ impl Collector<'_> {
                     "internal: folding runs over a parsed module, whose source is at most u32::MAX bytes (source_too_long)",
                 );
                 let span = Span::new(members.open.start, end.max(members.open.end));
-                self.push(span, "(...".to_string(), false);
+                self.push(span, format!("{}...", self.brackets.body.open_text), false);
             }
-            None => self.bracketed(Some(members), instance.span.end, "(...)"),
+            None => self.bracketed(Some(members), instance.span.end, &self.body_placeholder()),
         }
     }
 
@@ -211,8 +224,9 @@ impl Collector<'_> {
         }
     }
 
-    /// A method's body folds from the spaces before its `(`, when the `(`
-    /// follows its header on its line, and collapses to ` (...)`. An editor
+    /// A method's body folds from the spaces before its `(` (`{` in
+    /// NewspeakNext), when the `(` follows its header on its line, and
+    /// collapses to ` (...)` (` {...}`). An editor
     /// that shows a one-line method on its header's line as Java's
     /// one-liners do (the JetBrains plugin's) hides those spaces with the
     /// `(`, and refuses a fold that partly overlaps another: starting here,
@@ -234,11 +248,11 @@ impl Collector<'_> {
             );
             self.push(
                 Span::new(start, end.max(delimiters.open.end)),
-                " (...)".to_string(),
+                format!(" {}", self.body_placeholder()),
                 false,
             );
         } else {
-            self.bracketed(Some(delimiters), method.span.end, "(...)");
+            self.bracketed(Some(delimiters), method.span.end, &self.body_placeholder());
         }
         self.body(&method.body);
     }
@@ -287,15 +301,21 @@ impl Collector<'_> {
             }
             ast::ExpressionKind::Assign { value, .. } => self.expression(value),
             ast::ExpressionKind::Block(block) => {
+                let brackets = self.brackets.block;
                 let collapsed = if block.parameters.is_empty() {
-                    "[...]".to_string()
+                    format!("{}...{}", brackets.open_text, brackets.close_text)
                 } else {
                     let parameters: Vec<String> = block
                         .parameters
                         .iter()
                         .map(|parameter| format!(":{}", parameter.name.name))
                         .collect();
-                    format!("[{} | ...]", parameters.join(" "))
+                    format!(
+                        "{}{} | ...{}",
+                        brackets.open_text,
+                        parameters.join(" "),
+                        brackets.close_text
+                    )
                 };
                 self.bracketed(block.delimiters, block.span.end, &collapsed);
                 self.body(&block.body);
@@ -437,6 +457,27 @@ mod tests {
                 fold(1, 6, " (...)"),
                 fold(2, 3, "|...|"),
                 fold(4, 5, "[:each | ...]"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_newspeaknext_module_folds_to_its_own_brackets() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module = {} {
+                run {
+                    ^{:each |
+                        each}
+                }
+            }
+        "};
+        assert_eq!(
+            lines_of(text),
+            [
+                fold(1, 6, "{...}"),
+                fold(2, 5, " {...}"),
+                fold(3, 4, "{:each | ...}"),
             ]
         );
     }

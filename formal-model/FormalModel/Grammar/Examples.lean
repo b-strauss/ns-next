@@ -1513,4 +1513,42 @@ theorem where_argument_radix_refused :
   rintro ⟨unrefused⟩
   exact unrefused ⟨.literalNumber⟩ (.here (by decide))
 
+/-- The terminals of `foo = { }`. -/
+def nextMethodEqualsTokens : List GrammarToken :=
+  [⟨.identifier, "foo", 0, 3, false⟩,
+    ⟨.equals, "=", 4, 5, false⟩,
+    ⟨.leftBrace, "{", 6, 7, false⟩,
+    ⟨.rightBrace, "}", 8, 9, false⟩,
+    ⟨.endOfInput, "", 9, 9, true⟩]
+
+/-- A NewspeakNext method takes no `=` before its body
+(`r[syntax.next.method]`): `foo = { }` is no member of an instance side,
+`foo` a unary pattern followed by `=` where the body's `{` must stand,
+and neither a lazy slot nor a nested class begins so. The instance side
+derives none of it. -/
+-- spec: syntax.next.method
+theorem next_method_takes_no_equals (rest : List GrammarToken) (tree : DerivationTree)
+    (derivation : Derives .newspeakNext .instanceSide nextMethodEqualsTokens rest tree) :
+    rest = nextMethodEqualsTokens := by
+  unfold nextMethodEqualsTokens at derivation ⊢
+  refute_derivation
+
+/-- The terminals of `[1 2]`. -/
+def nextTupleWithoutDotTokens : List GrammarToken :=
+  [⟨.leftBracket, "[", 0, 1, false⟩,
+    ⟨.decimalNumber, "1", 1, 2, true⟩,
+    ⟨.decimalNumber, "2", 3, 4, false⟩,
+    ⟨.rightBracket, "]", 4, 5, true⟩,
+    ⟨.endOfInput, "", 5, 5, true⟩]
+
+/-- A NewspeakNext tuple's elements stand between dots
+(`r[syntax.next.tuple]`): `[1 2]` is no code body, the tuple's `]`
+expected where `2` stands. -/
+-- spec: syntax.next.tuple
+theorem next_tuple_without_dot_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody nextTupleWithoutDotTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextTupleWithoutDotTokens at derivation
+  refute_derivation
+
 end FormalModel.Grammar.Examples

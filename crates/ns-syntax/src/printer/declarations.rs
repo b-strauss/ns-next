@@ -331,16 +331,18 @@ fn members(members: &[Member], tokens: &mut OwnTokens) -> Document {
     opened_up(inner)
 }
 
-/// `inner` between `(` and `)`, one level in, or `()` when it is empty.
+/// `inner` between `(` and `)`, one level in, or `()` when it is empty;
+/// between `{` and `}` in NewspeakNext.
 fn opened_up(inner: Vec<Document>) -> Document {
+    let body = super::brackets().body;
     if inner.iter().all(is_empty) {
-        return text("()");
+        return text(format!("{}{}", body.open_text, body.close_text));
     }
     concat(vec![
-        text("("),
+        text(body.open_text),
         indent(LEVEL, concat(inner)),
         hard_line(),
-        text(")"),
+        text(body.close_text),
     ])
 }
 
@@ -374,8 +376,9 @@ fn member(member: &Member) -> Document {
     }
 }
 
-/// `[access] pattern [^<Type>] = (` on one line when it fits; otherwise
-/// every keyword after the first on its own continuation line.
+/// `[access] pattern [^<Type>] = (` on one line when it fits, `{` without
+/// the `=` in NewspeakNext; otherwise every keyword after the first on its
+/// own continuation line.
 fn method_declaration(method: &MethodDeclaration) -> Document {
     let mut tokens = OwnTokens::new(&method.comments);
     let mut first = Vec::new();
@@ -410,8 +413,10 @@ fn method_declaration(method: &MethodDeclaration) -> Document {
     if let Some(where_clause) = &method.where_clause {
         tail.push(types::where_clause(where_clause, &mut tokens));
     }
-    tail.push(tokens.next());
-    tail.push(text(" ="));
+    if super::brackets().equals_before_body {
+        tail.push(tokens.next());
+        tail.push(text(" ="));
+    }
     tail.push(tokens.next());
     tail.push(text(" "));
     concat(vec![

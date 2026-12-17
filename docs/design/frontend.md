@@ -69,14 +69,22 @@ NewspeakNext (`ast::Dialect`, `Module::dialect`, decided by
 `parse_module` reads the id first and refuses it afterwards, and the editor's
 recovered module of such a source is read as Newspeak3. The dialect itself has
 one owner, the lexer (below): `parse_module` checks the id and leaves the
-dialect as its caller handed it. The two dialects derive the same trees until
-a production of NewspeakNext's own says otherwise, and none does yet
-(`r[syntax.dialect]`): the parser carries the dialect as one field, set by
-`parse` and `parse_for_editor` to the dialect the lexer read the module in, or
-for a code body standing alone by `parse_code_body`'s caller -- the debugger's
-evaluation passes the dialect of the module text its frame's metadata is
-compiled again from (`DeclarationChain::dialect`) -- and nothing branches on
-it yet. The lexer decides the same dialect before the module's first token,
+dialect as its caller handed it. The two dialects derive the same trees but
+where a production of NewspeakNext's own says otherwise (`r[syntax.dialect]`):
+the parser carries the dialect as one field, set by `parse` and
+`parse_for_editor` to the dialect the lexer read the module in, or for a code
+body standing alone by `parse_code_body`'s caller -- the debugger's evaluation
+passes the dialect of the module text its frame's metadata is compiled again
+from (`DeclarationChain::dialect`). What it branches on is the dialect's
+brackets (`Dialect::brackets`): a class body's three groups and a method's
+body in braces with no `=` before it, a closure in braces and a tuple in
+brackets in NewspeakNext, Newspeak3's parentheses, brackets and braces
+otherwise (`r[syntax.next.class-body]`, `r[syntax.next.method]`,
+`r[syntax.next.block]`, `r[syntax.next.tuple]`), and a refusal at one of those
+brackets names NewspeakNext's rule (`Dialect::bracket_rule`); a `[` after a
+name or a selector opens type arguments in both
+(`r[syntax.next.type-arguments]`). The printer writes a module in its
+dialect's brackets, so that a NewspeakNext module formats as NewspeakNext. The lexer decides the same dialect before the module's first token,
 from the characters alone (`lexer::dialect_of`, `r[lex.next.dialect]`): the
 first token after whitespace and comments, the identifier `NewspeakNext`,
 selects NewspeakNext, anything else Newspeak3, so that a lexical rule of

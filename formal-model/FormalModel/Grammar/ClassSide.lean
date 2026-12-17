@@ -491,21 +491,40 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
       cases blockDone
       cases block with
       | block blockItems =>
-      obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
-      obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
-      cases same
-      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .squareBrackets)
-        (firstInside := blockInside) (secondInside := blockTypeInside)
-        (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
-      exact walk firstAfter secondAfter
+        obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
+        obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
+        cases same
+        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+          (pair := .squareBrackets) (firstInside := blockInside) (secondInside := blockTypeInside)
+          (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
+        exact walk firstAfter secondAfter
+      | blockNext blockItems =>
+        exact (blockItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
     | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
     | primaryOuter items =>
       exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
       cases items with
-      | symbol literal _ =>
+      | symbol literal literalDone =>
       cases literal with
-      | literalNumber items | literalString items | literalSymbol items | literalTuple items
+      | literalTuple items =>
+        cases items with
+        | symbol tuple tupleDone =>
+        cases literalDone
+        cases tupleDone
+        cases tuple with
+        | tuple tupleItems =>
+          exact (tupleItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+        | tupleNext tupleItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .squareBrackets) (firstInside := tupleInside)
+            (secondInside := blockTypeInside) (firstTail.append firstLater)
+            (secondTail.append secondLater) (by decide) (by decide)
+          exact walk firstAfter secondAfter
+      | literalNumber items | literalString items | literalSymbol items
       | literalPattern items | literalWord items =>
         exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorTuple factorItems =>
@@ -526,18 +545,35 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
         cases tupleDone
         cases tuple with
         | tuple tupleItems =>
-        obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
-        obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
-        cases same
-        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
-          (firstInside := tupleInside) (secondInside := tupleTypeInside)
-          (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
-        exact walk firstAfter secondAfter
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
+            (firstInside := tupleInside) (secondInside := tupleTypeInside)
+            (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
+          exact walk firstAfter secondAfter
+        | tupleNext tupleItems =>
+          exact (tupleItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
       | literalNumber items | literalString items | literalSymbol items | literalPattern items
       | literalWord items =>
         exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+    | primaryBlock items =>
+      cases items with
+      | symbol block blockDone =>
+      cases blockDone
+      cases block with
+      | block blockItems =>
+        exact (blockItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | blockNext blockItems =>
+        obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
+        obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
+        cases same
+        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
+          (firstInside := blockInside) (secondInside := tupleTypeInside)
+          (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
+        exact walk firstAfter secondAfter
     | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
-    | primaryOuter items | primaryBlock items =>
+    | primaryOuter items =>
       exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorParenthesized factorItems =>
     cases primary with
@@ -573,54 +609,114 @@ theorem primary_against_classBody {input firstRest after : List GrammarToken}
     False := by
   cases second with
   | classBody bodyItems =>
-  cases first with
-  | symbol primary firstLater =>
-  cases primary with
-  | primaryParenthesized items =>
-    obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
-    obtain ⟨_, _, _, same, _, firstTail⟩ := items.after_whole rfl
-    cases same
-    obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .parentheses)
-      (firstInside := [.rule .expression]) (secondInside := [.rule .classHeader])
-      (firstTail.append firstLater) secondTail (by decide) (by decide)
-    cases firstAfter with
-    | manyMore again => exact (again.clash secondAfter (by decide) (by decide) (by decide)).elim
-    | manyDone bodyOrMixins =>
-      cases bodyOrMixins with
-      | choiceFirst chosen =>
-        cases chosen with
-        | symbol body bodyDone =>
-        cases body with
-        | classBody innerItems =>
-        obtain ⟨_, _, _, rfl, _, secondTail⟩ := secondAfter.after_whole rfl
-        obtain ⟨_, _, _, same, _, firstTail⟩ := innerItems.after_whole rfl
-        cases same
-        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
-          (pair := .parentheses) (firstInside := [.rule .classHeader])
-          (secondInside := [.rule .instanceSide]) firstTail secondTail (by decide) (by decide)
-        cases secondAfter with
-        | optionalPresent classSide _ =>
-          exact (firstAfter.clash classSide (by decide) (by decide) (by decide)).elim
-        | optionalAbsent done =>
-          cases done
-          have opens := firstAfter.head_has (by decide)
-          rw [colon] at opens
-          exact absurd opens (by decide)
-      | choiceLater others =>
-        cases others with
+    cases first with
+    | symbol primary firstLater =>
+    cases primary with
+    | primaryParenthesized items =>
+      obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
+      obtain ⟨_, _, _, same, _, firstTail⟩ := items.after_whole rfl
+      cases same
+      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .parentheses)
+        (firstInside := [.rule .expression]) (secondInside := [.rule .classHeader])
+        (firstTail.append firstLater) secondTail (by decide) (by decide)
+      cases firstAfter with
+      | manyMore again => exact (again.clash secondAfter (by decide) (by decide) (by decide)).elim
+      | manyDone bodyOrMixins =>
+        cases bodyOrMixins with
         | choiceFirst chosen =>
-          exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
-        | choiceLater none => cases none
-  | primaryName items | primarySelf items | primarySuper items _ | primaryBlock items
-  | primaryOuter items =>
-    exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
-  | primaryLiteral items =>
-    cases items with
-    | symbol literal _ =>
-    cases literal with
-    | literalNumber items | literalString items | literalSymbol items | literalTuple items
-    | literalPattern items | literalWord items =>
+          cases chosen with
+          | symbol body bodyDone =>
+          cases body with
+          | classBody innerItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := secondAfter.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := innerItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .parentheses) (firstInside := [.rule .classHeader])
+            (secondInside := [.rule .instanceSide]) firstTail secondTail (by decide) (by decide)
+          cases secondAfter with
+          | optionalPresent classSide _ =>
+            exact (firstAfter.clash classSide (by decide) (by decide) (by decide)).elim
+          | optionalAbsent done =>
+            cases done
+            have opens := firstAfter.head_has (by decide)
+            rw [colon] at opens
+            exact absurd opens (by decide)
+        | choiceLater others =>
+          cases others with
+          | choiceFirst chosen =>
+            exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
+          | choiceLater none => cases none
+    | primaryName items | primarySelf items | primarySuper items _ | primaryBlock items
+    | primaryOuter items =>
       exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
+    | primaryLiteral items =>
+      cases items with
+      | symbol literal _ =>
+      cases literal with
+      | literalNumber items | literalString items | literalSymbol items | literalTuple items
+      | literalPattern items | literalWord items =>
+        exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
+  | classBodyNext bodyItems =>
+    cases first with
+    | symbol primary firstLater =>
+    cases primary with
+    | primaryBlock items =>
+      cases items with
+      | symbol block blockDone =>
+      cases blockDone
+      cases block with
+      | blockNext blockItems =>
+      obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
+      obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
+      cases same
+      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
+        (firstInside := blockInside) (secondInside := [.rule .classHeader])
+        (firstTail.append firstLater) secondTail (by decide) (by decide)
+      cases firstAfter with
+      | manyMore again => exact (again.clash secondAfter (by decide) (by decide) (by decide)).elim
+      | manyDone bodyOrMixins =>
+        cases bodyOrMixins with
+        | choiceFirst chosen =>
+          cases chosen with
+          | symbol body bodyDone =>
+          cases body with
+          | classBodyNext innerItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := secondAfter.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := innerItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .braces) (firstInside := [.rule .classHeader])
+            (secondInside := [.rule .instanceSide]) firstTail secondTail (by decide) (by decide)
+          cases secondAfter with
+          | optionalPresent classSide _ =>
+            exact (firstAfter.clash classSide (by decide) (by decide) (by decide)).elim
+          | optionalAbsent done =>
+            cases done
+            have opens := firstAfter.head_has (by decide)
+            rw [colon] at opens
+            exact absurd opens (by decide)
+        | choiceLater others =>
+          cases others with
+          | choiceFirst chosen =>
+            exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
+          | choiceLater none => cases none
+    | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
+    | primaryOuter items =>
+      exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
+    | primaryLiteral items =>
+      cases items with
+      | symbol literal _ =>
+      cases literal with
+      | literalTuple items =>
+        cases items with
+        | symbol tuple _ =>
+        cases tuple with
+        | tupleNext tupleItems =>
+          exact (tupleItems.clash bodyItems (by decide) (by decide) (by decide)).elim
+      | literalNumber items | literalString items | literalSymbol items
+      | literalPattern items | literalWord items =>
+        exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
 
 end TypeTerm
 
@@ -703,6 +799,77 @@ theorem factoryTail_at_lessThan {lessThanToken : GrammarToken} {input after : Li
     exact ⟨_, _, tail⟩
   · exact (heads_disjoint (rest.head_has (by decide)) head (by decide)).elim
 
+/-- An optional part whose items cannot derive nothing and never begin
+with the input's head shape is absent. -/
+theorem DerivesItems.optional_absent {inner later : List Item} {input rest : List GrammarToken}
+    {children : DerivationForest} {shape : Nat}
+    (derived : DerivesItems dialect (.optional inner :: later) input rest children)
+    (headIs : headShape input = shape)
+    (solid : (itemsLookahead relationLookahead inner).nullable = false)
+    (apart : (itemsLookahead relationLookahead inner).first.has shape = false) :
+    ∃ tail, DerivesItems dialect later input rest tail := by
+  cases derived with
+  | optionalPresent present _ =>
+    have opens := present.head_has solid
+    rw [headIs, apart] at opens
+    cases opens
+  | optionalAbsent tail => exact ⟨_, tail⟩
+
+/-- Where the factory tail reads a where clause after its parameter's
+name, no class body is read where the where clause's `{` stands: in
+Newspeak3 a class body begins with `(`; in NewspeakNext its header's
+braces close where the where clause's do, and its instance side's `{`
+would stand where the factory tail's `=` does. -/
+theorem factoryTail_against_classBody {name : GrammarToken}
+    {input after bodyRest : List GrammarToken} {children : DerivationForest}
+    {bodyTree : DerivationTree} (named : Terminal.name.accepts name = true)
+    (first : DerivesItems dialect factoryTail (name :: input) after children)
+    (body : Derives dialect .classBody input bodyRest bodyTree) : False := by
+  have nameHas := terminalStarts_of_accepts named
+  rcases first with _ | _ | _ | ⟨typeItems, _⟩ | ⟨rest⟩
+  · exact (heads_disjoint (typeItems.head_has (by decide)) nameHas (by decide)).elim
+  rcases rest with _ | _ | _ | ⟨returnItems, _⟩ | ⟨rest⟩
+  · exact (heads_disjoint (returnItems.head_has (by decide)) nameHas (by decide)).elim
+  rcases rest with _ | _ | _ | ⟨whereItems, whereLater⟩ | ⟨rest⟩
+  · cases whereItems with
+    | symbol whereClause whereDone =>
+    cases whereDone
+    cases whereClause with
+    | whereClause items =>
+    obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
+    cases same
+    cases body with
+    | classBody bodyItems =>
+      exact (tail.clash bodyItems (by decide) (by decide) (by decide)).elim
+    | classBodyNext bodyItems =>
+      obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
+      obtain ⟨_, _, _, same, _, firstTail⟩ := tail.after_whole rfl
+      cases same
+      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
+        (firstInside := [.rule .whereClauseEntry, .many [.comma, .rule .whereClauseEntry]])
+        (secondInside := [.rule .classHeader]) (firstTail.append whereLater) secondTail
+        (by decide) (by decide)
+      exact (firstAfter.clash secondAfter (by decide) (by decide) (by decide)).elim
+  · exact (heads_disjoint (rest.head_has (by decide)) nameHas (by decide)).elim
+
+/-- A class body or mixin applications read where a `{` stands are a
+class body. -/
+theorem bodyOrMixins_at_brace {input rest : List GrammarToken} {children : DerivationForest}
+    (derived : DerivesItems dialect [.bodyOrMixins] input rest children)
+    (brace : headShape input = 34) :
+    ∃ bodyRest bodyTree, Derives dialect .classBody input bodyRest bodyTree := by
+  cases derived with
+  | choiceFirst chosen =>
+    cases chosen with
+    | symbol body _ => exact ⟨_, _, body⟩
+  | choiceLater others =>
+    cases others with
+    | choiceFirst chosen =>
+      have opens := chosen.head_has (by decide)
+      rw [brace] at opens
+      exact absurd opens (by decide)
+    | choiceLater none => cases none
+
 /-- Where the second alternative's body and the first alternative's
 factory tail read one input after the parameter's name, followed by
 `:`, the tail is `=` and an inheritance clause with a class body or
@@ -747,8 +914,11 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
       cases prefixDone
       obtain ⟨_, _, _, rfl, secondNamed, restItems⟩ := prefixLater.after_whole rfl
       obtain ⟨-, brace⟩ := factoryTail_after_name secondNamed first
-      exact (heads_disjoint ((restItems.append later).head_has (by decide))
-        (show (2 ^ 34 : ShapeSet).has _ = true by rw [brace]; decide) (by decide)).elim
+      obtain ⟨_, noArguments⟩ := (restItems.append later).optional_absent brace (by decide)
+        (by decide)
+      obtain ⟨_, noMessage⟩ := noArguments.optional_absent brace (by decide) (by decide)
+      obtain ⟨_, _, body⟩ := bodyOrMixins_at_brace noMessage brace
+      exact (factoryTail_against_classBody secondNamed first body).elim
   | inheritanceClausePlain clauseItems _ =>
     obtain ⟨_, _, _, same, _, clauseTail⟩ := clauseItems.after_whole rfl
     cases same
@@ -769,8 +939,10 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
     | messageUnary nameItems =>
         obtain ⟨_, _, _, rfl, wordNamed, tail⟩ := nameItems.after_whole rfl
         obtain ⟨-, brace⟩ := factoryTail_after_name wordNamed first
-        exact (heads_disjoint ((tail.append later).head_has (by decide))
-          (show (2 ^ 34 : ShapeSet).has _ = true by rw [brace]; decide) (by decide)).elim
+        obtain ⟨_, noArguments⟩ := (tail.append later).optional_absent brace (by decide)
+          (by decide)
+        obtain ⟨_, _, body⟩ := bodyOrMixins_at_brace noArguments brace
+        exact (factoryTail_against_classBody wordNamed first body).elim
     | messageBinary operatorItems =>
       cases operatorItems with
       | symbol operator operatorLater =>

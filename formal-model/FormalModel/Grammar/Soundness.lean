@@ -1406,16 +1406,27 @@ theorem bridge_method
     (small : ∀ child ∈ children, child.walkWeight < size) :
     Derives dialect .method (input.input tokens) (rest.input tokens)
       (.node .method 0 (.ofReversed children .nil)) := by
-  simp only [grammarTable, PegExpression.alternativesOf] at found
-  simp only [List.getElem?_cons_zero, Option.some.injEq] at found
-  subst found
+  cases dialect <;>
+  simp only [grammarTable, PegExpression.alternativesOf] at found <;>
+  simp only [List.getElem?_cons_zero, Option.some.injEq] at found <;>
+  subst found <;>
   obtain ⟨partChildren, partRest, partDepth, laterForest, first, laterDerived, forestIs, _,
     _⟩ := EvaluatesSequence.split_first calls (Evaluates.sequence_success evaluated) asked
-      small
-  rw [forestIs]
+      small <;>
+  rw [forestIs] <;>
   simp only [PegExpression.itemsOfSequence, PegExpression.items, List.append_nil,
-    List.cons_append, List.nil_append] at laterDerived
+    List.cons_append, List.nil_append] at laterDerived <;>
   rcases Evaluates.optional_success first rfl with present | ⟨absent, rfl, partRestIs, _⟩
+  rotate_left 2
+  · obtain ⟨token, read, rfl⟩ := Evaluates.terminal_success present rfl
+    exact .methodWithModifierNext (.terminal (readAt_matches read) laterDerived)
+  · rw [partRestIs] at laterDerived
+    refine .methodWithoutModifierNext laterDerived ?_
+    cases inputIs : input.input tokens with
+    | nil => rfl
+    | cons token after =>
+      have rejected := readAt_none_rejects (Evaluates.terminal_failure absent) inputIs
+      simpa [beginsWithAccessModifier, Terminal.accepts] using rejected
   · obtain ⟨token, read, rfl⟩ := Evaluates.terminal_success present rfl
     exact .methodWithModifier (.terminal (readAt_matches read) laterDerived)
   · rw [partRestIs] at laterDerived
@@ -2568,14 +2579,14 @@ theorem derives_of_items {dialect : Dialect} {nonterminal : Nonterminal}
     (plain : pegPoint nonterminal alternative = false)
     (derived : DerivesItems dialect expression.items input rest children) :
     Derives dialect nonterminal input rest (.node nonterminal alternative children) := by
-  cases nonterminal <;> simp only [pegPoint] at plain <;>
+  cases dialect <;> cases nonterminal <;> simp only [pegPoint] at plain <;>
     simp only [grammarTable, PegExpression.alternativesOf] at found <;>
     (rcases alternative with _ | _ | _ | _ | _ | _ | _ | alternative) <;>
     simp at found plain <;> subst found <;> first | (constructor <;> exact derived) | skip
-  case statements.succ.succ.zero =>
+  case newspeak3.statements.succ.succ.zero | newspeakNext.statements.succ.succ.zero =>
     cases derived
     exact .statementsNone
-  case sendExpression.succ.zero =>
+  case newspeak3.sendExpression.succ.zero | newspeakNext.sendExpression.succ.zero =>
     refine .sendExpressionPrimary ?_
     cases derived with
     | symbol derives later =>
@@ -2621,7 +2632,7 @@ theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
   | true =>
     cases nonterminal <;> (rcases alternative with _ | _ | _ | _ | _ | _ | alternative) <;>
       simp only [pegPoint, Bool.false_eq_true] at plainIs <;>
-      try (simp [grammarTable, PegExpression.alternativesOf] at found; done)
+      try (cases dialect <;> simp [grammarTable, PegExpression.alternativesOf] at found; done)
     case compilationUnit.zero =>
       exact bridge_compilationUnit calls found evaluated asked small
     case languageId.zero => exact bridge_languageIdWord calls found evaluated asked small

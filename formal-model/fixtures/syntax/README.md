@@ -99,10 +99,10 @@ category, and ids no dialect has:
   (`syntax.dialect`).
 - `modules/text-034.ns`, `Newspeak3 class A = () ()`: `Newspeak3`
   (`syntax.language-id`).
-- `modules/text-035.ns`, `NewspeakNext class A = () ()`: `NewspeakNext`,
+- `modules/text-035.ns`, `NewspeakNext class A = {} {}`: `NewspeakNext`,
   its own dialect (`syntax.dialect`).
-- `modules/text-036.ns`, `NewspeakNext 'Category' class A = () ( m = (
-  ^1 ) )`: `NewspeakNext` with a category and a method
+- `modules/text-036.ns`, `NewspeakNext 'Category' class A = {} { m { ^1
+  } }`: `NewspeakNext` with a category and a method
   (`syntax.compilation-unit`).
 - `modules/text-037.ns`, `Newspeak3 'Category' class A = () ()`:
   `Newspeak3` with a category (`syntax.compilation-unit`).
@@ -117,7 +117,7 @@ category, and ids no dialect has:
 - `modules/text-042.ns`, `public class A = () ()`: `public` as the
   language id: the module's class takes no access modifier, so it stands
   where an id does (`syntax.language-id.unknown`).
-- `modules/text-043.ns`, `NewspeakNext public class A = () ()`: an
+- `modules/text-043.ns`, `NewspeakNext public class A = {} {}`: an
   access modifier on the module's class in NewspeakNext
   (`syntax.module-class-access`).
 
@@ -249,41 +249,41 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   even, an infinity, a negative zero, a subnormal and an exponent of
   twenty digits (`semantics.literal.float`,
   `semantics.literal.float.tie`, `semantics.literal.float.range`).
-- `modules/text-087.ns`, `NewspeakNext class A = () ( m = ( ^{1_000.
-  1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 0o1_7. 2.5e1_0. 1_0.0_5} ) )`:
+- `modules/text-087.ns`, `NewspeakNext class A = {} { m { ^[1_000.
+  1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 0o1_7. 2.5e1_0. 1_0.0_5] } }`:
   NewspeakNext's numbers valued without their separators and with their
   base prefixes as radixes, a prefixed number after a sign and after an
   operand (`lex.next.number.separator`, `lex.next.number.prefix`,
   `semantics.literal.integer`).
-- `modules/text-088.ns`, `NewspeakNext class A = () ( m = ( ^4_0r1 ) )`:
+- `modules/text-088.ns`, `NewspeakNext class A = {} { m { ^4_0r1 } }`:
   a radix of 40 spelled with a separator, refused as `40r1` is
   (`syntax.literal.number`).
 - `modules/text-089.ns`, `class A = () ( m = ( ^1_000 + 0x1F ) )`: the
   same spellings in Newspeak3, numbers followed by unary sends
   (`lex.number`).
-- `modules/text-090.ns`, `NewspeakNext class A = () ( m = ( ^[:x || t |
-  t] ) )`: the token `||` split into the bar that ends the parameters and
+- `modules/text-090.ns`, `NewspeakNext class A = {} { m { ^{:x || t |
+  t} } }`: the token `||` split into the bar that ends the parameters and
   the bar that opens the temporaries (`syntax.vertical-bar`,
   `lex.next.binary-selector`).
-- `modules/text-091.ns`, `NewspeakNext class A = () ( ||| other = ( ^other
-  ) )`: a binary method `|||`, one selector in NewspeakNext
+- `modules/text-091.ns`, `NewspeakNext class A = {} { ||| other { ^other
+  } }`: a binary method `|||`, one selector in NewspeakNext
   (`lex.next.binary-selector`).
 - `modules/text-092.ns`, `class A = () ( ||| other = ( ^other ) )`: the
   same method in Newspeak3, `||` and `|` joined into one selector
   (`syntax.double-bar-selector`).
-- `modules/text-093.ns`, `NewspeakNext class A = S <: M ()`: no mixin
+- `modules/text-093.ns`, `NewspeakNext class A = S <: M {}`: no mixin
   operator in NewspeakNext, the `<` read as a type's
   (`lex.next.binary-selector`, `syntax.type`).
-- `modules/text-094.ns`, `NewspeakNext class A = () ( m = ( ^[:x <A>|||
-  x] ) )`: the closing `>` split off the selector `>|||`, whose rest
+- `modules/text-094.ns`, `NewspeakNext class A = {} { m { ^{:x <A>|||
+  x} } }`: the closing `>` split off the selector `>|||`, whose rest
   NewspeakNext reads as the selector `|||` where the bar after the
   parameters is expected, refused (`syntax.closing-angle`,
-  `syntax.block`).
+  `syntax.next.block`).
 - `modules/text-095.ns`, `class A = () ( m = ( ^[:x <A>||| x] ) )`: the
   same in Newspeak3, the rest read as `||` and `|`
   (`syntax.closing-angle`, `syntax.vertical-bar`).
-- `modules/text-096.ns`, `NewspeakNext class A = () ( m = ( ^[:x <A>|| t
-  | t] ) )`: the closing `>` split off `>||` and the `||` it leaves split
+- `modules/text-096.ns`, `NewspeakNext class A = {} { m { ^{:x <A>|| t
+  | t} } }`: the closing `>` split off `>||` and the `||` it leaves split
   again, in NewspeakNext (`syntax.closing-angle`, `syntax.vertical-bar`).
 - `modules/text-097.ns`, a NewspeakNext method answering a tuple of
   strings and symbols with escapes, of either quote: their values are
@@ -292,7 +292,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-098.ns`, `class A = () ( m = ( ^{'a\n'. 'it''s'. "\"} )
   )`: the same in Newspeak3, a `\` read as itself and a doubled quote
   as one (`lex.string.single-quoted`, `lex.string.one-character`).
-- `modules/text-099.ns`, `NewspeakNext class A = () ( m = ( ^'\q' ) )`:
+- `modules/text-099.ns`, `NewspeakNext class A = {} { m { ^'\q' } }`:
   an unknown escape, refused (`lex.next.string.escape.invalid`).
 - `modules/text-100.ns`, a NewspeakNext method answering a multi-line
   string: its value its lines without the closing line's indentation,
@@ -321,13 +321,35 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   closing delimiter, refused (`lex.next.string.raw`).
 - `modules/text-107.ns`, a multi-line raw string with a line indented
   less than its closing line, refused (`lex.next.string.indentation`).
-- `modules/text-108.ns`, `NewspeakNext class A = () ( m = ( ^'a\\(x)b' ) )`:
+- `modules/text-108.ns`, `NewspeakNext class A = {} { m { ^'a\\(x)b' } }`:
   an interpolated string, whose tokens no production takes yet, refused
   where its head stands (`syntax.statements`,
   `lex.next.string.interpolation`).
-- `modules/text-109.ns`, `NewspeakNext class A = () ( m = ( ^'a\\((x`: an
+- `modules/text-109.ns`, `NewspeakNext class A = {} { m { ^'a\\((x`: an
   interpolation the source ends in, refused
   (`lex.next.string.interpolation`).
+- `modules/text-110.ns`, `NewspeakNext class A = {}`: a class body
+  without its instance side's braces, refused
+  (`syntax.next.class-body`).
+- `modules/text-111.ns`, `NewspeakNext class A = {} { m { ^1 ) }`: a
+  method body closed by a `)`, refused (`syntax.next.method`).
+- `modules/text-112.ns`, `NewspeakNext class A = {} { m { ^{:x x} } }`: a
+  closure's parameters without their bar, refused (`syntax.next.block`).
+- `modules/text-113.ns`, `NewspeakNext class A = {} { m { ^[1 2] } }`: a
+  tuple's elements without a dot between them, refused
+  (`syntax.next.tuple`).
+- `modules/text-114.ns`, `NewspeakNext class A = {} { m { ^x [1. 2] } }`:
+  a `[` after a name read as type arguments, never a tuple, refused
+  (`syntax.next.type-arguments`, `syntax.type`).
+- `modules/text-115.ns`, `NewspeakNext class A = { | a = [1. 2]. | a } {
+  m: x { ^{:y | y} value: x } n { ^List[E] new } } : { make { ^self new
+  } }`: a class body's three groups in braces, methods without `=`, a
+  closure, tuples and type arguments (`syntax.next.class-body`,
+  `syntax.next.method`, `syntax.next.block`, `syntax.next.tuple`,
+  `syntax.next.type-arguments`).
+- `modules/text-116.ns`, `NewspeakNext class A = {} { m { ^(x: {) } }`:
+  a closure's body met by a `)`, where no statement begins, refused
+  where its `}` is expected (`syntax.next.block`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -363,9 +385,10 @@ Code bodies, each read whole in the dialect its directory names
   (`lex.next.number.prefix`, `lex.next.number.separator`).
 - `code-bodies/NewspeakNext/body-006.ns`, `a ||| b ||= c |> d`: binary
   sends whose selectors begin with bars (`lex.next.binary-selector`).
-- `code-bodies/NewspeakNext/body-007.ns`, `[:x ||| x]`: the selector
+- `code-bodies/NewspeakNext/body-007.ns`, `{:x ||| x}`: the selector
   `|||` where the bar after the parameters is expected, refused
-  (`lex.next.binary-selector`, `syntax.vertical-bar`, `syntax.block`).
+  (`lex.next.binary-selector`, `syntax.vertical-bar`,
+  `syntax.next.block`).
 - `code-bodies/NewspeakNext/body-008.ns`, `'it\'s' , "\u{41}\t" , #"a
   b"`: strings and a quoted symbol with escapes in a NewspeakNext code
   body, valued by their escapes (`lex.next.string.escape`,
@@ -381,3 +404,12 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-011.ns`, `'a\\(x)b'`: an interpolated
   string in a NewspeakNext code body, whose tokens no production takes
   yet, refused (`syntax.code-body`, `lex.next.string.interpolation`).
+- `code-bodies/NewspeakNext/body-012.ns`, `^{:x | [x. 2]} value: 3`: a
+  closure answering a tuple (`syntax.next.block`, `syntax.next.tuple`).
+- `code-bodies/NewspeakNext/body-013.ns`, `{1. 2} value`: braces holding
+  elements, a closure and never a tuple (`syntax.next.block`).
+- `code-bodies/NewspeakNext/body-014.ns`, `^x at: [1. 2]`: a `[` after a
+  keyword, a tuple (`syntax.next.type-arguments`, `syntax.next.tuple`).
+- `code-bodies/NewspeakNext/body-015.ns`, `^1 }`: a `}` after a return,
+  which closes nothing in a code body standing alone, refused
+  (`syntax.code-body`).

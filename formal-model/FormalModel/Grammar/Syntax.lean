@@ -74,6 +74,10 @@ inductive RefusalRule where
   | gapObjectLiteral
   | gapChain
   | gapClassExpression
+  | nextClassBody
+  | nextMethod
+  | nextTuple
+  | nextBlock
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -115,6 +119,10 @@ reports a parser diagnostic under. -/
 -- spec: syntax.gap.object-literal
 -- spec: syntax.gap.chain
 -- spec: syntax.gap.class-expression
+-- spec: syntax.next.class-body
+-- spec: syntax.next.method
+-- spec: syntax.next.tuple
+-- spec: syntax.next.block
 def RefusalRule.identifier : RefusalRule → String
   | .compilationUnit => "syntax.compilation-unit"
   | .codeBody => "syntax.code-body"
@@ -152,6 +160,10 @@ def RefusalRule.identifier : RefusalRule → String
   | .gapObjectLiteral => "syntax.gap.object-literal"
   | .gapChain => "syntax.gap.chain"
   | .gapClassExpression => "syntax.gap.class-expression"
+  | .nextClassBody => "syntax.next.class-body"
+  | .nextMethod => "syntax.next.method"
+  | .nextTuple => "syntax.next.tuple"
+  | .nextBlock => "syntax.next.block"
 
 /-- Every rule, in the order of the constructors. -/
 def RefusalRule.all : List RefusalRule :=
@@ -160,7 +172,8 @@ def RefusalRule.all : List RefusalRule :=
     .classBody, .classHeader, .instanceSide, .classSide, .slotSection, .slotDefinition,
     .lazySlot, .method, .messagePattern, .type, .typeParameters, .whereClause, .statements,
     .expression, .eventualSend, .implicitKeywordSend, .cascade, .primary, .super, .outerSend,
-    .tuple, .block, .pattern, .gapObjectLiteral, .gapChain, .gapClassExpression]
+    .tuple, .block, .pattern, .gapObjectLiteral, .gapChain, .gapClassExpression,
+    .nextClassBody, .nextMethod, .nextTuple, .nextBlock]
 
 /-- The rule an identifier names, none for one that names no rule: how
 the differential run reads `ns-syntax`'s refusal. -/

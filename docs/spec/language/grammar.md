@@ -196,7 +196,8 @@ whichever of them encloses it, so that a parser reading them by
 recursion never recurses more than 128 levels. A level is entered where
 its reading is committed: a primary's wherever an expression is read --
 as a statement, which begins at no `]`, `)`, `.` or end of input, as a
-class header's initializer, which begins at no `)`, `.` or end of input,
+class header's initializer, which begins at no `)`, `.` or end of input
+-- in NewspeakNext both begin at no `}`, `.` or end of input --
 as a tuple's element, which begins at no `}`, `]`, `)` or end of input,
 and after a `(`, a keyword, a binary operator, a setter keyword, a `^`,
 an initializer's `=` or `::=` -- before its first token is looked at; a
@@ -265,12 +266,14 @@ A language id other than `Newspeak3` and `NewspeakNext` is refused:
 
 r[syntax.dialect]
 Every production of this chapter holds in both dialects, Newspeak3 and
-NewspeakNext, until a production says otherwise. Only the compilation
-unit's says otherwise yet, and only to read a module in the dialect its
-language id selects: NewspeakNext's begins with the language id
-`NewspeakNext`, Newspeak3's with none or another, so a module headed
-`NewspeakNext` derives what the same module headed `Newspeak3` derives.
-The lexical structure ([Lexical structure](lexical-structure.md)) is the
+NewspeakNext, unless it is written for each dialect, a production marked
+`(Newspeak3)` and one marked `(NewspeakNext)`, each holding in its
+dialect alone. The compilation unit's is, to read a module in the
+dialect its language id selects: NewspeakNext's begins with the language
+id `NewspeakNext`, Newspeak3's with none or another. The class body's,
+the method's, the tuple's and the block's are, NewspeakNext's brackets
+([NewspeakNext](#newspeaknext)) differing from Newspeak3's. The lexical
+structure ([Lexical structure](lexical-structure.md)) is the
 same in both. A code body the debugger evaluates at a stop is read in the
 dialect of the module its frame stands in.
 
@@ -413,18 +416,22 @@ mixinApplications ← ("<:" inheritanceClause^syntax.mixin-application)+ ("." | 
 
 r[syntax.class-body]
 A class body is a header in parentheses, the instance side in
-parentheses, and optionally `:` and the class side in parentheses. The
+parentheses, and optionally `:` and the class side in parentheses, in
+Newspeak3; NewspeakNext writes the three in braces
+([`syntax.next.class-body`](#r-syntax.next.class-body)). The
 instance side is required, however empty: `class C = () ()`. A header
 without the instance side after it is refused, ``expected the instance
 side's `( ... )` after the class header (§6.3)``.
 
 <!-- generated: syntax.class-body -->
 ```text
-classBody → "(" classHeader ")" "(" instanceSide ")" [":" "(" classSide ")"]
+classBody (Newspeak3) → "(" classHeader ")" "(" instanceSide ")" [":" "(" classSide ")"]
+classBody (NewspeakNext) → "{" classHeader "}" "{" instanceSide "}" [":" "{" classSide "}"]
 ```
 
 ```text
-classBody ← "(" classHeader ")"^syntax.class-header "("^syntax.class-body instanceSide ")"^syntax.instance-side [":" "("^syntax.class-side classSide ")"^syntax.class-side]
+classBody (Newspeak3) ← "(" classHeader ")"^syntax.class-header "("^syntax.class-body instanceSide ")"^syntax.instance-side [":" "("^syntax.class-side classSide ")"^syntax.class-side]
+classBody (NewspeakNext) ← "{" classHeader "}"^syntax.next.class-body "{"^syntax.next.class-body instanceSide "}"^syntax.next.class-body [":" "{"^syntax.next.class-body classSide "}"^syntax.next.class-body]
 ```
 <!-- end generated -->
 
@@ -440,7 +447,8 @@ classHeader → [slotSection] [expression ("." expression)* ["."]]
 ```
 
 ```text
-classHeader ← [slotSection] [!(")" | "." | end) expression ("." !(")" | "." | end) expression)* ["."]]
+classHeader (Newspeak3) ← [slotSection] [!(")" | "." | end) expression ("." !(")" | "." | end) expression)* ["."]]
+classHeader (NewspeakNext) ← [slotSection] [!("}" | "." | end) expression ("." !("}" | "." | end) expression)* ["."]]
 ```
 <!-- end generated -->
 
@@ -580,17 +588,22 @@ lazySlot ← ("lazy" [accessModifier] | accessModifier "lazy") slotName ("=" | "
 
 r[syntax.method]
 A method is an optional access modifier, a message pattern, `=`, and the
-method's code body in parentheses. A method whose body is not closed is
+method's code body in parentheses, in Newspeak3; NewspeakNext writes the
+body in braces and no `=`
+([`syntax.next.method`](#r-syntax.next.method)). A method whose body is not closed is
 refused, ``expected `)` to end the method body``.
 
 <!-- generated: syntax.method -->
 ```text
-method → accessModifier messagePattern "=" "(" codeBody ")"
-       | !accessModifier messagePattern "=" "(" codeBody ")"
+method (Newspeak3) → accessModifier messagePattern "=" "(" codeBody ")"
+                   | !accessModifier messagePattern "=" "(" codeBody ")"
+method (NewspeakNext) → accessModifier messagePattern "{" codeBody "}"
+                      | !accessModifier messagePattern "{" codeBody "}"
 ```
 
 ```text
-method ← [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method
+method (Newspeak3) ← [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method
+method (NewspeakNext) ← [accessModifier] messagePattern "{" codeBody "}"^syntax.next.method
 ```
 <!-- end generated -->
 
@@ -1020,9 +1033,12 @@ statements → "^" expression ["."]
 ```
 
 ```text
-statements ← "^" expression^syntax.statements ["."]
-           | !("]" | ")" | "." | end) expression ["." statements]
-           | !"."^syntax.statements
+statements (Newspeak3) ← "^" expression^syntax.statements ["."]
+                       | !("]" | ")" | "." | end) expression ["." statements]
+                       | !"."^syntax.statements
+statements (NewspeakNext) ← "^" expression^syntax.statements ["."]
+                          | !("}" | "." | end) expression ["." statements]
+                          | !"."^syntax.statements
 ```
 <!-- end generated -->
 
@@ -1390,35 +1406,43 @@ number ← decimalNumber
 
 r[syntax.tuple]
 A tuple is `{`, expressions separated by single dots, a dot after the
-last one allowed, and `}`: `{}`, `{1. 2}`, `{1. 2.}`. Two elements without
+last one allowed, and `}`: `{}`, `{1. 2}`, `{1. 2.}`, in Newspeak3;
+NewspeakNext writes it in brackets
+([`syntax.next.tuple`](#r-syntax.next.tuple)). Two elements without
 a dot between them are refused, ``expected `.` between a tuple's
 elements``.
 
 <!-- generated: syntax.tuple -->
 ```text
-tuple → "{" [expression ("." expression)* ["."]] "}"
+tuple (Newspeak3) → "{" [expression ("." expression)* ["."]] "}"
+tuple (NewspeakNext) → "[" [expression ("." expression)* ["."]] "]"
 ```
 
 ```text
-tuple ← "{" [!("}" | "]" | ")" | end) expression ("." !("}" | "]" | ")" | end) expression)* ["."]] "}"^syntax.tuple
+tuple (Newspeak3) ← "{" [!("}" | "]" | ")" | end) expression ("." !("}" | "]" | ")" | end) expression)* ["."]] "}"^syntax.tuple
+tuple (NewspeakNext) ← "[" [!("}" | "]" | ")" | end) expression ("." !("}" | "]" | ")" | end) expression)* ["."]] "]"^syntax.next.tuple
 ```
 <!-- end generated -->
 
 r[syntax.block]
 A block is `[`, optional parameters -- each `:` and a name with an
 optional type annotation, the last followed by `|` -- a code body, and
-`]`: `[:each | each + 1]`, `[:x :y | | sum | sum:: x + y. sum]`, `[]`.
+`]`: `[:each | each + 1]`, `[:x :y | | sum | sum:: x + y. sum]`, `[]`,
+in Newspeak3; NewspeakNext writes it in braces, a closure
+([`syntax.next.block`](#r-syntax.next.block)).
 The parameters' `|` may be the first bar of a `||`
 ([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
 `[:x || sum | sum:: x. sum]`.
 
 <!-- generated: syntax.block -->
 ```text
-block → "[" [(":" parameter)+ expectedBar] codeBody "]"
+block (Newspeak3) → "[" [(":" parameter)+ expectedBar] codeBody "]"
+block (NewspeakNext) → "{" [(":" parameter)+ expectedBar] codeBody "}"
 ```
 
 ```text
-block ← "[" [(":" parameter^syntax.message-pattern)+ expectedBar^syntax.block] codeBody "]"^syntax.block
+block (Newspeak3) ← "[" [(":" parameter^syntax.message-pattern)+ expectedBar^syntax.block] codeBody "]"^syntax.block
+block (NewspeakNext) ← "{" [(":" parameter^syntax.message-pattern)+ expectedBar^syntax.next.block] codeBody "}"^syntax.next.block
 ```
 <!-- end generated -->
 
@@ -1461,6 +1485,57 @@ patternValue ← "_"
              | pattern
 ```
 <!-- end generated -->
+
+## NewspeakNext
+
+A module is written in one of two dialects, Newspeak3 or NewspeakNext
+([`syntax.dialect`](#r-syntax.dialect)). NewspeakNext's grammar is
+Newspeak3's, every rule of this chapter, except where a rule of this
+section says otherwise; this section's rules hold in NewspeakNext alone.
+Its productions stand beside Newspeak3's under the rules above, each
+marked with its dialect.
+
+r[syntax.next.class-body]
+A class body is three groups in braces: the header, the instance side
+and, after `:`, the optional class side, `class A = {} {}`,
+`class A = { | x = 1. | } { x { ^x } } : { new { ^self } }`. Where a
+group's brace is missing, the class body is refused under this rule:
+`class A = {}` and `class A = {} {} : ()`; a member the instance side
+cannot read, `foo = { }`, is refused where its closing `}` is expected.
+A class written in Newspeak3's parentheses is no class body:
+`class A = () ()` reads `(` where a superclass's name is expected
+([`syntax.class-declaration`](#r-syntax.class-declaration)).
+
+r[syntax.next.method]
+A method is an optional access modifier, a message pattern and its code
+body in braces, with no `=` between them: `foo { ^1 }`,
+`at: index put: value { }`, `public + other ^<Integer> { ^other }`. A
+method whose body is not closed is refused, ``expected `}` to end the
+method body``.
+
+r[syntax.next.block]
+A closure is `{`, optional parameters as a block's
+([`syntax.block`](#r-syntax.block)), a code body and `}`:
+`{:x | x}`, `{:x :y | | sum | sum:: x + y. sum}`, and `{}`, the empty
+closure. Braces holding expressions are a closure whatever they hold:
+`{1. 2}` is a closure of two statements, never a tuple. A closure whose
+parameters' bar is missing, or that is not closed by its `}`, is refused
+under this rule: `{:x x}`, `{:x | x ]`.
+
+r[syntax.next.tuple]
+A tuple is `[`, expressions separated by single dots, a dot after the
+last one allowed, and `]`: `[]`, `[1. 2]`, `[1. 2.]`. A tuple not
+closed by its `]`, or two elements without a dot between them, is
+refused under this rule: `[1. 2 }`, `[1 2]`.
+
+r[syntax.next.type-arguments]
+A `[` right after a name or a selector opens type arguments
+([`syntax.type`](#r-syntax.type)), as in Newspeak3, and anywhere else a
+tuple: `List[E] new` and `x [E]` send to a type-applied name, so that
+`x [1. 2]` is refused as type arguments, never read as a tuple; after a
+binary operator or a keyword, at a statement's start and inside a
+group, `[` begins a tuple, `3 + [1. 2]`, `x at: [1. 2]`.
+Parentheses group an expression alone in both dialects: `(3 + 4) * 2`.
 
 ## Gaps
 

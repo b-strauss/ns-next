@@ -503,7 +503,7 @@ fn block_items(
     let source = text
         .get(block.start as usize..block.end as usize)
         .ok_or_else(unparsed)?;
-    if source.starts_with('[') {
+    if source.starts_with(dialect.brackets().block.open_text) {
         let body = ns_syntax::parse_code_body(source, dialect).map_err(|_| unparsed())?;
         let [statement] = &body.statements[..] else {
             return Err(unparsed());
