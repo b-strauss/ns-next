@@ -86,6 +86,8 @@ inductive RefusalRule where
   | nextWhereClause
   | nextClosingAngle
   | nextSlotSection
+  | nextInterpolation
+  | nextInheritanceClauseParenthesized
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -139,6 +141,8 @@ reports a parser diagnostic under. -/
 -- spec: syntax.next.where-clause
 -- spec: syntax.next.closing-angle
 -- spec: syntax.next.slot-section
+-- spec: syntax.next.interpolation
+-- spec: syntax.next.inheritance-clause.parenthesized
 def RefusalRule.identifier : RefusalRule → String
   | .compilationUnit => "syntax.compilation-unit"
   | .codeBody => "syntax.code-body"
@@ -188,6 +192,8 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextWhereClause => "syntax.next.where-clause"
   | .nextClosingAngle => "syntax.next.closing-angle"
   | .nextSlotSection => "syntax.next.slot-section"
+  | .nextInterpolation => "syntax.next.interpolation"
+  | .nextInheritanceClauseParenthesized => "syntax.next.inheritance-clause.parenthesized"
 
 /-- Every rule, in the order of the constructors. -/
 def RefusalRule.all : List RefusalRule :=
@@ -199,7 +205,8 @@ def RefusalRule.all : List RefusalRule :=
     .tuple, .block, .pattern, .gapObjectLiteral, .gapChain, .gapClassExpression,
     .nextClassBody, .nextMethod, .nextTuple, .nextBlock, .nextClassDeclaration,
     .nextInheritanceClause, .nextMixinApplication, .nextType, .nextTypeParameters,
-    .nextWhereClause, .nextClosingAngle, .nextSlotSection]
+    .nextWhereClause, .nextClosingAngle, .nextSlotSection, .nextInterpolation,
+    .nextInheritanceClauseParenthesized]
 
 /-- The rule an identifier names, none for one that names no rule: how
 the differential run reads `ns-syntax`'s refusal. -/
@@ -282,15 +289,6 @@ inductive Selector where
   | unary (name : String)
   | binary (name : String)
   | keyword (name : String)
-  deriving DecidableEq, Repr
-
-/-- The prefix of an inheritance clause (`r[syntax.inheritance-clause]`). -/
--- spec: syntax.inheritance-clause
-inductive InheritancePrefix where
-  | selfPrefix
-  | superPrefix
-  /-- `outer` and the name of an enclosing class. -/
-  | outerPrefix (name : String)
   deriving DecidableEq, Repr
 
 /-! ## Types -/
@@ -463,6 +461,18 @@ inductive Expression where
   | cascade (receiver : Option Expression) (first : MessageSend) (rest : List MessageSend)
   /-- `name:: value`, a setter send at an expression's head. -/
   | assignment (target : String) (value : Expression)
+  /-- NewspeakNext's interpolated string: its texts and its expressions
+  in source order, a text first and last and one between every two
+  expressions (`r[syntax.next.interpolation]`). -/
+  | interpolation (parts : List InterpolationPart)
+
+/-- A part of an interpolated string: a text, its head's, a middle's or
+its tail's token as written and the text it holds, or an interpolated
+expression (`r[syntax.next.interpolation]`). -/
+-- spec: syntax.next.interpolation
+inductive InterpolationPart where
+  | text (text : String) (value : String)
+  | expression (expression : Expression)
 
 /-- A message (`r[syntax.precedence]`): its selector, its arguments,
 whether it is sent with `<-:` (`r[syntax.eventual-send]`), and the type
@@ -544,6 +554,20 @@ inductive Statement where
 end
 
 /-! ## Declarations -/
+
+/-- The prefix of an inheritance clause (`r[syntax.inheritance-clause]`),
+NewspeakNext's parenthesized receiver among them, the expression whose
+value the clause's name is sent to
+(`r[syntax.next.inheritance-clause.parenthesized]`). -/
+-- spec: syntax.inheritance-clause
+-- spec: syntax.next.inheritance-clause.parenthesized
+inductive InheritancePrefix where
+  | selfPrefix
+  | superPrefix
+  /-- `outer` and the name of an enclosing class. -/
+  | outerPrefix (name : String)
+  /-- `(expression)` before the name. -/
+  | parenthesized (expression : Expression)
 
 /-- A method (`r[syntax.method]`). -/
 -- spec: syntax.method
@@ -658,11 +682,6 @@ def Selector.toJson : Selector → Json
   | .unary name => variantOf "Unary" [("name", name)]
   | .binary name => variantOf "Binary" [("name", name)]
   | .keyword name => variantOf "Keyword" [("name", name)]
-
-def InheritancePrefix.toJson : InheritancePrefix → Json
-  | .selfPrefix => variantOf "SelfPrefix" []
-  | .superPrefix => variantOf "SuperPrefix" []
-  | .outerPrefix name => variantOf "Outer" [("name", name)]
 
 /-- An optional value, `null` when absent. -/
 def optionalJson {α : Type} (encode : α → Json) : Option α → Json
@@ -811,6 +830,12 @@ def Expression.toJson : Expression → Json
       ("first", first.toJson), ("rest", Json.arr (rest.map MessageSend.toJson).toArray)]
   | .assignment target value =>
     variantOf "Assignment" [("target", target), ("value", value.toJson)]
+  | .interpolation parts =>
+    variantOf "Interpolation" [("parts", Json.arr (parts.map InterpolationPart.toJson).toArray)]
+
+def InterpolationPart.toJson : InterpolationPart → Json
+  | .text text value => variantOf "Text" [("text", text), ("value", value)]
+  | .expression content => variantOf "Expression" [("expression", content.toJson)]
 
 def MessageSend.toJson : MessageSend → Json
   | ⟨selector, arguments, eventual, typeArguments⟩ =>
@@ -870,6 +895,12 @@ def Method.toJson : Method → Json
     objectOf [("access", optionalJson AccessModifier.toJson access),
       ("pattern", pattern.toJson), ("return_type", optionalJson TypeExpression.toJson returnType),
       ("where_clause", optionalJson WhereClause.toJson whereClause), ("body", body.toJson)]
+
+def InheritancePrefix.toJson : InheritancePrefix → Json
+  | .selfPrefix => variantOf "SelfPrefix" []
+  | .superPrefix => variantOf "SuperPrefix" []
+  | .outerPrefix name => variantOf "Outer" [("name", name)]
+  | .parenthesized expression => variantOf "Parenthesized" [("expression", expression.toJson)]
 
 def InheritanceClause.toJson : InheritanceClause → Json
   | ⟨inheritancePrefix, receiver, receiverTypeArguments, messages⟩ =>
@@ -1006,13 +1037,6 @@ def Selector.fromJson (json : Json) : Except String Selector := do
   | "Binary" => return .binary (← stringField json "name")
   | "Keyword" => return .keyword (← stringField json "name")
   | other => unknownKind "selector" other
-
-def InheritancePrefix.fromJson (json : Json) : Except String InheritancePrefix := do
-  match ← kindOf json with
-  | "SelfPrefix" => return .selfPrefix
-  | "SuperPrefix" => return .superPrefix
-  | "Outer" => return .outerPrefix (← stringField json "name")
-  | other => unknownKind "inheritance prefix" other
 
 mutual
 
@@ -1190,7 +1214,18 @@ def Expression.fromJson : Nat → Json → Except String Expression
     | "Assignment" =>
       return .assignment (← stringField json "target")
         (← Expression.fromJson depth (← fieldOf json "value"))
+    | "Interpolation" =>
+      return .interpolation (← listField (InterpolationPart.fromJson depth) json "parts")
     | other => unknownKind "expression" other
+
+def InterpolationPart.fromJson : Nat → Json → Except String InterpolationPart
+  | 0, _ => throw nestedTooDeeply
+  | depth + 1, json => do
+    match ← kindOf json with
+    | "Text" => return .text (← stringField json "text") (← stringField json "value")
+    | "Expression" =>
+      return .expression (← Expression.fromJson depth (← fieldOf json "expression"))
+    | other => unknownKind "interpolation part" other
 
 def MessageSend.fromJson : Nat → Json → Except String MessageSend
   | 0, _ => throw nestedTooDeeply
@@ -1270,8 +1305,17 @@ def Method.fromJson (depth : Nat) (json : Json) : Except String Method := do
     ← optionalField (WhereClause.fromJson depth) json "where_clause",
     ← CodeBody.fromJson depth (← fieldOf json "body")⟩
 
+def InheritancePrefix.fromJson (depth : Nat) (json : Json) : Except String InheritancePrefix := do
+  match ← kindOf json with
+  | "SelfPrefix" => return .selfPrefix
+  | "SuperPrefix" => return .superPrefix
+  | "Outer" => return .outerPrefix (← stringField json "name")
+  | "Parenthesized" =>
+    return .parenthesized (← Expression.fromJson depth (← fieldOf json "expression"))
+  | other => unknownKind "inheritance prefix" other
+
 def InheritanceClause.fromJson (depth : Nat) (json : Json) : Except String InheritanceClause := do
-  return ⟨← optionalField InheritancePrefix.fromJson json "prefix",
+  return ⟨← optionalField (InheritancePrefix.fromJson depth) json "prefix",
     ← stringField json "receiver",
     ← typeArgumentsField depth json "receiver_type_arguments",
     ← listField (MessageSend.fromJson depth) json "messages"⟩

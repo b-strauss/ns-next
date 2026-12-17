@@ -22,7 +22,14 @@ enum Node<'tree> {
 fn each_node<'tree>(expression: &'tree Expression, visit: &mut dyn FnMut(Node<'tree>)) {
     visit(Node::Expression(expression));
     match &expression.kind {
-        ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::Literal(_)
+        | ExpressionKind::ObjectLiteral(_) => {}
+        ExpressionKind::Interpolation(interpolation) => {
+            for inner in interpolation.expressions() {
+                each_node(inner, visit);
+            }
+        }
         // A chain of messages is walked link by link: it nests as deep as
         // the source is long.
         ExpressionKind::Send(send) => {

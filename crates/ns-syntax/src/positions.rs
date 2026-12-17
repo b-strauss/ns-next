@@ -70,17 +70,24 @@ fn erase(module: &mut Module) {
             Pending::Side(side) => erase_side(side, &mut pending),
             Pending::Superclass(clause) => {
                 let SuperclassClause {
-                    prefix,
                     receiver,
                     receiver_type_arguments,
                     messages,
                     comments,
                     span,
                 } = clause;
-                if let Some(SuperclassPrefix::Outer(name)) = prefix {
-                    name.span = NOWHERE;
+                match receiver {
+                    SuperclassReceiver::Name { prefix, name } => {
+                        if let Some(SuperclassPrefix::Outer(outer)) = prefix {
+                            outer.span = NOWHERE;
+                        }
+                        name.span = NOWHERE;
+                    }
+                    SuperclassReceiver::Parenthesized { expression, name } => {
+                        name.span = NOWHERE;
+                        pending.push(Pending::Expression(expression));
+                    }
                 }
-                receiver.span = NOWHERE;
                 erase_arguments(receiver_type_arguments);
                 erase_comments(comments);
                 *span = NOWHERE;
@@ -306,6 +313,32 @@ fn erase_expression<'tree>(expression: &'tree mut Expression, pending: &mut Vec<
         ExpressionKind::DynamicArray { elements, span } => {
             *span = NOWHERE;
             pending.extend(elements.iter_mut().map(Pending::Expression));
+        }
+        ExpressionKind::Interpolation(interpolation) => {
+            let Interpolation { parts, span } = &mut **interpolation;
+            *span = NOWHERE;
+            for part in parts {
+                match part {
+                    InterpolationPart::Text { span, .. } => *span = NOWHERE,
+                    InterpolationPart::Expression(expression) => {
+                        pending.push(Pending::Expression(expression));
+                    }
+                }
+            }
+        }
+        ExpressionKind::ObjectLiteral(literal) => {
+            let ObjectLiteral {
+                superclass,
+                mixin_applications,
+                body,
+                class_side,
+                span,
+            } = &mut **literal;
+            *span = NOWHERE;
+            pending.extend(superclass.as_mut().map(Pending::Superclass));
+            pending.extend(mixin_applications.iter_mut().map(Pending::Superclass));
+            pending.push(Pending::Side(body));
+            pending.extend(class_side.as_mut().map(Pending::Side));
         }
     }
 }

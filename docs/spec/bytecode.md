@@ -285,7 +285,13 @@ and the three a body defers to its run, `UnresolvedIdentifier`,
    ([`semantics.gap.actors`](language/semantics.md#r-semantics.gap.actors));
    if it is `Unbuilt` for a pattern literal, signal `a pattern literal
    needs pattern matching, which ns-next does not build yet (§5.1.9)`
-   ([`semantics.gap.pattern`](language/semantics.md#r-semantics.gap.pattern)).
+   ([`semantics.gap.pattern`](language/semantics.md#r-semantics.gap.pattern));
+   if it is `Unbuilt` for an interpolated string, signal `an interpolated
+   string needs interpolation, which ns-next does not build yet`
+   ([`semantics.gap.interpolation`](language/semantics.md#r-semantics.gap.interpolation));
+   if it is `Unbuilt` for a parenthesized superclass receiver, signal `a
+   superclass clause's parenthesized receiver is not built yet`
+   ([`semantics.gap.parenthesized-receiver`](language/semantics.md#r-semantics.gap.parenthesized-receiver)).
 4. Otherwise `destination` := the literal's value: `nil`, `true`,
    `false` or the `SmallInteger`; the `Float`; the one `String` of the
    literal; the `Symbol` of the text; the one `LargeInteger` of the
@@ -1033,6 +1039,8 @@ literal            BodyTooLarge/Arguments       12
 literal            BodyTooLarge/Instructions    13
 literal            Unbuilt/AsynchronousSend     14
 literal            Unbuilt/PatternLiteral       15
+literal            Unbuilt/Interpolation        16
+literal            Unbuilt/ParenthesizedReceiver  17
 integer-operation  Add                          0
 integer-operation  Subtract                     1
 integer-operation  Multiply                     2
@@ -1110,6 +1118,8 @@ literal/BodyTooLarge/Arguments
 literal/BodyTooLarge/Instructions
 literal/Unbuilt/AsynchronousSend  selector:symbol
 literal/Unbuilt/PatternLiteral
+literal/Unbuilt/Interpolation
+literal/Unbuilt/ParenthesizedReceiver
 ```
 
 ## The eight-byte form

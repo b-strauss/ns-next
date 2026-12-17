@@ -197,7 +197,14 @@ fn expression<'tree>(
     visitor: &mut impl Visitor<'tree>,
 ) {
     match &expression.kind {
-        ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::Literal(_)
+        | ExpressionKind::ObjectLiteral(_) => {}
+        ExpressionKind::Interpolation(interpolation) => {
+            for inner in interpolation.expressions() {
+                self::expression(inner, scope, visitor);
+            }
+        }
         // A chain of messages is walked link by link: it nests as deep as
         // the source is long.
         ExpressionKind::Send(send) => {

@@ -124,7 +124,12 @@ fn rewrite(root: Pending<'_>, writes: &HashSet<Span>) {
             Pending::Expression(expression) => {
                 assign_if_a_write(expression, writes);
                 match &mut expression.kind {
-                    ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
+                    // Neither runs anything that writes: an interpolation's
+                    // expressions are never lowered (`r[semantics.gap.interpolation]`).
+                    ExpressionKind::Identifier(_)
+                    | ExpressionKind::Literal(_)
+                    | ExpressionKind::Interpolation(_)
+                    | ExpressionKind::ObjectLiteral(_) => {}
                     ExpressionKind::Send(send) => {
                         pending.push(Pending::Expression(&mut send.receiver));
                         pending.push(Pending::Message(&mut send.message));

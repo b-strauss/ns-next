@@ -277,7 +277,14 @@ impl Collector<'_> {
 
     fn expression(&mut self, expression: &ast::Expression) {
         match &expression.kind {
-            ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+            ast::ExpressionKind::Identifier(_)
+            | ast::ExpressionKind::Literal(_)
+            | ast::ExpressionKind::ObjectLiteral(_) => {}
+            ast::ExpressionKind::Interpolation(interpolation) => {
+                interpolation
+                    .expressions()
+                    .for_each(|inner| self.expression(inner));
+            }
             // A chain of messages is walked link by link: it nests as deep
             // as the source is long.
             ast::ExpressionKind::Send(send) => {

@@ -477,7 +477,7 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
         obtain ⟨_, _, _, _, firstAfter, secondAfter⟩ := optionalTypeArguments_agree outerTail
           (nextTail.append nextLater) (by decide) (by decide) (by decide) (by decide)
         exact walk firstAfter secondAfter
-    | primaryBlock items | primaryParenthesized items =>
+    | primaryBlock items | primaryParenthesized items | primaryInterpolationNext items =>
       exact (items.clash primaryItems (by decide) (by decide) (by decide)).elim
   | typeFactorBlock factorItems =>
     cases factorItems with
@@ -537,7 +537,7 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
           exact walk firstAfter secondAfter
       | primaryNameNext items _ | primarySelf items | primarySuper items _
       | primaryParenthesized items
-      | primaryOuter items =>
+      | primaryOuter items | primaryInterpolationNext items =>
         exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
       | primaryLiteral items =>
         cases items with
@@ -627,7 +627,7 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
           exact (blockItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
       | primaryNameNext items _ | primarySelf items | primarySuper items _
       | primaryParenthesized items
-      | primaryOuter items =>
+      | primaryOuter items | primaryInterpolationNext items =>
         exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorParenthesized factorItems =>
     cases primary with
@@ -641,7 +641,7 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
       exact walk firstAfter secondAfter
     | primaryName items | primaryNameNext items _ | primarySelf items | primarySuper items _
     | primaryBlock items
-    | primaryOuter items =>
+    | primaryOuter items | primaryInterpolationNext items =>
       exact (items.clash factorItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
       cases items with
@@ -759,7 +759,7 @@ theorem primary_against_classBody {input firstRest after : List GrammarToken}
           | choiceLater none => cases none
     | primaryNameNext items _ | primarySelf items | primarySuper items _
     | primaryParenthesized items
-    | primaryOuter items =>
+    | primaryOuter items | primaryInterpolationNext items =>
       exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
       cases items with
@@ -1835,6 +1835,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
       (clauseStart.input tokens) after readingChildren) :
     ∃ children, Evaluates (grammarTable dialect) tokens dialect (.nonterminal .inheritanceClause)
       clauseStart depth (.success children final depth) := by
+  subst three
   obtain ⟨_, node, _, rfl⟩ := primary.node_success
   obtain ⟨alternative, _, _, _, _, found, evaluated, _, _⟩ :=
     EvaluatesAlternatives.success_alternative node rfl
@@ -1846,9 +1847,6 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
       List.getElem?_cons_zero, Option.some.injEq, List.getElem?_nil, reduceCtorEq] at found <;>
     subst found
   · -- a name and its type arguments
-    split at evaluated
-    rotate_left
-    · cases three
     obtain ⟨_, inner⟩ := evaluated.level_success rfl
     have primaryHas := inner.success_has
     obtain ⟨_, _, _, nameEvaluated, afterName⟩ :=
@@ -1866,7 +1864,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
       rw [placedName] at same
       cases same
-      exact plain_built three (has_false_of_apart primaryHas (by decide))
+      exact plain_built rfl (has_false_of_apart primaryHas (by decide))
         (has_false_of_apart primaryHas (by decide))
         (readAt_other (fun _ => rfl) (fun _ => rfl) nameRead (by
           simp only [Terminal.accepts, TokenCondition.isNameButNotReserved, Bool.and_eq_true]
@@ -1892,7 +1890,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDerivation with
     | inheritancePrefixOuter prefixItems | inheritancePrefixSuper prefixItems =>
       exact (heads_disjoint (prefixItems.head_has (by decide)) primaryHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritancePrefixSelf prefixItems =>
     obtain ⟨_, _, _, same, _, prefixDone⟩ := prefixItems.after_whole rfl
     rw [placedSelf] at same
@@ -1900,9 +1898,9 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDone
     obtain ⟨_, _, _, placedName, named, _⟩ := prefixLater.after_whole rfl
     cases optionalTypeArguments_absent arguments placedName named
-    exact prefixed_built three (.nonterminal (.next (alternative := 0) rfl
-        (Evaluates.fails_at_head dialect outerPrefix _ _
-          (has_false_of_apart primaryHas (by cases dialect <;> decide))) rfl rfl
+    exact prefixed_built rfl (.nonterminal (.next (alternative := 0) rfl
+        (Evaluates.fails_at_head .newspeak3 outerPrefix _ _
+          (has_false_of_apart primaryHas (by decide))) rfl rfl
         (.succeeded (alternative := 1) rfl (.terminal selfRead))))
       star body (prefixLater.append bodyAfter)
   · -- a literal
@@ -1917,7 +1915,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
         at literalFound <;>
       subst literalFound
     iterate 5
-      · exact (heads_disjoint clauseHas literalHas (by cases dialect <;> decide)).elim
+      · exact (heads_disjoint clauseHas literalHas (by decide)).elim
     obtain ⟨_, _, _, wordEvaluated, afterWord⟩ :=
       EvaluatesSequence.cons_success (Evaluates.sequence_success literalEvaluated) rfl
     obtain ⟨⟨_, nameRead⟩, rfl⟩ := literalWord_read wordEvaluated
@@ -1928,18 +1926,18 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases clause with
     | inheritanceClausePrefixed items =>
       exact (heads_disjoint (items.head_has (by decide)) literalHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritanceClausePlain items _ =>
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
       rw [placedName] at same
       cases same
-      exact plain_built three (has_false_of_apart literalHas (by cases dialect <;> decide))
-        (has_false_of_apart literalHas (by cases dialect <;> decide)) nameRead shallowArguments
+      exact plain_built rfl (has_false_of_apart literalHas (by decide))
+        (has_false_of_apart literalHas (by decide)) nameRead shallowArguments
         star body (tail.append bodyAfter)
   · obtain ⟨_, inner⟩ := evaluated.level_success rfl
-    exact (heads_disjoint clauseHas inner.success_has (by cases dialect <;> decide)).elim
+    exact (heads_disjoint clauseHas inner.success_has (by decide)).elim
   · obtain ⟨_, inner⟩ := evaluated.level_success rfl
-    exact (heads_disjoint clauseHas inner.success_has (by cases dialect <;> decide)).elim
+    exact (heads_disjoint clauseHas inner.success_has (by decide)).elim
   · -- `super` and its type arguments, followed by a message
     obtain ⟨_, _, _, level, afterLevel⟩ :=
       EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
@@ -1965,7 +1963,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDerivation with
     | inheritancePrefixOuter prefixItems | inheritancePrefixSelf prefixItems =>
       exact (heads_disjoint (prefixItems.head_has (by decide)) levelHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritancePrefixSuper prefixItems =>
     obtain ⟨_, _, _, same, _, prefixDone⟩ := prefixItems.after_whole rfl
     rw [placedSuper] at same
@@ -1973,12 +1971,12 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDone
     obtain ⟨_, _, _, placedName, named, _⟩ := prefixLater.after_whole rfl
     cases optionalTypeArguments_absent arguments placedName named
-    exact prefixed_built three (.nonterminal (.next (alternative := 0) rfl
-        (Evaluates.fails_at_head dialect outerPrefix _ _
-          (has_false_of_apart levelHas (by cases dialect <;> decide))) rfl rfl
+    exact prefixed_built rfl (.nonterminal (.next (alternative := 0) rfl
+        (Evaluates.fails_at_head .newspeak3 outerPrefix _ _
+          (has_false_of_apart levelHas (by decide))) rfl rfl
         (.next (alternative := 1) rfl
-          (Evaluates.fails_at_head dialect (.word "self") _ _
-            (has_false_of_apart levelHas (by cases dialect <;> decide))) rfl rfl
+          (Evaluates.fails_at_head .newspeak3 (.word "self") _ _
+            (has_false_of_apart levelHas (by decide))) rfl rfl
           (.succeeded (alternative := 2) rfl (.terminal superRead)))))
       star body (prefixLater.append bodyAfter)
   · -- an `outer` send
@@ -2016,7 +2014,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDerivation with
     | inheritancePrefixSelf prefixItems | inheritancePrefixSuper prefixItems =>
       exact (heads_disjoint (prefixItems.head_has (by decide)) primaryHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritancePrefixOuter prefixItems =>
     obtain ⟨_, _, _, same, _, prefixTail⟩ := prefixItems.after_whole rfl
     rw [placedOuter] at same
@@ -2029,7 +2027,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases placedName
     obtain ⟨_, _, _, placedSecondName, secondNamed, _⟩ := prefixLater.after_whole rfl
     cases optionalTypeArguments_absent arguments placedSecondName secondNamed
-    exact prefixed_built three (.nonterminal (.succeeded (alternative := 0) rfl
+    exact prefixed_built rfl (.nonterminal (.succeeded (alternative := 0) rfl
         (.sequence (.cons (.terminal outerRead) (.cons (.throwing (.terminal nameRead)) .nil)))))
       star body (prefixLater.append bodyAfter)
 

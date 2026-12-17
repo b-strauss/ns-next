@@ -99,10 +99,15 @@ pub(crate) fn unresolved_identifier_error<'gc>(name: &str, receiver: Value<'gc>)
 
 /// The program-level error a construct ns-next does not build yet raises
 /// when it runs: an asynchronous send, after its receiver and arguments
-/// were evaluated, named after its message's selector, and a pattern
-/// literal, named `pattern`. Each text names the gap and Bracha's section
-/// (`docs/spec/language/semantics.md`, `semantics.gap.actors` and
-/// `semantics.gap.pattern`).
+/// were evaluated, named after its message's selector; a pattern
+/// literal, named `pattern`; a NewspeakNext interpolated string, before
+/// any of its expressions, named `interpolation`; and a NewspeakNext
+/// superclass clause with a parenthesized receiver, before any of its
+/// receivers, named `superclass`. Each text names the gap, Bracha's
+/// constructs with his section (`docs/spec/language/semantics.md`,
+/// `semantics.gap.actors`, `semantics.gap.pattern`,
+/// `semantics.gap.interpolation` and
+/// `semantics.gap.parenthesized-receiver`).
 ///
 /// Raised by `vm::make_value` for `bytecode::Literal::Unbuilt`.
 pub(crate) fn unbuilt_error<'gc>(unbuilt: &Unbuilt, receiver: Value<'gc>) -> Signal<'gc> {
@@ -117,6 +122,15 @@ pub(crate) fn unbuilt_error<'gc>(unbuilt: &Unbuilt, receiver: Value<'gc>) -> Sig
             Symbol::intern("pattern"),
             "a pattern literal needs pattern matching, which ns-next does not build yet (§5.1.9)"
                 .to_string(),
+        ),
+        Unbuilt::Interpolation => (
+            Symbol::intern("interpolation"),
+            "an interpolated string needs interpolation, which ns-next does not build yet"
+                .to_string(),
+        ),
+        Unbuilt::ParenthesizedReceiver => (
+            Symbol::intern("superclass"),
+            "a superclass clause's parenthesized receiver is not built yet".to_string(),
         ),
     };
     Signal::Error(NewspeakError::error(selector, receiver, text))

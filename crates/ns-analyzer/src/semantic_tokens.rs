@@ -445,12 +445,18 @@ impl Classifier<'_> {
                 .iter()
                 .chain(&declaration.mixin_applications)
             {
-                match &clause.prefix {
-                    Some(ast::SuperclassPrefix::SuperPrefix) => {
-                        self.emit(clause.receiver.span, TokenCategory::Method, false, false);
+                match (&clause.receiver, clause.prefix()) {
+                    // The name is a message to what the parentheses
+                    // answer, as a `super` clause's is to `super`.
+                    (ast::SuperclassReceiver::Parenthesized { expression, name }, _) => {
+                        self.expression(expression, enclosing);
+                        self.emit(name.span, TokenCategory::Method, false, false);
+                    }
+                    (_, Some(ast::SuperclassPrefix::SuperPrefix)) => {
+                        self.emit(clause.name().span, TokenCategory::Method, false, false);
                     }
                     _ => {
-                        self.member_use(clause.receiver.span, &clause.receiver.name, enclosing);
+                        self.member_use(clause.name().span, &clause.name().name, enclosing);
                     }
                 }
             }
@@ -484,7 +490,7 @@ impl Classifier<'_> {
             // message to an object like any other.
             for message in &clause.messages {
                 self.selector(
-                    clause.receiver.span,
+                    clause.name().span,
                     message,
                     TokenCategory::Method,
                     false,
@@ -709,7 +715,12 @@ impl Classifier<'_> {
     fn expression(&mut self, expression: &Expression, chain: &[&SideMembers]) {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => self.identifier(identifier, chain),
-            ExpressionKind::Literal(_) => {}
+            ExpressionKind::Literal(_) | ExpressionKind::ObjectLiteral(_) => {}
+            ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    self.expression(inner, chain);
+                }
+            }
             ExpressionKind::Send(send) => self.send(send, chain),
             ExpressionKind::Cascade(cascade) => {
                 let receiver = cascade.receiver.span;

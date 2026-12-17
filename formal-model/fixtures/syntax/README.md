@@ -323,9 +323,8 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-107.ns`, a multi-line raw string with a line indented
   less than its closing line, refused (`lex.next.string.indentation`).
 - `modules/text-108.ns`, `NewspeakNext class A {} { m { ^'a\\(x)b' } }`:
-  an interpolated string, whose tokens no production takes yet, refused
-  where its head stands (`syntax.statements`,
-  `lex.next.string.interpolation`).
+  an interpolated string, its texts `a` and `b` around its expression
+  (`syntax.next.interpolation`, `lex.next.string.interpolation`).
 - `modules/text-109.ns`, `NewspeakNext class A {} { m { ^'a\\((x`: an
   interpolation the source ends in, refused
   (`lex.next.string.interpolation`).
@@ -619,6 +618,59 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-199.ns`, `Newspeak3 class A = ( | | a = 1. | | ) ( m = (
   ^[:x || t | t] ) )`: Newspeak3 still reads a `||` where a `|` is
   expected as two `|` (`syntax.vertical-bar`).
+- `modules/text-200.ns`, `NewspeakNext class A {} { m: x { ^"x = \\(x)!"
+  } }`: an interpolated string, its texts `x = ` and `!`
+  (`syntax.next.interpolation`).
+- `modules/text-201.ns`, a multi-line interpolated string written with
+  carriage returns and line feeds, an interpolation whose keyword send
+  spans a line break of its own: each line that begins in a text
+  without the closing line's indentation, the text after the
+  interpolation on its line as written, every line break a line feed
+  (`syntax.next.interpolation`, `lex.next.string.indentation`,
+  `lex.next.string.line-ending`).
+- `modules/text-202.ns`, `NewspeakNext class A {} { m { ^'a\\()b' } }`:
+  an interpolation without its expression, refused
+  (`syntax.next.interpolation`).
+- `modules/text-203.ns`, `NewspeakNext class A {} { m { ^'a\\(x 3)b' }
+  }`: an interpolation's expression followed by no `)`, refused
+  (`syntax.next.interpolation`).
+- `modules/text-204.ns`, `NewspeakNext class A {} { m { ^`, 127
+  `'\\(`, `x`, 127 `)'` and ` } }`: interpolated strings nested as deep
+  as the limit allows, each a level (`syntax.next.interpolation`,
+  `syntax.nesting-limit`).
+- `modules/text-205.ns`, the same with 128, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-206.ns`, `NewspeakNext class W extends (platform ui)
+  Panel {} {}`: a superclass clause's parenthesized receiver
+  (`syntax.next.inheritance-clause.parenthesized`).
+- `modules/text-207.ns`, `NewspeakNext class A extends S with (mixins
+  at: 1) M[T] new: 1 {} {}`: a mixin application's parenthesized
+  receiver, its type arguments and its message
+  (`syntax.next.inheritance-clause.parenthesized`).
+- `modules/text-208.ns`, `NewspeakNext class W extends () Panel {} {}`:
+  parentheses holding no expression, refused
+  (`syntax.next.inheritance-clause.parenthesized`).
+- `modules/text-209.ns`, `NewspeakNext class W extends (a b) {} {}`: no
+  name after the parentheses, refused
+  (`syntax.next.inheritance-clause.parenthesized`).
+- `modules/text-210.ns`, `NewspeakNext class W extends (a b {} {}`: the
+  expression not closed by its `)`, refused
+  (`syntax.next.inheritance-clause.parenthesized`).
+- `modules/text-211.ns`, `NewspeakNext class A {} { m { ^object extends
+  (a) P {} {} } }`: an object literal whose clause has a parenthesized
+  receiver, refused where it begins (`syntax.gap.object-literal`,
+  `syntax.next.object-literal`).
+- `modules/text-212.ns`, `NewspeakNext class W extends (`, 127 `(`,
+  `a`, 127 `)` and `) P {} {}`: the parentheses of the receiver open no
+  level, the expression in them nested as deep as the limit allows
+  (`syntax.next.inheritance-clause.parenthesized`,
+  `syntax.nesting-limit`).
+- `modules/text-213.ns`, the same with 128, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-214.ns`, `Newspeak3 class A = () ( class W = (a b)
+  Panel () () )`: Newspeak3 reads the parentheses as the class header,
+  and the name where the instance side begins is refused
+  (`syntax.class-body`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -743,3 +795,12 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-037.ns`, `^a || b ||| c | d`: bars as
   binary selectors (`syntax.next.vertical-bar`,
   `syntax.binary-operator`).
+- `code-bodies/NewspeakNext/body-038.ns`, `^'\\(a)\\(b)'`: two
+  interpolations, three empty texts (`syntax.next.interpolation`).
+- `code-bodies/NewspeakNext/body-039.ns`, `^"a\\("b\\(c)d")e"`: an
+  interpolated string in an interpolation (`syntax.next.interpolation`).
+- `code-bodies/NewspeakNext/body-040.ns`, `^'\\(x. y)'`: statements in
+  an interpolation, refused (`syntax.next.interpolation`).
+- `code-bodies/NewspeakNext/body-041.ns`, `^'\\(a foo: 1; bar)\\(b::
+  2)'`: a cascade and an assignment in interpolations
+  (`syntax.next.interpolation`).

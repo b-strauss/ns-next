@@ -1,0 +1,8 @@
+rules = ["semantics.gap.interpolation", "semantics.gap.parenthesized-receiver", "syntax.next.interpolation", "syntax.next.inheritance-clause.parenthesized", "bytecode.instruction.load-literal"]
+stdout = '''
+an interpolated string needs interpolation, which ns-next does not build yet
+0
+a superclass clause's parenthesized receiver is not built yet
+a superclass clause's parenthesized receiver is not built yet
+0
+'''

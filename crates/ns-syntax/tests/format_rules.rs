@@ -1992,3 +1992,56 @@ fn newspeaknext_slot_sections_hold_their_comments() {
         }
     "});
 }
+
+/// An interpolated string prints as written: its texts as their tokens
+/// spell them, a multi-line one's lines and indentation among them, and
+/// its expressions as any expression prints, an interpolated string
+/// inside one too.
+// spec: syntax.next.interpolation
+#[test]
+fn an_interpolation_prints_as_written() {
+    prints_as_written(indoc! {r#"
+        NewspeakNext
+        class A {} {
+          greet: name {
+            ^'hello \(name , '!') and \(1 + 2)\(name size)'.
+          }
+
+          nested: x {
+            ^"a\("b\(x)c")d".
+          }
+
+          lines: x {
+            ^"""
+              first \(x foo: 1)
+              second \(x)
+              """.
+          }
+        }
+    "#});
+}
+
+/// A superclass clause's parenthesized receiver prints as written: the
+/// expression in its parentheses, then the class's name, its type
+/// arguments and its message, after `extends` and after `with`.
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_parenthesized_receiver_prints_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {} {
+          class W extends (platform ui) Panel {} {}
+
+          class B extends S with (mixins at: 1) M[T] new: 1 {} {}
+        }
+    "});
+    assert_eq!(
+        formatted("NewspeakNext class A {} { class W extends ( platform  ui )Panel {} {} }"),
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              class W extends (platform ui) Panel {} {}
+            }
+        "}
+    );
+}

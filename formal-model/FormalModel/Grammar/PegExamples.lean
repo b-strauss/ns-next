@@ -246,6 +246,41 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard module s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 128 "("}object \{ } \{ }{repeated 128 ")"} } }" ==
   .thrown .nestingLimit
 
+-- NewspeakNext's interpolated strings (`r[syntax.next.interpolation]`):
+-- an expression between each two texts, any expression, an interpolated
+-- string inside one, three empty texts, a multi-line one whose
+-- interpolation spans lines; refused without its expression or with
+-- anything but its `)` after it.
+#guard accepted "NewspeakNext class A { } { m: x { ^\"x = \\(x)!\" } }"
+#guard accepted "NewspeakNext class A { } { m { ^'\\(a foo: 1; bar)\\(b:: 2)' } }"
+#guard accepted "NewspeakNext class A { } { m { ^\"a\\(\"b\\(c)d\")e\" } }"
+#guard accepted "NewspeakNext class A { } { m { ^\"\"\"\n    a \\(x\n foo) b\n    \"\"\" } }"
+#guard module "NewspeakNext class A { } { m { ^'a\\()b' } }" == .thrown .nextInterpolation
+#guard module "NewspeakNext class A { } { m { ^'a\\(x 3)b' } }" == .thrown .nextInterpolation
+#guard module "NewspeakNext class A { } { m { ^'a\\(x. y)b' } }" == .thrown .nextInterpolation
+-- An interpolated string opens a level, as every primary does, and its
+-- expressions' primaries nest inside it: 127 interpolated strings
+-- around a name are 128 levels, 128 are 129.
+#guard accepted s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 127 "'\\("}x{repeated 127 ")'"} } }"
+#guard module s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 128 "'\\("}x{repeated 128 ")'"} } }" ==
+  .thrown .nestingLimit
+
+-- A NewspeakNext clause's parenthesized receiver
+-- (`r[syntax.next.inheritance-clause.parenthesized]`), after `extends`,
+-- after `with` and in an object literal's clause, which the gap refuses
+-- first; refused without its expression, its `)` or its name.
+#guard accepted "NewspeakNext class W extends (platform ui) Panel { } { }"
+#guard accepted "NewspeakNext class A extends S with (mixins at: 1) M[T] new: 1 { } { }"
+#guard accepted "NewspeakNext class A extends (a) S with (b) M. "
+#guard module "NewspeakNext class W extends () Panel { } { }" ==
+  .thrown .nextInheritanceClauseParenthesized
+#guard module "NewspeakNext class W extends (a b { } { }" ==
+  .thrown .nextInheritanceClauseParenthesized
+#guard module "NewspeakNext class W extends (a b) { } { }" ==
+  .thrown .nextInheritanceClauseParenthesized
+#guard module "NewspeakNext class A { } { m { ^object extends (a) P { } { } } }" ==
+  .thrown .gapObjectLiteral
+
 -- NewspeakNext's types (`r[syntax.next.type]`,
 -- `r[syntax.next.type-parameters]`, `r[syntax.next.where-clause]`,
 -- `r[syntax.next.closing-angle]`): a tuple type in brackets, a block

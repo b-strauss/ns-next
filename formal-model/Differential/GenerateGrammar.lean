@@ -618,6 +618,8 @@ def bookBlocks : List (String × List Nonterminal × List String) :=
     ("syntax.next.class-declaration", [.classFactory], []),
     ("syntax.next.inheritance-clause",
       [.clauseUnaryMessage, .clauseBinaryMessage, .clauseKeywordArgument], []),
+    ("syntax.next.inheritance-clause.parenthesized", [.receiverClause], []),
+    ("syntax.next.interpolation", [.interpolation], []),
     ("syntax.class-body", [.classBody], []),
     ("syntax.class-header", [.classHeader], []),
     ("syntax.instance-side", [.instanceSide, .nestedClass], []),

@@ -299,6 +299,12 @@ only through mirrors. Decided with the user on 2026-11-25
   ([`semantics.gap.immutable-array`](../language/semantics.md#r-semantics.gap.immutable-array)).
 - **Pattern literals** (Bracha §5.1.9) signal an error when evaluated
   ([`semantics.gap.pattern`](../language/semantics.md#r-semantics.gap.pattern)).
+- **Interpolated strings**, NewspeakNext's, signal an error when
+  evaluated
+  ([`semantics.gap.interpolation`](../language/semantics.md#r-semantics.gap.interpolation)).
+- **A superclass clause's parenthesized receiver**, NewspeakNext's,
+  signals an error when its class is first reached
+  ([`semantics.gap.parenthesized-receiver`](../language/semantics.md#r-semantics.gap.parenthesized-receiver)).
 - **Actors** (Bracha §3.7, §5.6): there are no actors, promises or far
   references, and an asynchronous send signals an error when it runs
   ([`semantics.gap.actors`](../language/semantics.md#r-semantics.gap.actors)).

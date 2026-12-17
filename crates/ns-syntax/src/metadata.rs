@@ -16,11 +16,11 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    AttachedComment, ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind, Literal,
-    Member, MessagePattern, MessageSend, MethodDeclaration, Module, Parameter, Pattern,
-    PatternBody, PatternLiteral, PatternValue, SlotDeclaration, Statement, StatementKind,
-    SuperclassClause, TypeAnnotation, TypeArguments, TypeExpression, TypeExpressionKind,
-    WhereClause,
+    AttachedComment, ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind,
+    InterpolationPart, Literal, Member, MessagePattern, MessageSend, MethodDeclaration, Module,
+    Parameter, Pattern, PatternBody, PatternLiteral, PatternValue, SlotDeclaration, Statement,
+    StatementKind, SuperclassClause, SuperclassReceiver, TypeAnnotation, TypeArguments,
+    TypeExpression, TypeExpressionKind, WhereClause,
 };
 use crate::comment::CommentKind;
 use crate::span::Span;
@@ -480,6 +480,9 @@ fn collect(module: &Module, targets: &mut Targets) {
                 );
                 pending.extend(clause.messages.iter().map(Node::Message));
                 push_arguments(&mut pending, clause.receiver_type_arguments.as_ref());
+                if let SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+                    pending.push(Node::Expression(expression));
+                }
             }
             Node::Slot(slot) => {
                 targets.comments(&slot.comments);
@@ -561,6 +564,21 @@ fn collect(module: &Module, targets: &mut Targets) {
                     }
                     ExpressionKind::DynamicArray { elements, .. } => {
                         pending.extend(elements.iter().map(Node::Expression));
+                    }
+                    ExpressionKind::Interpolation(interpolation) => {
+                        pending.extend(interpolation.parts.iter().filter_map(|part| match part {
+                            InterpolationPart::Expression(expression) => {
+                                Some(Node::Expression(expression))
+                            }
+                            InterpolationPart::Text { .. } => None,
+                        }));
+                    }
+                    ExpressionKind::ObjectLiteral(literal) => {
+                        pending.extend(literal.superclass.iter().map(Node::Superclass));
+                        pending.extend(literal.mixin_applications.iter().map(Node::Superclass));
+                        pending.push(Node::Body(&literal.body, None));
+                        pending
+                            .extend(literal.class_side.iter().map(|side| Node::Body(side, None)));
                     }
                 }
             }

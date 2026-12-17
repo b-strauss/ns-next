@@ -464,12 +464,16 @@ fn body_items(
                 .ok_or("a superclass clause's body without a clause in the text")?;
             // The clause's expression, one returned statement: its
             // receiver alone, or with the `<:` clauses' an array of them
-            // at the clause's span (`superclass_clause_expression`).
-            Ok(vec![if declaration.mixin_applications.is_empty() {
-                clause.receiver.span
-            } else {
-                clause.span
-            }])
+            // at the clause's span (`superclass_clause_expression`), as is
+            // the one statement of a clause that holds a parenthesized
+            // receiver (`superclass_clause_unbuilt`).
+            Ok(vec![
+                if declaration.mixin_applications.is_empty() && !clause.is_parenthesized() {
+                    clause.name().span
+                } else {
+                    clause.span
+                },
+            ])
         }
     }
 }

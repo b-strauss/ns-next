@@ -13,8 +13,8 @@ use super::expressions::{as_written, expression, message, statement};
 use super::types;
 use crate::ast::{
     AccessModifier, AttachedComment, ClassBody, ClassDeclaration, CodeBody, Delimiters, Member,
-    MessagePattern, MethodDeclaration, Module, Parameter, SlotDeclaration, SlotMutability,
-    SuperclassClause, SuperclassPrefix,
+    MessagePattern, MethodDeclaration, Module, ObjectLiteral, Parameter, SlotDeclaration,
+    SlotMutability, SuperclassClause, SuperclassPrefix, SuperclassReceiver,
 };
 use crate::positions::holds_a_comment;
 
@@ -63,15 +63,32 @@ fn class_declaration(dialect: Dialect, class: &ClassDeclaration) -> Document {
         parts.push(text("."));
         return concat(parts);
     }
-    parts.push(text(" "));
-    parts.push(before(&instance_side.comments));
-    parts.push(instance_side_body(dialect, instance_side));
-    parts.push(after(&instance_side.comments));
+    parts.push(sides(
+        dialect,
+        instance_side,
+        class.class_side.as_ref(),
+        &mut tokens,
+    ));
+    parts.push(tokens.end());
+    concat(parts)
+}
+
+/// A class's or an object literal's instance side, then its class side
+/// after `:`, an empty class side, which carries nothing, dropped.
+fn sides(
+    dialect: Dialect,
+    instance_side: &ClassBody,
+    class_side: Option<&ClassBody>,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut parts = vec![
+        text(" "),
+        before(&instance_side.comments),
+        instance_side_body(dialect, instance_side),
+        after(&instance_side.comments),
+    ];
     tokens.child();
-    // An empty class side carries nothing and is dropped.
-    if let Some(class_side) = class
-        .class_side
-        .as_ref()
+    if let Some(class_side) = class_side
         .filter(|class_side| !class_side.members.is_empty() || !class_side.comments.is_empty())
     {
         parts.push(tokens.next());
@@ -84,7 +101,38 @@ fn class_declaration(dialect: Dialect, class: &ClassDeclaration) -> Document {
         parts.push(after(&class_side.comments));
         tokens.child();
     }
-    parts.push(tokens.end());
+    concat(parts)
+}
+
+/// NewspeakNext's object literal, `object [extends superclass [with
+/// mixin …]] { … } [: { … }]`, on the expression's own tokens
+/// (`r[syntax.next.object-literal]`). `format` never meets one, since
+/// `parse` refuses it (`r[syntax.gap.object-literal]`); a tree that holds
+/// one prints as its class declaration would after the name.
+pub(super) fn object_literal(
+    dialect: Dialect,
+    literal: &ObjectLiteral,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut parts = vec![tokens.next(), text("object")];
+    if let Some(superclass) = &literal.superclass {
+        parts.push(tokens.next());
+        parts.push(text(" extends "));
+        parts.push(clause(dialect, superclass));
+        tokens.child();
+        for mixin in &literal.mixin_applications {
+            parts.push(tokens.next());
+            parts.push(text(" with "));
+            parts.push(clause(dialect, mixin));
+            tokens.child();
+        }
+    }
+    parts.push(sides(
+        dialect,
+        &literal.body,
+        literal.class_side.as_ref(),
+        tokens,
+    ));
     concat(parts)
 }
 
@@ -245,7 +293,18 @@ fn superclass_clause(dialect: Dialect, clause: &SuperclassClause) -> Document {
     let mut tokens = OwnTokens::new(&clause.comments);
     let mut parts = Vec::new();
     let mut separator = "";
-    match &clause.prefix {
+    if let SuperclassReceiver::Parenthesized {
+        expression: receiver,
+        ..
+    } = &clause.receiver
+    {
+        // Its parentheses are the expression's own
+        // (`r[syntax.next.inheritance-clause.parenthesized]`).
+        parts.push(expression(dialect, receiver));
+        tokens.child();
+        separator = " ";
+    }
+    match clause.prefix() {
         Some(SuperclassPrefix::SelfPrefix) => {
             parts.push(tokens.next());
             parts.push(text("self"));
@@ -266,7 +325,7 @@ fn superclass_clause(dialect: Dialect, clause: &SuperclassClause) -> Document {
         None => {}
     }
     parts.push(tokens.next());
-    parts.push(text(format!("{separator}{}", clause.receiver.name)));
+    parts.push(text(format!("{separator}{}", clause.name().name)));
     if let Some(type_arguments) = &clause.receiver_type_arguments {
         parts.push(types::type_arguments(dialect, type_arguments, &mut tokens));
     }

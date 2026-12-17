@@ -1318,7 +1318,8 @@ refusals are errors, never aborts ([image-format.md](image-format.md), "The
 instruction encoding", "Verification").
 
 `Literal::Unbuilt` is a construct the language has and ns-next does not
-build yet (`r[semantics.gap.actors]`, `r[semantics.gap.pattern]`).
+build yet (`r[semantics.gap.actors]`, `r[semantics.gap.pattern]`,
+`r[semantics.gap.interpolation]`, `r[semantics.gap.parenthesized-receiver]`).
 `Unbuilt::AsynchronousSend(selector)` stands for a `<-:`
 message: both lowerings evaluate its receiver and its arguments as an
 ordinary send's -- the recognizers never inline one -- and then load it into
@@ -1326,7 +1327,14 @@ the send's destination, where it raises ``asynchronous send of
 `<selector>` needs actors, which ns-next does not build yet (§5.6)``;
 `Unbuilt::PatternLiteral` stands for a pattern literal and raises `a
 pattern literal needs pattern matching, which ns-next does not build yet
-(§5.1.9)` (`interpreter/literals.rs`, `unbuilt_error`). The image and the
+(§5.1.9)`; `Unbuilt::Interpolation` stands for a NewspeakNext
+interpolated string, none of whose expressions is lowered, and raises
+`an interpolated string needs interpolation, which ns-next does not
+build yet`; and `Unbuilt::ParenthesizedReceiver` is what the body of a
+superclass clause with a parenthesized receiver, its superclass's or a
+mixin application's, loads and returns in place of every clause, and
+raises `a superclass clause's parenthesized receiver is not built yet`
+(`interpreter/literals.rs`, `unbuilt_error`). The image and the
 shipped code carry each with a literal tag of its own
 ([frontend.md](frontend.md), "What is kept but ignored, and what a reprint
 drops").

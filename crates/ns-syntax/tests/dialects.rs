@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use indoc::{formatdoc, indoc};
 use ns_syntax::Span;
 use ns_syntax::TokenKind;
-use ns_syntax::ast::{Dialect, Expression, ExpressionKind, Literal, Module, StatementKind};
+use ns_syntax::ast::{
+    Dialect, Expression, ExpressionKind, InterpolationPart, Literal, Module, StatementKind,
+};
 use ns_syntax::lexer::{Lexer, dialect_of};
 
 fn parsed(source: &str) -> Module {
@@ -1580,4 +1582,172 @@ fn a_newspeaknext_binary_method_may_be_named_by_bars() {
     same_tree("|| other { ^other }", "|| other = ( ^other )");
     same_tree("||| other { ^other }", "||| other = ( ^other )");
     same_statements("^a || b ||| c | d", "^a || b ||| c | d");
+}
+
+/// What the one statement of a NewspeakNext code body, an interpolated
+/// string, is made of: each text as `text:` its value, and each
+/// expression as its description -- a name, or `string:` and a string's
+/// value, or `(...)` around a nested interpolation's parts.
+fn interpolation_parts(source: &str) -> Vec<String> {
+    let body = ns_syntax::parse_code_body(source, Dialect::NewspeakNext)
+        .unwrap_or_else(|diagnostics| panic!("{source}: {diagnostics:?}"));
+    let [statement] = body.statements.as_slice() else {
+        panic!("one statement expected in {source}");
+    };
+    let (StatementKind::Expression(expression) | StatementKind::Return(expression)) =
+        &statement.kind;
+    describe_parts(expression)
+}
+
+fn describe_parts(expression: &Expression) -> Vec<String> {
+    let ExpressionKind::Interpolation(interpolation) = &expression.kind else {
+        panic!("an interpolation expected, found {expression:?}");
+    };
+    interpolation
+        .parts
+        .iter()
+        .map(|part| match part {
+            InterpolationPart::Text { value, .. } => format!("text:{value}"),
+            InterpolationPart::Expression(inner) => match &inner.kind {
+                ExpressionKind::Identifier(name) => name.name.clone(),
+                ExpressionKind::Interpolation(_) => {
+                    format!("({})", describe_parts(inner).join(" "))
+                }
+                ExpressionKind::Send(_) => "send".to_string(),
+                other => panic!("unexpected {other:?}"),
+            },
+        })
+        .collect()
+}
+
+/// An interpolated string is its texts and the expressions between them:
+/// a text, then an expression and a text for each `\( … )`, the texts
+/// valued as a string's, an empty one where nothing stands between.
+// spec: syntax.next.interpolation
+// spec: lex.next.string.interpolation
+#[test]
+fn an_interpolation_is_its_texts_and_its_expressions() {
+    assert_eq!(
+        interpolation_parts(r#""x = \(x)!""#),
+        ["text:x = ", "x", "text:!"]
+    );
+    assert_eq!(
+        interpolation_parts(r#""\(a)\(b)""#),
+        ["text:", "a", "text:", "b", "text:"]
+    );
+    assert_eq!(
+        interpolation_parts(r"'a\t\(x foo)\n'"),
+        ["text:a\t", "send", "text:\n"]
+    );
+    assert_eq!(
+        interpolation_parts(r#""a\("b\(c)d")e""#),
+        ["text:a", "(text:b c text:d)", "text:e"]
+    );
+}
+
+/// A multi-line string's interpolation takes the indentation of its
+/// closing line from each line that begins in a text, never from the text
+/// after an interpolation on its line, and its line breaks are `\n`.
+// spec: syntax.next.interpolation
+// spec: lex.next.string.indentation
+// spec: lex.next.string.line-ending
+#[test]
+fn a_multi_line_interpolation_strips_the_indentation_of_its_lines() {
+    assert_eq!(
+        interpolation_parts("\"\"\"\n    a \\(x) b\n    c \\(y)\n    \"\"\""),
+        ["text:a ", "x", "text: b\nc ", "y", "text:"]
+    );
+    assert_eq!(
+        interpolation_parts("\"\"\"\r\n  \\(x)\r\n    d\r\n  \"\"\""),
+        ["text:", "x", "text:\n  d"]
+    );
+    // An interpolation that spans lines leaves the text after it on its
+    // line as written.
+    assert_eq!(
+        interpolation_parts("\"\"\"\n  a \\(x\n foo) b\n  c\n  \"\"\""),
+        ["text:a ", "send", "text: b\nc"]
+    );
+}
+
+/// An interpolated string reads in a module as in a code body, and its
+/// expression is any expression.
+// spec: syntax.next.interpolation
+#[test]
+fn a_module_reads_an_interpolation() {
+    let module = parsed(indoc! {r#"
+        NewspeakNext
+        class Root {} {
+          greet: name {
+            ^"hello \(name , '!') and \(1 + 2)".
+          }
+        }
+    "#});
+    let ns_syntax::ast::Member::Method(method) = &module.root_class.instance_side.members[0] else {
+        panic!("a method expected");
+    };
+    let StatementKind::Return(expression) = &method.body.statements[0].kind else {
+        panic!("a return expected");
+    };
+    assert_eq!(
+        describe_parts(expression),
+        ["text:hello ", "send", "text: and ", "send", "text:"]
+    );
+}
+
+/// A superclass clause's receiver may be a parenthesized expression, the
+/// class's name then sent to what it answers, with a message after it as
+/// any clause's, in a mixin application too.
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_superclass_clause_takes_a_parenthesized_receiver() {
+    use ns_syntax::ast::SuperclassReceiver;
+    let module = parsed(indoc! {"
+        NewspeakNext
+        class Root {} {
+          class W extends (platform ui) Panel new: 1 with (mixins at: 1) M { } { }
+        }
+    "});
+    let ns_syntax::ast::Member::Class(class) = &module.root_class.instance_side.members[0] else {
+        panic!("a class expected");
+    };
+    let superclass = class.superclass.as_ref().expect("a superclass clause");
+    let SuperclassReceiver::Parenthesized { expression, name } = &superclass.receiver else {
+        panic!("a parenthesized receiver expected");
+    };
+    assert!(matches!(expression.kind, ExpressionKind::Send(_)));
+    assert_eq!(expression.parentheses.len(), 1);
+    assert_eq!(name.name, "Panel");
+    assert_eq!(superclass.messages.len(), 1);
+    assert!(superclass.prefix().is_none());
+    let [mixin] = class.mixin_applications.as_slice() else {
+        panic!("one mixin application expected");
+    };
+    assert!(mixin.is_parenthesized());
+    assert_eq!(mixin.name().name, "M");
+}
+
+/// `object` before a brace or `extends` begins an object literal, which
+/// the parser refuses as Newspeak3's, at the word: its semantics is
+/// issue 134's.
+// spec: syntax.next.object-literal
+// spec: syntax.gap.object-literal
+// spec: syntax.next.unreserved-word
+#[test]
+fn an_object_literal_is_refused_where_it_begins() {
+    for statements in [
+        "^object { } { }",
+        "^object extends P with M { } { }",
+        "^object extends P new: 1 { | a = 1. | } { m { ^a } } : { }",
+    ] {
+        let body = in_a_method(Dialect::NewspeakNext, statements);
+        let source = format!("NewspeakNext\nclass Root {{}} {{\n{body}\n}}\n");
+        let diagnostics = ns_syntax::parse(&source).expect_err("an object literal is refused");
+        assert_eq!(diagnostics[0].rule, "syntax.gap.object-literal", "{source}");
+        assert_eq!(
+            &source[diagnostics[0].span.start as usize..diagnostics[0].span.end as usize],
+            "object"
+        );
+    }
+    // `object` alone is a name.
+    same_statements("^object", "^object");
 }

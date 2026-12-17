@@ -3204,6 +3204,8 @@ fn decode_literal(reader: &mut Reader, symbols: &symbols::Table) -> Result<Liter
             Literal::Unbuilt(Unbuilt::AsynchronousSend(decode_symbol(reader, symbols)?))
         }
         LITERAL_UNBUILT_PATTERN_LITERAL => Literal::Unbuilt(Unbuilt::PatternLiteral),
+        LITERAL_UNBUILT_INTERPOLATION => Literal::Unbuilt(Unbuilt::Interpolation),
+        LITERAL_UNBUILT_PARENTHESIZED_RECEIVER => Literal::Unbuilt(Unbuilt::ParenthesizedReceiver),
         tag => {
             return Err(DecodeError::InvalidTag {
                 what: "literal",

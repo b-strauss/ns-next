@@ -1678,8 +1678,8 @@ theorem operandBegins_succeeds {position : Position} {depth : Nat}
   | cons first later =>
     rw [placed] at begins
     simp only [beginsWithOperand, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at begins
-    rcases begins with (((((((((name | string) | decimal) | radix) | symbol) | parenthesis) |
-      bracket) | brace) | angle) | ⟨⟨minus, spelled⟩, number⟩)
+    rcases begins with ((((((((((name | string) | decimal) | radix) | symbol) | head) |
+      parenthesis) | bracket) | brace) | angle) | ⟨⟨minus, spelled⟩, number⟩)
     · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
         (terminal := .name) (depth := depth) placed (by simpa [Terminal.accepts] using name)
       exact choice_succeeds (by simp) never read
@@ -1696,6 +1696,10 @@ theorem operandBegins_succeeds {position : Position} {depth : Nat}
       exact choice_succeeds (by simp) never read
     · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
         (terminal := .kind .symbol) (depth := depth) placed (by simp [Terminal.accepts, symbol])
+      exact choice_succeeds (by simp) never read
+    · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
+        (terminal := .kind .stringHead) (depth := depth) placed
+        (by simp [Terminal.accepts, head])
       exact choice_succeeds (by simp) never read
     · obtain ⟨_, read, _⟩ := Evaluates.terminal_accepts (table := grammarTable dialect)
         (terminal := .kind .leftParenthesis) (depth := depth) placed
@@ -1922,7 +1926,8 @@ theorem primary_super_pointComplete (startEnds : (relationFollow dialect start).
     have aheadThrowing := Evaluates.throwing (rule := .super) (Evaluates.followedBy aheadEvaluated)
     simp only [levelResult, followedByResult, throwingResult] at levelEvaluated aheadThrowing
     have evaluated := Evaluates.sequence (.cons levelEvaluated (.cons aheadThrowing .nil))
-    refine EvaluatesNode.of_alternative (by simp [grammarTable, PegExpression.alternativesOf])
+    refine EvaluatesNode.of_alternative
+      (by cases dialect <;> simp [grammarTable, PegExpression.alternativesOf])
       evaluated (fun earlier earlierExpression below earlierFound => ?_)
     obtain ⟨inner, rfl, innerFails⟩ := primary_earlier_level below earlierFound
     obtain ⟨innerResult, innerEvaluated⟩ := Evaluates.total (tokens := tokens)
@@ -1932,7 +1937,7 @@ theorem primary_super_pointComplete (startEnds : (relationFollow dialect start).
         innerEvaluated).mayNotFail (by rw [superShape]; exact innerFails)
     subst failed
     refine ⟨_, Evaluates.level within innerEvaluated, ?_⟩
-    simp [levelResult, Declines, grammarTable, PegExpression.alternativesOf]
+    cases dialect <;> simp [levelResult, Declines, grammarTable, PegExpression.alternativesOf]
 
 end SuperSend
 

@@ -1050,10 +1050,16 @@ forward (`tokensOfLoop`, the `@[csimp]` theorem
 `tokensOf_eq_tokensOfLoop`), as the projection does, so that a long
 source takes linear time.
 An interpolated string's head, middle and tail are terminals of their
-own kinds, each a shape of its own (`Grammar/Shapes.lean`), which no
-production takes yet: a text that holds one is refused under the rule
-whose derivation fails where its head stands, `ns-syntax`'s parser
-likewise (`r[lex.next.string.interpolation]`).
+own kinds, each a shape of its own (`Grammar/Shapes.lean`), which the
+production `interpolation` reads, NewspeakNext's primary its last
+alternative (`r[syntax.next.interpolation]`); in Newspeak3 the lexer
+reads no such terminal, and no production of its dialect reaches the
+production. `abstractOf` values each text as `ns-syntax`'s
+`literal_values::interpolation_values` does (`interpolationValues`,
+`interpolations_have_their_values`): its delimiters dropped, its escapes
+read, and in a multi-line string the closing line's indentation taken
+from each line that begins in a text, never from the text an
+interpolation's `)` begins.
 
 The two splits of decision 28 are functions from a terminal to the
 terminals it is read as, or none, both a split after the token's first
@@ -1239,7 +1245,7 @@ of an object's keys never counts.
 | `ClassBody` | `header_slots`, `initializer_expressions` (expressions), `members` |
 | `Member` | `Class` `class`; `LazySlot` `slot`; `Method` `method` |
 | `InheritanceClause` | `prefix`, `receiver`, `receiver_type_arguments`, `messages` |
-| `InheritancePrefix` | `SelfPrefix`; `SuperPrefix`; `Outer` `name` |
+| `InheritancePrefix` | `SelfPrefix`; `SuperPrefix`; `Outer` `name`; `Parenthesized` `expression` |
 | `Slot` | `access`, `name`, `type_annotation`, `mutability`, `initializer`, `lazy`, `simultaneous` |
 | `SlotMutability` | `"Immutable"`, `"MutableInitialized"`, `"MutableBare"` |
 | `Method` | `access`, `pattern`, `return_type`, `where_clause`, `body` |
@@ -1248,7 +1254,8 @@ of an object's keys never counts.
 | `KeywordPart` | `keyword` (without its colon), `parameter` |
 | `CodeBody` | `temporaries`, `statements` |
 | `Statement` | `Expression` `expression`; `Return` `expression` |
-| `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value` |
+| `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value`; `Interpolation` `parts` |
+| `InterpolationPart` | `Text` `text` (the head's, a middle's or the tail's token as written), `value`; `Expression` `expression` |
 | `MessageSend` | `selector`, `arguments`, `eventual`, `type_arguments` |
 | `Selector` | `Unary`, `Binary` or `Keyword`, each `name`, a keyword selector with every colon |
 | `Literal` | `Integer` `text`, `value` (lowercase hexadecimal, `-` before a negative one); `Float` `text`, `value` (the binary64 bits, sixteen lowercase hexadecimal digits); `String` `text`, `value`; `Symbol` `text`, `value`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
@@ -1276,12 +1283,21 @@ grammar as an inductive relation, `Derives dialect nonterminal
 input rest tree`: `nonterminal` derives the terminals of `input` before
 `rest`, as the derivation tree `tree`, in `dialect`. `Nonterminal` has a
 constructor for every production of the book, the canonical type
-grammar's among them, and two the model adds: `number`, a number token
-or a `-` joined to a decimal number (decision 2), and `objectLiteral`,
-the gap's production. `Derives` has one constructor for every
-alternative of every production, in the book's order, every one holding
-in both dialects, since NewspeakNext has no production of its own yet
-(decision 33). An alternative's right-hand side is data, a list of
+grammar's among them, and three the model adds: `number`, a number
+token or a `-` joined to a decimal number (decision 2), `objectLiteral`,
+the gap's production, and `receiverClause`, the clause NewspeakNext's
+superclass clause, mixin applications and object literal read, an
+inheritance clause or one whose receiver is an expression in
+parentheses (`r[syntax.next.inheritance-clause.parenthesized]`).
+`receiverClause` stands apart from `inheritanceClause`, which
+Newspeak3's productions read, because the first shapes are one table for
+both dialects (`relationLookahead`): a clause that may begin with `(`
+in `inheritanceClause` would begin as Newspeak3's class body does after
+a class header's `=`, and the check of that choice would no longer be
+settled by the first token. `Derives` has one constructor for every
+alternative of every production, in the book's order, holding in both
+dialects or, where a dialect has an alternative of its own, in that
+dialect alone (decision 33). An alternative's right-hand side is data, a list of
 `Item`s -- terminals, nonterminals, optional parts, repetitions, inner
 choices and joined parts -- which `DerivesItems` reads as a
 context-free grammar does: an optional part present or absent, a
@@ -2812,6 +2828,12 @@ walk built (`parseText_print`, `GenerateProofs.lean`, and with it a
 `Valid` tree in the dialect its id selects), so a failed comparison is
 never the generator's fault; about half the drafts fail the check,
 most of them at a `super` or a label the walk does not look ahead for.
+An interpolated string is drawn in no program: the catalogue has no
+atom of a head, a middle or a tail, whose reading depends on the
+interpolations open around it and so on no atom alone, and a draft whose
+walk takes NewspeakNext's interpolation alternative finds no atom there
+and fails the check; the fixtures and the long inputs hold
+interpolations, to the nesting limit and past it.
 Beside each program stand four near misses, about which nothing is
 claimed: a token deleted, two neighbouring tokens swapped, a name made a
 reserved word, and a header no dialect has -- `class`, an access

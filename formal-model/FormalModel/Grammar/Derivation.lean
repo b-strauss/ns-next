@@ -140,6 +140,8 @@ inductive Nonterminal where
   | clauseUnaryMessage
   | clauseBinaryMessage
   | clauseKeywordArgument
+  | interpolation
+  | receiverClause
   deriving DecidableEq, Repr
 
 /-! ## Derivation trees -/
@@ -604,14 +606,15 @@ theorem afterJoinedSpecialTokens_ends :
 
 /-- `&operandBegins` (`PegTable.lean`'s `operandBegins`): whether a
 primary's first token begins the tokens -- a name, a string, a number,
-a symbol, `(`, `[`, `{` or `<` -- a number's sign a `-` with the number
+a symbol, an interpolated string's head, `(`, `[`, `{` or `<` -- a
+number's sign a `-` with the number
 joined to it (`r[syntax.super]`). -/
 -- spec: syntax.super
 def beginsWithOperand : List GrammarToken → Bool
   | first :: later =>
     TokenCondition.isName first || TokenCondition.isString first ||
       first.kind == .decimalNumber || first.kind == .radixNumber || first.kind == .symbol ||
-      first.kind == .leftParenthesis || first.kind == .leftBracket ||
+      first.kind == .stringHead || first.kind == .leftParenthesis || first.kind == .leftBracket ||
       first.kind == .leftBrace || first.kind == .lessThan ||
       (first.kind == .binarySelector && first.text == "-" &&
         match later with
@@ -775,6 +778,9 @@ where the node stands is checked by `Valid` (`Placed`, decision 39).
 -- spec: syntax.next.inheritance-clause
 -- spec: syntax.next.mixin-application
 -- spec: syntax.next.unreserved-word
+-- spec: syntax.next.interpolation
+-- spec: syntax.next.inheritance-clause.parenthesized
+-- spec: syntax.next.object-literal
 inductive Derives :
     Dialect → Nonterminal → List GrammarToken → List GrammarToken → DerivationTree → Prop where
   /-- `compilationUnit → &"NewspeakNext" languageId [classCategory]
@@ -878,18 +884,18 @@ inductive Derives :
         input rest children) :
       Derives .newspeak3 .inheritanceListAndOrBody input rest
         (.node .inheritanceListAndOrBody 1 children)
-  /-- `inheritanceListAndOrBody → "extends" inheritanceClause (classBody
-  | ("with" inheritanceClause)+ ("." | classBody))`, in NewspeakNext
+  /-- `inheritanceListAndOrBody → "extends" receiverClause (classBody
+  | ("with" receiverClause)+ ("." | classBody))`, in NewspeakNext
   (`r[syntax.next.inheritance-clause]`, `r[syntax.next.mixin-application]`):
   the mixin applications stand here rather than in a production of their
   own, which would stand in Newspeak3's table too (`PegTable.lean`). -/
   | inheritanceListAndOrBodyExtends {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems .newspeakNext
-        [.word "extends", .rule .inheritanceClause,
+        [.word "extends", .rule .receiverClause,
           .choice [[.rule .classBody],
-            [.word "with", .rule .inheritanceClause,
-              .many [.word "with", .rule .inheritanceClause],
+            [.word "with", .rule .receiverClause,
+              .many [.word "with", .rule .receiverClause],
               .choice [[.token .dot], [.rule .classBody]]]]]
         input rest children) :
       Derives .newspeakNext .inheritanceListAndOrBody input rest
@@ -1803,6 +1809,12 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.rule .outerSend] input rest children) :
       Derives dialect .primary input rest (.node .primary 6 children)
+  /-- `primary → interpolation`, in NewspeakNext
+  (`r[syntax.next.interpolation]`). -/
+  | primaryInterpolationNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext [.rule .interpolation] input rest children) :
+      Derives .newspeakNext .primary input rest (.node .primary 7 children)
   /-- `literal → number`. -/
   | literalNumber {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
@@ -1953,13 +1965,53 @@ inductive Derives :
       Derives dialect .patternValue input rest (.node .patternValue 3 children)
   /-- `objectLiteral → [identifier [keywordMsg]] classBody`, Bracha
   §5.1.10's production, which no other production reaches; a gap
-  (`r[syntax.gap.object-literal]`). -/
-  | objectLiteral {dialect : Dialect} {input rest : List GrammarToken}
+  (`r[syntax.gap.object-literal]`), in Newspeak3. -/
+  | objectLiteral {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.optional [.terminal .name, .optional [.rule .keywordMessage]], .rule .classBody]
         input rest children) :
-      Derives dialect .objectLiteral input rest (.node .objectLiteral 0 children)
+      Derives .newspeak3 .objectLiteral input rest (.node .objectLiteral 0 children)
+  /-- `objectLiteral → "object" ["extends" receiverClause ("with"
+  receiverClause)*] classBody`, in NewspeakNext, which no other
+  production reaches either: a primary refuses `object` where one begins
+  (`r[syntax.next.object-literal]`, `r[syntax.gap.object-literal]`). -/
+  | objectLiteralNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.word "object",
+          .optional [.word "extends", .rule .receiverClause,
+            .many [.word "with", .rule .receiverClause]],
+          .rule .classBody]
+        input rest children) :
+      Derives .newspeakNext .objectLiteral input rest (.node .objectLiteral 0 children)
+  /-- `receiverClause → inheritanceClause`: a NewspeakNext superclass
+  clause or mixin application, whose receiver is an inheritance clause's,
+  reached from NewspeakNext's productions alone. -/
+  | receiverClausePlain {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect [.rule .inheritanceClause] input rest children) :
+      Derives dialect .receiverClause input rest (.node .receiverClause 0 children)
+  /-- `receiverClause → "(" expression ")" name [typeArguments]
+  [message]`, in NewspeakNext: the name sent to what the expression
+  answers (`r[syntax.next.inheritance-clause.parenthesized]`). -/
+  | receiverClauseParenthesized {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.token .leftParenthesis, .rule .expression, .token .rightParenthesis, .terminal .name,
+          .optional [.rule .typeArguments], .optional [.rule .message]] input rest children) :
+      Derives .newspeakNext .receiverClause input rest (.node .receiverClause 1 children)
+  /-- `interpolation → stringHead expression (stringMiddle expression)*
+  stringTail`: an interpolated string's head, middles and tail and the
+  expressions between them (`r[syntax.next.interpolation]`), reached
+  from NewspeakNext's primary alone. -/
+  | interpolation {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect
+        [.token .stringHead, .rule .expression,
+          .many [.token .stringMiddle, .rule .expression], .token .stringTail]
+        input rest children) :
+      Derives dialect .interpolation input rest (.node .interpolation 0 children)
 
 /-- `DerivesItems dialect items input rest children`: the parts
 `items` derive the tokens of `input` before `rest`, as `children`, as a

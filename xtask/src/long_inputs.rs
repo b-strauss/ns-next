@@ -30,8 +30,9 @@
 //! 100,000 messages, which `ns-syntax` walks link by link and the model's
 //! compiled parser and `abstractOf` must read without recursing along it,
 //! and each kind `r[syntax.nesting-limit]` counts -- nested classes,
-//! parentheses, setter keywords, patterns, the four type factors and
-//! inference expressions -- once at the deepest nesting the limit allows
+//! parentheses, setter keywords, patterns, the four type factors,
+//! inference expressions and NewspeakNext's interpolated strings -- once
+//! at the deepest nesting the limit allows
 //! and once a level deeper, each pair written into
 //! `target/formal-model/syntax/`, and a mebibyte each of four texts that
 //! split a token again and again (`split_inputs`): statements closing two
@@ -169,7 +170,7 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
         )),
         accepted: true,
     }];
-    let kinds: [NestingKind; 9] = [
+    let kinds: [NestingKind; 10] = [
         ("classes", 0, &|count| {
             let opens: String = (1..=count)
                 .map(|index| format!(" class C{index} = () ("))
@@ -202,6 +203,13 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
                 "class A = () ( m: p <A> ^<A> where {{ X <: x:: {}receiverType{} }} = ( ^p ) )\n",
                 "returnType of ( ".repeat(count),
                 " )".repeat(count)
+            )
+        }),
+        ("interpolations", 1, &|count| {
+            format!(
+                "{NEXT_HEADER}class A {{}} {{ m {{ ^{}x{} }} }}\n",
+                "'\\(".repeat(count),
+                ")'".repeat(count)
             )
         }),
     ];
@@ -636,13 +644,13 @@ mod tests {
             chain.matches(" foo").count() + chain.matches(" + 1").count(),
             CHAIN_SENDS
         );
-        assert_eq!(inputs.len(), 1 + 2 * 9 + 4 + 4);
-        for pair in inputs[1..19].chunks(2) {
+        assert_eq!(inputs.len(), 1 + 2 * 10 + 4 + 4);
+        for pair in inputs[1..21].chunks(2) {
             assert!(pair[0].accepted && !pair[1].accepted);
             assert!(pair[0].name.ends_with("-128.ns") && pair[1].name.ends_with("-129.ns"));
             assert!(pair[1].text.len() > pair[0].text.len());
         }
-        for split in &inputs[19..] {
+        for split in &inputs[21..] {
             assert!(split.accepted, "{}", split.name);
             assert!(
                 split.text.len() >= SPLIT_BYTES - 32,

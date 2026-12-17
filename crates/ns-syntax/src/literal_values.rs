@@ -21,6 +21,117 @@ pub fn string_value(text: &str, dialect: Dialect) -> String {
     }
 }
 
+/// The values of an interpolated string's text parts, over the spellings
+/// of its head, middle and tail tokens in source order, `tail` whether the
+/// last is its tail (`r[syntax.next.interpolation]`,
+/// `r[lex.next.string.interpolation]`): each its text between the quote,
+/// a `)` and a `\(` that delimit it, its escapes read. A multi-line
+/// string's parts are read as its lines are (`multi_line_value`): its
+/// head past its opening line break, its tail before its closing line,
+/// whose indentation is taken from every line that begins in the
+/// string's text -- the head's first and each line after a line break in
+/// a part, never a part's first line after a `)`, which begins inside
+/// the line an interpolation ended. The editor's recovered module holds
+/// interpolations the parser refused, so a spelling without its
+/// delimiters is read as far as it goes.
+pub fn interpolation_values(pieces: &[&str], tail: bool) -> Vec<String> {
+    let Some(head) = pieces.first() else {
+        return Vec::new();
+    };
+    let multi_line = head.starts_with(MULTI_LINE_QUOTES);
+    let quote = if multi_line {
+        MULTI_LINE_QUOTES
+    } else {
+        &head[..head.chars().next().map_or(0, char::len_utf8)]
+    };
+    let last = pieces.len() - 1;
+    let mut segments: Vec<&str> = pieces
+        .iter()
+        .enumerate()
+        .map(|(index, piece)| {
+            let after_opening = if index == 0 {
+                piece.strip_prefix(quote).unwrap_or(piece)
+            } else {
+                piece.strip_prefix(')').unwrap_or(piece)
+            };
+            if index == last && tail {
+                after_opening.strip_suffix(quote).unwrap_or(after_opening)
+            } else {
+                after_opening
+                    .strip_suffix(INTERPOLATION_OPENING)
+                    .unwrap_or(after_opening)
+            }
+        })
+        .collect();
+    if !multi_line {
+        return segments.into_iter().map(unescaped).collect();
+    }
+    if let Some(length) = crate::lexer::line_break_length(segments[0].as_bytes(), 0) {
+        segments[0] = &segments[0][length..];
+    }
+    let mut indentation = "";
+    if tail {
+        // The closing line's indentation is the tail's text after its
+        // last line break, which ended at the closing quotes.
+        let closing = segments[last];
+        let closing_line = closing
+            .rfind(['\n', '\r'])
+            .map_or(0, |line_break| line_break + 1);
+        if closing[closing_line..].bytes().all(is_indentation) {
+            indentation = &closing[closing_line..];
+            segments[last] = closing[..closing_line].trim_suffix('\n').trim_suffix('\r');
+        }
+    }
+    segments
+        .iter()
+        .enumerate()
+        .map(|(index, segment)| segment_value(segment, indentation, index == 0))
+        .collect()
+}
+
+/// What opens an interpolation inside a string's text.
+const INTERPOLATION_OPENING: &str = "\\(";
+
+/// A multi-line interpolated string's part read (`interpolation_values`):
+/// its lines, each but a first line `begins_a_line` does not say begins
+/// one without `indentation`, its escapes read, joined by a line feed or,
+/// after a continuation, by nothing.
+fn segment_value(segment: &str, indentation: &str, begins_a_line: bool) -> String {
+    let mut value = String::with_capacity(segment.len());
+    let mut rest = segment;
+    let mut first = true;
+    loop {
+        let (line, after) = match rest.find(['\n', '\r']) {
+            Some(line_break) => {
+                let length =
+                    crate::lexer::line_break_length(rest.as_bytes(), line_break).unwrap_or(1);
+                (&rest[..line_break], Some(&rest[line_break + length..]))
+            }
+            None => (rest, None),
+        };
+        let unindented = if first && !begins_a_line {
+            line
+        } else {
+            match line.strip_prefix(indentation) {
+                Some(unindented) => unindented,
+                None if line.bytes().all(is_indentation) => "",
+                None => line,
+            }
+        };
+        first = false;
+        let continued = unescape_into(&mut value, unindented);
+        match after {
+            Some(after) => {
+                if !continued {
+                    value.push('\n');
+                }
+                rest = after;
+            }
+            None => return value,
+        }
+    }
+}
+
 /// The quotes that open and close a NewspeakNext multi-line string.
 const MULTI_LINE_QUOTES: &str = "\"\"\"";
 

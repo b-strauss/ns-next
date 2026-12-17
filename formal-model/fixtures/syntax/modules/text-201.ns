@@ -1,0 +1,5 @@
+NewspeakNext class A {} { m: x { ^"""
+    a \(x
+ foo: 1) b
+    c \(x)
+    """ } }

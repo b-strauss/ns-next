@@ -62,7 +62,13 @@
 //!   keyword `name::` before ‹the assigned value›, a tuple's `{` ‹each
 //!   element› followed by its `.` `}`, a cascade's ‹receiver› ‹first
 //!   message› then `;` ‹message› for each further one, a send's ‹receiver›
-//!   ‹message› and a block's ‹block› with no own token between; then the
+//!   ‹message› and a block's ‹block› with no own token between, an
+//!   interpolated string's head token, then per interpolation ‹its
+//!   expression› and the middle or tail token after it, an object
+//!   literal's `object`, `extends` ‹its superclass clause›, per mixin
+//!   application `with` ‹its clause›, ‹its instance side› and `:` ‹its
+//!   class side› (`r[syntax.next.interpolation]`,
+//!   `r[syntax.next.object-literal]`); then the
 //!   type arguments after the shape (`Box[Integer]`); then each `)`,
 //!   innermost first. An expression the parser made up (the implicit
 //!   receiver, `synthesized`) has no token.
@@ -74,8 +80,9 @@
 //!   parameters' `|`; ‹the code body› and the `.` after its last
 //!   statement; `]`.
 //! - `SuperclassClause`: `self`, `super`, or `outer` and the name after
-//!   it; the receiver's name and the type arguments after it; ‹the
-//!   message›.
+//!   it, or NewspeakNext's parenthesized receiver, ‹its expression› with
+//!   its parentheses; the receiver's name and the type arguments after
+//!   it; ‹the message›.
 //! - `TypeExpression`: a primary's name and type arguments; a term's
 //!   ‹factor› and each primary after it; a combination's ‹operands› with
 //!   each `|`, `;` or `/` between them; a block type's `[`, each argument
@@ -360,7 +367,13 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             .messages
             .last()
             .map(Node::Message)
-            .or_else(|| last_argument(&clause.receiver_type_arguments)),
+            .or_else(|| last_argument(&clause.receiver_type_arguments))
+            .or(match &clause.receiver {
+                SuperclassReceiver::Parenthesized { expression, .. } => {
+                    Some(Node::Expression(expression))
+                }
+                SuperclassReceiver::Name { .. } => None,
+            }),
         Node::Slot(slot) => slot.initializer.as_ref().map(Node::Expression).or_else(|| {
             slot.type_annotation
                 .as_ref()
@@ -390,6 +403,17 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             ExpressionKind::Assign { value, .. } => Some(Node::Expression(value)),
             ExpressionKind::Block(block) => Some(Node::Block(block)),
             ExpressionKind::DynamicArray { elements, .. } => elements.last().map(Node::Expression),
+            ExpressionKind::Interpolation(interpolation) => interpolation
+                .parts
+                .iter()
+                .rev()
+                .find_map(|part| match part {
+                    InterpolationPart::Expression(expression) => Some(Node::Expression(expression)),
+                    InterpolationPart::Text { .. } => None,
+                }),
+            ExpressionKind::ObjectLiteral(literal) => Some(Node::Side(
+                literal.class_side.as_ref().unwrap_or(&literal.body),
+            )),
         },
         Node::Message(message) => message
             .arguments
@@ -777,6 +801,10 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
                     ExpressionKind::Literal(literal) => widen(&mut known, literal_span(literal)),
                     ExpressionKind::Assign { target, .. } => widen(&mut known, target.span),
                     ExpressionKind::DynamicArray { span, .. } => widen(&mut known, *span),
+                    ExpressionKind::Interpolation(interpolation) => {
+                        widen(&mut known, interpolation.span);
+                    }
+                    ExpressionKind::ObjectLiteral(literal) => widen(&mut known, literal.span),
                     ExpressionKind::Send(_)
                     | ExpressionKind::Cascade(_)
                     | ExpressionKind::Block(_) => {}
@@ -835,6 +863,9 @@ fn describe<'tree>(
         Pending::Class(class) => describe_class(class, children, parts),
         Pending::Side(side) => describe_side(side, children, parts),
         Pending::Superclass(clause) => {
+            if let SuperclassReceiver::Parenthesized { expression, .. } = &mut clause.receiver {
+                children.push(Pending::Expression(expression));
+            }
             push_arguments(&mut clause.receiver_type_arguments, children);
             children.extend(clause.messages.iter_mut().map(Pending::Message));
             &mut clause.comments
@@ -1024,6 +1055,32 @@ fn describe_expression<'tree>(
         ExpressionKind::Block(block) => children.push(Pending::Block(block)),
         ExpressionKind::DynamicArray { elements, .. } => {
             children.extend(elements.iter_mut().map(Pending::Expression));
+        }
+        ExpressionKind::Interpolation(interpolation) => {
+            children.extend(
+                interpolation
+                    .parts
+                    .iter_mut()
+                    .filter_map(|part| match part {
+                        InterpolationPart::Expression(expression) => {
+                            Some(Pending::Expression(expression))
+                        }
+                        InterpolationPart::Text { .. } => None,
+                    }),
+            );
+        }
+        ExpressionKind::ObjectLiteral(literal) => {
+            let ObjectLiteral {
+                superclass,
+                mixin_applications,
+                body,
+                class_side,
+                ..
+            } = &mut **literal;
+            children.extend(superclass.as_mut().map(Pending::Superclass));
+            children.extend(mixin_applications.iter_mut().map(Pending::Superclass));
+            children.push(Pending::Side(body));
+            children.extend(class_side.as_mut().map(Pending::Side));
         }
     }
     comments

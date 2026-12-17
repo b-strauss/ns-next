@@ -739,6 +739,8 @@ impl Decoder<'_> {
             10 => Literal::BodyTooLarge(crate::bytecode::BodyLimit::Instructions),
             11 => Literal::Unbuilt(crate::bytecode::Unbuilt::AsynchronousSend(self.symbol())),
             12 => Literal::Unbuilt(crate::bytecode::Unbuilt::PatternLiteral),
+            13 => Literal::Unbuilt(crate::bytecode::Unbuilt::Interpolation),
+            14 => Literal::Unbuilt(crate::bytecode::Unbuilt::ParenthesizedReceiver),
             tag => panic!("internal: the embedded shipped code has literal tag {tag}"),
         }
     }

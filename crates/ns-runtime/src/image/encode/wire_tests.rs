@@ -502,6 +502,16 @@ fn every_literal() -> Vec<LiteralSample> {
             Literal::Unbuilt(Unbuilt::PatternLiteral),
             vec![],
         ),
+        (
+            "Unbuilt/Interpolation",
+            Literal::Unbuilt(Unbuilt::Interpolation),
+            vec![],
+        ),
+        (
+            "Unbuilt/ParenthesizedReceiver",
+            Literal::Unbuilt(Unbuilt::ParenthesizedReceiver),
+            vec![],
+        ),
     ]
 }
 
@@ -679,6 +689,11 @@ fn the_books_wire_tags_are_the_encoders() {
             LITERAL_UNBUILT_ASYNCHRONOUS_SEND,
         ),
         literal("Unbuilt/PatternLiteral", LITERAL_UNBUILT_PATTERN_LITERAL),
+        literal("Unbuilt/Interpolation", LITERAL_UNBUILT_INTERPOLATION),
+        literal(
+            "Unbuilt/ParenthesizedReceiver",
+            LITERAL_UNBUILT_PARENTHESIZED_RECEIVER,
+        ),
     ]
     .into_iter()
     .collect();

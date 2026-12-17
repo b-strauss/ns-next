@@ -988,6 +988,33 @@ impl<'a> Lowerer<'a> {
         register
     }
 
+    /// A body whose one statement, at `span`, loads `unbuilt` and returns
+    /// it: what a construct ns-next does not build yet compiles to when it
+    /// is the whole body, a superclass clause's parenthesized receiver
+    /// (`interpreter::nested::superclass_clause_unbuilt`). The load raises
+    /// before the return runs.
+    pub(crate) fn lower_unbuilt_return(&mut self, unbuilt: Unbuilt, span: Span) {
+        if self.too_large.is_some() {
+            return;
+        }
+        self.next_scratch = self.base;
+        let start = self.code.len();
+        let opened = self.open_statement(span);
+        let destination = self.allocate_scratch();
+        self.emit(Instruction::LoadLiteral {
+            destination,
+            literal: BytecodeLiteral::Unbuilt(unbuilt),
+        });
+        self.emit(Instruction::Return {
+            register: destination,
+        });
+        let end = self.code.len();
+        self.statement_program_counter
+            .push((self.statement_index, start..end));
+        self.statement_index += 1;
+        self.close_statement(opened);
+    }
+
     /// Records that the body passed `limit`, unless it passed one before.
     fn pass_a_limit(&mut self, limit: BodyLimit) {
         if matches!(limit, BodyLimit::Instructions) {
@@ -1831,7 +1858,10 @@ impl<'a> Lowerer<'a> {
             // `LoadLiteral` and `MakeClosure` write only their own scratch
             // destination. A block literal that is not inlined runs nothing
             // here, and the body it compiles to writes its own registers.
-            ExpressionKind::Literal(_) | ExpressionKind::Block(_) => false,
+            ExpressionKind::Literal(_)
+            | ExpressionKind::Block(_)
+            | ExpressionKind::Interpolation(_)
+            | ExpressionKind::ObjectLiteral(_) => false,
             ExpressionKind::Identifier(identifier) => {
                 (self.identifier_sends(identifier) && self.a_send_can_write(register))
                     || self.split_register_read(identifier, inlined_depth) == Some(register)
@@ -2028,6 +2058,14 @@ impl<'a> Lowerer<'a> {
                 self.emit(Instruction::LoadLiteral {
                     destination,
                     literal: lower_literal(literal),
+                });
+                destination
+            }
+            ExpressionKind::Interpolation(_) | ExpressionKind::ObjectLiteral(_) => {
+                let destination = self.target_register(into);
+                self.emit(Instruction::LoadLiteral {
+                    destination,
+                    literal: unbuilt_expression(&expression.kind),
                 });
                 destination
             }
@@ -4419,6 +4457,21 @@ pub(crate) fn selector_of(message: &ast::MessageSend) -> crate::Symbol {
         ast::Selector::Unary(selector_name)
         | ast::Selector::Binary(selector_name)
         | ast::Selector::Keyword(selector_name) => crate::Symbol::intern(selector_name),
+    }
+}
+
+/// The deferred literal an expression ns-next does not build yet lowers
+/// to, in both lowerings: an interpolation is one load that raises before
+/// any of its expressions runs (`r[semantics.gap.interpolation]`). An
+/// object literal never reaches the compiler, since `parse` refuses it
+/// (`r[syntax.gap.object-literal]`), so one here is a compiler-invariant
+/// violation.
+pub(super) fn unbuilt_expression(kind: &ExpressionKind) -> BytecodeLiteral {
+    match kind {
+        ExpressionKind::Interpolation(_) => BytecodeLiteral::Unbuilt(Unbuilt::Interpolation),
+        _ => panic!(
+            "internal: `parse` refuses an object literal, and no other expression is unbuilt"
+        ),
     }
 }
 

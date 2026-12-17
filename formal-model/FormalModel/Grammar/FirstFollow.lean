@@ -242,7 +242,7 @@ def relationLookahead : Nonterminal → Lookahead
   | .message => ⟨2161761907038486526, false⟩
   | .mixinApplications => ⟨70368744177664, false⟩
   | .classBody => ⟨18253611008, false⟩
-  | .classHeader => ⟨2170606401137934334, true⟩
+  | .classHeader => ⟨2188620799647416318, true⟩
   | .instanceSide => ⟨2161761907038486526, true⟩
   | .nestedClass => ⟨1006632960, false⟩
   | .classSide => ⟨2161761907038486526, true⟩
@@ -286,11 +286,11 @@ def relationLookahead : Nonterminal → Lookahead
   | .genericKeyword => ⟨2161727822144602110, false⟩
   | .genericKeywordMessage => ⟨2161868559632957438, false⟩
   | .genericKeywordPattern => ⟨2161727822144602110, false⟩
-  | .keywordArgument => ⟨2170462365064364030, false⟩
-  | .codeBody => ⟨2170606469857411070, true⟩
-  | .statements => ⟨2170603171322527742, true⟩
-  | .expression => ⟨2170603102603051006, false⟩
-  | .sendExpression => ⟨2170603102569496574, false⟩
+  | .keywordArgument => ⟨2188476763573846014, false⟩
+  | .codeBody => ⟨2188620868366893054, true⟩
+  | .statements => ⟨2188617569832009726, true⟩
+  | .expression => ⟨2188617501112532990, false⟩
+  | .sendExpression => ⟨2188617501078978558, false⟩
   | .messages => ⟨2161902644526841854, false⟩
   | .unaryMessage => ⟨2161868559632957438, false⟩
   | .binaryMessage => ⟨174822365462528, false⟩
@@ -299,7 +299,7 @@ def relationLookahead : Nonterminal → Lookahead
   | .doubleBarSelector => ⟨2199023255552, false⟩
   | .specialToken => ⟨34084877107200, false⟩
   | .cascade => ⟨274877906944, false⟩
-  | .primary => ⟨2170462365064364030, false⟩
+  | .primary => ⟨2188476763573846014, false⟩
   | .literal => ⟨8734541846048768, false⟩
   | .number => ⟨844424930263040, false⟩
   | .outerSend => ⟨4, false⟩
@@ -312,7 +312,9 @@ def relationLookahead : Nonterminal → Lookahead
   | .classFactory => ⟨2161761907038486526, false⟩
   | .clauseUnaryMessage => ⟨2161868559632957438, false⟩
   | .clauseBinaryMessage => ⟨174822365462528, false⟩
-  | .clauseKeywordArgument => ⟨2170462365064364030, false⟩
+  | .clauseKeywordArgument => ⟨2188476763573846014, false⟩
+  | .interpolation => ⟨18014398509481984, false⟩
+  | .receiverClause => ⟨2161727823218343934, false⟩
 
 /-- A node whose items' lookahead is within its nonterminal's begins as
 its nonterminal may. -/
@@ -651,7 +653,7 @@ def relationFollowNewspeak3 : Nonterminal → ShapeSet
   | .typeTerm => 19698873270272
   | .typeFactor => 2161747521068204030
   | .typePrimary => 2161747521068204030
-  | .typeArguments => 2170981237982756862
+  | .typeArguments => 2279067629039648766
   | .tupleType => 2161747521068204030
   | .blockType => 2161747521068204030
   | .nonEmptyBlockArgList => 8589934592
@@ -672,29 +674,29 @@ def relationFollowNewspeak3 : Nonterminal → ShapeSet
   | .returnTypeInferenceExpr => 36507746304
   | .messageInferenceExpr => 36507746304
   | .messageSelector => 2048
-  | .genericKeyword => 2170462365064364030
-  | .genericKeywordMessage => 9007674922369024
+  | .genericKeyword => 2188476763573846014
+  | .genericKeywordMessage => 117094065979260928
   | .genericKeywordPattern => 4466765987904
-  | .keywordArgument => 9078043683323904
+  | .keywordArgument => 117164434740215808
   | .codeBody => 9007209992159232
   | .statements => 9007209992159232
-  | .expression => 9007381790851072
-  | .sendExpression => 9007381790851072
-  | .messages => 9007381790851072
-  | .unaryMessage => 2170980688193388542
-  | .binaryMessage => 2170980688193388542
-  | .keywordMessage => 9007674922369024
-  | .binaryOperator => 2170462365064364030
-  | .doubleBarSelector => 2170462365064364030
-  | .specialToken => 2170487653848317950
-  | .cascade => 9007381790851072
-  | .primary => 2170980688193388542
-  | .literal => 2170980688193388542
-  | .number => 2170980688193388542
-  | .outerSend => 2170980688193388542
-  | .tuple => 2170980688193388542
-  | .block => 2170980688193388542
-  | .pattern => 2170980688193388542
+  | .expression => 117093772847742976
+  | .sendExpression => 117093772847742976
+  | .messages => 117093772847742976
+  | .unaryMessage => 2279067079250280446
+  | .binaryMessage => 2279067079250280446
+  | .keywordMessage => 117094065979260928
+  | .binaryOperator => 2188476763573846014
+  | .doubleBarSelector => 2188476763573846014
+  | .specialToken => 2188502052357799934
+  | .cascade => 117093772847742976
+  | .primary => 2279067079250280446
+  | .literal => 2279067079250280446
+  | .number => 2279067079250280446
+  | .outerSend => 2279067079250280446
+  | .tuple => 2279067079250280446
+  | .block => 2279067079250280446
+  | .pattern => 2279067079250280446
   | .patternLiteral => 17592207015936
   | .patternValue => 17592207015936
   | .objectLiteral => 0
@@ -702,6 +704,8 @@ def relationFollowNewspeak3 : Nonterminal → ShapeSet
   | .clauseUnaryMessage => 2161902644510064638
   | .clauseBinaryMessage => 174822365462528
   | .clauseKeywordArgument => 0
+  | .interpolation => 0
+  | .receiverClause => 0
 
 /-- `relationFollow`'s table in NewspeakNext. -/
 def relationFollowNewspeakNext : Nonterminal → ShapeSet
@@ -735,7 +739,7 @@ def relationFollowNewspeakNext : Nonterminal → ShapeSet
   | .typeTerm => 19698873270272
   | .typeFactor => 2161747521068204030
   | .typePrimary => 2161747521068204030
-  | .typeArguments => 2170981237982756862
+  | .typeArguments => 2279067629039648766
   | .tupleType => 2161747521068204030
   | .blockType => 2161747521068204030
   | .nonEmptyBlockArgList => 34359738368
@@ -756,29 +760,29 @@ def relationFollowNewspeakNext : Nonterminal → ShapeSet
   | .returnTypeInferenceExpr => 36507746304
   | .messageInferenceExpr => 36507746304
   | .messageSelector => 2048
-  | .genericKeyword => 2170462365064364030
-  | .genericKeywordMessage => 9007674922369024
+  | .genericKeyword => 2188476763573846014
+  | .genericKeywordMessage => 117094047725649920
   | .genericKeywordPattern => 2161727909117689854
-  | .keywordArgument => 9007674939146240
+  | .keywordArgument => 117094047742427136
   | .codeBody => 9007233614479360
   | .statements => 9007233614479360
-  | .expression => 9007381790851072
-  | .sendExpression => 9007381790851072
-  | .messages => 9007381790851072
-  | .unaryMessage => 2170910319449210878
-  | .binaryMessage => 2170910319449210878
-  | .keywordMessage => 9007674922369024
-  | .binaryOperator => 2170462365064364030
-  | .doubleBarSelector => 2170462365064364030
-  | .specialToken => 2170487653848317950
-  | .cascade => 9007381790851072
-  | .primary => 2170980688193388542
-  | .literal => 2170980688193388542
-  | .number => 2170980688193388542
-  | .outerSend => 2170980688193388542
-  | .tuple => 2170980688193388542
-  | .block => 2170980688193388542
-  | .pattern => 2170980688193388542
+  | .expression => 117093772847742976
+  | .sendExpression => 117093772847742976
+  | .messages => 117093772847742976
+  | .unaryMessage => 2278996692252491774
+  | .binaryMessage => 2278996692252491774
+  | .keywordMessage => 117094047725649920
+  | .binaryOperator => 2188476763573846014
+  | .doubleBarSelector => 2188476763573846014
+  | .specialToken => 2188502052357799934
+  | .cascade => 117093772847742976
+  | .primary => 2279067079250280446
+  | .literal => 2279067079250280446
+  | .number => 2279067079250280446
+  | .outerSend => 2279067079250280446
+  | .tuple => 2279067079250280446
+  | .block => 2279067079250280446
+  | .pattern => 2279067079250280446
   | .patternLiteral => 17592207015936
   | .patternValue => 17592207015936
   | .objectLiteral => 0
@@ -786,6 +790,8 @@ def relationFollowNewspeakNext : Nonterminal → ShapeSet
   | .clauseUnaryMessage => 2161973168963583998
   | .clauseBinaryMessage => 288475722970693632
   | .clauseKeywordArgument => 288300900605231104
+  | .interpolation => 2279067079250280446
+  | .receiverClause => 288230531844276224
 
 /-- What a derivation of each nonterminal may leave begins with one of
 these shapes: the least solution over every place a nonterminal stands

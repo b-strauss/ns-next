@@ -711,6 +711,90 @@ def stringValue (dialect : Dialect) (text : String) : String :=
   | .newspeakNext, _ :: rest => String.ofList (unescaped rest.dropLast)
   | _, [] => ""
 
+/-- `text` without `affix` at its start, where it begins it. -/
+def withoutPrefix (affix text : List Char) : List Char :=
+  if affix.isPrefixOf text then text.drop affix.length else text
+
+/-- `text` without `affix` at its end, where it ends it. -/
+def withoutSuffix (affix text : List Char) : List Char :=
+  (withoutPrefix affix.reverse text.reverse).reverse
+
+/-- What opens an interpolation inside a string's text, `\(`. -/
+def interpolationOpening : List Char := ['\\', '(']
+
+/-- A multi-line interpolated string's text's lines read
+(`interpolationValues`): each line without `indentation` but a first
+line that continues the one an interpolation ended, `unindentFirst`
+false, its escapes read, joined by a line feed or, after a continuation,
+by nothing. -/
+def interpolationLinesValue (indentation : List Char) :
+    Bool → List (List Char) → List Char
+  | _, [] => []
+  | unindentFirst, [line] =>
+    (lineRead (if unindentFirst then unindented indentation line else line)).2.reverse
+  | unindentFirst, line :: next :: others =>
+    match lineRead (if unindentFirst then unindented indentation line else line) with
+    | (.escaping, read) => read.reverse ++ interpolationLinesValue indentation true (next :: others)
+    | (_, read) => read.reverse ++ '\n' :: interpolationLinesValue indentation true (next :: others)
+
+/-- The texts an interpolated string holds, over the spellings of its
+head, its middles and its tail (`r[syntax.next.interpolation]`): each
+without its delimiters -- the opening quote or the `)` that ends an
+interpolation, and the `\(` that opens one or the closing quote -- and
+read as a string's text is: a one-line string's with its escapes read,
+a multi-line one's as `multiLineValue` reads its lines -- the line
+break after its opening `"""` not its own, the closing line's
+indentation taken from each line but the ones an interpolation's `)`
+begins, each line's escapes read and the lines joined by a line feed or,
+after a continuation, by nothing (`r[lex.next.string.multi-line]`,
+`r[lex.next.string.indentation]`). -/
+-- spec: syntax.next.interpolation
+def interpolationValues (pieces : List String) : List String :=
+  match pieces.map String.toList with
+  | [] => []
+  | head :: later =>
+    let multiLine := tripleQuote.isPrefixOf head
+    let quote := if multiLine then tripleQuote else head.take 1
+    let count := later.length
+    let segments := (head :: later).zipIdx.map fun (piece, index) =>
+      let afterOpening := if index == 0 then withoutPrefix quote piece else withoutPrefix [')'] piece
+      if index == count then withoutSuffix quote afterOpening
+      else withoutSuffix interpolationOpening afterOpening
+    if !multiLine then segments.map fun segment => String.ofList (unescaped segment)
+    else
+      let segments := match segments with
+        | first :: others =>
+          (match first with
+            | '\r' :: '\n' :: rest => rest
+            | character :: rest => if isLineBreak character then rest else first
+            | [] => []) :: others
+        | [] => []
+      let closing := segments.getLastD []
+      let closingLine := (closing.reverse.takeWhile fun character => !isLineBreak character).reverse
+      let (indentation, segments) :=
+        if closingLine.all isIndentation then
+          let beforeClosingLine := (closing.reverse.drop closingLine.length)
+          let lastSegment := match beforeClosingLine with
+            | '\n' :: '\r' :: earlier => earlier.reverse
+            | '\n' :: earlier => earlier.reverse
+            | '\r' :: earlier => earlier.reverse
+            | earlier => earlier.reverse
+          (closingLine, segments.dropLast ++ [lastSegment])
+        else ([], segments)
+      segments.zipIdx.map fun (segment, index) =>
+        String.ofList (interpolationLinesValue indentation (index == 0) (splitLines [] segment))
+
+/-- An interpolated string's parts over its node's children: each text's
+token its spelling and the value `values` holds for it in order, each
+expression itself. -/
+def interpolationParts : List String → List Fragment → List InterpolationPart
+  | values, .token _ text :: rest =>
+    .text text (values.headD "") :: interpolationParts values.tail rest
+  | values, .expression expression :: rest =>
+    .expression expression :: interpolationParts values rest
+  | values, _ :: rest => interpolationParts values rest
+  | _, [] => []
+
 /-- The text of the symbol a symbol literal denotes in `dialect`: what
 follows its `#`, a quoted one's text read as a string literal's
 (`r[semantics.literal.symbol]`) -- in NewspeakNext of either quote
@@ -788,6 +872,26 @@ theorem a_raw_string_is_what_stands_between_its_delimiters :
       stringValue .newspeakNext "r#\"a\n" = "a\n" ∧
       stringValue .newspeakNext "r#\"\"\"" = "" ∧
       stringValue .newspeakNext "r\"\"\"\n  a" = "  a" := by
+  decide +kernel
+
+/-- An interpolated string's texts are its pieces without their
+delimiters, escapes read; a multi-line one's lines that begin in a text
+lose the closing line's indentation, the text after an interpolation on
+its line kept as written, and every line break reads as a line feed
+(`crates/ns-syntax/tests/dialects.rs`'s
+`an_interpolation_is_its_texts_and_its_expressions` and
+`a_multi_line_interpolation_strips_the_indentation_of_its_lines`). -/
+-- spec: syntax.next.interpolation
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+theorem interpolations_have_their_values :
+    interpolationValues ["\"x = \\(", ")!\""] = ["x = ", "!"] ∧
+      interpolationValues ["\"\\(", ")\\(", ")\""] = ["", "", ""] ∧
+      interpolationValues ["'a\\t\\(", ")\\n'"] = ["a\t", "\n"] ∧
+      interpolationValues ["\"\"\"\n    a \\(", ") b\n    c \\(", ")\n    \"\"\""] =
+        ["a ", " b\nc ", ""] ∧
+      interpolationValues ["\"\"\"\r\n  \\(", ")\r\n    d\r\n  \"\"\""] = ["", "\n  d"] ∧
+      interpolationValues ["\"\"\"\n  a \\(", ") b\n  c\n  \"\"\""] = ["a ", " b\nc"] := by
   decide +kernel
 
 /-- A quoted symbol's value is its string's, escapes read
@@ -1343,6 +1447,15 @@ def readNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
     | [.literalPattern pattern] => some (.patternValue (.nested pattern))
     | _ => none
   | .objectLiteral, _ => none
+  | .receiverClause, 0 => children.head?
+  | .receiverClause, _ => do
+    let receiver ← children.findSome? Fragment.name?
+    let expression ← children.findSome? Fragment.expression?
+    return .inheritanceClause ⟨some (.parenthesized expression), receiver,
+      children.findSome? Fragment.types?, (children.findSome? Fragment.message?).toList⟩
+  | .interpolation, _ =>
+    some (.expression (.interpolation (interpolationParts
+      (interpolationValues (children.filterMap Fragment.anyText?)) children)))
 
 /-- What a node means, `malformed` where its children are no derivation's. -/
 def buildNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)

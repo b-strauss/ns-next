@@ -384,7 +384,15 @@ asks for nothing to be decided (a long line left long).
     the one token `||`, which holds no comment, and a closure's
     parameters' `|` apart from its temporaries' bar, which rule 5 puts
     on a line of its own (`r[syntax.next.slot-section]`,
-    `r[syntax.next.vertical-bar]`). A rule that names
+    `r[syntax.next.vertical-bar]`); an interpolated string's texts as
+    their tokens spell them, a multi-line one's lines and indentation
+    among them, and its expressions laid out as any expression is
+    (`r[syntax.next.interpolation]`); a parenthesized
+    receiver's expression in its parentheses, one space before the
+    class's name (`r[syntax.next.inheritance-clause.parenthesized]`);
+    and an object literal, which `parse` refuses but the editor's tree
+    holds, as `object`, its clauses as a class header's and its class
+    body (`r[syntax.next.object-literal]`). A rule that names
     `(`, `[` or `{` names the bracket in that role, and a method's
     opened-up body opens at the end of its pattern's line, `foo {`.
     Whether two tokens touching would lex as one is asked in the

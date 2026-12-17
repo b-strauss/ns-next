@@ -161,7 +161,12 @@ fn block_spans(root: &ast::ClassDeclaration) -> Vec<Span> {
     let mut blocks = Vec::new();
     while let Some(expression) = expressions.pop() {
         match &expression.kind {
-            ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+            // An interpolation compiles to one load, no block among its
+            // expressions (`r[semantics.gap.interpolation]`).
+            ast::ExpressionKind::Identifier(_)
+            | ast::ExpressionKind::Literal(_)
+            | ast::ExpressionKind::Interpolation(_)
+            | ast::ExpressionKind::ObjectLiteral(_) => {}
             ast::ExpressionKind::Send(send) => {
                 expressions.push(&send.receiver);
                 expressions.extend(&send.message.arguments);

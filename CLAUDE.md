@@ -36,7 +36,12 @@ Rust 1.100.0, edition 2024, seven crates:
   (`Dialect::brackets`), its block types in braces and tuple types in
   brackets, a bound after `satisfies`, a closing `>` that splits no
   token, a `||` read as one token, a simultaneous slot section's
-  delimiter, and never as two `|`, and its contextual words, `extends` before a
+  delimiter, and never as two `|`, its interpolated strings, a primary
+  whose expressions the resolver and the compiler take as a gap raised
+  where it runs (`Literal::Unbuilt`), a superclass clause's or mixin
+  application's receiver an expression in parentheses before the
+  class's name, likewise a gap raised where the clause is evaluated,
+  and its contextual words, `extends` before a
   `{` a factory's pattern, `with` before a `{` a clause's unary message
   and `object` before a `{` or `extends` an object literal, refused as
   a gap, `satisfies` after a type parameter's or a where clause entry's

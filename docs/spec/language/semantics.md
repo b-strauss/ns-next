@@ -452,6 +452,28 @@ evaluated signals an error, `a pattern literal needs pattern matching,
 which ns-next does not build yet (§5.1.9)`. It fails when it is
 evaluated, never when its module is compiled; the grammar is unchanged.
 
+r[semantics.gap.interpolation]
+A NewspeakNext interpolated string
+([`syntax.next.interpolation`](grammar.md#r-syntax.next.interpolation))
+is not evaluated yet: evaluating one signals an error, `an interpolated
+string needs interpolation, which ns-next does not build yet`, before
+any of its expressions is evaluated. It fails when it is evaluated,
+never when its module is compiled.
+
+r[semantics.gap.parenthesized-receiver]
+A NewspeakNext superclass clause whose receiver is an expression in
+parentheses
+([`syntax.next.inheritance-clause.parenthesized`](grammar.md#r-syntax.next.inheritance-clause.parenthesized))
+is not evaluated yet: where the class's superclass clause is evaluated
+([`semantics.superclass.clause`](#r-semantics.superclass.clause)),
+a declaration with such a clause, its superclass's or a mixin
+application's, signals an error, `a superclass clause's parenthesized
+receiver is not built yet`, before any of its clauses' receivers is
+evaluated. It fails when its class is first reached, never when its
+module is compiled; a module's root class with such a clause is refused
+by the root rule
+([`semantics.module.root-rule`](#r-semantics.module.root-rule)).
+
 ## Actors and asynchronous sends
 
 r[semantics.actor]

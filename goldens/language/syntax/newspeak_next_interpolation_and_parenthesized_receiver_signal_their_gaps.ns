@@ -1,0 +1,51 @@
+NewspeakNext
+/// An interpolated string and a superclass clause with a parenthesized
+/// receiver compile with their module and are not evaluated yet: the
+/// string signals an error naming its gap where it is evaluated, before
+/// its expressions run, so the counter it would increment stays at zero,
+/// and the class whose superclass clause or mixin application has such a
+/// receiver signals one where it is first reached, before the receiver
+/// runs. A method holding either that never runs fails nothing.
+class InterpolationRuns {
+  |
+    count ::= 0.
+  |
+} {
+  class Base {} {}
+
+  class Mixin {} {}
+
+  class Wrapped extends (self increment) Base {} {}
+
+  class Mixed extends Base with (self increment) Mixin {} {}
+
+  public increment {
+    count:: count + 1.
+    ^self.
+  }
+
+  public describe {
+    ^'count \(self increment count) and \(count)'.
+  }
+
+  public neverRun {
+    ^Wrapped new , 'a\(count)b'.
+  }
+
+  public main: platform args: arguments {
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: ({describe} on: Error do: {:error | error messageText});
+        newLine;
+        show: count printString;
+        newLine;
+        show: ({Wrapped} on: Error do: {:error | error messageText});
+        newLine;
+        show: ({Mixed new} on: Error do: {:error | error messageText});
+        newLine;
+        show: count printString;
+        newLine.
+  }
+}

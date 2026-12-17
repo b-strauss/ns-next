@@ -237,7 +237,12 @@ pub fn nested_sends(root: &ast::ClassDeclaration) -> usize {
     let mut deepest = 0;
     while let Some((expression, depth)) = expressions.pop() {
         match &expression.kind {
-            ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+            // Compiled as one load, as `ns_runtime`'s walk for blocks
+            // takes it (`r[semantics.gap.interpolation]`).
+            ast::ExpressionKind::Identifier(_)
+            | ast::ExpressionKind::Literal(_)
+            | ast::ExpressionKind::Interpolation(_)
+            | ast::ExpressionKind::ObjectLiteral(_) => {}
             ast::ExpressionKind::Send(send) => {
                 let (links, receiver) = send.receiver_chain();
                 // The outermost link nests one send, the receiver all of

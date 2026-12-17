@@ -1758,8 +1758,8 @@ theorem operandBegins_success {children : List DerivationTree} {rest : Position}
   obtain ⟨alternative, member, alternativeEvaluated⟩ :=
     EvaluatesChoice.decided_member (Evaluates.choice_success evaluated rfl) nofun
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  case inr.inr.inr.inr.inr.inr.inr.inr.inr =>
+  rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  case inr.inr.inr.inr.inr.inr.inr.inr.inr.inr =>
     obtain ⟨_, minusRest, _, minusEvaluated, more⟩ :=
       EvaluatesSequence.cons_success (Evaluates.sequence_success alternativeEvaluated) rfl
     obtain ⟨_, _, _, numberEvaluated, _⟩ := EvaluatesSequence.cons_success more rfl
@@ -2002,9 +2002,13 @@ theorem bridge_primarySuper
     (small : ∀ child ∈ children, child.walkWeight < size) :
     Derives dialect .primary (input.input tokens) (rest.input tokens)
       (.node .primary 5 (.ofReversed children .nil)) := by
-  simp only [grammarTable, PegExpression.alternativesOf] at found
-  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
-  subst found
+  have sameExpression : expression = .sequence [.level (.sequence [.word "super",
+      .optional (.rule .typeArguments)]), .throwing (.followedBy messageBegins) .super] := by
+    cases dialect <;>
+    · simp only [grammarTable, PegExpression.alternativesOf] at found
+      simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+      exact found.symm
+  subst sameExpression
   obtain ⟨superChildren, superRest, superDepth, superEvaluated, more⟩ :=
     EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
   obtain ⟨aheadChildren, aheadRest, aheadDepth, aheadEvaluated, ended⟩ :=
@@ -2769,7 +2773,7 @@ theorem derives_of_items {dialect : Dialect} {nonterminal : Nonterminal}
     Derives dialect nonterminal input rest (.node nonterminal alternative children) := by
   cases dialect <;> cases nonterminal <;> simp only [pegPoint] at plain <;>
     simp only [grammarTable, PegExpression.alternativesOf] at found <;>
-    (rcases alternative with _ | _ | _ | _ | _ | _ | _ | alternative) <;>
+    (rcases alternative with _ | _ | _ | _ | _ | _ | _ | _ | alternative) <;>
     simp at found plain <;> subst found <;> first | (constructor <;> exact derived) | skip
   case newspeak3.statements.succ.succ.zero | newspeakNext.statements.succ.succ.zero =>
     cases derived

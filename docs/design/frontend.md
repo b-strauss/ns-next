@@ -94,8 +94,28 @@ NewspeakNext's contextual words are names but where the token after
 them decides otherwise (`r[syntax.next.unreserved-word]`): `extends`
 before a `{` is the factory's unary pattern and `with` before a `{` a
 clause's unary message, and `object` before a `{` or `extends`, where a
-primary stands, begins an object literal, refused as a gap
-(`Parser::at_object_literal`). NewspeakNext's types write a block type
+primary stands, begins an object literal, refused as a gap where it
+begins and then read whole for the editor -- `object`, its clauses and
+its class body, `ExpressionKind::ObjectLiteral` -- so that `parse`
+names the gap first, as the model's primary does
+(`Parser::at_object_literal`, `parse_object_literal`;
+`r[syntax.next.object-literal]`). An interpolated string is a primary
+of NewspeakNext's, `ExpressionKind::Interpolation`: its head, each
+expression and the middle or tail after it, the texts valued by
+`literal_values::interpolation_values` as the model values them
+(`parse_interpolation`; `r[syntax.next.interpolation]`), opening one
+level as every primary does. A superclass clause or mixin application
+may name its receiver as an expression in parentheses before the name,
+`SuperclassReceiver::Parenthesized`, whose `(` opens no level
+(`parse_parenthesized_receiver`;
+`r[syntax.next.inheritance-clause.parenthesized]`). The resolver and
+both lowerings take an interpolation and a parenthesized receiver as
+opaque: an interpolated string lowers to
+`Literal::Unbuilt(Unbuilt::Interpolation)` and a superclass clause with
+a parenthesized receiver to a clause body that loads
+`Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, each raising its
+gap where it runs, never where it compiles (`r[semantics.gap.interpolation]`,
+`r[semantics.gap.parenthesized-receiver]`). NewspeakNext's types write a block type
 in braces and a tuple type in brackets, a bound after `satisfies` --
 the word only after a type parameter's or a where clause entry's name
 (`Parser::at_bound_word`) -- and split no closing `>`
@@ -679,10 +699,12 @@ the runtime pays for comment attachment and discards the comments.
 ## AST
 
 `ast.rs`: `Module`, `ClassDeclaration`, `ClassBody`, `Member`,
-`SuperclassClause`, `SlotDeclaration`, `MethodDeclaration`,
-`MessagePattern` (with `Parameter` and `KeywordPart`), `CodeBody`,
-`Statement`, `Expression` and its `ExpressionKind` (`Identifier`,
-`Literal`, `Send`, `Cascade`, `Assign`, `Block`, `DynamicArray`),
+`SuperclassClause` (with its `SuperclassReceiver`), `SlotDeclaration`,
+`MethodDeclaration`, `MessagePattern` (with `Parameter` and
+`KeywordPart`), `CodeBody`, `Statement`, `Expression` and its
+`ExpressionKind` (`Identifier`, `Literal`, `Send`, `Cascade`, `Assign`,
+`Block`, `DynamicArray`, `Interpolation` with its `InterpolationPart`s,
+`ObjectLiteral`),
 `MessageSend`, `Selector`, `BlockExpression`, `Literal`, the types
 (`TypeAnnotation`, `TypeExpression` and its `TypeExpressionKind`,
 `TypePrimary`, `TypeArguments`, `TypeParameters`, `WhereClause` with its
@@ -841,6 +863,21 @@ it runs, not when it compiles, so that a module with `<-:` on a path never
 taken runs on (decided with the user on 2026-11-24,
 [specification.md](specification.md), "The second batch's deviations",
 decision 4).
+
+A NewspeakNext interpolated string and a superclass clause with a
+parenthesized receiver fail the same way (`r[semantics.gap.interpolation]`,
+`r[semantics.gap.parenthesized-receiver]`): an interpolated string lowers
+to `Literal::Unbuilt(Unbuilt::Interpolation)`, which raises `an
+interpolated string needs interpolation, which ns-next does not build
+yet` before any of its expressions runs, and a declaration whose
+superclass clause or mixin application has such a receiver compiles its
+clause's body as one that loads
+`Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, which raises `a
+superclass clause's parenthesized receiver is not built yet` where the
+clause is evaluated, before any receiver of it runs
+(`interpreter::nested::superclass_clause_unbuilt`). The resolver walks
+neither, so a name inside one is never resolved and a local it assigns
+counts as no write.
 
 A pattern literal (§5.1.9) is parsed into its structure (the AST's
 "Pattern literals" above), and lowers to

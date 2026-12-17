@@ -506,7 +506,7 @@ fn binding_in_superclass_position(inheritance_clause: &str) -> Option<Binding> {
         .superclass
         .as_ref()
         .expect("a superclass clause");
-    resolved.bindings.get(&clause.receiver.span).copied()
+    resolved.bindings.get(&clause.name().span).copied()
 }
 
 /// The binding recorded at the receiver of the one mixin `Applied` applies,
@@ -516,7 +516,7 @@ fn binding_in_mixin_position(inheritance_clause: &str) -> Option<Binding> {
     let module = ns_syntax::parse(&source).expect("parse");
     let resolved = resolve_source(&source);
     let clause = &applied_class(&module).mixin_applications[0];
-    resolved.bindings.get(&clause.receiver.span).copied()
+    resolved.bindings.get(&clause.name().span).copied()
 }
 
 /// §6.2's `mixinAppSuffix` is built from §6.1's very `inheritanceClause`
@@ -566,7 +566,7 @@ fn every_mixin_clause_of_an_application_is_resolved() {
     assert_eq!(clauses.len(), 3);
     let bindings: Vec<Option<Binding>> = clauses
         .iter()
-        .map(|clause| resolved.bindings.get(&clause.receiver.span).copied())
+        .map(|clause| resolved.bindings.get(&clause.name().span).copied())
         .collect();
     assert_eq!(
         bindings,

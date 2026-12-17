@@ -196,6 +196,8 @@ inductive Fits : Nonterminal → Fragment → Prop where
   | patternLiteral (literal : PatternLiteral) : Fits .patternLiteral (.patternLiteral literal)
   | patternValue (value : PatternValue) : Fits .patternValue (.patternValue value)
   | objectLiteral (fragment : Fragment) : Fits .objectLiteral fragment
+  | interpolation (expression : Expression) : Fits .interpolation (.expression expression)
+  | receiverClause (clause : InheritanceClause) : Fits .receiverClause (.inheritanceClause clause)
   | classFactory (pattern : MessagePattern) (returnType : Option TypeExpression)
       (whereClause : Option WhereClause) :
       Fits .classFactory (.patternWithTypes pattern returnType whereClause)
@@ -603,10 +605,10 @@ theorem fits_mixinApplications {fragments : List Fragment}
 /-- NewspeakNext's superclass clause after `extends`, and its class body
 or its mixin applications. -/
 theorem fits_inheritanceListAndOrBodyExtends {fragments : List Fragment}
-    (matched : FragmentsMatch [.word "extends", .rule .inheritanceClause,
+    (matched : FragmentsMatch [.word "extends", .rule .receiverClause,
       .choice [[.rule .classBody],
-        [.word "with", .rule .inheritanceClause,
-          .many [.word "with", .rule .inheritanceClause],
+        [.word "with", .rule .receiverClause,
+          .many [.word "with", .rule .receiverClause],
           .choice [[.token .dot], [.rule .classBody]]]]] fragments) :
     Fits .inheritanceListAndOrBody (buildNode reading .inheritanceListAndOrBody 1 fragments) := by
   invert_fragments
@@ -966,6 +968,8 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
   case messageGenericNext =>
     exact fits_of_build (fun _ matched => fits_messageGenericNext matched) ‹_›
   case statementsNone => exact .statements []
+  case interpolation =>
+    exact fits_of_build (fun _ _ => Fits.interpolation _) ‹_›
   all_goals
     refine fits_of_build ?_ (by assumption)
     -- The children's match was used by `fits_of_build`; left in the

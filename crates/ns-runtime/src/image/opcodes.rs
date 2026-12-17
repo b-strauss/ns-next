@@ -204,6 +204,12 @@ pub const LITERAL_UNBUILT_ASYNCHRONOUS_SEND: u8 = 14;
 /// A pattern literal, which ns-next does not build yet; it raises its
 /// error when it runs. No payload.
 pub const LITERAL_UNBUILT_PATTERN_LITERAL: u8 = 15;
+/// A NewspeakNext interpolated string, which ns-next does not build yet; it
+/// raises its error when it runs. No payload.
+pub const LITERAL_UNBUILT_INTERPOLATION: u8 = 16;
+/// A NewspeakNext superclass clause's parenthesized receiver, which ns-next
+/// does not build yet; it raises its error when it runs. No payload.
+pub const LITERAL_UNBUILT_PARENTHESIZED_RECEIVER: u8 = 17;
 
 /// Literal tags that no longer name anything and are never reused: 6 was the
 /// character literal, retired 2026-09-25 when `"c"` became a one-character

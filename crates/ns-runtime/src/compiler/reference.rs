@@ -239,12 +239,6 @@ fn superclass_clause(
 ) -> Option<CompiledCode> {
     let declaration = mixin.declaration.as_ref()?;
     let clause = declaration.superclass.as_ref()?;
-    let statements = [Statement::of_return(
-        crate::interpreter::nested::superclass_clause_expression(
-            clause,
-            &declaration.mixin_applications,
-        ),
-    )];
     let mut body = Body::new(
         CodeKind::SuperclassClause,
         0,
@@ -252,7 +246,27 @@ fn superclass_clause(
         bindings,
         super::collecting(collector, Vec::new),
     );
-    body.statements_and_end(&statements);
+    if crate::interpreter::nested::superclass_clause_unbuilt(
+        clause,
+        &declaration.mixin_applications,
+    ) {
+        // As the optimized lowering's `lower_unbuilt_return`.
+        let start = body.code.len();
+        let register = body.literal(
+            BytecodeLiteral::Unbuilt(Unbuilt::ParenthesizedReceiver),
+            None,
+        );
+        body.emit(Instruction::Return { register });
+        body.record_statement(start, clause.span);
+    } else {
+        let statements = [Statement::of_return(
+            crate::interpreter::nested::superclass_clause_expression(
+                clause,
+                &declaration.mixin_applications,
+            ),
+        )];
+        body.statements_and_end(&statements);
+    }
     Some(body.finish(clause.span))
 }
 
@@ -728,6 +742,9 @@ impl<'a> Body<'a> {
     fn value_to(&mut self, expression: &Expression, into: Option<u16>) -> u16 {
         match &expression.kind {
             ExpressionKind::Literal(literal) => self.literal(lower_literal(literal), into),
+            ExpressionKind::Interpolation(_) | ExpressionKind::ObjectLiteral(_) => {
+                self.literal(super::lower::unbuilt_expression(&expression.kind), into)
+            }
             ExpressionKind::Identifier(id) => self.read(id, into),
             ExpressionKind::Assign { target, value, .. } => self.assign(target, value, into),
             ExpressionKind::Send(send) => self.send(send, into),

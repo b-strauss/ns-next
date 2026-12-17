@@ -1264,24 +1264,66 @@ fn a_language_id_is_read_as_its_production_says() {
     );
 }
 
-/// An interpolation's tokens begin no expression the grammar derives yet:
-/// a NewspeakNext string that interpolates is refused where its head
-/// stands, under the rule that fails to derive there, as any token that
-/// begins no expression is.
-// spec: lex.next.string.interpolation
-// spec: syntax.statements
+/// An interpolation takes an expression between its head and its middle
+/// or tail: one missing, or anything but `)` after it, is refused under
+/// the interpolation's rule.
+// spec: syntax.next.interpolation
 #[test]
-fn an_interpolation_is_refused_until_the_grammar_takes_it() {
-    let source = in_next_class(r"m { ^ 'a\(x)b' }");
-    let Err(diagnostics) = ns_syntax::parse(&source) else {
-        panic!("{source:?} is refused");
-    };
-    let head = u32::try_from(source.find('\'').expect("the head")).expect("a u32 offset");
-    assert_eq!(diagnostics[0].span.start, head, "{diagnostics:?}");
+fn an_interpolation_is_refused_without_its_expression_or_its_close() {
     assert_refused(
-        &source,
-        "expected an expression, found StringHead",
-        "syntax.statements",
+        &in_next_class(r"m { ^ 'a\()b' }"),
+        "expected an expression, found StringTail",
+        "syntax.next.interpolation",
+    );
+    assert_refused(
+        &in_next_class(r"m { ^ 'a\(x)\()b' }"),
+        "expected an expression, found StringTail",
+        "syntax.next.interpolation",
+    );
+    assert_refused(
+        &in_next_class(r"m { ^ 'a\(x 3)b' }"),
+        "expected `)` to close the interpolation, found",
+        "syntax.next.interpolation",
+    );
+    assert_refused(
+        &in_next_class(r"m { ^ 'a\(x. y)b' }"),
+        "expected `)` to close the interpolation, found",
+        "syntax.next.interpolation",
+    );
+}
+
+/// A superclass clause's parenthesized receiver takes an expression, its
+/// `)` and the class's name after it: each missing is refused under the
+/// parenthesized receiver's rule.
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_parenthesized_receiver_is_refused_without_its_parts() {
+    assert_refused(
+        &in_next_class("class W extends () Panel { } { }"),
+        "expected an expression",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    assert_refused(
+        &in_next_class("class W extends (a b { } { }"),
+        "expected `)` to close the superclass clause's receiver",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    assert_refused(
+        &in_next_class("class W extends (a b) { } { }"),
+        "",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    assert_refused(
+        &in_next_class("class W extends S with (a) { } { }"),
+        "",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    // Newspeak3 has no parenthesized receiver: the parentheses are the
+    // class header, and the name stands where the instance side begins.
+    assert_refused(
+        "Newspeak3\nclass A = () ( class W = (a b) Panel () () )",
+        "expected the instance side's `( ... )` after the class header",
+        "syntax.class-body",
     );
 }
 

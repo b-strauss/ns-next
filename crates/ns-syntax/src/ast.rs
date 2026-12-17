@@ -337,8 +337,10 @@ impl ClassBody {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SuperclassClause {
-    pub prefix: Option<SuperclassPrefix>,
-    pub receiver: Identifier, // the unaryMsg receiver identifier
+    /// What the clause's unary send names its class by: a name after an
+    /// optional prefix, or in NewspeakNext a name sent to a parenthesized
+    /// expression (`r[syntax.next.inheritance-clause.parenthesized]`).
+    pub receiver: SuperclassReceiver,
     /// Type arguments written right after the receiver, `Collection[E]`.
     pub receiver_type_arguments: Option<TypeArguments>,
     pub messages: Vec<MessageSend>, // trailing `message?` (0 or more sends)
@@ -346,6 +348,60 @@ pub struct SuperclassClause {
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,
     pub span: Span,
+}
+
+impl SuperclassClause {
+    /// The name the clause's unary send sends, `Panel` in `extends (platform
+    /// ui) Panel` as in `= Panel`: the class it names.
+    pub fn name(&self) -> &Identifier {
+        match &self.receiver {
+            SuperclassReceiver::Name { name, .. }
+            | SuperclassReceiver::Parenthesized { name, .. } => name,
+        }
+    }
+
+    /// The prefix before the name, `self`, `super` or `outer` and a name;
+    /// `None` without one and for a parenthesized receiver.
+    pub fn prefix(&self) -> Option<&SuperclassPrefix> {
+        match &self.receiver {
+            SuperclassReceiver::Name { prefix, .. } => prefix.as_ref(),
+            SuperclassReceiver::Parenthesized { .. } => None,
+        }
+    }
+
+    /// Whether the clause's receiver is NewspeakNext's parenthesized
+    /// expression (`r[syntax.next.inheritance-clause.parenthesized]`).
+    pub fn is_parenthesized(&self) -> bool {
+        matches!(self.receiver, SuperclassReceiver::Parenthesized { .. })
+    }
+
+    /// Whether the clause names its class by a bare name: no prefix and
+    /// no parenthesized receiver.
+    pub fn is_bare(&self) -> bool {
+        matches!(self.receiver, SuperclassReceiver::Name { prefix: None, .. })
+    }
+}
+
+/// What a superclass clause's unary send goes to and the name it sends
+/// (§6.1's `inheritanceClause → [inheritancePrefix] unarySelector
+/// [message]`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SuperclassReceiver {
+    /// The name, sent to the implicit receiver, `self`, `super` or `outer
+    /// N`, which `prefix` says.
+    Name {
+        prefix: Option<SuperclassPrefix>,
+        name: Identifier,
+    },
+    /// NewspeakNext's `(expression) Name`, the name sent to what the
+    /// parenthesized expression evaluates to, §6.1's announced receiver
+    /// (`r[syntax.next.inheritance-clause.parenthesized]`; issue 430).
+    /// `expression` holds its parentheses as every parenthesized
+    /// expression does.
+    Parenthesized {
+        expression: Box<Expression>,
+        name: Identifier,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -787,6 +843,64 @@ pub enum ExpressionKind {
         elements: Vec<Expression>,
         span: Span,
     },
+    /// NewspeakNext's interpolated string, `"x = \(x)!"`
+    /// (`r[syntax.next.interpolation]`).
+    Interpolation(Box<Interpolation>),
+    /// NewspeakNext's object literal, `object extends P with M { } { }`,
+    /// which the parser refuses as Newspeak3's, its tree kept for the
+    /// editor (`r[syntax.next.object-literal]`,
+    /// `r[syntax.gap.object-literal]`).
+    ObjectLiteral(Box<ObjectLiteral>),
+}
+
+/// An interpolated string: its text before, between and after the
+/// interpolated expressions, and each expression, in source order -- a
+/// text, then an expression and a text for each `\( … )`
+/// (`r[syntax.next.interpolation]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interpolation {
+    pub parts: Vec<InterpolationPart>,
+    pub span: Span,
+}
+
+impl Interpolation {
+    /// The interpolated expressions, in source order.
+    pub fn expressions(&self) -> impl Iterator<Item = &Expression> {
+        self.parts.iter().filter_map(|part| match part {
+            InterpolationPart::Expression(expression) => Some(expression),
+            InterpolationPart::Text { .. } => None,
+        })
+    }
+}
+
+/// A part of an interpolated string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InterpolationPart {
+    /// The text of a head, a middle or a tail token: `value` the text it
+    /// holds, its escapes read and a multi-line string's indentation
+    /// taken from the lines that begin in it
+    /// (`literal_values::interpolation_values`), `text` the token as
+    /// written, `"x = \(`, `) and \(`, `)!"`.
+    Text {
+        value: String,
+        text: String,
+        span: Span,
+    },
+    Expression(Expression),
+}
+
+/// A NewspeakNext object literal, `object`, an optional superclass clause
+/// after `extends` and mixin applications after `with`, and a class body
+/// (`r[syntax.next.object-literal]`), whose semantics is issue 134's: the
+/// parser refuses it (`r[syntax.gap.object-literal]`) and keeps its tree
+/// for the editor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectLiteral {
+    pub superclass: Option<SuperclassClause>,
+    pub mixin_applications: Vec<SuperclassClause>,
+    pub body: ClassBody,
+    pub class_side: Option<ClassBody>,
+    pub span: Span,
 }
 
 impl ExpressionKind {
@@ -810,6 +924,8 @@ impl ExpressionKind {
             ExpressionKind::Assign { span, .. } => *span,
             ExpressionKind::Block(block) => block.span,
             ExpressionKind::DynamicArray { span, .. } => *span,
+            ExpressionKind::Interpolation(interpolation) => interpolation.span,
+            ExpressionKind::ObjectLiteral(literal) => literal.span,
         }
     }
 }

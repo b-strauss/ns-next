@@ -381,16 +381,19 @@ impl<'tree> Builder<'tree, '_> {
             Pending::Side(side) => self.flatten_side(side, parent),
             Pending::Superclass(clause) => {
                 let SuperclassClause {
+                    receiver,
                     receiver_type_arguments,
                     messages,
                     comments,
                     span,
-                    ..
                 } = clause;
                 let mut known = None;
                 widen(&mut known, *span);
                 widen_arguments(&mut known, receiver_type_arguments);
                 let index = self.add(parent, comments, Shape::Plain, known);
+                if let SuperclassReceiver::Parenthesized { expression, .. } = receiver {
+                    self.pending.push((Pending::Expression(expression), index));
+                }
                 self.arguments(receiver_type_arguments, index);
                 self.pending.extend(
                     messages
@@ -824,6 +827,8 @@ impl<'tree> Builder<'tree, '_> {
             ExpressionKind::Literal(literal) => widen(&mut known, literal_span(literal)),
             ExpressionKind::Assign { target, .. } => widen(&mut known, target.span),
             ExpressionKind::DynamicArray { span, .. } => widen(&mut known, *span),
+            ExpressionKind::Interpolation(interpolation) => widen(&mut known, interpolation.span),
+            ExpressionKind::ObjectLiteral(literal) => widen(&mut known, literal.span),
             ExpressionKind::Send(_) | ExpressionKind::Cascade(_) | ExpressionKind::Block(_) => {}
         }
         let index = self.add(parent, comments, Shape::Plain, known);
@@ -864,6 +869,34 @@ impl<'tree> Builder<'tree, '_> {
                         .iter_mut()
                         .map(|element| (Pending::Expression(element), index)),
                 );
+            }
+            ExpressionKind::Interpolation(interpolation) => {
+                for part in &mut interpolation.parts {
+                    if let InterpolationPart::Expression(expression) = part {
+                        self.pending.push((Pending::Expression(expression), index));
+                    }
+                }
+            }
+            ExpressionKind::ObjectLiteral(literal) => {
+                let ObjectLiteral {
+                    superclass,
+                    mixin_applications,
+                    body,
+                    class_side,
+                    ..
+                } = &mut **literal;
+                if let Some(clause) = superclass {
+                    self.pending.push((Pending::Superclass(clause), index));
+                }
+                self.pending.extend(
+                    mixin_applications
+                        .iter_mut()
+                        .map(|clause| (Pending::Superclass(clause), index)),
+                );
+                self.pending.push((Pending::Side(body), index));
+                if let Some(side) = class_side {
+                    self.pending.push((Pending::Side(side), index));
+                }
             }
         }
     }

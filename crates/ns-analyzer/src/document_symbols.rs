@@ -162,7 +162,7 @@ fn collect_clauses<'a>(
                     .entry(target.name.span)
                     .or_default()
                     .push(nested.name.span),
-                None if clause.receiver.name == "Value" => {
+                None if clause.is_bare() && clause.name().name == "Value" => {
                     value.insert(nested.name.span);
                 }
                 None => {}
@@ -183,7 +183,7 @@ fn clause_target<'a>(
     bindings: &HashMap<Span, Binding>,
     chain: &[&'a ast::ClassDeclaration],
 ) -> Option<&'a ast::ClassDeclaration> {
-    let Some(Binding::LexicalSend { depth }) = bindings.get(&clause.receiver.span) else {
+    let Some(Binding::LexicalSend { depth }) = bindings.get(&clause.name().span) else {
         return None;
     };
     let depth = usize::from(*depth);
@@ -191,7 +191,7 @@ fn clause_target<'a>(
         .get(depth)?
         .instance_side
         .nested_classes()
-        .find(|nested| nested.name.name == clause.receiver.name)
+        .find(|nested| nested.name.name == clause.name().name)
 }
 
 /// The primary factory: the pattern as written, or `new`, which a class

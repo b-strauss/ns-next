@@ -25,11 +25,12 @@
 use ns_runtime::number_literal::{NumberLiteral, read_number_literal};
 use ns_syntax::ast::{
     AccessModifier, ClassBody, ClassDeclaration, CodeBody, Dialect, Expression, ExpressionKind,
-    InferenceExpression, Literal, Member, MessagePattern, MessageSend, MethodDeclaration, Module,
-    Parameter, Pattern, PatternBody, PatternLiteral, PatternValue, Selector, SlotDeclaration,
-    SlotMutability, Statement, StatementKind, SuperclassClause, SuperclassPrefix, TypeAnnotation,
-    TypeArguments, TypeExpression, TypeExpressionKind, TypeOperator, TypeParameterForm,
-    TypeParameters, TypePrimary, WhereClause,
+    InferenceExpression, Interpolation, InterpolationPart, Literal, Member, MessagePattern,
+    MessageSend, MethodDeclaration, Module, Parameter, Pattern, PatternBody, PatternLiteral,
+    PatternValue, Selector, SlotDeclaration, SlotMutability, Statement, StatementKind,
+    SuperclassClause, SuperclassPrefix, SuperclassReceiver, TypeAnnotation, TypeArguments,
+    TypeExpression, TypeExpressionKind, TypeOperator, TypeParameterForm, TypeParameters,
+    TypePrimary, WhereClause,
 };
 use serde_json::{Map, Value, json};
 
@@ -299,18 +300,27 @@ fn member_json(member: &Member) -> Value {
     }
 }
 
+/// A clause's prefix is `null`, `self`, `super`, `outer` and a name, or
+/// NewspeakNext's parenthesized receiver, `Parenthesized` with its
+/// expression; `receiver` is the name the clause sends
+/// (`r[syntax.next.inheritance-clause.parenthesized]`).
 fn inheritance_clause_json(clause: &SuperclassClause) -> Value {
-    let prefix = clause
-        .prefix
-        .as_ref()
-        .map_or(Value::Null, |prefix| match prefix {
-            SuperclassPrefix::SelfPrefix => variant("SelfPrefix", Vec::new()),
-            SuperclassPrefix::SuperPrefix => variant("SuperPrefix", Vec::new()),
-            SuperclassPrefix::Outer(name) => variant("Outer", vec![("name", json!(name.name))]),
-        });
+    let prefix = match &clause.receiver {
+        SuperclassReceiver::Parenthesized { expression, .. } => variant(
+            "Parenthesized",
+            vec![("expression", expression_json(expression))],
+        ),
+        SuperclassReceiver::Name { prefix, .. } => {
+            prefix.as_ref().map_or(Value::Null, |prefix| match prefix {
+                SuperclassPrefix::SelfPrefix => variant("SelfPrefix", Vec::new()),
+                SuperclassPrefix::SuperPrefix => variant("SuperPrefix", Vec::new()),
+                SuperclassPrefix::Outer(name) => variant("Outer", vec![("name", json!(name.name))]),
+            })
+        }
+    };
     json!({
         "prefix": prefix,
-        "receiver": clause.receiver.name,
+        "receiver": clause.name().name,
         "receiver_type_arguments": type_arguments_json(clause.receiver_type_arguments.as_ref()),
         "messages": clause.messages.iter().map(message_send_json).collect::<Vec<_>>(),
     })
@@ -498,7 +508,30 @@ fn expression_json(expression: &Expression) -> Value {
             ],
         ),
         ExpressionKind::DynamicArray { elements, .. } => tuple_json(elements),
+        ExpressionKind::Interpolation(interpolation) => interpolation_json(interpolation),
+        ExpressionKind::ObjectLiteral(_) => {
+            unreachable!(
+                "internal: `parse` refuses an object literal (`r[syntax.gap.object-literal]`)"
+            )
+        }
     }
+}
+
+/// An interpolated string: its parts in source order, each text as its
+/// token is written and the text it holds (`r[syntax.next.interpolation]`).
+fn interpolation_json(interpolation: &Interpolation) -> Value {
+    let parts = interpolation
+        .parts
+        .iter()
+        .map(|part| match part {
+            InterpolationPart::Text { value, text, .. } => text_json("Text", text, value),
+            InterpolationPart::Expression(expression) => variant(
+                "Expression",
+                vec![("expression", expression_json(expression))],
+            ),
+        })
+        .collect();
+    variant("Interpolation", vec![("parts", Value::Array(parts))])
 }
 
 fn literal_json(literal: Value) -> Value {

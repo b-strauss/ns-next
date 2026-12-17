@@ -1455,7 +1455,7 @@ fn the_retired_load_builtin_class_tag_is_refused() {
 // spec: bytecode.verify.tags
 #[test]
 fn an_invalid_or_retired_literal_tag_is_a_decode_error_not_a_panic() {
-    let mut payloads = vec![vec![LITERAL_UNBUILT_PATTERN_LITERAL + 1]];
+    let mut payloads = vec![vec![LITERAL_UNBUILT_PARENTHESIZED_RECEIVER + 1]];
     for tag in RETIRED_LITERALS {
         payloads.push(vec![tag, 0x41, 0x00, 0x00, 0x00]);
     }
@@ -1854,6 +1854,11 @@ fn each_unbuilt_literal_decodes_to_its_construct() {
         (
             vec![LITERAL_UNBUILT_PATTERN_LITERAL],
             Unbuilt::PatternLiteral,
+        ),
+        (vec![LITERAL_UNBUILT_INTERPOLATION], Unbuilt::Interpolation),
+        (
+            vec![LITERAL_UNBUILT_PARENTHESIZED_RECEIVER],
+            Unbuilt::ParenthesizedReceiver,
         ),
     ] {
         let mut writer = encode::Writer::new();

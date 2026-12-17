@@ -30,6 +30,23 @@ use crate::types::*;
 
 use super::{Mutator, Signal, Step};
 
+/// Whether a declaration's clauses hold NewspeakNext's parenthesized
+/// receiver (`r[syntax.next.inheritance-clause.parenthesized]`), which
+/// ns-next does not build yet: both lowerings then compile the clause's
+/// body as the one statement that loads
+/// `Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, at the superclass
+/// clause's span, so that the declaration fails when its class is first
+/// reached and never when its module is compiled
+/// (`r[semantics.gap.parenthesized-receiver]`, `r[vm.compiler.total]`).
+pub(crate) fn superclass_clause_unbuilt(
+    clause: &ast::SuperclassClause,
+    mixin_applications: &[ast::SuperclassClause],
+) -> bool {
+    std::iter::once(clause)
+        .chain(mixin_applications)
+        .any(ast::SuperclassClause::is_parenthesized)
+}
+
 /// What a superclass clause evaluates: the `ec` of `newspeak-spec.pdf` §6.1,
 /// as an ordinary expression.
 ///
@@ -61,8 +78,8 @@ pub(crate) fn superclass_clause_expression(
 ) -> ast::Expression {
     let receiver = |clause: &ast::SuperclassClause| {
         ast::Expression::bare(
-            ast::ExpressionKind::Identifier(clause.receiver.clone()),
-            clause.receiver.span,
+            ast::ExpressionKind::Identifier(clause.name().clone()),
+            clause.name().span,
         )
     };
     if mixin_applications.is_empty() {

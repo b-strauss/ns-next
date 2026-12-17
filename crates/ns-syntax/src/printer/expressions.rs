@@ -7,12 +7,12 @@ use crate::ast::Dialect;
 use std::rc::Rc;
 
 use super::comments::{OwnTokens, after, before, on_its_line};
-use super::declarations::{code_body, parameter};
+use super::declarations::{code_body, object_literal, parameter};
 use super::document::{Document, concat, group, hard_line, indent, line, soft_line, text};
 use super::{patterns, types};
 use crate::ast::{
-    Anchor, AttachedComment, BlockExpression, Cascade, Expression, ExpressionKind, Literal,
-    MessageSend, Placement, Selector, Send, Statement, StatementKind,
+    Anchor, AttachedComment, BlockExpression, Cascade, Expression, ExpressionKind, Interpolation,
+    InterpolationPart, Literal, MessageSend, Placement, Selector, Send, Statement, StatementKind,
 };
 
 /// One indentation level: the body of a block or a tuple.
@@ -127,7 +127,36 @@ pub(super) fn expression_alone(dialect: Dialect, expression: &Expression) -> Doc
             written
         }
         ExpressionKind::DynamicArray { elements, .. } => tuple(dialect, elements, tokens),
+        ExpressionKind::Interpolation(interpolation) => {
+            interpolated(dialect, interpolation, tokens)
+        }
+        ExpressionKind::ObjectLiteral(literal) => object_literal(dialect, literal, tokens),
     })
+}
+
+/// An interpolated string as written: each head, middle and tail token
+/// byte for byte, a multi-line one kept verbatim, and each expression
+/// between them in the printer's layout, never broken across lines but
+/// inside itself (`r[syntax.next.interpolation]`).
+fn interpolated(
+    dialect: Dialect,
+    interpolation: &Interpolation,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut parts = Vec::new();
+    for part in &interpolation.parts {
+        match part {
+            InterpolationPart::Text { text: written, .. } => {
+                parts.push(tokens.next());
+                parts.push(as_written(written));
+            }
+            InterpolationPart::Expression(inner) => {
+                parts.push(expression(dialect, inner));
+                tokens.child();
+            }
+        }
+    }
+    concat(parts)
 }
 
 /// The shape `write` lowers, with what surrounds it in `expression`: each

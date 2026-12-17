@@ -204,7 +204,8 @@ class header's initializer, which begins at no `)`, `.` or end of input
 input and a class header's initializer at no `}`, `.` or end of input
 --
 as a tuple's element, which begins at no `}`, `]`, `)` or end of input,
-and after a `(`, a keyword, a binary operator, a setter keyword, a `^`,
+and after a `(`, an interpolation's head or middle, a keyword, a
+binary operator, a setter keyword, a `^`,
 an initializer's `=` or `::=` -- before its first token is looked at; a
 nested class's at `[accessModifier] class name`; a pattern's at its `<`;
 a block type's, a tuple type's, a parenthesized type's and type
@@ -355,7 +356,7 @@ classDeclaration (NewspeakNext) → [accessModifier] "class" name [classTypePara
 inheritanceListAndOrBody (Newspeak3) → classBody
                                      | inheritanceClause (classBody | mixinApplications)
 inheritanceListAndOrBody (NewspeakNext) → classBody
-                                        | "extends" inheritanceClause (classBody | ("with" inheritanceClause)+ ("." | classBody))
+                                        | "extends" receiverClause (classBody | ("with" receiverClause)+ ("." | classBody))
 ```
 
 ```text
@@ -365,7 +366,7 @@ classDeclaration (NewspeakNext) ← [accessModifier] "class" name [classTypePara
 inheritanceListAndOrBody (Newspeak3) ← classBody
                                      | inheritanceClause (classBody | mixinApplications)^syntax.inheritance-clause
 inheritanceListAndOrBody (NewspeakNext) ← classBody
-                                        | "extends" inheritanceClause^syntax.next.inheritance-clause (classBody | ("with" inheritanceClause^syntax.next.mixin-application)+ ("." | classBody)^syntax.next.mixin-application)^syntax.next.inheritance-clause
+                                        | "extends" receiverClause^syntax.next.inheritance-clause (classBody | ("with" receiverClause^syntax.next.mixin-application)+ ("." | classBody)^syntax.next.mixin-application)^syntax.next.inheritance-clause
 ```
 <!-- end generated -->
 
@@ -1329,6 +1330,7 @@ primary (NewspeakNext) → !("object" ("{" | "extends")) (name but not reservedW
                        | "(" expression ")"
                        | "super" [typeArguments] &messageBegins
                        | outerSend
+                       | interpolation
 literal → number
         | string
         | symbol
@@ -1352,6 +1354,7 @@ primary (NewspeakNext) ← level(!("object" ("{" | "extends"))^syntax.gap.object
                        | level("(" expression^syntax.primary ")"^syntax.primary)
                        | level("super" [typeArguments]) &messageBegins^syntax.super
                        | outerSend
+                       | level(interpolation)
 literal ← number
         | string
         | symbol
@@ -1382,7 +1385,9 @@ token after it -- a `||` with every special token joined to it
 ([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)), and a
 number token that begins with `-` the operator `-` and its operand
 ([`syntax.literal.number`](#r-syntax.literal.number)). An operand's
-first token is a primary's: a name, a number, a string, a symbol, `(`,
+first token is a primary's: a name, a number, a string, a symbol, an
+interpolated string's head
+([`syntax.next.interpolation`](#r-syntax.next.interpolation)), `(`,
 `[`, `{` or `<`. `super + ` and `super <-: 3` are refused under this
 rule. A message that begins but does not complete is refused where its
 reading stops, under the rule of the place: `super foo : 1` and
@@ -1398,6 +1403,7 @@ operandBegins → name
               | decimalNumber
               | radixNumber
               | symbol
+              | stringHead
               | "("
               | "["
               | "{"
@@ -1412,6 +1418,7 @@ operandBegins ← name
               | decimalNumber
               | radixNumber
               | symbol
+              | stringHead
               | "("
               | "["
               | "{"
@@ -1657,6 +1664,45 @@ clauseKeywordArgument ← primary^syntax.primary clauseUnaryMessage* clauseBinar
 ```
 <!-- end generated -->
 
+r[syntax.next.inheritance-clause.parenthesized]
+A superclass clause's receiver, after `extends` or after `with`, may be
+an expression in parentheses followed by the class's name, in place of
+a prefix and the name: `class W extends (platform ui) Panel {} {}`,
+`class A extends S with (mixins at: 1) M {} {}`. The name is a unary
+message sent to what the expression answers, and type arguments and
+the clause's message follow it as they follow any clause's name,
+`extends (platform ui) Panel[T] new: 1`. No prefix stands with the
+parentheses, and their `(` opens no level of its own: the expression's
+primaries count toward the nesting limit as any expression's do
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)). A clause whose
+parentheses hold no expression, `extends () Panel`, whose expression is
+not closed by its `)`, `extends (a b {} {}`, or whose `)` is followed
+by no name, `extends (a b) {} {}`, is refused under this rule. Newspeak3
+has no such clause: in `class W = (a b) Panel () ()` the parentheses
+are the class header, and the name, where the instance side begins, is
+refused under [`syntax.class-body`](#r-syntax.class-body). What the
+clause evaluates is the gap
+[`semantics.gap.parenthesized-receiver`](semantics.md#r-semantics.gap.parenthesized-receiver).
+The production is `receiverClause`, which NewspeakNext's superclass
+clause and mixin applications and its object literal's clauses read
+where Newspeak3's productions read `inheritanceClause`; Newspeak3's
+`receiverClause` is `inheritanceClause` alone, and none of its
+productions reaches it.
+
+<!-- generated: syntax.next.inheritance-clause.parenthesized -->
+```text
+receiverClause (Newspeak3) → inheritanceClause
+receiverClause (NewspeakNext) → inheritanceClause
+                              | "(" expression ")" name [typeArguments] [message]
+```
+
+```text
+receiverClause (Newspeak3) ← inheritanceClause
+receiverClause (NewspeakNext) ← inheritanceClause
+                              | "(" expression^syntax.next.inheritance-clause.parenthesized ")"^syntax.next.inheritance-clause.parenthesized name^syntax.next.inheritance-clause.parenthesized [typeArguments] [message]
+```
+<!-- end generated -->
+
 r[syntax.next.mixin-application]
 After the superclass clause, one or more mixin applications may follow,
 each `with` and a clause as the superclass's, `with` written before
@@ -1826,6 +1872,59 @@ label, a slot definition's, or the nesting limit's
 ([`syntax.nesting-limit`](#r-syntax.nesting-limit)) -- is the refusal,
 the second deriving nothing from a `||`.
 
+r[syntax.next.interpolation]
+A string that holds interpolations
+([`lex.next.string.interpolation`](lexical-structure.md#r-lex.next.string.interpolation))
+is a primary of its own: its head, then for each interpolation an
+expression and the middle or the tail that closes it, `"x = \(x)!"`,
+`'\(a) and \(b)'`, and an interpolation's expression may hold an
+interpolated string of its own, `"a\("b\(c)d")e"`. Any expression
+stands in an interpolation, a cascade, a keyword send and an assignment
+among them, and no statement: `'\(x. y)'` is refused. Each text, the
+head's, a middle's and the tail's, is valued as a string's text is,
+without its quote, its `\(` and its `)`, its escapes read
+([`lex.next.string.escape`](lexical-structure.md#r-lex.next.string.escape)):
+`"x = \(x)!"` holds the texts `x = ` and `!`, and `"\(a)\(b)"` three
+empty texts. In a multi-line string every line that begins in a text is
+stripped of the closing line's indentation and every line break is a
+line feed
+([`lex.next.string.indentation`](lexical-structure.md#r-lex.next.string.indentation),
+[`lex.next.string.line-ending`](lexical-structure.md#r-lex.next.string.line-ending)),
+the first and the last line break the string's own, and the text after
+an interpolation on its line is kept as written. The interpolated string
+opens one level, as every primary does, and its expressions' primaries
+nest inside it ([`syntax.nesting-limit`](#r-syntax.nesting-limit)). An
+interpolation without its expression, `'a\()b'`, or whose expression is
+followed by anything but the `)` that closes it, `'a\(x 3)b'`, is
+refused under this rule. Newspeak3 has no interpolation: its lexer reads
+`\(` as a string's text. What an interpolated string evaluates is the
+gap [`semantics.gap.interpolation`](semantics.md#r-semantics.gap.interpolation).
+
+<!-- generated: syntax.next.interpolation -->
+```text
+interpolation → stringHead expression (stringMiddle expression)* stringTail
+```
+
+```text
+interpolation ← stringHead expression^syntax.next.interpolation (stringMiddle expression^syntax.next.interpolation)* stringTail^syntax.next.interpolation
+```
+<!-- end generated -->
+
+r[syntax.next.object-literal]
+Where a primary stands, `object` before a `{` or `extends` begins an
+object literal ([`syntax.next.unreserved-word`](#r-syntax.next.unreserved-word)):
+`object`, then optionally `extends` and a superclass clause followed by
+mixin applications, each `with` and a clause
+([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause),
+[`syntax.next.mixin-application`](#r-syntax.next.mixin-application)),
+then a class body ([`syntax.next.class-body`](#r-syntax.next.class-body)):
+`object {} {}`, `object extends P with M { | a = 1. | } { a { ^a } }`.
+It is refused where it begins, at `object`, as the gap
+[`syntax.gap.object-literal`](#r-syntax.gap.object-literal) says, and no
+other production reaches its production, NewspeakNext's
+`objectLiteral`, which the region under that rule states beside
+Bracha's.
+
 r[syntax.next.unreserved-word]
 NewspeakNext's words `class`, `public`, `protected`, `private`, `lazy`,
 `extends`, `with`, `object` and `satisfies` reserve nothing beyond what
@@ -1876,15 +1975,20 @@ production reaches it. In NewspeakNext, `object` before a `{` or
 `extends` where a primary stands begins an object literal
 ([`syntax.next.unreserved-word`](#r-syntax.next.unreserved-word)), which
 is refused under this rule, ``object literals are not supported
-(§5.1.10)``.
+(§5.1.10)``; its production, NewspeakNext's `objectLiteral` below,
+`object`, an optional superclass clause and mixin applications, and a
+class body ([`syntax.next.object-literal`](#r-syntax.next.object-literal)),
+is reachable from no other either.
 
 <!-- generated: syntax.gap.object-literal -->
 ```text
-objectLiteral → [name [keywordMessage]] classBody
+objectLiteral (Newspeak3) → [name [keywordMessage]] classBody
+objectLiteral (NewspeakNext) → "object" ["extends" receiverClause ("with" receiverClause)*] classBody
 ```
 
 ```text
-objectLiteral ← [name [keywordMessage]] classBody
+objectLiteral (Newspeak3) ← [name [keywordMessage]] classBody
+objectLiteral (NewspeakNext) ← "object" ["extends" receiverClause ("with" receiverClause)*] classBody
 ```
 <!-- end generated -->
 

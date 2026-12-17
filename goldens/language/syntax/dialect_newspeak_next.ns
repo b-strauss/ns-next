@@ -21,7 +21,9 @@ NewspeakNext
 /// alone and a simultaneous section's the token `||`: `main:` declares
 /// its temporaries simultaneously, the closure's parameter ends apart from
 /// its temporaries, and Box's binary method `|||` adds what `with` answers
-/// to its argument, which is zero.
+/// to its argument, which is zero. Counter's `describe` answers an
+/// interpolated string and Framed's superclass clause has a parenthesized
+/// receiver: both compile with the module, and neither runs.
 class DialectNewspeakNext extends Object new {} {
   class Counter {
     |
@@ -35,7 +37,13 @@ class DialectNewspeakNext extends Object new {} {
     public count ^<Integer> {
       ^tally.
     }
+
+    public describe {
+      ^'counted \(tally) times'.
+    }
   }
+
+  class Framed extends (Counter new) Named {} {}
 
   class Named prefix: text {
     |

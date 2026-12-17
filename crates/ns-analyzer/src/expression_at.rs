@@ -420,7 +420,12 @@ impl Collector {
                     self.name(identifier);
                 }
             }
-            ast::ExpressionKind::Literal(_) => {}
+            // An interpolation's expressions run nowhere a frame could
+            // stand yet (`r[semantics.gap.interpolation]`), and `parse`
+            // refuses an object literal.
+            ast::ExpressionKind::Literal(_)
+            | ast::ExpressionKind::Interpolation(_)
+            | ast::ExpressionKind::ObjectLiteral(_) => {}
             // A chain of messages is walked link by link: it nests as deep
             // as the source is long. Each link is the send up to its own
             // selector, its receiver chain included.

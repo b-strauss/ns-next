@@ -45,7 +45,8 @@ def allNonterminals : List Nonterminal :=
     .expression, .sendExpression, .messages, .unaryMessage, .binaryMessage, .keywordMessage,
     .binaryOperator, .doubleBarSelector, .specialToken, .cascade, .primary, .literal, .number,
     .outerSend, .tuple, .block, .pattern, .patternLiteral, .patternValue, .objectLiteral,
-    .classFactory, .clauseUnaryMessage, .clauseBinaryMessage, .clauseKeywordArgument]
+    .classFactory, .clauseUnaryMessage, .clauseBinaryMessage, .clauseKeywordArgument,
+    .interpolation, .receiverClause]
 
 /-- The list holds every nonterminal at its constructor's index, so that
 a ranking stored as a list covers them all. -/

@@ -5,6 +5,10 @@ use crate::token::TokenKind;
 /// The rule a pattern literal none of its forms is refused under.
 const PATTERN: &str = "syntax.pattern";
 
+/// The rule an interpolation's missing expression, middle or tail is
+/// refused under.
+const INTERPOLATION: &str = "syntax.next.interpolation";
+
 impl<'a> Parser<'a> {
     /// Recursion-depth-guarded entry to `primary`. Deeply nested input
     /// (`((((…`, `[[[[…`, …) would otherwise recurse until the
@@ -93,6 +97,10 @@ impl<'a> Parser<'a> {
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
                 bare(ExpressionKind::Literal(self.parse_literal()))
             }
+            // Only NewspeakNext's lexer reads an interpolated string's head
+            // (`r[lex.next.string.interpolation]`).
+            TokenKind::StringHead => self.parse_interpolation(),
+            TokenKind::Identifier if self.at_object_literal() => self.parse_object_literal(),
             TokenKind::Identifier => {
                 let token = self.current();
                 // Type arguments follow every word the canonical grammar
@@ -150,18 +158,6 @@ impl<'a> Parser<'a> {
                         expression
                     }
                     _ => {
-                        // `object {` and `object extends` begin a NewspeakNext
-                        // object literal, which ns-next does not parse yet
-                        // (`r[syntax.next.unreserved-word]`,
-                        // `r[syntax.gap.object-literal]`); `object` before
-                        // anything else is a name.
-                        if self.at_object_literal() {
-                            self.push_refusal(
-                                token.span,
-                                "object literals are not supported (§5.1.10)",
-                                "syntax.gap.object-literal",
-                            );
-                        }
                         let identifier = self.identifier();
                         self.with_type_arguments(bare(ExpressionKind::Identifier(identifier)))
                     }
@@ -185,6 +181,108 @@ impl<'a> Parser<'a> {
                 bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
             }
         }
+    }
+
+    /// `interpolation → stringHead expression (stringMiddle expression)*
+    /// stringTail`, a NewspeakNext literal (`r[syntax.next.interpolation]`):
+    /// each interpolated expression read as a parenthesized one is, and a
+    /// missing expression, middle or tail refused under the
+    /// interpolation's rule, as the reference parser labels them. An
+    /// interpolation inside one is a primary of its expression, so the
+    /// nesting count bounds it as it bounds every primary
+    /// (`r[syntax.nesting-limit]`).
+    fn parse_interpolation(&mut self) -> Expression {
+        let head = self.bump();
+        let mut tokens = vec![head];
+        let mut expressions = Vec::new();
+        let mut tail = None;
+        loop {
+            let expression =
+                self.with_expression_rule(INTERPOLATION, |parser| parser.parse_expression());
+            expressions.push(expression);
+            match self.peek() {
+                TokenKind::StringMiddle => tokens.push(self.bump()),
+                TokenKind::StringTail => {
+                    let token = self.bump();
+                    tokens.push(token);
+                    tail = Some(token);
+                    break;
+                }
+                _ => {
+                    let token = self.current();
+                    self.push_refusal(
+                        token.span,
+                        &format!(
+                            "expected `)` to close the interpolation, found {}",
+                            self.found(token)
+                        ),
+                        INTERPOLATION,
+                    );
+                    break;
+                }
+            }
+        }
+        let spellings: Vec<&str> = tokens.iter().map(|token| self.text(*token)).collect();
+        let values = crate::literal_values::interpolation_values(&spellings, tail.is_some());
+        let mut parts = Vec::with_capacity(tokens.len() + expressions.len());
+        let mut expressions = expressions.into_iter();
+        for (token, value) in tokens.iter().zip(values) {
+            parts.push(InterpolationPart::Text {
+                value,
+                text: self.text(*token).to_string(),
+                span: token.span,
+            });
+            if let Some(expression) = expressions.next() {
+                parts.push(InterpolationPart::Expression(expression));
+            }
+        }
+        let end = match parts.last() {
+            Some(InterpolationPart::Text { span, .. }) => *span,
+            Some(InterpolationPart::Expression(expression)) => expression.span,
+            None => head.span,
+        };
+        bare(ExpressionKind::Interpolation(Box::new(Interpolation {
+            parts,
+            span: head.span.merge(end),
+        })))
+    }
+
+    /// `objectLiteral → "object" ["extends" inheritanceClause ("with"
+    /// inheritanceClause)*] classBody`, NewspeakNext's object literal
+    /// (`r[syntax.next.object-literal]`), refused where it begins, as the
+    /// reference parser refuses it before reading on
+    /// (`r[syntax.gap.object-literal]`), and read on for the editor's tree.
+    fn parse_object_literal(&mut self) -> Expression {
+        let word = self.bump();
+        self.push_refusal(
+            word.span,
+            "object literals are not supported (§5.1.10)",
+            "syntax.gap.object-literal",
+        );
+        let mut superclass = None;
+        let mut mixin_applications = Vec::new();
+        if self.at_word("extends") {
+            self.bump();
+            superclass = self.parse_superclass_clause(
+                "syntax.next.inheritance-clause",
+                "syntax.next.inheritance-clause",
+            );
+            while superclass.is_some() && self.at_word("with") {
+                self.bump();
+                mixin_applications.extend(self.parse_superclass_clause(
+                    "syntax.next.mixin-application",
+                    "syntax.next.mixin-application",
+                ));
+            }
+        }
+        let (body, class_side, end) = self.parse_class_sides("syntax.next.class-body");
+        bare(ExpressionKind::ObjectLiteral(Box::new(ObjectLiteral {
+            superclass,
+            mixin_applications,
+            body,
+            class_side,
+            span: word.span.merge(end),
+        })))
     }
 
     fn parse_literal(&mut self) -> Literal {
@@ -745,7 +843,7 @@ impl<'a> Parser<'a> {
     /// Whether a NewspeakNext object literal begins at the cursor: `object`
     /// before a `{` or `extends`, two tokens deciding
     /// (`r[syntax.next.unreserved-word]`).
-    fn at_object_literal(&self) -> bool {
+    pub(super) fn at_object_literal(&self) -> bool {
         self.dialect == Dialect::NewspeakNext
             && self.at_word("object")
             && (self.kind_at(self.position + 1) == TokenKind::LeftBrace
@@ -1141,6 +1239,7 @@ pub(super) fn starts_primary(kind: TokenKind) -> bool {
             kind,
             TokenKind::Number
                 | TokenKind::String
+                | TokenKind::StringHead
                 | TokenKind::Symbol
                 | TokenKind::LeftParenthesis
                 | TokenKind::LeftBracket

@@ -504,6 +504,11 @@ Literals:
   it runs ([compiler.md](compiler.md), "Compilation cannot fail").
 - 15 `Unbuilt(PatternLiteral)`: no payload; a pattern literal, which
   raises its error when it runs.
+- 16 `Unbuilt(Interpolation)`: no payload; a NewspeakNext interpolated
+  string, which raises its error when it runs.
+- 17 `Unbuilt(ParenthesizedReceiver)`: no payload; what the body of a
+  superclass clause with a parenthesized receiver loads, which raises
+  its error when it runs.
 
 **A count past its field refuses the image, never aborts it, except the
 count of heap objects** (`r[image.write.limits]`). A count a

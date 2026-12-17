@@ -1437,7 +1437,6 @@ impl<'a> Parser<'a> {
             applies_mixin,
             body_rule,
         } = inheritance;
-        let body = self.dialect.brackets().body;
         // `(dot | classBody)`: a mixin application may end at a `.` instead of
         // carrying a body. It then declares no slots, no methods, no nested
         // classes, no class side and no class comment — the applied mixin
@@ -1470,6 +1469,32 @@ impl<'a> Parser<'a> {
             };
         }
 
+        let (instance_side, class_side, end) = self.parse_class_sides(body_rule);
+        ClassDeclaration {
+            access,
+            name,
+            type_parameters,
+            factory,
+            factory_return_type: factory_types.return_type,
+            factory_where_clause: factory_types.where_clause,
+            superclass,
+            mixin_applications,
+            instance_side,
+            class_side,
+            comments: Vec::new(),
+            span: start.merge(end),
+        }
+    }
+
+    /// `classBody`'s groups: the header's, the instance side's members' and
+    /// the optional class side, in the dialect's brackets, and where the
+    /// last of them ends. `body_rule` is the label met where the header's
+    /// opening bracket is missing.
+    pub(super) fn parse_class_sides(
+        &mut self,
+        body_rule: &'static str,
+    ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
+        let body = self.dialect.brackets().body;
         // --- G1: classHeader body `( classComment? slotDecls? initExprs )` ---
         // NewspeakNext writes the three groups in braces
         // (`r[syntax.next.class-body]`).
@@ -1539,20 +1564,7 @@ impl<'a> Parser<'a> {
         };
 
         let end = class_side.as_ref().map(|body| body.span).unwrap_or(g2_end);
-        ClassDeclaration {
-            access,
-            name,
-            type_parameters,
-            factory,
-            factory_return_type: factory_types.return_type,
-            factory_where_clause: factory_types.where_clause,
-            superclass,
-            mixin_applications,
-            instance_side,
-            class_side,
-            comments: Vec::new(),
-            span: start.merge(end),
-        }
+        (instance_side, class_side, end)
     }
 
     /// `[inheritancePrefix] unarySelector [message]` (§6.1) — the receiver's
@@ -1572,7 +1584,17 @@ impl<'a> Parser<'a> {
         end_rule: &'static str,
     ) -> Option<SuperclassClause> {
         let start = self.current().span;
+        // NewspeakNext's `"(" expression ")" name`: the name sent to what
+        // the parenthesized expression evaluates to
+        // (`r[syntax.next.inheritance-clause.parenthesized]`).
+        let parenthesized =
+            if self.dialect == Dialect::NewspeakNext && self.at_kind(TokenKind::LeftParenthesis) {
+                Some(self.parse_parenthesized_receiver()?)
+            } else {
+                None
+            };
         let prefix = match self.peek() {
+            _ if parenthesized.is_some() => None,
             TokenKind::Identifier => match self.text(self.current()) {
                 "self" => {
                     self.bump();
@@ -1596,12 +1618,21 @@ impl<'a> Parser<'a> {
         // §6.1's `inheritanceClause → [inheritancePrefix] unarySelector
         // [message]`: the receiver is a unary selector, an identifier, never
         // a literal or a reserved word.
-        let receiver_rule = if prefix.is_some() {
+        let receiver_rule = if parenthesized.is_some() {
+            PARENTHESIZED_RECEIVER
+        } else if prefix.is_some() {
             "syntax.inheritance-clause"
         } else {
             receiver_rule
         };
-        let receiver = self.declared_identifier("name a superclass", receiver_rule)?;
+        let name = self.declared_identifier("name a superclass", receiver_rule)?;
+        let receiver = match parenthesized {
+            Some(expression) => SuperclassReceiver::Parenthesized {
+                expression: Box::new(expression),
+                name,
+            },
+            None => SuperclassReceiver::Name { prefix, name },
+        };
         // `Collection[E] new` — type arguments on the superclass receiver.
         let receiver_type_arguments = self.take_type_arguments();
         let mut messages = Vec::new();
@@ -1614,20 +1645,57 @@ impl<'a> Parser<'a> {
         let end = messages.last().map_or_else(
             || {
                 super::expression::through_arguments(
-                    receiver.span,
+                    receiver_name_span(&receiver),
                     receiver_type_arguments.as_ref(),
                 )
             },
             |message| message.span,
         );
         Some(SuperclassClause {
-            prefix,
             receiver,
             receiver_type_arguments,
             messages,
             comments: Vec::new(),
             span: start.merge(end),
         })
+    }
+
+    /// A NewspeakNext superclass clause's parenthesized receiver, `(platform
+    /// ui)`, the expression with its parentheses, or `None` after refusing
+    /// what stands where its expression or its `)` is expected
+    /// (`r[syntax.next.inheritance-clause.parenthesized]`). Its expression
+    /// is read as a parenthesized primary's, no level of its own: the
+    /// clause is no primary, and the expression's own primaries count
+    /// (`r[syntax.nesting-limit]`).
+    fn parse_parenthesized_receiver(&mut self) -> Option<Expression> {
+        let open = self.bump().span;
+        let before = self.position;
+        let mut expression =
+            self.with_expression_rule(PARENTHESIZED_RECEIVER, |parser| parser.parse_expression());
+        let Some(close) = self.eat_token(TokenKind::RightParenthesis) else {
+            // An expression that consumed nothing has reported its token
+            // already: one diagnostic for one fault.
+            if self.position != before {
+                let token = self.current();
+                self.push_refusal(
+                    token.span,
+                    &format!(
+                        "expected `)` to close the superclass clause's receiver, found {}",
+                        self.found(token)
+                    ),
+                    PARENTHESIZED_RECEIVER,
+                );
+            }
+            return None;
+        };
+        expression.span = open.merge(close.span);
+        expression.parentheses.push(Parenthesis {
+            delimiters: Delimiters {
+                open,
+                close: Some(close.span),
+            },
+        });
+        Some(expression)
     }
 
     /// The clause's `[message]` (§6.1's `inheritanceClause → [inheritancePrefix]
@@ -2248,6 +2316,19 @@ impl OpenGroups {
     }
 }
 
+/// The rule a parenthesized superclass receiver's missing expression,
+/// `)` or name is refused under.
+const PARENTHESIZED_RECEIVER: &str = "syntax.next.inheritance-clause.parenthesized";
+
+/// The span of the name a superclass clause's receiver sends.
+fn receiver_name_span(receiver: &SuperclassReceiver) -> crate::span::Span {
+    match receiver {
+        SuperclassReceiver::Name { name, .. } | SuperclassReceiver::Parenthesized { name, .. } => {
+            name.span
+        }
+    }
+}
+
 /// `inside_block_or_tuple`'s question, from the token at `from` on, the
 /// tokens from `stop` on read as the end of input: whether a `]` or a `}`
 /// closes one of the groups `opened` before `from`, a `)` that closes one
@@ -2743,7 +2824,7 @@ mod class_tests {
             class C = Object new () ()
         "});
         let superclass = module.root_class.superclass.as_ref().unwrap();
-        assert_eq!(superclass.receiver.name, "Object");
+        assert_eq!(superclass.name().name, "Object");
         assert_eq!(superclass.messages.len(), 1);
     }
 
@@ -2760,12 +2841,12 @@ mod class_tests {
             .superclass
             .as_ref()
             .expect("a superclass clause");
-        assert_eq!(superclass.receiver.name, "Object");
+        assert_eq!(superclass.name().name, "Object");
         let applications = &declaration.mixin_applications;
         assert_eq!(applications.len(), 2);
-        assert_eq!(applications[0].receiver.name, "Value");
+        assert_eq!(applications[0].name().name, "Value");
         assert!(applications[0].messages.is_empty());
-        assert_eq!(applications[1].receiver.name, "Other");
+        assert_eq!(applications[1].name().name, "Other");
         assert_eq!(applications[1].messages.len(), 1);
     }
 
@@ -4318,7 +4399,7 @@ mod specification_tests {
             class
                 .superclass
                 .as_ref()
-                .map(|clause| clause.receiver.name.as_str()),
+                .map(|clause| clause.name().name.as_str()),
             Some("Object")
         );
     }
@@ -4359,7 +4440,7 @@ mod specification_tests {
             let class = nested_class(member);
             assert!(class.factory.is_none(), "{member}: {:?}", class.factory);
             let clause = class.superclass.expect("a superclass clause");
-            assert_eq!(clause.receiver.name, "p", "{member}");
+            assert_eq!(clause.name().name, "p", "{member}");
             let [message] = clause.messages.as_slice() else {
                 panic!("{member}: {:?}", clause.messages);
             };
@@ -4394,7 +4475,7 @@ mod specification_tests {
         let class = nested_class("class Pair = other = Object new () ()");
         assert!(class.factory.is_some());
         assert_eq!(
-            class.superclass.map(|clause| clause.receiver.name),
+            class.superclass.map(|clause| clause.name().name.clone()),
             Some("Object".to_string())
         );
     }
@@ -4428,7 +4509,7 @@ mod specification_tests {
             class
                 .superclass
                 .as_ref()
-                .map(|clause| clause.receiver.name.as_str()),
+                .map(|clause| clause.name().name.as_str()),
             Some("nil")
         );
         let member = "class A = p = (S) (self = (1)) ()";
@@ -5309,7 +5390,7 @@ mod type_annotation_tests {
             .superclass
             .as_ref()
             .expect("Collection[E] new");
-        assert_eq!(superclass.receiver.name, "Collection");
+        assert_eq!(superclass.name().name, "Collection");
         assert_eq!(
             type_text(superclass.receiver_type_arguments.as_ref().expect("[E]")),
             "[ E ]"

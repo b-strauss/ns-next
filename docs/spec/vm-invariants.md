@@ -1552,7 +1552,9 @@ Protects:
 [`bytecode.limit.too-large`](bytecode.md#r-bytecode.limit.too-large),
 [`semantics.module.root-rule`](language/semantics.md#r-semantics.module.root-rule),
 [`semantics.gap.actors`](language/semantics.md#r-semantics.gap.actors),
-[`semantics.gap.pattern`](language/semantics.md#r-semantics.gap.pattern)
+[`semantics.gap.pattern`](language/semantics.md#r-semantics.gap.pattern),
+[`semantics.gap.interpolation`](language/semantics.md#r-semantics.gap.interpolation),
+[`semantics.gap.parenthesized-receiver`](language/semantics.md#r-semantics.gap.parenthesized-receiver)
 
 r[vm.compiler.only-error-free-source]
 A source with any error-severity diagnostic is never resolved or

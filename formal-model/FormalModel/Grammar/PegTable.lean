@@ -87,13 +87,14 @@ def elementBegins : PegExpression :=
   .notFollowedBy (.choice [.token .rightBrace, .token .rightBracket, .token .rightParenthesis,
     .token .endOfInput])
 
-/-- `name | number | string | symbol | "(" | "[" | "{" | "<"`: where an
-operand begins, a primary's first token, a number's sign a `-` with the
-number joined to it. -/
+/-- `name | number | string | symbol | stringHead | "(" | "[" | "{" |
+"<"`: where an operand begins, a primary's first token, a number's sign
+a `-` with the number joined to it, an interpolated string by its head
+(`r[syntax.next.interpolation]`). -/
 def operandBegins : PegExpression :=
   .choice [.terminal .name, .terminal .string, .token .decimalNumber, .token .radixNumber,
-    .token .symbol, .token .leftParenthesis, .token .leftBracket, .token .leftBrace,
-    .token .lessThan, .sequence [.selector "-", .touching (.token .decimalNumber)]]
+    .token .symbol, .token .stringHead, .token .leftParenthesis, .token .leftBracket,
+    .token .leftBrace, .token .lessThan, .sequence [.selector "-", .touching (.token .decimalNumber)]]
 
 /-- `["<-:"] (name | keyword | (binarySelector | "=" | "<" | ">" | "|")
 operandBegins | "||" (~ specialToken)* !(~ specialToken) operandBegins)`:
@@ -219,6 +220,9 @@ production. -/
 -- spec: syntax.next.closing-angle
 -- spec: syntax.next.slot-section
 -- spec: syntax.next.vertical-bar
+-- spec: syntax.next.interpolation
+-- spec: syntax.next.inheritance-clause.parenthesized
+-- spec: syntax.next.object-literal
 def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .compilationUnit =>
     let guard : PegExpression :=
@@ -265,11 +269,11 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .choice [
         .rule .classBody,
         .sequence [.word "extends",
-          .throwing (.rule .inheritanceClause) .nextInheritanceClause,
+          .throwing (.rule .receiverClause) .nextInheritanceClause,
           .throwing (.choice [.rule .classBody,
               .sequence [
                 .plus (.sequence [.word "with",
-                  .throwing (.rule .inheritanceClause) .nextMixinApplication]),
+                  .throwing (.rule .receiverClause) .nextMixinApplication]),
                 .throwing (.choice [.token .dot, .rule .classBody]) .nextMixinApplication]])
             .nextInheritanceClause]]
   | .inheritanceClause =>
@@ -278,6 +282,17 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .optional (.rule .typeArguments), .optional (.rule .message)],
       .sequence [.notFollowedBy (.choice [.word "outer", .word "self", .word "super"]),
         .terminal .name, .optional (.rule .typeArguments), .optional (.rule .message)]]
+  | .receiverClause =>
+    match dialect with
+    | .newspeak3 => .rule .inheritanceClause
+    | .newspeakNext =>
+      .choice [
+        .rule .inheritanceClause,
+        .sequence [.token .leftParenthesis,
+          .throwing (.rule .expression) .nextInheritanceClauseParenthesized,
+          .throwing (.token .rightParenthesis) .nextInheritanceClauseParenthesized,
+          .throwing (.terminal .name) .nextInheritanceClauseParenthesized,
+          .optional (.rule .typeArguments), .optional (.rule .message)]]
   | .inheritancePrefix =>
     .choice [
       .sequence [.word "outer", .throwing (.terminal .name) .inheritanceClause],
@@ -584,21 +599,36 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .throwing (.choice [.rule .keywordMessage, .rule .binaryMessage, .rule .unaryMessage])
         .cascade])
   | .primary =>
-    .choice [
-      (match dialect with
-        | .newspeak3 =>
-          .level (.sequence [.terminal .nameButNotReserved, .optional (.rule .typeArguments)])
-        | .newspeakNext =>
-          .level (.sequence [objectLiteralRefused, .terminal .nameButNotReserved,
-            .optional (.rule .typeArguments)])),
-      .level (.sequence [.word "self", .optional (.rule .typeArguments)]),
-      .level (.rule .literal),
-      .level (.rule .block),
-      .level (.sequence [.token .leftParenthesis, .throwing (.rule .expression) .primary,
-        .throwing (.token .rightParenthesis) .primary]),
-      .sequence [.level (.sequence [.word "super", .optional (.rule .typeArguments)]),
-        .throwing (.followedBy messageBegins) .super],
-      .rule .outerSend]
+    match dialect with
+    | .newspeak3 =>
+      .choice [
+        .level (.sequence [.terminal .nameButNotReserved, .optional (.rule .typeArguments)]),
+        .level (.sequence [.word "self", .optional (.rule .typeArguments)]),
+        .level (.rule .literal),
+        .level (.rule .block),
+        .level (.sequence [.token .leftParenthesis, .throwing (.rule .expression) .primary,
+          .throwing (.token .rightParenthesis) .primary]),
+        .sequence [.level (.sequence [.word "super", .optional (.rule .typeArguments)]),
+          .throwing (.followedBy messageBegins) .super],
+        .rule .outerSend]
+    | .newspeakNext =>
+      .choice [
+        .level (.sequence [objectLiteralRefused, .terminal .nameButNotReserved,
+          .optional (.rule .typeArguments)]),
+        .level (.sequence [.word "self", .optional (.rule .typeArguments)]),
+        .level (.rule .literal),
+        .level (.rule .block),
+        .level (.sequence [.token .leftParenthesis, .throwing (.rule .expression) .primary,
+          .throwing (.token .rightParenthesis) .primary]),
+        .sequence [.level (.sequence [.word "super", .optional (.rule .typeArguments)]),
+          .throwing (.followedBy messageBegins) .super],
+        .rule .outerSend,
+        .level (.rule .interpolation)]
+  | .interpolation =>
+    .sequence [.token .stringHead, .throwing (.rule .expression) .nextInterpolation,
+      .star (.sequence [.token .stringMiddle,
+        .throwing (.rule .expression) .nextInterpolation]),
+      .throwing (.token .stringTail) .nextInterpolation]
   | .literal =>
     .choice [.rule .number, .terminal .string, .token .symbol, .rule .tuple, .rule .pattern,
       .sequence [.choice [.word "true", .word "false", .word "nil"],
@@ -648,7 +678,14 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
     .choice [.word "_", .rule .patternLiteral, .sequence [.selector "?", .terminal .name],
       .rule .pattern]
   | .objectLiteral =>
-    .sequence [.optional (.sequence [.terminal .name, .optional (.rule .keywordMessage)]),
-      .rule .classBody]
+    match dialect with
+    | .newspeak3 =>
+      .sequence [.optional (.sequence [.terminal .name, .optional (.rule .keywordMessage)]),
+        .rule .classBody]
+    | .newspeakNext =>
+      .sequence [.word "object",
+        .optional (.sequence [.word "extends", .rule .receiverClause,
+          .star (.sequence [.word "with", .rule .receiverClause])]),
+        .rule .classBody]
 
 end FormalModel.Grammar
