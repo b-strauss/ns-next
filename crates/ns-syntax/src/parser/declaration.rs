@@ -2,6 +2,7 @@
 
 use super::Parser;
 use crate::ast::*;
+use crate::diagnostic::Diagnostic;
 use crate::token::{Token, TokenKind};
 
 /// The annotations a message pattern carries after it, before its `=`: a
@@ -196,13 +197,15 @@ impl<'a> Parser<'a> {
     fn parse_statement(&mut self) -> Option<Expression> {
         let checkpoint = self.checkpoint();
         let expression = self.parse_expression();
-        let first_error = self.first_derivation_failure_since(checkpoint);
-        let Some(first_error) = first_error else {
-            return Some(expression);
+        let (first_error, dropped) = match self.first_derivation_failure_since(checkpoint) {
+            Some(first_error) => (first_error, self.first_derivation_failure(checkpoint)),
+            None => match self.unended_statement() {
+                Some(unended) => (unended.span.start, Some(unended)),
+                None => return Some(expression),
+            },
         };
         let reached = self.position;
         let reached_offset = self.current().span.start;
-        let dropped = self.first_derivation_failure(checkpoint);
         let member_start = self.member_holding_error(checkpoint.position, first_error);
         // Found by its offset: a negative literal the speculative parses
         // split in two moves the index on.
@@ -255,6 +258,39 @@ impl<'a> Parser<'a> {
         }
         keep_dropped(self);
         Some(expression)
+    }
+
+    /// In NewspeakNext, the refusal a statement that parsed without an
+    /// error meets at the token after it, where that token neither ends
+    /// it -- a `.` or the body's close -- nor starts a member: the
+    /// statement's first error, at which `parse_statement` looks for a
+    /// member it swallowed, as at an error inside it. A NewspeakNext
+    /// member's body is no part of an expression -- no expression goes on
+    /// at a `{` after a name or a selector -- so a member below a
+    /// half-typed body ends the statement before its `{`, `^1` above
+    /// `second { ^2 }` reading `^1 second`, where Newspeak3's `= (` takes
+    /// the member's body into the statement and meets the error inside it.
+    /// The refusal is the one the body reports where it finds no member
+    /// (`parse_code_body`), under the rule of the body's closer, kept as
+    /// the statement's dropped failure. Newspeak3's statements answer
+    /// `None`: their recovery is as it was.
+    fn unended_statement(&mut self) -> Option<Diagnostic> {
+        if self.dialect != Dialect::NewspeakNext
+            || self.at_kind(TokenKind::Dot)
+            || self.at_body_close()
+            || self.at_member_start()
+        {
+            return None;
+        }
+        let token = self.current();
+        Some(Diagnostic::refusal(
+            token.span,
+            format!(
+                "expected `.` or the end of the body, found {}",
+                self.found(token)
+            ),
+            self.closer_rule,
+        ))
     }
 
     /// The first position, from `first` up to the statement's first error,

@@ -42,7 +42,8 @@ in three families:
   alphabet, one token for each class the grammar tells apart
   (`tokenAlphabet`), printed with the separators `arrange` puts, in
   a code body, which the run reads in both dialects, and in a class
-  header and an instance side of a module of each dialect.
+  declaration's head, a class header and an instance side of a module
+  of each dialect, each in the dialect's own brackets.
 
 Every function the run applies to a whole program's atoms or children
 is a loop, so that a chain of any length is never recursed along: the
@@ -887,6 +888,14 @@ def tokenAlphabet : List Atom :=
   -- frame puts a sequence, so they read as any name there.
   tokenAtomOf .identifier "lazy" ++ tokenAtomOf .identifier "_" ++
   tokenAtomOf .identifier "where" ++
+  -- NewspeakNext's contextual words, each a name in Newspeak3: `extends`,
+  -- which begins a superclass clause or is a unary pattern before a `{`,
+  -- `with`, which begins a mixin application or is a clause's unary
+  -- message before a `{`, `object`, which begins an object literal
+  -- before a `{` or `extends`, and `satisfies`, a bound's word after a
+  -- type parameter's name.
+  tokenAtomOf .identifier "extends" ++ tokenAtomOf .identifier "with" ++
+  tokenAtomOf .identifier "object" ++ tokenAtomOf .identifier "satisfies" ++
   -- `class`, which begins a class declaration and may be a language id.
   tokenAtomOf .classWord "class" ++
   -- An access modifier, the three read alike.
@@ -919,23 +928,31 @@ def tokenAlphabet : List Atom :=
 /-- The alphabet's size, which `docs/design/formal-model.md` and
 `xtask/src/generated_programs.rs` state: a token added or removed fails
 this line, so that both are corrected with it. -/
-theorem tokenAlphabet_length : tokenAlphabet.length = 39 := by decide +kernel
+theorem tokenAlphabet_length : tokenAlphabet.length = 43 := by decide +kernel
 
 /-- Where an exhaustive sequence stands: a code body alone, which the run
-reads in each dialect, or a class header's slots and expressions or an
-instance side's members in a module of each dialect -- headed by no
-language id, which selects Newspeak3, or by `NewspeakNext` -- so that a
-production one dialect has of its own meets every short sequence. -/
+reads in each dialect, or in a module of each dialect -- headed by no
+language id, which selects Newspeak3, or by `NewspeakNext` -- a class
+declaration's head between the class's name and its body, its
+superclass clause and mixin applications among what stands there, a
+class header's slots and expressions, or an instance side's members,
+each in the dialect's own brackets, so that a production one dialect
+has of its own meets every short sequence. The class side's members are
+the instance side's production, and its opening, `) : (` or `} : {`, a
+sequence the instance side's frame reaches. -/
 inductive ExhaustiveFrame where
   | codeBody
+  | classDeclaration (dialect : Dialect)
   | classHeader (dialect : Dialect)
   | instanceSide (dialect : Dialect)
   deriving DecidableEq, Repr
 
 /-- Every frame, each the name of its directory. -/
 def ExhaustiveFrame.all : List (ExhaustiveFrame × String) :=
-  [(.codeBody, "code-body"), (.classHeader .newspeak3, "class-header"),
+  [(.codeBody, "code-body"), (.classDeclaration .newspeak3, "class-declaration"),
+    (.classHeader .newspeak3, "class-header"),
     (.instanceSide .newspeak3, "instance-side"),
+    (.classDeclaration .newspeakNext, "class-declaration-newspeaknext"),
     (.classHeader .newspeakNext, "class-header-newspeaknext"),
     (.instanceSide .newspeakNext, "instance-side-newspeaknext")]
 
@@ -945,17 +962,46 @@ def frameHeader : Dialect → List Atom
   | .newspeak3 => []
   | .newspeakNext => tokenAtomOf .identifier "NewspeakNext"
 
-/-- A sequence in its frame: `class a = ( … ) ( )` or `class a = ( ) ( … )`
-around it after the dialect's header, or nothing. -/
+/-- The class declaration a module frame's sequence stands in, up to
+its body: `class a`. -/
+def frameClass : List Atom :=
+  tokenAtomOf .classWord "class" ++ tokenAtomOf .identifier "a"
+
+/-- What opens a class body's group in a dialect, the header's and the
+instance side's: Newspeak3's `(`, NewspeakNext's `{`. -/
+def frameOpen : Dialect → List Atom
+  | .newspeak3 => tokenAtomOf .leftParenthesis "("
+  | .newspeakNext => tokenAtomOf .leftBrace "{"
+
+/-- What closes a class body's group in a dialect: Newspeak3's `)`,
+NewspeakNext's `}`. -/
+def frameClose : Dialect → List Atom
+  | .newspeak3 => tokenAtomOf .rightParenthesis ")"
+  | .newspeakNext => tokenAtomOf .rightBrace "}"
+
+/-- What stands between a class declaration's head and its body in a
+dialect: Newspeak3's `=`, and nothing in NewspeakNext. -/
+def frameEquals : Dialect → List Atom
+  | .newspeak3 => tokenAtomOf .equals "="
+  | .newspeakNext => []
+
+/-- A sequence in its frame after the dialect's header -- `class a … = ( ) ( )`,
+`class a = ( … ) ( )` or `class a = ( ) ( … )` in Newspeak3, `class a … { } { }`,
+`class a { … } { }` or `class a { } { … }` in NewspeakNext -- or nothing. -/
 def ExhaustiveFrame.wrap (frame : ExhaustiveFrame) (sequence : List Atom) : List Atom :=
-  let opening := tokenAtomOf .classWord "class" ++ tokenAtomOf .identifier "a" ++
-    tokenAtomOf .equals "=" ++ tokenAtomOf .leftParenthesis "("
-  let between := tokenAtomOf .rightParenthesis ")" ++ tokenAtomOf .leftParenthesis "("
-  let closing := tokenAtomOf .rightParenthesis ")"
+  let group (dialect : Dialect) (inside : List Atom) :=
+    frameOpen dialect ++ inside ++ frameClose dialect
   match frame with
   | .codeBody => sequence
-  | .classHeader dialect => frameHeader dialect ++ opening ++ sequence ++ between ++ closing
-  | .instanceSide dialect => frameHeader dialect ++ opening ++ between ++ sequence ++ closing
+  | .classDeclaration dialect =>
+    frameHeader dialect ++ frameClass ++ sequence ++ frameEquals dialect ++ group dialect [] ++
+      group dialect []
+  | .classHeader dialect =>
+    frameHeader dialect ++ frameClass ++ frameEquals dialect ++ group dialect sequence ++
+      group dialect []
+  | .instanceSide dialect =>
+    frameHeader dialect ++ frameClass ++ frameEquals dialect ++ group dialect [] ++
+      group dialect sequence
 
 /-- The token sequence of exactly `length` tokens numbered `index` over
 the alphabet: the index's digits in base the alphabet's size, the first

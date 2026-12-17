@@ -6,8 +6,9 @@
 //! the tree it was derived as (`parseText_print`), with their near
 //! misses, drawn from a seed fresh at every run and printed in the log,
 //! and every sequence of up to three tokens over its reduced token
-//! alphabet in five frames -- a code body, and a class header and an
-//! instance side in a module of each dialect -- into
+//! alphabet in seven frames -- a code body, and a class declaration's
+//! head, a class header and an instance side in a module of each
+//! dialect, each in the dialect's own brackets -- into
 //! `target/formal-model/generated-programs/`;
 //! the grammar's differential run (`syntax_differential.rs`) compares
 //! `ns-syntax`'s parser with the reference parser over them, every random
@@ -26,8 +27,8 @@ use crate::{lexer_differential, syntax_differential};
 const RANDOM_PROGRAMS: u64 = 10_000;
 
 /// The longest exhaustive token sequences the gate writes: the largest
-/// length whose sequences, in every frame, the gate compares in about two
-/// minutes (`docs/design/formal-model.md`, "The differential run").
+/// length whose sequences, in every frame, the gate writes and compares
+/// in about two and a half minutes (`docs/design/formal-model.md`, "The differential run").
 const EXHAUSTIVE_LENGTH: u64 = 3;
 
 /// Where the gate's programs are written, relative to the repository's
@@ -47,14 +48,16 @@ const NEAR_MISSES_PER_PROGRAM: u64 = 6;
 
 /// How many tokens the reduced token alphabet holds: `tokenAlphabet` in
 /// `Grammar/Generate.lean`, whose length a theorem there pins.
-const TOKEN_ALPHABET: u64 = 39;
+const TOKEN_ALPHABET: u64 = 43;
 
 /// The frames the exhaustive sequences stand in, each the name of its
 /// directory: `ExhaustiveFrame.all` in `Grammar/Generate.lean`.
-const FRAMES: [&str; 5] = [
+const FRAMES: [&str; 7] = [
     "code-body",
+    "class-declaration",
     "class-header",
     "instance-side",
+    "class-declaration-newspeaknext",
     "class-header-newspeaknext",
     "instance-side-newspeaknext",
 ];
@@ -142,16 +145,17 @@ mod tests {
     use super::*;
 
     /// The count the gate holds `generate-syntax` to: every program with
-    /// its six near misses, and the sequences of lengths 0 to 3 over 39
-    /// tokens in each of five frames: a code body, and a class header and
-    /// an instance side in a module of each dialect.
+    /// its six near misses, and the sequences of lengths 0 to 3 over 43
+    /// tokens in each of seven frames: a code body, and a class
+    /// declaration's head, a class header and an instance side in a
+    /// module of each dialect.
     #[test]
     fn the_expected_files_count_programs_near_misses_and_framed_sequences() {
-        assert_eq!(expected_files(0, 0), 5);
-        assert_eq!(expected_files(10, 1), 70 + 5 * 40);
+        assert_eq!(expected_files(0, 0), 7);
+        assert_eq!(expected_files(10, 1), 70 + 7 * 44);
         assert_eq!(
             expected_files(10_000, 3),
-            70_000 + 5 * (1 + 39 + 39 * 39 + 39 * 39 * 39)
+            70_000 + 7 * (1 + 43 + 43 * 43 + 43 * 43 * 43)
         );
     }
 

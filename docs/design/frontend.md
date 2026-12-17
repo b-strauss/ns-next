@@ -70,7 +70,10 @@ NewspeakNext (`ast::Dialect`, `Module::dialect`, decided by
 recovered module of such a source is read as Newspeak3. The dialect itself has
 one owner, the lexer (below): `parse_module` checks the id and leaves the
 dialect as its caller handed it. The two dialects derive the same trees but
-where a production of NewspeakNext's own says otherwise (`r[syntax.dialect]`):
+where a production of NewspeakNext's own says otherwise, exactly where a
+`syntax.next.*` rule of the book says so (`r[syntax.dialect]`), each such
+production named below, and the editor's recovery is one for both, at each
+dialect's own brackets ("Recovery"):
 the parser carries the dialect as one field, set by `parse` and
 `parse_for_editor` to the dialect the lexer read the module in, or for a code
 body standing alone by `parse_code_body`'s caller -- the debugger's evaluation
@@ -1144,15 +1147,16 @@ them, since an editor shows each where it stands.
 - *A member start* (`Parser::at_member_start`): what opens a member of a
   class side, an access modifier before it included -- a nested class,
   `class` and a name (`at_nested_class`); a lazy slot's modifiers and name
-  (`at_lazy_slot_prefix`); a method, a message pattern, `=` and `(`
-  (`looks_like_method`). A bare `= (` has no pattern and starts no method. A
-  category string starts no member: the grammar has a category only at a
-  module's head.
+  (`at_lazy_slot_prefix`); a method, a message pattern, `=` and `(`, in
+  NewspeakNext a message pattern and `{` (`looks_like_method`). A bare
+  `= (` has no pattern and starts no method. A category string starts no
+  member: the grammar has a category only at a module's head.
 
 **The rules.**
 
-1. **Method body.** A body ends at its `)`, at a `]` or the end of input,
-   and at a member start after a statement. A missing `)` is reported once;
+1. **Method body.** A body ends at its `)`, at a `]` or the end of input --
+   in NewspeakNext at its `}`, a `)` or the end of input
+   (`Parser::at_body_close`) -- and at a member start after a statement. A missing `)` is reported once;
    what is left is skipped, balanced, up to a member start or the method's
    `)`, which the method then takes. So the method being typed, `foo = (`
    with its body unfinished, keeps every member after it and the class side.
@@ -1179,6 +1183,21 @@ them, since an editor shows each where it stands.
    the member starts at the statement's first token there is no statement,
    and the body ends there. A statement without an error is never looked at
    again, and the speculative parses run under the depth guard (rule 7).
+
+   In NewspeakNext a member's body is no part of an expression -- no
+   expression goes on at a `{` after a name or a selector -- so the
+   half-typed body's statement ends before the member's `{` without an
+   error of its own: `^1` above `second { ^2 }` reads `^1 second`, and
+   `{` is where the statement fails. A statement that ends at a token
+   that neither ends it, a `.` or the body's close, nor starts a member
+   takes that token as its first error (`Parser::unended_statement`), and
+   the member holding it is found and the statement parsed again as at an
+   error inside it, the refusal the body reports there kept as the one
+   the recovery drops. So a NewspeakNext method being typed keeps every
+   member after it and the class side too, whether it holds a return, a
+   statement or nothing yet. A Newspeak3 statement is never so looked at:
+   its member's `= (` continues the expression, which meets the error
+   inside the member.
 
    Whether the member stands inside a block or a tuple is answered without
    walking the tokens after it: the first closer after a token that closes
@@ -1221,10 +1240,12 @@ them, since an editor shows each where it stands.
    - a parenthesis holds one expression; what follows it is skipped to its
      `)` but stops at a `.`, which means the parenthesis was never closed;
    - a block's body ends at a `)` or `]`; without its `]` the block ends at
-     its last token and leaves the method's `)` to the method;
+     its last token and leaves the method's `)` to the method; a
+     NewspeakNext closure's ends at a `}` or `)`, without its `}` at its
+     last token;
    - a tuple skips junk after an element to the next `.`, keeping the
-     elements after it, and stops at its own `}` and at an enclosing body's
-     close;
+     elements after it, and stops at its own `}` -- a NewspeakNext
+     tuple's `]` -- and at an enclosing body's close;
    - a slot section ends at its bar or at a closing bracket, which no slot
      holds at its top level; a slot without its name is skipped to its `.`
      or the bar;
@@ -1281,6 +1302,18 @@ them, since an editor shows each where it stands.
    The compiler still recurses along a chain
    ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
+A half-written NewspeakNext module keeps decision 16's two properties
+([formal-model.md](formal-model.md)), and its class:
+`crates/ns-syntax/tests/recovery.rs` holds an unclosed `{` at the end of
+the file, a method's and a closure's, `class A extends` and nothing after
+it, and an interpolation the file ends in -- `'a \(b`, one nested in
+another and one in a multi-line string -- to an error under each rule
+the text breaks and the members typed so far. The lexer reads an
+interpolation the text ends in to the end of input and reports it
+(`r[lex.next.string.interpolation]`), and the parser reports the `)`
+missing at each level open (`r[syntax.next.interpolation]`), never more
+than one diagnostic a level.
+
 **Left as it is.** An unfinished body whose next line is a valid expression
 is read as that expression: in `first = ( x foo. bar = ( 2 )` followed by
 `baz = ( ^3 )`, `bar = ( 2 )` is a comparison, so `bar` is no method and
@@ -1294,8 +1327,12 @@ or `^dict at:` above `second = ( ^2 )` makes the method `+ second` or
 `a_half_typed_send_before_a_member_starts_the_member_with_its_selector`
 pins the reading. A nested class missing its `)` takes the members after it
 as its own, since nothing but indentation could say otherwise; they
-survive, with their spans. An editor folds such a file worse, never
-wrongly. The recovery's known limits are
+survive, with their spans. A NewspeakNext closure missing its `}` above
+a member reads the member as its content: the `}` after the member
+closes the closure as well as the class's group, and the member is
+inside a block the statement opened (`inside_block_or_tuple`), which
+NewspeakNext's one closer for both cannot tell apart. An editor folds
+such a file worse, never wrongly. The recovery's known limits are
 [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md), [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
 [issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) and [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md).
 

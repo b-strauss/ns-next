@@ -494,8 +494,10 @@ then holds the grammar and lexical chapters' generated regions to what
 book"), and then the compiled lexer, `lake exe lex-file`, over a comment
 nested 10,000 deep, an identifier of one mebibyte and a mebibyte of
 signed numbers, its pieces checked and the three compared with
-`ns-syntax`, then a chain of 100,000 messages and every kind the nesting
-limit counts at 128 and 129 levels deep through `dump-syntax` and the
+`ns-syntax`, then a chain of 100,000 messages in a module of each
+dialect, every kind the nesting limit counts at 128 and 129 levels deep,
+NewspeakNext's braces and brackets among them, and a NewspeakNext
+interpolation 10,000 deep through `dump-syntax` and the
 grammar's differential run, every run refused after 60 seconds
 (`xtask/src/long_inputs.rs`), the lexer's differential run, which
 holds `ns-syntax`'s lexer to the proved one over every source of the

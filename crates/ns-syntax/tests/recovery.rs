@@ -1214,3 +1214,216 @@ fn a_run_of_unclosed_methods_far_past_the_depth_limit_parses_on_a_small_stack() 
     assert_eq!(names, ["m"]);
     assert_eq!(message_count, METHODS + 1);
 }
+
+/// Decision 16's two properties of a half-written NewspeakNext module
+/// (`docs/design/formal-model.md`, "What the model covers"): `parse`
+/// refuses it and `parse_for_editor` answers a module beside at least one
+/// error, its root class kept. Answers that module and the rules of the
+/// editor's diagnostics, and of `parse`'s first refusal.
+fn half_written(source: &str) -> (Module, Vec<&'static str>, &'static str) {
+    let refused = match ns_syntax::parse(source) {
+        Ok(_) => panic!("`parse` accepts a half-written module:\n{source}"),
+        Err(diagnostics) => diagnostics.first().expect("a refusal").rule,
+    };
+    let parsed = ns_syntax::parse_for_editor(source);
+    assert!(
+        !parsed.diagnostics.is_empty(),
+        "the editor reports no error:\n{source}"
+    );
+    let rules = parsed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.rule)
+        .collect();
+    (parsed.module, rules, refused)
+}
+
+/// A `{` still open at the end of the file, a method's and then a
+/// closure's: the class keeps the method before it and the one being
+/// typed, and each group missing its `}` is reported under its rule.
+// spec: syntax.next.method
+// spec: syntax.next.block
+// spec: syntax.next.class-body
+#[test]
+fn an_unclosed_brace_at_the_end_of_a_newspeak_next_file_keeps_the_class() {
+    let source = indoc! {"
+        NewspeakNext
+        class Module {} {
+          first { ^1 }
+          second {
+    "};
+    let (module, rules, refused) = half_written(source);
+    assert_eq!(module.root_class.name.name, "Module");
+    assert_eq!(
+        method_names(&module.root_class.instance_side),
+        ["first", "second"]
+    );
+    assert_eq!(rules, ["syntax.next.method", "syntax.next.class-body"]);
+    assert_eq!(refused, "syntax.next.method");
+
+    let source = indoc! {"
+        NewspeakNext
+        class Module {} {
+          first { ^1 }
+          second { ^{:x | x
+    "};
+    let (module, rules, refused) = half_written(source);
+    assert_eq!(
+        method_names(&module.root_class.instance_side),
+        ["first", "second"]
+    );
+    assert_eq!(
+        rules,
+        [
+            "syntax.next.block",
+            "syntax.next.method",
+            "syntax.next.class-body"
+        ]
+    );
+    assert_eq!(refused, "syntax.next.block");
+
+    let (module, rules, _) = half_written("NewspeakNext\nclass Module {");
+    assert_eq!(module.root_class.name.name, "Module");
+    assert!(rules.iter().all(|rule| *rule == "syntax.next.class-body"));
+}
+
+/// `class A extends` and nothing after it: the class is kept with its
+/// name, and the missing superclass is refused under the clause's rule
+/// first.
+// spec: syntax.next.inheritance-clause
+#[test]
+fn a_newspeak_next_class_extending_nothing_keeps_the_class() {
+    for source in [
+        "NewspeakNext\nclass A extends",
+        "NewspeakNext\nclass A extends\n",
+    ] {
+        let (module, rules, refused) = half_written(source);
+        assert_eq!(module.root_class.name.name, "A");
+        assert!(module.root_class.instance_side.members.is_empty());
+        assert_eq!(rules[0], "syntax.next.inheritance-clause");
+        assert_eq!(refused, "syntax.next.inheritance-clause");
+    }
+}
+
+/// An interpolation still open at the end of the file, `'a \(b`: the
+/// lexer reports the open interpolation and the parser the `)` missing,
+/// and the class keeps the method being typed.
+// spec: lex.next.string.interpolation
+// spec: syntax.next.interpolation
+#[test]
+fn an_unterminated_interpolation_at_the_end_of_a_newspeak_next_file_keeps_the_class() {
+    let source = indoc! {r"
+        NewspeakNext
+        class Module {} {
+          first { ^1 }
+          second { ^'a \(b"};
+    let (module, rules, refused) = half_written(source);
+    assert_eq!(
+        method_names(&module.root_class.instance_side),
+        ["first", "second"]
+    );
+    assert_eq!(
+        rules,
+        [
+            "lex.next.string.interpolation",
+            "syntax.next.interpolation",
+            "syntax.next.method",
+            "syntax.next.class-body"
+        ]
+    );
+    assert_eq!(refused, "lex.next.string.interpolation");
+}
+
+/// An interpolation open inside an interpolation at the end of the file:
+/// each level's missing `)` is reported once, and the class is kept.
+// spec: lex.next.string.interpolation
+// spec: syntax.next.interpolation
+#[test]
+fn a_nested_unterminated_interpolation_reports_each_level_once() {
+    let source = indoc! {r"
+        NewspeakNext
+        class Module {} {
+          first { ^1 }
+          second { ^'a \('b \(c"};
+    let (module, rules, refused) = half_written(source);
+    assert_eq!(
+        method_names(&module.root_class.instance_side),
+        ["first", "second"]
+    );
+    assert_eq!(
+        rules,
+        [
+            "lex.next.string.interpolation",
+            "syntax.next.interpolation",
+            "syntax.next.interpolation",
+            "syntax.next.method",
+            "syntax.next.class-body"
+        ]
+    );
+    assert_eq!(refused, "lex.next.string.interpolation");
+}
+
+/// An interpolation open in a multi-line string at the end of the file:
+/// the string runs to the end as a one-line string's does, and the class
+/// keeps the method being typed.
+// spec: lex.next.string.interpolation
+// spec: lex.next.string.multi-line
+// spec: syntax.next.interpolation
+#[test]
+fn an_unterminated_interpolation_in_a_multi_line_string_keeps_the_class() {
+    let source = indoc! {r#"
+        NewspeakNext
+        class Module {} {
+          first { ^1 }
+          second { ^"""
+            a \(b
+    "#};
+    let (module, rules, refused) = half_written(source);
+    assert_eq!(
+        method_names(&module.root_class.instance_side),
+        ["first", "second"]
+    );
+    assert_eq!(
+        rules,
+        [
+            "lex.next.string.interpolation",
+            "syntax.next.interpolation",
+            "syntax.next.method",
+            "syntax.next.class-body"
+        ]
+    );
+    assert_eq!(refused, "lex.next.string.interpolation");
+}
+
+/// A NewspeakNext method being typed above the next member keeps every
+/// member after it and the class side. A member's body is no part of an
+/// expression, so the statement above it ends before its `{` without an
+/// error of its own -- `^1 second`, `x foo second: y` -- and the member
+/// is found there as it is at an error inside the statement.
+// spec: syntax.next.method
+#[test]
+fn a_half_typed_newspeak_next_method_keeps_the_members_after_it() {
+    for unfinished in ["^1", "x foo", ""] {
+        let source = formatdoc! {"
+            NewspeakNext
+            class Module {{}} {{
+              first {{
+                {unfinished}
+              second: y {{ ^y }}
+              third {{ ^3 }}
+            }} : {{
+              fourth {{ ^4 }}
+            }}
+        "};
+        let (module, rules, refused) = half_written(&source);
+        assert_eq!(
+            method_names(&module.root_class.instance_side),
+            ["first", "second:", "third"],
+            "{unfinished:?}"
+        );
+        let class_side = module.root_class.class_side.as_ref().expect("a class side");
+        assert_eq!(method_names(class_side), ["fourth"], "{unfinished:?}");
+        assert_eq!(rules, ["syntax.next.method"], "{unfinished:?}");
+        assert_eq!(refused, "syntax.next.method", "{unfinished:?}");
+    }
+}

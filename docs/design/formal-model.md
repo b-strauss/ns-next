@@ -33,7 +33,17 @@ readings, pattern literals kept structured, vertical bars read as
 Bracha's, a `||` split where a `|` is expected, a binary selector that
 begins with `||` and goes on, the dialect the language id selects,
 which the parser carries, and every parser diagnostic naming the rule
-of the book that refuses its text; and the model has the grammar's
+of the book that refuses its text. The grammar is two dialects'
+(decision 33, [issue
+421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)):
+Newspeak3's, and NewspeakNext's, which is Newspeak3's but where a
+`syntax.next.*` rule says otherwise -- its brackets, its class header
+with `extends` and `with`, its types, its bars, its interpolated
+strings, its object literal refused as a gap and its contextual words
+(`r[syntax.dialect]`) --, each difference a constructor of `Derives`
+and an arm of `grammarTable` holding in its dialect alone, so that
+every theorem below holds in both, and every differential run, long
+input and generated frame below reads both; and the model has the grammar's
 alphabet and the abstract syntax ("The grammar's alphabet and the
 abstract syntax"), the grammar over tokens with its side conditions
 ("The grammar as a declarative relation"), and the book's PEG as data
@@ -89,9 +99,7 @@ productive ([issue
 423](../issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md)),
 the printer's round trip ([issue
 424](../issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md)),
-NewspeakNext's own productions, a later batch's (decision 33; [issue
-421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)), and the
-later layers: the static semantics ([issue
+and the later layers, which follow NewspeakNext's syntax: the static semantics ([issue
 425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
 the dynamic semantics as a reference interpreter ([issue
 426](../issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md)),
@@ -353,7 +361,13 @@ Two decisions with the user on 2026-12-11:
   `syntax.next.slot-section`; the two stay a labeled choice, as
   Newspeak3's, which reads as a plain one would -- the same language
   and the same refusals -- since no text begins both alternatives, the
-  negative premise vacuous. A production
+  negative premise vacuous -- and its interpolated strings, a primary of
+  its own (`primaryInterpolationNext`, `r[syntax.next.interpolation]`),
+  and a superclass clause's or mixin application's receiver in
+  parentheses (`receiverClauseParenthesized`,
+  `r[syntax.next.inheritance-clause.parenthesized]`). Every other
+  constructor holds in both dialects, so that the two grammars differ
+  exactly where a `syntax.next.*` rule says (`r[syntax.dialect]`). A production
   only NewspeakNext reaches stands in Newspeak3's table too, since every
   production has an alternative in both, so the mixin applications have
   no production of their own: its superclass clause followed by `with`
@@ -2768,11 +2782,14 @@ files. They are test inputs: neither the formatter nor a formatting
 test reads them.
 
 The long inputs (`xtask/src/long_inputs.rs`) hold the grammar too: a
-chain of 100,000 messages, 50,000 unary and 50,000 binary, and each
-kind `r[syntax.nesting-limit]` counts -- nested classes, parentheses,
-setter keywords, patterns, the four type factors and inference
-expressions -- at the deepest nesting the limit allows and a level
-deeper, and a mebibyte each of four texts that split a token again and
+chain of 100,000 messages, 50,000 unary and 50,000 binary, in a module
+of each dialect, and each kind `r[syntax.nesting-limit]` counts --
+nested classes, parentheses, setter keywords, patterns, the four type
+factors, inference expressions and interpolated strings, and in
+NewspeakNext's own braces and brackets its nested classes, closures,
+tuples, block types and tuple types -- at the deepest nesting the limit
+allows and a level deeper, a NewspeakNext interpolation nested 10,000
+deep, which both parsers refuse at its 129th level, and a mebibyte each of four texts that split a token again and
 again: statements closing two patterns with one `>>`, methods whose
 annotation's `>` touches their `=`, blocks whose `||` ends their
 parameters and opens their temporaries, and subtractions of a negative
@@ -2780,8 +2797,9 @@ number ([frontend.md](frontend.md), "Splitting a token"), and four
 number literals of a mebibyte of digits each, a decimal integer, a
 decimal float, a radix-36 integer and a radix-7 float, which the
 runtime's reader reads into the dump and the model reads from the
-text. `dump-syntax` must accept the first of each pair, the texts of
-splits and the literals and refuse the second of each pair naming
+text. `dump-syntax` must accept the chains, the first of each pair, the
+texts of splits and the literals and refuse the second of each pair and
+the deep interpolation naming
 `syntax.nesting-limit`, and the grammar's differential run over them
 must find the same verdicts and abstract syntax, each `dump-syntax`
 process and the run refused after 60 seconds: the compiled reference
@@ -2794,10 +2812,10 @@ splits, or a reader of digits quadratic in a literal's length -- the
 runtime's took 23 s on the radix-36 literal in a release build when
 the dump wrote it in decimal -- fails the limit.
 
-The last run, on 2026-12-15: the sources and the fixtures, 1,079
-files, 1,026 accepted and 53 refused, the round trip over the same
-1,079 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
-about 16 seconds, most of it the debug build's dumps of the four
+The last run, on 2026-12-17: the sources and the fixtures, 1,250
+files, 1,097 accepted and 153 refused, the round trip over the same
+1,250 lines; the long inputs, 41 files, 25 accepted and 16 refused, in
+about 21 seconds, most of it the debug build's dumps of the four
 mebibytes of splits; no disagreement. The run over the sources and the
 fixtures took about seven seconds on the development machine, most of
 it the dumps.
@@ -2874,9 +2892,10 @@ in a program with neither, a `)` token deleted. No program the walk draws is so 
 such an id selects no dialect, and the text is refused
 (`r[syntax.language-id.unknown]`), so the headers stand among the near
 misses, beside the fixtures that pin each. And every sequence of up to
-three tokens over a reduced alphabet of 39, each token justified in
+three tokens over a reduced alphabet of 43, each token justified in
 its comment (`tokenAlphabet`) -- a name, the pseudo-variables, `lazy`,
-`_`, `where`, `class` and an access word, a keyword and a setter
+`_`, `where`, NewspeakNext's contextual words `extends`, `with`,
+`object` and `satisfies`, `class` and an access word, a keyword and a setter
 keyword, the literals, the binary selectors and the punctuation that
 is one (`-` for the sign, `<`, `>`, `|` and `||` for the two splits),
 the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` -- one for each class
@@ -2887,17 +2906,24 @@ more into a sequence, and the language ids only before a module's
 class, where no frame puts a sequence, so that each reads as any name
 where a sequence stands; its `||` and `<:` are Newspeak3's atoms
 (`tokenAtomOf`), which a NewspeakNext frame reads as its own lexer
-does, `<:` as `<` and `:`. Each sequence stands in five frames, a code
-body, read in both dialects, and a class header and an instance side in
-a module of each dialect, the NewspeakNext one headed by its language
-id, so that no sequence is read in one dialect only,
+does, `<:` as `<` and `:`. Each sequence stands in seven frames
+(`ExhaustiveFrame`), a code body, read in both dialects, and in a
+module of each dialect a class declaration's head, between the class's
+name and its body, where a superclass clause, mixin applications,
+type parameters and a factory's pattern stand, a class header and an
+instance side, each in its dialect's own brackets -- `class a … = ( )
+( )`, `class a = ( … ) ( )` and `class a = ( ) ( … )`, and after the
+language id `NewspeakNext` `class a … {} {}`, `class a { … } {}` and
+`class a {} { … }` -- so that no sequence is read in one dialect only,
 since the cases a PEG decides silently are short (the small-scope
-hypothesis; SmallCheck); four tokens would write 39 times as many
-files. The gate draws 10,000 programs from a seed fresh at every run,
+hypothesis; SmallCheck); four tokens would write 43 times as many
+files. The class side's members are the instance side's production,
+and its opening, `) : (` or `} : {`, is a sequence the instance side's
+frame reaches. The gate draws 10,000 programs from a seed fresh at every run,
 which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
-with the near misses and the 304,400 framed sequences into
-`target/formal-model/generated-programs/`, 374,400 files, never
-committed, and compares 435,280, the code bodies once in each dialect;
+with the near misses and the 569,800 framed sequences into
+`target/formal-model/generated-programs/`, 639,800 files, never
+committed, and compares 721,200, the code bodies once in each dialect;
 `generate-syntax` exits with status 1 and the gate fails where fewer
 were written than asked, as for the texts. They are compared as the
 sources are, by `dump-syntax` and `syntax-differential`, and then, with
@@ -2905,12 +2931,13 @@ the texts, by the plugin's `lexerComparisonTest`, to which
 `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-17: 10,000 programs from 16,376 drafts, 3,327
-headed by `Newspeak3`, 3,387 by `NewspeakNext` and 3,286 by none, and
-60,000 near misses, the 304,400 sequences, 435,280 compared, 32,377
-accepted and 402,903 refused, the counts varying with the seed; no
-disagreement. The programs' writing took 53 seconds on the development
-machine, and the plugin's one run over the texts and the programs 76.
+The last run, on 2026-12-17: 10,000 programs from 16,237 drafts, 3,397
+headed by `Newspeak3`, 3,286 by `NewspeakNext` and 3,317 by none, and
+60,000 near misses, the 569,800 sequences, 721,200 compared, 49,314
+accepted and 671,886 refused, the counts varying with the seed; no
+disagreement. The programs' writing took 84 seconds on the development
+machine, their comparison 71, and the plugin's one run over the texts
+and the programs 70.
 The runs before it
 found the defects of `ns-syntax` the book's grammar named -- a refusal
 under another rule than the one its PEG meets first, a text accepted
@@ -3106,8 +3133,10 @@ every run refused after 60 seconds -- the proofs say nothing of
 the stack or of time, and a lexer that recursed as deep as its input
 would overflow the stack on one of them, a lexer or a projection
 quadratic in its input take hours on one -- then a chain of 100,000
-messages, every kind
-the nesting limit counts at 128 and 129 levels deep, a mebibyte
+messages in a module of each dialect, every kind
+the nesting limit counts at 128 and 129 levels deep, NewspeakNext's
+braces and brackets among them, a NewspeakNext interpolation 10,000
+deep, a mebibyte
 each of four texts of splits and four number literals of a mebibyte of
 digits, through `dump-syntax` and the grammar's
 differential run, refused after 60 seconds too
@@ -3117,8 +3146,8 @@ and its fixtures, then the round trip of every line of its dump and of
 the analyzer's recorded line through the model's JSON; and the
 generated texts and programs, compared with the model and then by the
 plugin's `lexerComparisonTest`, which needs a JDK ("The differential
-run"). On the development machine the group takes about four minutes
-where the model is built, three and a half of them the generated
+run"). On the development machine the group takes about seven minutes
+where the model is built, six of them the generated
 inputs, and about two minutes more where `lake build` builds it from a
 clean library.
 Locally it is required for a commit touching the model or what it is

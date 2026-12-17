@@ -289,6 +289,58 @@ answering it would hand a program its own activation, which Bracha §3.5 reaches
 only through mirrors. Decided with the user on 2026-11-25
 (`docs/design/dispatch.md`, "Setter sends").
 
+## NewspeakNext is a second dialect
+
+**Bracha §8.1:** a compilation unit's language id names the language it
+is written in, and the specification describes one syntax.
+**This book:** a module headed by `NewspeakNext` is read in a second
+dialect, whose lexical structure and grammar are Newspeak3's but where a
+`lex.next.*` or `syntax.next.*` rule says otherwise
+([`syntax.dialect`](../language/grammar.md#r-syntax.dialect),
+[`lex.next.dialect`](../language/lexical-structure.md#r-lex.next.dialect)):
+a class header without `=`, its superclass clause after `extends` and
+each mixin application after `with`, a clause's receiver an expression
+in parentheses, `class W extends (platform ui) Panel {} {}`
+([`syntax.next.class-declaration`](../language/grammar.md#r-syntax.next.class-declaration),
+[`syntax.next.inheritance-clause`](../language/grammar.md#r-syntax.next.inheritance-clause),
+[`syntax.next.inheritance-clause.parenthesized`](../language/grammar.md#r-syntax.next.inheritance-clause.parenthesized),
+[`syntax.next.mixin-application`](../language/grammar.md#r-syntax.next.mixin-application));
+class bodies, method bodies and closures in braces and tuples in
+brackets, `class A {} { at: i { ^[i. {:x | x}] } }`
+([`syntax.next.class-body`](../language/grammar.md#r-syntax.next.class-body),
+[`syntax.next.method`](../language/grammar.md#r-syntax.next.method),
+[`syntax.next.block`](../language/grammar.md#r-syntax.next.block),
+[`syntax.next.tuple`](../language/grammar.md#r-syntax.next.tuple));
+block types in braces, tuple types in brackets, a bound after
+`satisfies` and no closing `>` split from the token it touches
+([`syntax.next.type`](../language/grammar.md#r-syntax.next.type),
+[`syntax.next.type-parameters`](../language/grammar.md#r-syntax.next.type-parameters),
+[`syntax.next.closing-angle`](../language/grammar.md#r-syntax.next.closing-angle));
+no `||` split into two `|`, a simultaneous slot section between two
+`||` ([`syntax.next.vertical-bar`](../language/grammar.md#r-syntax.next.vertical-bar),
+[`syntax.next.slot-section`](../language/grammar.md#r-syntax.next.slot-section));
+strings with escapes and interpolations, raw and multi-line strings,
+digit separators and base prefixes
+([`lex.next.string`](../language/lexical-structure.md#r-lex.next.string),
+[`syntax.next.interpolation`](../language/grammar.md#r-syntax.next.interpolation),
+[`lex.next.number.separator`](../language/lexical-structure.md#r-lex.next.number.separator));
+and `extends`, `with`, `object` and `satisfies` contextual words, each
+a name wherever two tokens do not make it the word
+([`syntax.next.unreserved-word`](../language/grammar.md#r-syntax.next.unreserved-word)).
+A NewspeakNext module means what the Newspeak3 module written the same
+way in Newspeak3's syntax means, but for a clause's parenthesized
+receiver, which has no Newspeak3 form. Newspeak3 stays as it is, and
+both dialects are read for good.
+**Why:** most of the rules Newspeak3's grammar needs beyond a plain
+reading come from delimiters that mean several things -- `=` before a
+factory's pattern and before a superclass clause, which needs the class
+header's two readings, `|` and `||` as delimiters and as selectors,
+which need splits and joins, a `>` closing a type split from the token
+it touches -- and a syntax whose delimiters mean one thing each needs
+none of them. Decided with the user on 2026-12-11 and 2026-12-15
+(`docs/issues/0421-newspeaknext-has-no-syntax-of-its-own.md`;
+`docs/design/formal-model.md`, decision 33).
+
 ## Gaps
 
 - **Exact decimals** (Bracha §5.1.1): the class `Decimal` and its
@@ -316,7 +368,8 @@ only through mirrors. Decided with the user on 2026-11-25
   or reaches an activation
   ([`semantics.gap.reflection.activation`](../language/semantics.md#r-semantics.gap.reflection.activation)).
 - **Object literals** (Bracha §5.1.10), *Unimplemented* there, are not
-  parsed ([`syntax.gap.object-literal`](../language/grammar.md#r-syntax.gap.object-literal)).
+  parsed in Newspeak3, and in NewspeakNext parsed and refused where they
+  begin ([`syntax.gap.object-literal`](../language/grammar.md#r-syntax.gap.object-literal)).
 - **Chains** (Bracha §5.4.4), *Unimplemented* there and without a grammar,
   are not parsed ([`syntax.gap.chain`](../language/grammar.md#r-syntax.gap.chain)).
 - **Class declarations as expressions** inside a method or a closure

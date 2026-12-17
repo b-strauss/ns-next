@@ -134,8 +134,8 @@ pub struct Parser<'a> {
     /// (`lexer::dialect_of`, `r[lex.next.dialect]`), or the one a code body
     /// standing alone is read in. The parser takes it from its caller and
     /// never decides it again, so that the lexer's tokens and the parser's
-    /// productions are one dialect's. A production NewspeakNext changes
-    /// will branch on it; none does yet.
+    /// productions are one dialect's. Every production NewspeakNext
+    /// changes branches on it (`r[syntax.dialect]`).
     dialect: Dialect,
     /// The rule of the label the book's grammar meets where the
     /// expression being parsed cannot begin (`r[syntax.peg]`): the closer

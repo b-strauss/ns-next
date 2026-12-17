@@ -274,15 +274,30 @@ r[syntax.dialect]
 Every production of this chapter holds in both dialects, Newspeak3 and
 NewspeakNext, unless it is written for each dialect, a production marked
 `(Newspeak3)` and one marked `(NewspeakNext)`, each holding in its
-dialect alone. The compilation unit's is, to read a module in the
-dialect its language id selects: NewspeakNext's begins with the language
-id `NewspeakNext`, Newspeak3's with none or another. The class body's,
-the method's, the tuple's and the block's are, NewspeakNext's brackets
-([NewspeakNext](#newspeaknext)) differing from Newspeak3's, and so are
-the types' and the pattern's, NewspeakNext's brackets, its `satisfies`
-before a bound and its closing `>`, which splits no token, differing. The lexical
-structure ([Lexical structure](lexical-structure.md)) is the
-same in both. A code body the debugger evaluates at a stop is read in the
+dialect alone. The two dialects' grammars differ exactly where a rule
+of the section [NewspeakNext](#newspeaknext), a `syntax.next.*` rule,
+says so, and nowhere else: the compilation unit's production, to read a
+module in the dialect its language id selects -- NewspeakNext's begins
+with the language id `NewspeakNext`, Newspeak3's with none or another
+--; a class declaration's header without `=`, its superclass clause
+after `extends`, each mixin application after `with` and a superclass
+clause's receiver in parentheses; a class body's three groups in braces,
+a method's body in braces without `=`, a closure in braces and a tuple
+in brackets, a `[` after a name or a selector opening type arguments and
+anywhere else a tuple; a block type in braces and a tuple type in
+brackets, a bound after `satisfies` in a class's type parameters and a
+where clause's entries, and a closing `>` that splits no token; a `|`
+and a `||` each the token it is, never split; a simultaneous slot
+section's delimiter; an interpolated string; an object literal, parsed
+and refused as a gap; and the contextual words `extends`, `with`,
+`object` and `satisfies`, each a name wherever its rule does not read
+it. Every other rule of this chapter, its refusals and its nesting limit
+among them, holds in both. The lexical structure
+([Lexical structure](lexical-structure.md)) differs likewise exactly
+where a `lex.next.*` rule says so, and the lexer reads a module in the
+dialect it decides before the first token
+([`lex.next.dialect`](lexical-structure.md#r-lex.next.dialect)), the
+parser's. A code body the debugger evaluates at a stop is read in the
 dialect of the module its frame stands in.
 
 r[syntax.module-class-access]

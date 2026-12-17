@@ -31,8 +31,10 @@ directory:
   named; `cargo xtask grammar-blocks` writes them
   (`xtask/src/grammar_blocks.rs`);
 - `lex-file` over three long texts, then the differential run over
-  them, then a chain of 100,000 messages and every kind the nesting
-  limit counts at 128 and 129 levels deep through the grammar's
+  them, then a chain of 100,000 messages in a module of each dialect,
+  every kind the nesting limit counts at 128 and 129 levels deep,
+  NewspeakNext's braces and brackets among them, and a NewspeakNext
+  interpolation 10,000 deep through the grammar's
   differential run, each run refused after 60 seconds
   (`xtask/src/long_inputs.rs`);
 - the differential run, `ns-next-analyzer dump-tokens` over every source
@@ -52,8 +54,9 @@ directory:
   log prints and the variable `NS_NEXT_SYNTAX_SEED` repeats, each walked
   over the table of the dialect its header selects, their near misses,
   and every sequence of up to three tokens over the reduced token
-  alphabet in five frames, a code body read in both dialects and a
-  class header and an instance side in a module of each dialect --
+  alphabet in seven frames, a code body read in both dialects and a
+  class declaration's head, a class header and an instance side in a
+  module of each dialect, each in its dialect's brackets --
   compared as the grammar's differential run compares the sources
   (`xtask/src/generated_programs.rs`);
 - the plugin's `lexerComparisonTest`, once over the generated texts and
@@ -61,8 +64,8 @@ directory:
   `NS_NEXT_GENERATED_LEXER_TEXTS` and
   `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` point at.
 
-On the development machine the group takes about four minutes where
-the model is built, three and a half of them the generated inputs, and
+On the development machine the group takes about seven minutes where
+the model is built, six of them the generated inputs, and
 `lake build` about two minutes more from a clean library.
 
 ## The layout
