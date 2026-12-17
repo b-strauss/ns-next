@@ -257,7 +257,7 @@ impl<'a> Parser<'a> {
         self.push_refusal(
             word.span,
             "object literals are not supported (§5.1.10)",
-            "syntax.gap.object-literal",
+            super::OBJECT_LITERAL_GAP,
         );
         let mut superclass = None;
         let mut mixin_applications = Vec::new();

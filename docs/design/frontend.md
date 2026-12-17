@@ -1197,7 +1197,15 @@ them, since an editor shows each where it stands.
    member after it and the class side too, whether it holds a return, a
    statement or nothing yet. A Newspeak3 statement is never so looked at:
    its member's `= (` continues the expression, which meets the error
-   inside the member.
+   inside the member. For the same reason a NewspeakNext member stands
+   inside no closure or tuple: none holds a member's head, so a member
+   found there is the class's, the group left unclosed above it, as the
+   recovery inside the group ends it there (`inside_block_or_tuple`), and
+   the one `}` that closes a closure and a class's group decides nothing.
+   And an object literal's gap is no error the member search starts from
+   (`Parser::first_broken_place_since`): the parser reads the literal on
+   whole after refusing it, so a complete one, whose `object {` reads as a
+   method's head, keeps the members after it.
 
    Whether the member stands inside a block or a tuple is answered without
    walking the tokens after it: the first closer after a token that closes
@@ -1327,12 +1335,8 @@ or `^dict at:` above `second = ( ^2 )` makes the method `+ second` or
 `a_half_typed_send_before_a_member_starts_the_member_with_its_selector`
 pins the reading. A nested class missing its `)` takes the members after it
 as its own, since nothing but indentation could say otherwise; they
-survive, with their spans. A NewspeakNext closure missing its `}` above
-a member reads the member as its content: the `}` after the member
-closes the closure as well as the class's group, and the member is
-inside a block the statement opened (`inside_block_or_tuple`), which
-NewspeakNext's one closer for both cannot tell apart. An editor folds
-such a file worse, never wrongly. The recovery's known limits are
+survive, with their spans. An editor folds such a file worse, never
+wrongly. The recovery's known limits are
 [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md), [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
 [issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) and [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md).
 

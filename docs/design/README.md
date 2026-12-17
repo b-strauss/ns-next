@@ -492,8 +492,11 @@ then holds the grammar and lexical chapters' generated regions to what
 `lake exe generate-grammar` prints, failing naming each that differs
 (`xtask/src/grammar_blocks.rs`; [formal-model.md](formal-model.md), "The
 book"), and then the compiled lexer, `lake exe lex-file`, over a comment
-nested 10,000 deep, an identifier of one mebibyte and a mebibyte of
-signed numbers, its pieces checked and the three compared with
+nested 10,000 deep, an identifier of one mebibyte, a mebibyte of
+signed numbers, a NewspeakNext multi-line string of a mebibyte, a
+NewspeakNext string interpolated 10,000 deep and a NewspeakNext
+multi-line string of 16,384 lines with an interpolation on each, its
+pieces checked and the six compared with
 `ns-syntax`, then a chain of 100,000 messages in a module of each
 dialect, every kind the nesting limit counts at 128 and 129 levels deep,
 NewspeakNext's braces and brackets among them, and a NewspeakNext
@@ -520,8 +523,8 @@ three tokens over a reduced alphabet in a code body read in both
 dialects and in a module of each dialect, each
 read back as its tree where the model claims it, written at every run
 and never committed, compared as the sources are, and then both by the
-plugin's `lexerComparisonTest`, the generated inputs about three and a
-half minutes of the gate's four where the model is built
+plugin's `lexerComparisonTest`, the generated inputs about six minutes
+of the gate's seven where the model is built
 ([formal-model.md](formal-model.md), "The differential run";
 `xtask/src/generated_texts.rs`, `xtask/src/generated_programs.rs`); the commit
 group needs no Lean, so it is a group of its own, run at a commit

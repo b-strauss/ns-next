@@ -197,10 +197,15 @@ impl<'a> Parser<'a> {
     fn parse_statement(&mut self) -> Option<Expression> {
         let checkpoint = self.checkpoint();
         let expression = self.parse_expression();
-        let (first_error, dropped) = match self.first_derivation_failure_since(checkpoint) {
+        let (first_error, dropped) = match self.first_broken_place_since(checkpoint) {
             Some(first_error) => (first_error, self.first_derivation_failure(checkpoint)),
-            None => match self.unended_statement() {
-                Some(unended) => (unended.span.start, Some(unended)),
+            None => match self.unended_statement(checkpoint) {
+                // An object literal's gap before it is still the first
+                // failure `parse` names.
+                Some(unended) => (
+                    unended.span.start,
+                    self.first_derivation_failure(checkpoint).or(Some(unended)),
+                ),
                 None => return Some(expression),
             },
         };
@@ -271,10 +276,10 @@ impl<'a> Parser<'a> {
     /// `second { ^2 }` reading `^1 second`, where Newspeak3's `= (` takes
     /// the member's body into the statement and meets the error inside it.
     /// The refusal is the one the body reports where it finds no member
-    /// (`parse_code_body`), under the rule of the body's closer, kept as
-    /// the statement's dropped failure. Newspeak3's statements answer
-    /// `None`: their recovery is as it was.
-    fn unended_statement(&mut self) -> Option<Diagnostic> {
+    /// (`parse_code_body`), its message and the rule of the body's closer,
+    /// kept as the statement's dropped failure. Newspeak3's statements
+    /// answer `None`: their recovery is as it was.
+    fn unended_statement(&mut self, checkpoint: super::Checkpoint) -> Option<Diagnostic> {
         if self.dialect != Dialect::NewspeakNext
             || self.at_kind(TokenKind::Dot)
             || self.at_body_close()
@@ -283,14 +288,23 @@ impl<'a> Parser<'a> {
             return None;
         }
         let token = self.current();
-        Some(Diagnostic::refusal(
-            token.span,
+        let after_return = checkpoint
+            .position
+            .checked_sub(1)
+            .and_then(|before| self.tokens.get(before))
+            .is_some_and(|before| before.kind == TokenKind::Caret);
+        let message = if after_return {
             format!(
-                "expected `.` or the end of the body, found {}",
+                "expected the end of the body after a return (§7.2), found {}",
                 self.found(token)
-            ),
-            self.closer_rule,
-        ))
+            )
+        } else {
+            format!(
+                "expected `.` between statements, found {}",
+                self.found(token)
+            )
+        };
+        Some(Diagnostic::refusal(token.span, message, self.closer_rule))
     }
 
     /// The first position, from `first` up to the statement's first error,
@@ -338,8 +352,17 @@ impl<'a> Parser<'a> {
     /// passed over in one step ([`FreeClosers`]): walked token by token, it
     /// is the rest of the class for every member found, and a run of
     /// members spent the recovery's budget on walking instead of on finding
-    /// them.
+    /// them. In NewspeakNext no member stands inside one: answers `false`.
     fn inside_block_or_tuple(&mut self, opened: &OpenGroups, end: u32) -> bool {
+        // No NewspeakNext member's head stands in an expression -- no
+        // expression goes on at a `{` after a name or a selector -- so a
+        // member found in a closure or a tuple the statement opened is the
+        // class's, that group left unclosed above it, as the recovery
+        // inside the group ends it there; and a closure's `}` is the
+        // class's too, which no closer could tell apart.
+        if self.dialect == Dialect::NewspeakNext {
+            return false;
+        }
         // The walk ends at an end of input: the real one, or the member a
         // recovering re-parse around this statement reads as one.
         let stop = self

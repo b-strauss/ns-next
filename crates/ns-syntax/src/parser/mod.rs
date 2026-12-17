@@ -393,6 +393,25 @@ impl<'a> Parser<'a> {
             .map(|index| self.diagnostics[index].span.start)
     }
 
+    /// Where the first derivation failure since `checkpoint` starts that
+    /// leaves the text broken for the editor's recovery: as
+    /// [`Parser::first_derivation_failure_since`], but past an object
+    /// literal's gap ([`OBJECT_LITERAL_GAP`]), after which the parser reads
+    /// the literal on whole, so that a complete object literal is no
+    /// reason to look for a member the statement swallowed -- its `object
+    /// {` reads as a method's head -- and the members after it stay
+    /// members.
+    pub(super) fn first_broken_place_since(&self, checkpoint: Checkpoint) -> Option<u32> {
+        self.diagnostics[checkpoint.diagnostics..]
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.severity == crate::diagnostic::Severity::Error
+                    && !is_condition(diagnostic)
+                    && diagnostic.rule != OBJECT_LITERAL_GAP
+            })
+            .map(|diagnostic| diagnostic.span.start)
+    }
+
     /// The index in `diagnostics` of the first diagnostic since
     /// `checkpoint` that fails a derivation, as
     /// [`Parser::first_derivation_failure_since`] counts one.
@@ -806,6 +825,11 @@ impl<'a> Parser<'a> {
 /// The rule a NewspeakNext slot section is refused under where its
 /// productions stop deriving (`r[syntax.next.slot-section]`).
 pub(super) const NEXT_SLOT_SECTION: &str = "syntax.next.slot-section";
+
+/// The rule a NewspeakNext object literal is refused under where it
+/// begins, the parser reading it on whole for the editor
+/// (`r[syntax.gap.object-literal]`).
+pub(super) const OBJECT_LITERAL_GAP: &str = "syntax.gap.object-literal";
 
 /// §4.1's reserved words, which no program may use as an ordinary identifier.
 /// The rule a reserved word where a name stands is refused under, a side

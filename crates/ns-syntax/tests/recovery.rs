@@ -1427,3 +1427,93 @@ fn a_half_typed_newspeak_next_method_keeps_the_members_after_it() {
         assert_eq!(refused, "syntax.next.method", "{unfinished:?}");
     }
 }
+
+/// A NewspeakNext closure the file leaves open above the next member, as
+/// a return's value or an argument: the closure ends at the member, which
+/// no expression could hold, and the method being typed keeps every member
+/// after it and the class side, as Newspeak3's open block does.
+// spec: syntax.next.block
+// spec: syntax.next.method
+#[test]
+fn an_unclosed_newspeak_next_closure_keeps_the_members_after_it() {
+    for unfinished in ["^{:x | x", "x do: {:each | each foo", "^[1. {"] {
+        let source = formatdoc! {"
+            NewspeakNext
+            class Module {{}} {{
+              first {{ {unfinished}
+              second {{ ^2 }}
+              third {{ ^3 }}
+            }} : {{
+              fourth {{ ^4 }}
+            }}
+        "};
+        let (module, _, _) = half_written(&source);
+        assert_eq!(
+            method_names(&module.root_class.instance_side),
+            ["first", "second", "third"],
+            "{unfinished:?}"
+        );
+        let class_side = module.root_class.class_side.as_ref().expect("a class side");
+        assert_eq!(method_names(class_side), ["fourth"], "{unfinished:?}");
+    }
+}
+
+/// A complete object literal is refused as the gap it is, its members
+/// read whole, and no method is made of its `object {`: the class keeps
+/// the members after it -- as a return's value, after `extends`, as an
+/// argument and inside a closure.
+// spec: syntax.gap.object-literal
+// spec: syntax.next.object-literal
+#[test]
+fn a_complete_object_literal_keeps_the_members_after_it() {
+    for literal in [
+        "^object {} {}",
+        "^object extends Object {} { m { ^1 } }",
+        "^x at: object {} {}",
+        "^{ object {} {} }",
+    ] {
+        let source = formatdoc! {"
+            NewspeakNext
+            class A {{}} {{
+              m {{ {literal} }}
+              n {{ ^2 }}
+            }}
+        "};
+        let (module, rules, refused) = half_written(&source);
+        assert_eq!(
+            method_names(&module.root_class.instance_side),
+            ["m", "n"],
+            "{literal:?}: {rules:?}"
+        );
+        assert_eq!(rules, ["syntax.gap.object-literal"], "{literal:?}");
+        assert_eq!(refused, "syntax.gap.object-literal", "{literal:?}");
+    }
+}
+
+/// The refusal a NewspeakNext statement meets at a member's `{` says what
+/// the body expected there: the end of the body after a return, a `.`
+/// between statements.
+// spec: syntax.next.method
+#[test]
+fn a_newspeak_next_statement_ended_at_a_member_says_what_was_expected() {
+    for (unfinished, expected) in [
+        ("^1", "expected the end of the body after a return (§7.2)"),
+        ("x foo", "expected `.` between statements"),
+    ] {
+        let source = formatdoc! {"
+            NewspeakNext
+            class Module {{}} {{
+              first {{ {unfinished}
+              second {{ ^2 }}
+            }}
+        "};
+        let Err(diagnostics) = ns_syntax::parse(&source) else {
+            panic!("`parse` accepts {unfinished:?}");
+        };
+        assert!(
+            diagnostics[0].message.starts_with(expected),
+            "{unfinished:?}: {}",
+            diagnostics[0].message
+        );
+    }
+}

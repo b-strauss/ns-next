@@ -328,8 +328,12 @@ and `extends`, `with`, `object` and `satisfies` contextual words, each
 a name wherever two tokens do not make it the word
 ([`syntax.next.unreserved-word`](../language/grammar.md#r-syntax.next.unreserved-word)).
 A NewspeakNext module means what the Newspeak3 module written the same
-way in Newspeak3's syntax means, but for a clause's parenthesized
-receiver, which has no Newspeak3 form. Newspeak3 stays as it is, and
+way in Newspeak3's syntax means, but for the constructs that have no
+Newspeak3 form: a clause's parenthesized receiver and an interpolated
+string, each today a gap raised where it runs
+([`semantics.gap.parenthesized-receiver`](../language/semantics.md#r-semantics.gap.parenthesized-receiver),
+[`semantics.gap.interpolation`](../language/semantics.md#r-semantics.gap.interpolation)).
+Newspeak3 stays as it is, and
 both dialects are read for good.
 **Why:** most of the rules Newspeak3's grammar needs beyond a plain
 reading come from delimiters that mean several things -- `=` before a

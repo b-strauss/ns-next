@@ -30,7 +30,7 @@ directory:
   with what `lake exe generate-grammar` prints, each that differs
   named; `cargo xtask grammar-blocks` writes them
   (`xtask/src/grammar_blocks.rs`);
-- `lex-file` over three long texts, then the differential run over
+- `lex-file` over six long texts, then the differential run over
   them, then a chain of 100,000 messages in a module of each dialect,
   every kind the nesting limit counts at 128 and 129 levels deep,
   NewspeakNext's braces and brackets among them, and a NewspeakNext
