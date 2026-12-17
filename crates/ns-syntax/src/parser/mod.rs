@@ -2,6 +2,7 @@
 
 mod declaration;
 mod expression;
+mod skeleton;
 mod tokens;
 mod types;
 
@@ -88,6 +89,9 @@ pub struct Parser<'a> {
     /// closer its last method took is the side's around it
     /// (`Parser::at_member_of_enclosing_side`).
     member_scopes: Vec<Option<u32>>,
+    /// The class skeleton's answers (`skeleton::Skeleton`), decided at
+    /// their first question.
+    skeleton: skeleton::Skeleton,
     /// Whether a class declaration whose name an `=` and a name follow
     /// was read with a message pattern (`parse_class_declaration`), keyed
     /// by the offset of that `=`, the innermost bound after it and the
@@ -208,6 +212,7 @@ impl<'a> Parser<'a> {
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
             member_scopes: Vec::new(),
+            skeleton: skeleton::Skeleton::default(),
             class_readings: std::collections::HashMap::new(),
             mixin_word_depth: None,
             slot_section_readings: std::collections::HashMap::new(),

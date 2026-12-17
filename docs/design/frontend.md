@@ -1229,13 +1229,14 @@ them, since an editor shows each where it stands.
    statement closed again can stand before the member it swallowed,
    `^{ class {} }` above `second { ^2 }`. A class side begins at a `: {`
    that stands after a `}` where a member of the side being read may
-   stand, and on the top-level class's instance side only where the
-   group it opens ends the text (`Parser::at_class_side_start`): a body,
-   a balanced skip and an instance side's members end there, refused as
-   any token no member begins with, so a method that took its side's `}`
-   leaves the class side the class's. A `: {` is no class side by its
-   tokens alone: a block type whose parameter is a block type,
-   `{:{:Integer} | Integer}`, holds one inside the groups it stands in.
+   stand (`Parser::at_class_side_start`): a body, a balanced skip and an
+   instance side's members end there, refused as any token no member
+   begins with, so a method that took its side's `}` leaves the class
+   side the class's. A `: {` is no class side by its tokens alone: a
+   block type whose parameter is a block type, `{:{:Integer} :{:Integer}
+   | Integer}`, holds one, the `}` before it closing a group whose
+   opening bracket follows a `:` or a `<`, which no side's and no body's
+   does (`Parser::closes_a_type`).
    A `)` that ends a NewspeakNext method's body closes nothing, and is
    skipped with the rest of it. A slot section the text leaves open ends
    at a member start. An
@@ -1249,25 +1250,77 @@ them, since an editor shows each where it stands.
    after it stays the enclosing construct's.
 
    A lost closer leaves members the text's structure still places, and
-   the recovery reads them there (`Parser::recovers_lost_closers`). A
-   nested class whose header lost its closer ends the header at the
-   member after it, as a statement ends at one: the side around the class
-   holds that member. A class side holds methods only, so a class side
-   whose last method took its closer ends at a nested class or a lazy
-   slot the side around the class may hold, which holds it and what
-   follows (`Parser::at_member_of_enclosing_side`). Nothing stands after
-   the top-level class, so the members after a closer that ended one of
-   its sides early -- a block's or a closure's opening bracket taken away
-   above it -- are its own, the text before them passed over, and its
-   class side after them stays its class side
-   (`Parser::read_members_after_root`); `parse` names the tokens after the
-   class where the reference parser does. A temporaries' or a nested
-   side's slot section the text leaves open ends at a member start, in
+   the recovery reads them there (`Parser::recovers_lost_closers`). The
+   rule it follows, by the user's decision, is one class skeleton: where
+   a class's groups end -- its header, its instance side and its class
+   side -- is decided from §6's shape of a class and from the member
+   heads the text holds, by its tokens and never by its layout, once per
+   parse and at the first question (`parser/skeleton.rs`). A header
+   keeps its closer when the group it opens closes and the instance
+   side's opening bracket follows. Otherwise the closer it takes is a
+   later group's, and the header ends before the first group at its top
+   level that holds a member's head at its own top level -- the instance
+   side, the heads before it the header's initializer expressions -- or
+   else before the first member's head at its top level, or the empty
+   group right before that head, an empty instance side
+   (`Parser::header_end`). The level is the header's from where its
+   initializer expressions begin -- the level around the class where
+   the text lost the header's opening bracket -- and ends at the next
+   nested class, whose groups are its own, so a run of damaged headers
+   walks each token once. No initializer expression holds a member's
+   head: in NewspeakNext no expression goes on at a `{` after a name or
+   a selector, and in Newspeak3 a head, `m = ( … )`, is a member's only
+   where it parses as one through its closer
+   (`Parser::speculative_member_end`). An object literal's class body is
+   a side of its own, never the instance side of the class around it. So
+   `class G { | x | m { ^1 } } class H {} { … }` is the class `G` with
+   the method `m`, and the class `H` and every member after it stand in
+   the side around `G`, where the text places them; two headers that
+   lost their closers each end at their own members. `parse` keeps the
+   refusal the header read without the skeleton meets first in front of
+   the recovery's (`keep_plain_header_failure`), so that its first
+   diagnostic is the book's label.
+
+   A class side holds methods only, so a class side whose last method
+   took its closer ends at a nested class or a lazy slot the side around
+   the class may hold, which holds it and what follows
+   (`Parser::at_member_of_enclosing_side`); on the top-level class's
+   class side, which no side surrounds, such a member is the class's
+   instance side's. Nothing stands after the top-level class, so the
+   members after a closer that ended one of its sides early -- a block's
+   or a closure's opening bracket taken away above it -- are its own
+   (`Parser::read_members_after_root`): a `: {` after a closer begins its
+   class side where it has none, the methods right after its class side
+   are the class side's, and a nested class or a lazy slot, with every
+   member after it, the instance side's; a group that holds members is
+   read as a side's, the class side's after a `:`; what no member begins
+   with between them is passed over. `parse` names the tokens after the class
+   where the reference parser does. A temporaries' or a nested side's
+   slot section the text leaves open ends at a member start, in
    Newspeak3 at one no slot definition derives as, since a method's
-   `= (` is also a slot's initializer in parentheses. In NewspeakNext
-   these hold for `parse_for_editor` and for `parse`, whose first
-   diagnostic they leave as it is; in Newspeak3, by the user's decision,
-   for `parse_for_editor` alone, with the class side's start and the
+   `= (` is also a slot's initializer in parentheses; a slot that ends at
+   the section's bar with only its `.` missing is a slot there, one that
+   ends at a closer the method `public chain = ( … ) )` after a section
+   the text left open (`Parser::slot_fails_here`). For the editor a slot's
+   initializer that ends at neither its `.` nor the section's end lost
+   its `.` where a slot definition derives from a word inside it at its
+   own level, one with an access modifier, a type or an initializer:
+   `'a' public protected ::= 'b'.` is the initializer `'a'` and the slot
+   `public protected`, and `| a ::= 1 b ::= 2 c ::= 3. |` three slots
+   (`Parser::parse_section_slot_initializer`). A text that
+   derives as one initializer, `x = 3 y = 4.`, is valid Newspeak and
+   stays one, as `parse` reads it. A simultaneous section that fails
+   only by a slot's `.` missing before its closing bars is the section
+   the text holds, `|| header = 1 ||` never an empty section before an
+   initializer expression (`Parser::only_slot_dots_missing_since`). A
+   NewspeakNext body whose first token is a bar that begins a binary
+   method of the side, `|| other {`, holds no temporaries: no section
+   holds a `{` after its first name, so the body lost its closer before
+   the method (`Parser::parse_temporaries`). In NewspeakNext these hold
+   for `parse_for_editor` and for `parse`, whose tree and first
+   diagnostic they leave as they are, the slots' and the bar's for the
+   editor alone; in Newspeak3, by the user's decision, for
+   `parse_for_editor` alone, with the class side's start and the
    statement that stops unended (`Parser::unended_statement`), so that
    `parse`'s Newspeak3 tree and diagnostics stay as they are.
 
@@ -1384,35 +1437,41 @@ them, since an editor shows each where it stands.
    ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
 Damage to one method of a well-formed module keeps decision 16's two
-properties and every member of every class the method does not overlap:
+properties and every member of every class the method does not overlap,
+in its class, its side and its kind, and invents none:
 `crates/ns-syntax/tests/recovery.rs`'s
 `damage_to_one_newspeak_next_method_keeps_every_other_member` and
 `damage_to_one_newspeak3_method_keeps_every_other_member` take each token
 of each method's body away, cut each body off after each token and take
-each method's closer away, over the goldens of the syntax and the
-fixtures `parse` accepts, NewspeakNext's but for object literals, and
-modules written for them. They leave out only the damage whose text
-holds both readings, where only the layout tells them apart, each named
-with its reason in the test (`damage_of`): an opening bracket taken away
-in a nested class, whose closer then closes the method early and the
-side at the method's own closer, so that what followed is the enclosing
-side's as written -- in the top-level class, after which nothing stands,
-the damage is made; a body left open in the last member of a nested
-class's instance side with no class side after it, which takes the
-side's closer, its missing closer anywhere up to the end of the text; in
-the last method of a nested class's class side, the methods right after
-the class, which the class side could hold, the nested class or lazy
-slot after them being the enclosing side's -- unless none follows and
-the enclosing side is itself nested; in an object literal, a cut, after
-which the literal and the method's side could both hold what follows,
-and a closer taken away in its header, in the last member of a side or
-of an instance side's own with no class side after it, which leaves the
-literal's side open over what follows; and the member after the method
-where its head joins the unended text -- a lazy slot, `lazy x = e`
-being messages to it, a unary head after a keyword or a binary
-selector, which together are a keyword or a binary method's head, and a
-binary method named with a `|`, which after a body's opening bracket
-opens temporaries.
+each method's closer away, and take away each class header's closer,
+each class side's closer, the header closers of each two nested classes
+of one side together and the `.` after each header slot's initializer,
+over the goldens of the syntax and the fixtures `parse` accepts,
+NewspeakNext's but for object literals, and modules written for them.
+`a_lost_closer_leaves_every_member_where_the_text_places_it` holds the
+shapes the reviews named to the structure each must keep. The property
+tests leave a member free only where the text holds both readings and
+only the layout tells them apart, each named with its reason in the
+test (`damage_of`, `class_damage_of`, `check_damage`): an opening
+bracket taken away in a nested class, whose closer then closes the
+method early, so that the members after it may stand in the side or the
+enclosing side but must stand in one; a body left open in the last
+member of a nested class's instance side with no class side after it,
+which takes the side's closer, its missing closer anywhere up to the end
+of the text; in the last method of a nested class's class side, the
+methods right after the class, which the class side could hold, the
+nested class or lazy slot after them being the enclosing side's --
+unless none follows and the enclosing side is itself nested; in an
+object literal, a cut, after which the literal and the method's side
+could both hold what follows, and a closer taken away in its header, in
+the last member of a side or of an instance side's own with no class
+side after it, which leaves the literal's side open over what follows;
+the member after the method where its head joins the unended text -- a
+lazy slot, `lazy x = e` being messages to it, and a unary head after a
+keyword or a binary selector, which together are a keyword or a binary
+method's head; and a slot whose initializer the slot before it, its `.`
+taken away, derives over, `x = 3 y = 4.`, a valid initializer `parse`
+reads so.
 
 A half-written NewspeakNext module keeps decision 16's two properties
 ([formal-model.md](formal-model.md)), and its class:

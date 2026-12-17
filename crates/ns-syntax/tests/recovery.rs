@@ -1703,15 +1703,31 @@ fn damage_keeps_every_other_member(modules: Vec<(String, String)>) {
         let module = ns_syntax::parse_for_editor(&source).module;
         let members = members_by_place(&module);
         let tokens = ns_syntax::lex(&source).unwrap_or_else(|_| panic!("{name} lexes"));
-        for method in methods_of(&module) {
-            for (damage, text, exempt) in damage_of(&source, &tokens, &method) {
+        for mut method in methods_of(&module) {
+            if !method.in_root {
+                method.after = members
+                    .iter()
+                    .filter(|(_, _, span)| span.start >= method.span.end)
+                    .map(|(_, _, span)| *span)
+                    .collect();
+            }
+            for damaged in damage_of(&source, &tokens, &method) {
                 cases += 1;
-                if let Some(failure) = check_damage(&text, &members, method.span, &exempt) {
+                if let Some(failure) = check_damage(&damaged, &members) {
                     failures.push(format!(
-                        "{name}, the method at {}, {damage}: {failure}\n{text}",
-                        method.span.start
+                        "{name}, the method at {}, {}: {failure}\n{}",
+                        method.span.start, damaged.damage, damaged.text
                     ));
                 }
+            }
+        }
+        for damaged in class_damage_of(&source, &tokens, &module) {
+            cases += 1;
+            if let Some(failure) = check_damage(&damaged, &members) {
+                failures.push(format!(
+                    "{name}, {}: {failure}\n{}",
+                    damaged.damage, damaged.text
+                ));
             }
         }
     }
@@ -1730,11 +1746,11 @@ fn damage_keeps_every_other_member(modules: Vec<(String, String)>) {
 /// tells them apart:
 ///
 /// - An opening bracket taken away in a nested class: the closer that
-///   closed its group is free, the brace structure ends the method there
-///   and its side at the method's own closer, and what followed the
-///   method is the enclosing side's in the text as written. In the
-///   top-level class nothing may stand after the class, so the members
-///   are its own, and the damage is made.
+///   closed its group closes the method there, and the method's own
+///   closer then closes the side early or is the side's own, so the
+///   members after the method are the side's or the enclosing side's,
+///   kept in either. In the top-level class nothing may stand after the
+///   class, so the members are its own, in their place.
 /// - The body left open -- a closer taken away, the body cut off, or its
 ///   own closer taken away -- in the last member of a nested class's
 ///   instance side with no class side after it: the body then ends at the
@@ -1755,11 +1771,7 @@ fn damage_keeps_every_other_member(modules: Vec<(String, String)>) {
 ///   over what follows.
 /// - The member after the method where the method's unended text reads it
 ///   as its own (`NextMember::joins`).
-fn damage_of(
-    source: &str,
-    tokens: &[ns_syntax::Token],
-    method: &DamagedMethod,
-) -> Vec<(String, String, Vec<ns_syntax::Span>)> {
+fn damage_of(source: &str, tokens: &[ns_syntax::Token], method: &DamagedMethod) -> Vec<Damaged> {
     use ns_syntax::TokenKind;
     let (open, close) = (method.open, method.close);
     let inside: Vec<_> = tokens
@@ -1814,17 +1826,17 @@ fn damage_of(
     for (index, token) in inside.iter().enumerate() {
         let before = index.checked_sub(1).map(|before| inside[before]);
         let taken_away = if opening(token.kind) {
-            method.in_root.then(Vec::new)
+            Some((Vec::new(), method.after.clone()))
         } else if closing(token.kind) {
             if left_open_in_literal(token.span.start) {
                 None
             } else {
-                left_open.clone()
+                left_open.clone().map(|exempt| (exempt, Vec::new()))
             }
         } else {
-            Some(Vec::new())
+            Some((Vec::new(), Vec::new()))
         };
-        if let Some(exempt) = taken_away {
+        if let Some((exempt, movable)) = taken_away {
             let ends_on = if index + 1 == inside.len() {
                 before
             } else {
@@ -1833,7 +1845,9 @@ fn damage_of(
             damaged.push((
                 format!("without the token at {}", token.span.start),
                 replaced(source, token.span.start, token.span.end, " "),
+                method.span.end,
                 exempt,
+                movable,
                 ends_on,
             ));
         }
@@ -1843,7 +1857,9 @@ fn damage_of(
             damaged.push((
                 format!("cut off at {}", token.span.start),
                 replaced(source, token.span.start, close.end, ""),
+                token.span.start,
                 exempt,
+                Vec::new(),
                 before,
             ));
         }
@@ -1852,21 +1868,246 @@ fn damage_of(
         damaged.push((
             "without its closer".to_string(),
             replaced(source, close.start, close.end, " "),
+            method.span.end,
             exempt,
+            Vec::new(),
             inside.last().copied(),
         ));
     }
     damaged
         .into_iter()
-        .map(|(damage, text, mut exempt, ends_on)| {
-            if let Some(next) = &method.next
-                && next.joins(ends_on.map(|token| text_of(source, *token)))
-            {
-                exempt.push(next.span);
-            }
-            (damage, text, exempt)
-        })
+        .map(
+            |(damage, text, damaged_end, mut exempt, movable, ends_on)| {
+                let last = ends_on.map(|token| text_of(source, *token));
+                let mut joined = None;
+                if let Some(next) = &method.next
+                    && next.joins(last)
+                {
+                    exempt.push(next.span);
+                    joined = last.map(|selector| format!("method {selector}"));
+                }
+                Damaged {
+                    damage,
+                    text,
+                    damaged: method.span,
+                    damaged_end,
+                    exempt,
+                    movable,
+                    joined,
+                }
+            },
+        )
         .collect()
+}
+
+/// A damaged text and what `check_damage` holds it to.
+struct Damaged {
+    /// What the damage did.
+    damage: String,
+    text: String,
+    /// What the damage touched in the original: a member inside it is
+    /// none the text must keep.
+    damaged: ns_syntax::Span,
+    /// Where the damaged part ends in `text`: a member that starts in it
+    /// is that part's own text read as one, never one invented elsewhere.
+    damaged_end: u32,
+    /// The members the text may read as another side's or as its own
+    /// text, each named where `damage_of` makes it.
+    exempt: Vec<ns_syntax::Span>,
+    /// The members the text keeps, of their kind and name, in a place the
+    /// damage leaves open.
+    movable: Vec<ns_syntax::Span>,
+    /// A member the text may hold that the original does not: the method
+    /// an unended statement's last selector makes of the member after it
+    /// (`NextMember::joins`).
+    joined: Option<String>,
+}
+
+/// The damage to a class rather than to one method, which
+/// `damage_of` makes: each class's header's closer taken away, each class
+/// side's closer taken away, the header's closers of each two nested
+/// classes of one side taken away together, and the `.` after each header
+/// slot's initializer taken away. A class side's closer taken away leaves
+/// it open over what follows, as a body left open in its last method does
+/// (`damage_of`): the methods right after a nested class are exempt, and
+/// the damage is left out where only methods follow and the side around
+/// the class is itself nested. A slot's `.` taken away can leave a text
+/// whose slot's initializer derives over the next slot, which then has
+/// two readings (`check_damage`).
+fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -> Vec<Damaged> {
+    /// A class `class_damage_of` damages.
+    struct Damageable {
+        /// Its header's opening bracket.
+        header: Option<ns_syntax::Span>,
+        class_side_close: Option<ns_syntax::Span>,
+        /// The `.` after each header slot's initializer.
+        slot_dots: Vec<ns_syntax::Span>,
+        /// The members after it in the side around it, and whether that
+        /// side is the top-level class's; `None` for the top-level class.
+        after_class: Option<(Vec<NextMember>, bool)>,
+        /// The side around it, by its index among the sides walked.
+        side: Option<usize>,
+    }
+    fn walk(
+        class: &ns_syntax::ast::ClassDeclaration,
+        after_class: Option<(Vec<NextMember>, bool)>,
+        side: Option<usize>,
+        sides: &mut usize,
+        tokens: &[ns_syntax::Token],
+        found: &mut Vec<Damageable>,
+    ) {
+        let slot_dots = class
+            .instance_side
+            .header_slots
+            .iter()
+            .filter(|slot| slot.initializer.is_some())
+            .filter_map(|slot| {
+                tokens
+                    .iter()
+                    .find(|token| {
+                        token.kind == ns_syntax::TokenKind::Dot && token.span.end == slot.span.end
+                    })
+                    .map(|token| token.span)
+            })
+            .collect();
+        let in_root = after_class.is_none();
+        found.push(Damageable {
+            header: class
+                .instance_side
+                .delimiters
+                .map(|delimiters| delimiters.open),
+            class_side_close: class
+                .class_side
+                .as_ref()
+                .and_then(|body| body.delimiters)
+                .and_then(|delimiters| delimiters.close),
+            slot_dots,
+            after_class,
+            side,
+        });
+        let own = *sides;
+        *sides += 1;
+        for (index, member) in class.instance_side.members.iter().enumerate() {
+            if let ns_syntax::ast::Member::Class(nested) = member {
+                let after = class.instance_side.members[index + 1..]
+                    .iter()
+                    .map(next_member_of)
+                    .collect();
+                walk(
+                    nested,
+                    Some((after, in_root)),
+                    Some(own),
+                    sides,
+                    tokens,
+                    found,
+                );
+            }
+        }
+    }
+    // The closer of the group whose opening bracket is at `open`.
+    let closer = |open: ns_syntax::Span| {
+        let first = tokens.iter().position(|token| token.span == open)?;
+        let opening = tokens[first].kind;
+        let mut depth = 0usize;
+        for token in &tokens[first..] {
+            if token.kind == opening {
+                depth += 1;
+            } else if Some(token.kind) == closer_of(opening) {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(token.span);
+                }
+            }
+        }
+        None
+    };
+    let mut classes = Vec::new();
+    walk(&module.root_class, None, None, &mut 0, tokens, &mut classes);
+    let damaged_at = |damage: String, spans: &[ns_syntax::Span], exempt: Vec<ns_syntax::Span>| {
+        let mut text = source.to_string();
+        for span in spans {
+            text = replaced(&text, span.start, span.end, " ");
+        }
+        Damaged {
+            damage,
+            text,
+            damaged: spans[0],
+            damaged_end: spans[0].end,
+            exempt,
+            movable: Vec::new(),
+            joined: None,
+        }
+    };
+    let mut damaged = Vec::new();
+    let headers: Vec<_> = classes
+        .iter()
+        .map(|class| class.header.and_then(closer))
+        .collect();
+    for (class, header) in classes.iter().zip(&headers) {
+        if let Some(header) = header {
+            damaged.push(damaged_at(
+                format!("without the header's closer at {}", header.start),
+                &[*header],
+                Vec::new(),
+            ));
+        }
+        if let Some(close) = class.class_side_close {
+            let exempt = match &class.after_class {
+                None => Some(Vec::new()),
+                Some((after, enclosing_is_root)) => {
+                    let methods: Vec<_> = after
+                        .iter()
+                        .take_while(|member| member.method)
+                        .map(|member| member.span)
+                        .collect();
+                    (methods.len() < after.len() || *enclosing_is_root).then_some(methods)
+                }
+            };
+            if let Some(exempt) = exempt {
+                damaged.push(damaged_at(
+                    format!("without the class side's closer at {}", close.start),
+                    &[close],
+                    exempt,
+                ));
+            }
+        }
+        for dot in &class.slot_dots {
+            damaged.push(damaged_at(
+                format!("without the slot's `.` at {}", dot.start),
+                &[*dot],
+                Vec::new(),
+            ));
+        }
+    }
+    for (first, (first_class, first_header)) in classes.iter().zip(&headers).enumerate() {
+        for (second_class, second_header) in classes.iter().zip(&headers).skip(first + 1) {
+            if let (Some(side), Some(one), Some(other)) =
+                (first_class.side, first_header, second_header)
+                && second_class.side == Some(side)
+            {
+                damaged.push(damaged_at(
+                    format!(
+                        "without the header's closers at {} and {}",
+                        one.start, other.start
+                    ),
+                    &[*one, *other],
+                    Vec::new(),
+                ));
+            }
+        }
+    }
+    damaged
+}
+
+/// The bracket that closes a group `kind` opens, if it opens one.
+fn closer_of(kind: ns_syntax::TokenKind) -> Option<ns_syntax::TokenKind> {
+    use ns_syntax::TokenKind;
+    match kind {
+        TokenKind::LeftParenthesis => Some(TokenKind::RightParenthesis),
+        TokenKind::LeftBracket => Some(TokenKind::RightBracket),
+        TokenKind::LeftBrace => Some(TokenKind::RightBrace),
+        _ => None,
+    }
 }
 
 /// `source` with the bytes from `start` to `end` replaced by `with`.
@@ -1875,15 +2116,19 @@ fn replaced(source: &str, start: u32, end: u32, with: &str) -> String {
     format!("{}{with}{}", &source[..start], &source[end..])
 }
 
-/// What fails decision 16's properties or a member the damage left alone,
-/// for `text`, the damaged method spanning `damaged` in the original; the
-/// members at `exempt` are ones the text may read as another side's.
+/// What fails decision 16's properties, a member the damage left alone
+/// lost or found in another place -- another class, another side, or as
+/// another kind of member -- or a member the original does not have, for
+/// the damaged text `damaged`. `members` are the original's
+/// (`members_by_place`). A member inside the damaged part is none the text
+/// must keep; one the text has that starts in the damaged part is that
+/// part's text read as one; and the members `damaged.exempt` names, with
+/// the damaged member itself, may stand anywhere.
 fn check_damage(
-    text: &str,
+    damaged: &Damaged,
     members: &[(String, String, ns_syntax::Span)],
-    damaged: ns_syntax::Span,
-    exempt: &[ns_syntax::Span],
 ) -> Option<String> {
+    let text = &damaged.text;
     let editor = ns_syntax::parse_for_editor(text);
     match ns_syntax::parse(text) {
         Ok(module) => {
@@ -1899,23 +2144,115 @@ fn check_damage(
         }
         Err(_) => {}
     }
-    let recovered = members_by_place(&editor.module);
-    let lost: Vec<_> = members
+    let inside = |span: &ns_syntax::Span| {
+        damaged.damaged.start <= span.start && span.end <= damaged.damaged.end
+    };
+    let mut recovered: Vec<Option<(String, String, ns_syntax::Span)>> =
+        members_by_place(&editor.module)
+            .into_iter()
+            .map(Some)
+            .collect();
+    let mut take = |place: &str, member: &str| {
+        recovered
+            .iter_mut()
+            .find(|found| {
+                found
+                    .as_ref()
+                    .is_some_and(|(other_place, other, _)| other_place == place && other == member)
+            })
+            .map(Option::take)
+            .is_some()
+    };
+    let free = |span: &ns_syntax::Span| {
+        inside(span) || damaged.exempt.contains(span) || damaged.movable.contains(span)
+    };
+    // A slot's `.` taken away can leave slots with two readings:
+    // `| x = 3 y = 4. |` is the slots `x = 3` and `y = 4` with a `.` lost,
+    // or the one slot `x = (3 y) = 4`, and `side = length public scale =
+    // (1 + 1).` the slot `side = length` before `public scale`, or one
+    // initializer sending `public` and `scale` to `length`. Both derive,
+    // `parse` reads the second, and the editor reads what `parse` does
+    // (decision 16): a slot inside the initializer of a slot the editor
+    // read is not lost.
+    let editor_slots: Vec<(String, ns_syntax::Span)> =
+        if damaged.damage.starts_with("without the slot's") {
+            members_by_place(&editor.module)
+                .into_iter()
+                .filter(|(_, member, _)| member.starts_with("slot "))
+                .map(|(place, _, span)| (place, span))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let read_as_initializer = |place: &str, span: &ns_syntax::Span| {
+        editor_slots.iter().any(|(other_place, other)| {
+            other_place == place && other.start < span.start && span.end <= other.end
+        })
+    };
+    let mut lost: Vec<_> = members
         .iter()
-        .filter(|(_, _, span)| span.end <= damaged.start || span.start >= damaged.end)
-        .filter(|(_, _, span)| !exempt.contains(span))
-        .filter(|(place, member, _)| {
-            !recovered
+        .filter(|(_, _, span)| !free(span))
+        .filter(|(place, _, span)| !read_as_initializer(place, span))
+        .filter(|(place, member, _)| !take(place, member))
+        .map(|(place, member, _)| format!("{place} {member}"))
+        .collect();
+    // The members that may stand anywhere, those not found in their own
+    // place, and whether each must be kept.
+    let mut movable: Vec<(&str, bool, &str)> = members
+        .iter()
+        .filter(|(_, _, span)| free(span))
+        .filter(|(place, member, _)| !take(place, member))
+        .map(|(place, member, span)| {
+            (
+                member.as_str(),
+                damaged.movable.contains(span) && !inside(span),
+                place.as_str(),
+            )
+        })
+        .collect();
+    let mut joined = damaged.joined.clone();
+    let invented: Vec<_> = recovered
+        .into_iter()
+        .flatten()
+        .filter(|(_, _, span)| {
+            !(damaged.damaged.start <= span.start && span.start < damaged.damaged_end)
+        })
+        .filter(|(_, member, _)| {
+            match movable
                 .iter()
-                .any(|(other_place, other, _)| other_place == place && other == member)
+                .position(|(other, _, _)| *other == member.as_str())
+            {
+                Some(index) => {
+                    movable.remove(index);
+                    false
+                }
+                None if joined.as_deref() == Some(member.as_str()) => {
+                    joined = None;
+                    false
+                }
+                None => true,
+            }
         })
         .map(|(place, member, _)| format!("{place} {member}"))
         .collect();
-    (!lost.is_empty()).then(|| format!("lost {lost:?}"))
+    lost.extend(
+        movable
+            .into_iter()
+            .filter(|(_, kept, _)| *kept)
+            .map(|(member, _, place)| format!("{place} {member}")),
+    );
+    match (lost.is_empty(), invented.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("lost {lost:?}")),
+        (true, false) => Some(format!("invented {invented:?}")),
+        (false, false) => Some(format!("lost {lost:?}, invented {invented:?}")),
+    }
 }
 
-/// Every member of every class in `module`, by the path of the class and
-/// side holding it, with its name and span.
+/// Every member of every class in `module` by the path of the class and
+/// the side holding it, with its kind and name and its span: a method, a
+/// nested class, a lazy slot, and a header's slot, whose place is the
+/// class's header.
 fn members_by_place(module: &Module) -> Vec<(String, String, ns_syntax::Span)> {
     fn walk(
         class: &ns_syntax::ast::ClassDeclaration,
@@ -1923,6 +2260,13 @@ fn members_by_place(module: &Module) -> Vec<(String, String, ns_syntax::Span)> {
         found: &mut Vec<(String, String, ns_syntax::Span)>,
     ) {
         let path = format!("{path}/{}", class.name.name);
+        for slot in &class.instance_side.header_slots {
+            found.push((
+                format!("{path} header"),
+                format!("slot {}", slot.name.name),
+                slot.span,
+            ));
+        }
         let sides = std::iter::once(("instance", &class.instance_side))
             .chain(class.class_side.iter().map(|side| ("class", side)));
         for (side, body) in sides {
@@ -1930,14 +2274,22 @@ fn members_by_place(module: &Module) -> Vec<(String, String, ns_syntax::Span)> {
             for member in &body.members {
                 match member {
                     ns_syntax::ast::Member::Method(method) => {
-                        found.push((place.clone(), selector(&method.pattern), method.span));
+                        found.push((
+                            place.clone(),
+                            format!("method {}", selector(&method.pattern)),
+                            method.span,
+                        ));
                     }
                     ns_syntax::ast::Member::Class(nested) => {
-                        found.push((place.clone(), nested.name.name.clone(), nested.span));
+                        found.push((
+                            place.clone(),
+                            format!("class {}", nested.name.name),
+                            nested.span,
+                        ));
                         walk(nested, &path, found);
                     }
                     ns_syntax::ast::Member::LazySlot(slot) => {
-                        found.push((place.clone(), slot.name.name.clone(), slot.span));
+                        found.push((place.clone(), format!("lazy {}", slot.name.name), slot.span));
                     }
                 }
             }
@@ -1964,6 +2316,10 @@ struct DamagedMethod {
     side: Side,
     /// The member after it in its side.
     next: Option<NextMember>,
+    /// In a nested class, every member after it in the text, header slots
+    /// included: an opening bracket taken away in it leaves their places
+    /// open (`damage_of`).
+    after: Vec<ns_syntax::Span>,
 }
 
 /// The side a damaged method stands on.
@@ -1984,8 +2340,6 @@ enum Side {
 #[derive(Clone)]
 struct NextMember {
     span: ns_syntax::Span,
-    /// Its selector or name.
-    name: String,
     lazy: bool,
     method: bool,
 }
@@ -1995,11 +2349,10 @@ impl NextMember {
     /// the token `last` reads this member as its own text. Excluded where
     /// the text holds both readings and only the layout tells them apart:
     /// a lazy slot, whose `lazy x = e` is a unary, a unary and a binary
-    /// message to an unended expression; a method after a keyword or a
-    /// binary selector -- `do:` above `tuple {`, a closure's `|` above
+    /// message to an unended expression; and a method after a keyword or
+    /// a binary selector -- `do:` above `tuple {`, a closure's `|` above
     /// `n {` -- which with its unary head is a keyword or binary method's
-    /// head, the earlier member start; and a binary method named with a
-    /// `|`, which after a body's `{` opens its temporaries.
+    /// head, the earlier member start.
     fn joins(&self, last: Option<&str>) -> bool {
         let operator = |text: &str| {
             !text.is_empty()
@@ -2007,36 +2360,33 @@ impl NextMember {
                     .chars()
                     .all(|character| "!%&*+,-/<=>?@\\~|".contains(character))
         };
-        self.lazy
-            || self.name.starts_with('|')
-            || last.is_some_and(|text| text.ends_with(':') || operator(text))
+        self.lazy || last.is_some_and(|text| text.ends_with(':') || operator(text))
     }
 }
 
 /// Every method of every class in `module`.
-fn methods_of(module: &Module) -> Vec<DamagedMethod> {
-    fn member_of(member: &ns_syntax::ast::Member) -> NextMember {
-        match member {
-            ns_syntax::ast::Member::Method(method) => NextMember {
-                span: method.span,
-                name: selector(&method.pattern),
-                lazy: false,
-                method: true,
-            },
-            ns_syntax::ast::Member::Class(class) => NextMember {
-                span: class.span,
-                name: class.name.name.clone(),
-                lazy: false,
-                method: false,
-            },
-            ns_syntax::ast::Member::LazySlot(slot) => NextMember {
-                span: slot.span,
-                name: slot.name.name.clone(),
-                lazy: true,
-                method: false,
-            },
-        }
+/// A member as `NextMember` names it.
+fn next_member_of(member: &ns_syntax::ast::Member) -> NextMember {
+    match member {
+        ns_syntax::ast::Member::Method(method) => NextMember {
+            span: method.span,
+            lazy: false,
+            method: true,
+        },
+        ns_syntax::ast::Member::Class(class) => NextMember {
+            span: class.span,
+            lazy: false,
+            method: false,
+        },
+        ns_syntax::ast::Member::LazySlot(slot) => NextMember {
+            span: slot.span,
+            lazy: true,
+            method: false,
+        },
     }
+}
+
+fn methods_of(module: &Module) -> Vec<DamagedMethod> {
     /// `after_class`: the members after `class` in the side around it,
     /// and whether that side is the top-level class's; `None` for the
     /// top-level class.
@@ -2072,7 +2422,7 @@ fn methods_of(module: &Module) -> Vec<DamagedMethod> {
                         if let Some(delimiters) = method.body_delimiters
                             && let Some(close) = delimiters.close
                         {
-                            let next = body.members.get(index + 1).map(member_of);
+                            let next = body.members.get(index + 1).map(next_member_of);
                             found.push(DamagedMethod {
                                 span: method.span,
                                 open: delimiters.open,
@@ -2093,11 +2443,15 @@ fn methods_of(module: &Module) -> Vec<DamagedMethod> {
                                     },
                                 },
                                 next,
+                                after: Vec::new(),
                             });
                         }
                     }
                     ns_syntax::ast::Member::Class(nested) => {
-                        let after = body.members[index + 1..].iter().map(member_of).collect();
+                        let after = body.members[index + 1..]
+                            .iter()
+                            .map(next_member_of)
+                            .collect();
                         walk(nested, Some((after, in_root)), newspeak3, found);
                     }
                     ns_syntax::ast::Member::LazySlot(_) => {}
@@ -2297,22 +2651,28 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
               }
 
               class Square side: length {
-                | side = length. |
+                | side = length. public scale = (1 + 1). |
               } {
                 area { ^side * side }
 
                 scaled: factor {
-                  ^Square side: side * factor
+                  ^factor > 0 ifTrue: { Square side: side * factor }
                 }
               } : {
                 unit { ^self side: 1 }
+              }
+
+              class Circle radius: length {
+                | radius = length. |
+              } {
+                area { ^radius * radius * 3 }
               }
 
               + other { ^count + other }
 
               lazy cached = count + 1.
 
-              last { ^self area: 2 by: 3 }
+              last { ^count > 0 ifTrue: { self area: 2 by: 3 } }
             } : {
               make { ^self new }
 
@@ -2375,12 +2735,12 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
           )
 
           class Square side: length = (
-            | side = length. |
+            | side = length. public scale = (1 + 1). |
           ) (
             area = ( ^side * side )
 
             scaled: factor = (
-              ^Square side: side * factor
+              ^factor > 0 ifTrue: [ Square side: side * factor ]
             )
           ) : (
             unit = ( ^self side: 1 )
@@ -2398,11 +2758,17 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
             outer: x = ( ^x ifTrue: [ 1 ] ifFalse: [ 2 ] )
           )
 
+          class Circle radius: length = (
+            | radius = length. |
+          ) (
+            area = ( ^radius * radius * 3 )
+          )
+
           + other = ( ^count + other )
 
           lazy cached = count + 1.
 
-          last = ( ^self area: 2 by: 3 )
+          last = ( ^count > 0 ifTrue: [ self area: 2 by: 3 ] )
         ) : (
           make = ( ^self new )
 
@@ -2738,5 +3104,340 @@ fn parse_names_the_refusal_before_the_recovery() {
             "syntax.primary",
             "expected an expression, found Keyword".to_string()
         )
+    );
+}
+
+/// The whole structure of `class`: its header's slots, its instance side's
+/// members, a nested class's own structure in brackets, and its class
+/// side's members after a `:`.
+fn class_structure(class: &ns_syntax::ast::ClassDeclaration) -> String {
+    let members = |body: &ClassBody| {
+        body.members
+            .iter()
+            .map(|member| match member {
+                ns_syntax::ast::Member::Method(method) => selector(&method.pattern),
+                ns_syntax::ast::Member::Class(nested) => class_structure(nested),
+                ns_syntax::ast::Member::LazySlot(slot) => format!("lazy {}", slot.name.name),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let slots = class
+        .instance_side
+        .header_slots
+        .iter()
+        .map(|slot| slot.name.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let class_side = class
+        .class_side
+        .as_ref()
+        .map(|side| format!(":[{}]", members(side)))
+        .unwrap_or_default();
+    format!(
+        "{}|{slots}|[{}]{class_side}",
+        class.name.name,
+        members(&class.instance_side)
+    )
+}
+
+/// The re-reviews' half-written modules whose text decides where every
+/// member stands, each held to that whole structure: a closer taken away
+/// above the top-level class side, both top-level sides left open, a
+/// nested class's header without its closer -- once and twice, with a
+/// class side, in both dialects -- a header slot without its `.`, one
+/// before the next slot, a run of them and one in a simultaneous section,
+/// and a body left open above binary methods named with bars.
+// spec: syntax.slot-section
+// spec: syntax.next.class-body
+// spec: syntax.class-header
+// spec: syntax.class-side
+// spec: syntax.slot-definition
+#[test]
+fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
+    let header_lost_twice_next = indoc! {"
+        NewspeakNext
+        class A {} {
+          class G {
+            | x = 1. |
+            {
+            m { ^1 }
+          }
+          y { ^2 }
+          class H {
+            | x = 1. |
+            {
+            h { ^1 }
+          }
+          z { ^3 }
+          w { ^4 }
+        }
+    "};
+    let header_lost_twice = indoc! {"
+        class A = () (
+          class G = (
+            | x = 1. |
+            (
+            m = ( ^1 )
+          )
+          y = ( ^2 )
+          class H = (
+            | x = 1. |
+            (
+            h = ( ^1 )
+          )
+          z = ( ^3 )
+          w = ( ^4 )
+        )
+    "};
+    let four_headers_lost = format!(
+        "NewspeakNext\nclass A {{}} {{\n{}}}\n",
+        (0..4)
+            .map(|index| {
+                format!(
+                    "  class G{index} {{\n    | x = 1. |\n    {{\n    m {{ ^1 }}\n  }}\n  z{index} {{ ^3 }}\n"
+                )
+            })
+            .collect::<String>()
+    );
+    let cases: Vec<(String, &str)> = vec![
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  m { ^1 }
+                  o { ^x ifTrue: 1 } }
+                } : {
+                  k { ^3 }
+                }
+            "}
+            .to_string(),
+            "A||[m, o]:[k]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^1 )
+                  o = ( ^x foo: 1 ] )
+                ) : (
+                  k = ( ^3 )
+                )
+            "}
+            .to_string(),
+            "A||[m, o]:[k]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^1 )
+                  o = ( ^x foo: 1 ) )
+                ) : (
+                  k = ( ^3 )
+                )
+            "}
+            .to_string(),
+            "A||[m, o]:[k]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  m { ^1
+                } : {
+                  k { ^2
+                }
+            "}
+            .to_string(),
+            "A||[m]:[k]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  m { ^1 }
+                  n { ^2
+                } : {
+                  k { ^3 }
+                  j { ^4
+                }
+            "}
+            .to_string(),
+            "A||[m, n]:[k, j]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class G {
+                    | x = 1. |
+                    {
+                    m { ^1 }
+                  }
+                  y { ^2 }
+                  w { ^4 }
+                }
+            "}
+            .to_string(),
+            "A||[G|x|[m], y, w]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | x = 1. |
+                    (
+                    m = ( ^1 )
+                  )
+                  class H = () (
+                    h = ( ^2 )
+                  )
+                  z = ( ^3 )
+                )
+            "}
+            .to_string(),
+            "A||[G|x|[m], H||[h], z]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class G {
+                    | x = 1. |
+                    {
+                    m { ^1 }
+                  }
+                  class H {} {
+                    h { ^2 }
+                  }
+                  z { ^3 }
+                }
+            "}
+            .to_string(),
+            "A||[G|x|[m], H||[h], z]",
+        ),
+        (
+            header_lost_twice_next.to_string(),
+            "A||[G|x|[m], y, H|x|[h], z, w]",
+        ),
+        (
+            header_lost_twice.to_string(),
+            "A||[G|x|[m], y, H|x|[h], z, w]",
+        ),
+        (
+            four_headers_lost,
+            "A||[G0|x|[m], z0, G1|x|[m], z1, G2|x|[m], z2, G3|x|[m], z3]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | x = 1. |
+                    (
+                    m = ( ^1 )
+                  ) : (
+                    gc = ( ^5 )
+                  )
+                  class H = () (
+                    h = ( ^2 )
+                  )
+                  z = ( ^3 )
+                )
+            "}
+            .to_string(),
+            "A||[G|x|[m]:[gc], H||[h], z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | public x = (1 + 2) |
+                  ) (
+                    m = ( ^1 )
+                  )
+                  z = ( ^3 )
+                )
+            "}
+            .to_string(),
+            "A||[G|x|[m], z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | public x = (1 + 2). public y = (3) |
+                  ) (
+                    m = ( ^1 )
+                  )
+                  z = ( ^3 )
+                )
+            "}
+            .to_string(),
+            "A||[G|x, y|[m], z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | public a ::= 'a' public b ::= 'b'. |
+                  ) (
+                    m = ( ^1 )
+                  )
+                )
+            "}
+            .to_string(),
+            "A||[G|a, b|[m]]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext class A {
+                  | a ::= 1 b ::= 2 c ::= 3. |
+                } {
+                  m { ^1 }
+                }
+            "}
+            .to_string(),
+            "A|a, b, c|[m]",
+        ),
+        (
+            indoc! {"
+                class A = (
+                  ||
+                    header = 1
+                  ||
+                ) (
+                  m = ( ^1 )
+                )
+            "}
+            .to_string(),
+            "A|header|[m]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext class A {} {
+                  ||| other {
+                  || other { }
+                  | other { }
+                }
+            "}
+            .to_string(),
+            "A||[|||, ||, |]",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, expected) in &cases {
+        let (module, messages) = recovered(source);
+        let found = class_structure(&module.root_class);
+        if found != *expected {
+            failures.push(format!(
+                "expected {expected}\n   found {found}\n{messages:?}\n{source}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} fail:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
     );
 }
