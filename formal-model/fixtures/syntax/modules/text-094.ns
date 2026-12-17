@@ -1,1 +1,1 @@
-NewspeakNext class A = {} { m { ^{:x <A>||| x} } }
+NewspeakNext class A {} { m { ^{:x <A>||| x} } }

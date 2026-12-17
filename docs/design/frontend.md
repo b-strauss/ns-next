@@ -83,7 +83,14 @@ otherwise (`r[syntax.next.class-body]`, `r[syntax.next.method]`,
 `r[syntax.next.block]`, `r[syntax.next.tuple]`), and a refusal at one of those
 brackets names NewspeakNext's rule (`Dialect::bracket_rule`); a `[` after a
 name or a selector opens type arguments in both
-(`r[syntax.next.type-arguments]`). The printer writes a module in its
+(`r[syntax.next.type-arguments]`). Beside the brackets, NewspeakNext's
+class header has no `=`, its superclass clause follows `extends` and
+each mixin application `with`, and `with` ends the clause's message
+wherever a unary message would stand outside the parentheses and
+closures its arguments open (`Parser::at_mixin_word`;
+`r[syntax.next.class-declaration]`,
+`r[syntax.next.inheritance-clause]`, `r[syntax.next.mixin-application]`).
+The printer writes a module in its
 dialect's brackets, so that a NewspeakNext module formats as NewspeakNext. The lexer decides the same dialect before the module's first token,
 from the characters alone (`lexer::dialect_of`, `r[lex.next.dialect]`): the
 first token after whitespace and comments, the identifier `NewspeakNext`,

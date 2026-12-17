@@ -136,6 +136,10 @@ inductive Nonterminal where
   | patternLiteral
   | patternValue
   | objectLiteral
+  | classFactory
+  | clauseUnaryMessage
+  | clauseBinaryMessage
+  | clauseKeywordArgument
   deriving DecidableEq, Repr
 
 /-! ## Derivation trees -/
@@ -229,6 +233,13 @@ that spell them and refuses nothing (`r[syntax.primary]`). -/
 -- spec: syntax.primary
 def isNameButNotReserved (token : GrammarToken) : Bool :=
   isName token && !isReservedWord token
+
+/-- `name but not "with"`, a unary selector of a NewspeakNext superclass
+clause's message, where `with` begins the next mixin application
+(`r[syntax.next.mixin-application]`). -/
+-- spec: syntax.next.mixin-application
+def isNameButNotWith (token : GrammarToken) : Bool :=
+  isName token && !(token.kind == .identifier && token.text == "with")
 
 /-- An access modifier: `public`, `protected` or `private`
 (`r[syntax.access-modifier]`). -/
@@ -353,6 +364,9 @@ inductive Terminal where
   /-- Where a `|` is expected: a block's parameters' end and a slot
   section's delimiters. -/
   | expectedBar
+  /-- A name but `with`: a unary selector in a NewspeakNext superclass
+  clause's message. -/
+  | nameButNotWith
   deriving DecidableEq, Repr
 
 /-- Whether a terminal of the class is the token as it stands, unsplit. -/
@@ -367,6 +381,7 @@ def Terminal.accepts : Terminal → GrammarToken → Bool
   | .selectorButNotMinus, token => TokenCondition.isSelectorButNotMinus token
   | .closingAngle, token => token.kind == .greaterThan
   | .expectedBar, token => token.kind == .bar
+  | .nameButNotWith, token => TokenCondition.isNameButNotWith token
 
 /-- A part of an alternative's right-hand side: a terminal, a
 nonterminal, an optional part `[x]`, a repetition `x*`, an inner choice
@@ -523,6 +538,14 @@ def beginsWithInheritancePrefix : List GrammarToken → Bool
       TokenCondition.isWord "outer" first
   | [] => false
 
+/-- `"extends"` at the tokens' start, which begins a NewspeakNext
+superclass clause wherever it follows a class's name or type parameters
+and so begins no factory pattern (`r[syntax.next.class-declaration]`). -/
+-- spec: syntax.next.class-declaration
+def beginsWithExtends : List GrammarToken → Bool
+  | first :: _ => TokenCondition.isWord "extends" first
+  | [] => false
+
 /-- Whether the tokens begin with a special token joined to the token
 before it, which a `||` selector reads as its own
 (`r[syntax.double-bar-selector]`). -/
@@ -625,6 +648,13 @@ argument, a primary with its unary and binary messages. -/
 @[reducible] def Item.keywordPart : List Item :=
   [.token .keyword, .rule .primary, .many [.rule .unaryMessage], .many [.rule .binaryMessage]]
 
+/-- A NewspeakNext superclass clause's keyword message's part: a keyword
+and its argument, a primary with its unary and binary messages, none of
+them `with` (`r[syntax.next.inheritance-clause]`). -/
+@[reducible] def Item.clauseKeywordPart : List Item :=
+  [.token .keyword, .rule .primary, .many [.rule .clauseUnaryMessage],
+    .many [.rule .clauseBinaryMessage]]
+
 /-- `(keywordMessage | binaryMessage | unaryMessage)`, a cascade's
 message. -/
 @[reducible] def Item.cascadeMessage : Item :=
@@ -646,6 +676,9 @@ language, the constructor carries it as a premise:
 - an inheritance clause without a prefix only where it begins with none
   of `outer`, `self` and `super`, whatever follows them
   (`!("outer" | "self" | "super")`, `beginsWithInheritancePrefix`);
+- a NewspeakNext class's factory pattern only where it begins with no
+  `extends`, which begins the superclass clause (`!"extends"`,
+  `beginsWithExtends`);
 - an access modifier's commitment: a slot, a lazy slot's name after
   `lazy` and a method begin with no access modifier unless they take it
   as theirs (`!accessModifier`, `"lazy" [accessModifier]`,
@@ -709,6 +742,9 @@ where the node stands is checked by `Valid` (`Placed`, decision 39).
 -- spec: syntax.block
 -- spec: syntax.pattern
 -- spec: syntax.gap.object-literal
+-- spec: syntax.next.class-declaration
+-- spec: syntax.next.inheritance-clause
+-- spec: syntax.next.mixin-application
 inductive Derives :
     Dialect → Nonterminal → List GrammarToken → List GrammarToken → DerivationTree → Prop where
   /-- `compilationUnit → &"NewspeakNext" languageId [classCategory]
@@ -750,26 +786,46 @@ inductive Derives :
       (items : DerivesItems dialect [.terminal .string] input rest children) :
       Derives dialect .classCategory input rest (.node .classCategory 0 children)
   /-- `classDeclaration → [accessModifier] "class" name
-  [classTypeParameters] messagePattern "=" inheritanceListAndOrBody`. -/
-  | classDeclarationWithFactory {dialect : Dialect} {input rest : List GrammarToken}
+  [classTypeParameters] messagePattern "=" inheritanceListAndOrBody`, in
+  Newspeak3. -/
+  | classDeclarationWithFactory {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
           .optional [.rule .classTypeParameters], .rule .messagePattern, .token .equals,
           .rule .inheritanceListAndOrBody] input rest children) :
-      Derives dialect .classDeclaration input rest (.node .classDeclaration 0 children)
+      Derives .newspeak3 .classDeclaration input rest (.node .classDeclaration 0 children)
   /-- `classDeclaration → [accessModifier] "class" name
   [classTypeParameters] "=" inheritanceListAndOrBody`; that no
   declaration with a message pattern nests within the limit from where
   it stands, from any prefix of the tokens from its start on, is
-  `Valid`'s (`Placed`, decisions 25 and 39). -/
-  | classDeclarationWithoutFactory {dialect : Dialect} {input rest : List GrammarToken}
+  `Valid`'s (`Placed`, decisions 25 and 39); in Newspeak3. -/
+  | classDeclarationWithoutFactory {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
           .optional [.rule .classTypeParameters], .token .equals,
           .rule .inheritanceListAndOrBody] input rest children) :
-      Derives dialect .classDeclaration input rest (.node .classDeclaration 1 children)
+      Derives .newspeak3 .classDeclaration input rest (.node .classDeclaration 1 children)
+  /-- `classDeclaration → [accessModifier] "class" name
+  [classTypeParameters] [classFactory] inheritanceListAndOrBody`, in
+  NewspeakNext, whose header writes no `=`
+  (`r[syntax.next.class-declaration]`). -/
+  | classDeclarationNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
+          .optional [.rule .classTypeParameters], .optional [.rule .classFactory],
+          .rule .inheritanceListAndOrBody] input rest children) :
+      Derives .newspeakNext .classDeclaration input rest (.node .classDeclaration 0 children)
+  /-- `classFactory → !"extends" messagePattern`: a NewspeakNext class's
+  factory pattern, which never begins with `extends`, the superclass
+  clause's word (`r[syntax.next.class-declaration]`). -/
+  | classFactory {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect [.rule .messagePattern] input rest children)
+      (noExtends : beginsWithExtends input = false) :
+      Derives dialect .classFactory input rest (.node .classFactory 0 children)
   /-- `inheritanceListAndOrBody → classBody`. -/
   | inheritanceListAndOrBodyBody {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
@@ -777,13 +833,29 @@ inductive Derives :
       Derives dialect .inheritanceListAndOrBody input rest
         (.node .inheritanceListAndOrBody 0 children)
   /-- `inheritanceListAndOrBody → inheritanceClause (classBody |
-  mixinApplications)`. -/
-  | inheritanceListAndOrBodyClause {dialect : Dialect} {input rest : List GrammarToken}
+  mixinApplications)`, in Newspeak3. -/
+  | inheritanceListAndOrBodyClause {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.rule .inheritanceClause, .choice [[.rule .classBody], [.rule .mixinApplications]]]
         input rest children) :
-      Derives dialect .inheritanceListAndOrBody input rest
+      Derives .newspeak3 .inheritanceListAndOrBody input rest
+        (.node .inheritanceListAndOrBody 1 children)
+  /-- `inheritanceListAndOrBody → "extends" inheritanceClause (classBody
+  | ("with" inheritanceClause)+ ("." | classBody))`, in NewspeakNext
+  (`r[syntax.next.inheritance-clause]`, `r[syntax.next.mixin-application]`):
+  the mixin applications stand here rather than in a production of their
+  own, which would stand in Newspeak3's table too (`PegTable.lean`). -/
+  | inheritanceListAndOrBodyExtends {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.word "extends", .rule .inheritanceClause,
+          .choice [[.rule .classBody],
+            [.word "with", .rule .inheritanceClause,
+              .many [.word "with", .rule .inheritanceClause],
+              .choice [[.token .dot], [.rule .classBody]]]]]
+        input rest children) :
+      Derives .newspeakNext .inheritanceListAndOrBody input rest
         (.node .inheritanceListAndOrBody 1 children)
   /-- `inheritanceClause → inheritancePrefix name [typeArguments]
   [message]`. -/
@@ -819,32 +891,90 @@ inductive Derives :
       Derives dialect .inheritancePrefix input rest (.node .inheritancePrefix 2 children)
   /-- `message → name [typeArguments]`, a superclass
   clause's unary message, which no `<-:` begins
-  (`r[syntax.inheritance-clause]`). -/
-  | messageUnary {dialect : Dialect} {input rest : List GrammarToken}
+  (`r[syntax.inheritance-clause]`), in Newspeak3. -/
+  | messageUnary {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect [.terminal .name, .optional [.rule .typeArguments]]
+      (items : DerivesItems .newspeak3 [.terminal .name, .optional [.rule .typeArguments]]
         input rest children) :
-      Derives dialect .message input rest (.node .message 0 children)
-  /-- `message → binaryOperator primary unaryMessage*`. -/
-  | messageBinary {dialect : Dialect} {input rest : List GrammarToken}
+      Derives .newspeak3 .message input rest (.node .message 0 children)
+  /-- `message → binaryOperator primary unaryMessage*`, in Newspeak3. -/
+  | messageBinary {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.rule .binaryOperator, .rule .primary, .many [.rule .unaryMessage]] input rest children) :
-      Derives dialect .message input rest (.node .message 1 children)
+      Derives .newspeak3 .message input rest (.node .message 1 children)
   /-- `message → genericKeyword keywordArgument (keyword
-  keywordArgument)*`. -/
-  | messageGeneric {dialect : Dialect} {input rest : List GrammarToken}
+  keywordArgument)*`, in Newspeak3. -/
+  | messageGeneric {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.rule .genericKeyword, .rule .keywordArgument,
           .many [.token .keyword, .rule .keywordArgument]] input rest children) :
-      Derives dialect .message input rest (.node .message 2 children)
-  /-- `message → (keyword primary unaryMessage* binaryMessage*)+`. -/
-  | messageKeyword {dialect : Dialect} {input rest : List GrammarToken}
+      Derives .newspeak3 .message input rest (.node .message 2 children)
+  /-- `message → (keyword primary unaryMessage* binaryMessage*)+`, in
+  Newspeak3. -/
+  | messageKeyword {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect (Item.keywordPart ++ [.many Item.keywordPart])
+      (items : DerivesItems .newspeak3 (Item.keywordPart ++ [.many Item.keywordPart])
         input rest children) :
-      Derives dialect .message input rest (.node .message 3 children)
+      Derives .newspeak3 .message input rest (.node .message 3 children)
+  /-- `message → nameButNotWith [typeArguments]`, a NewspeakNext
+  superclass clause's unary message, never `with`
+  (`r[syntax.next.inheritance-clause]`). -/
+  | messageUnaryNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.terminal .nameButNotWith, .optional [.rule .typeArguments]] input rest children) :
+      Derives .newspeakNext .message input rest (.node .message 0 children)
+  /-- `message → binaryOperator primary clauseUnaryMessage*`, in
+  NewspeakNext. -/
+  | messageBinaryNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.rule .binaryOperator, .rule .primary, .many [.rule .clauseUnaryMessage]]
+        input rest children) :
+      Derives .newspeakNext .message input rest (.node .message 1 children)
+  /-- `message → genericKeyword clauseKeywordArgument (keyword
+  clauseKeywordArgument)*`, in NewspeakNext. -/
+  | messageGenericNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.rule .genericKeyword, .rule .clauseKeywordArgument,
+          .many [.token .keyword, .rule .clauseKeywordArgument]] input rest children) :
+      Derives .newspeakNext .message input rest (.node .message 2 children)
+  /-- `message → (keyword primary clauseUnaryMessage*
+  clauseBinaryMessage*)+`, in NewspeakNext. -/
+  | messageKeywordNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        (Item.clauseKeywordPart ++ [.many Item.clauseKeywordPart]) input rest children) :
+      Derives .newspeakNext .message input rest (.node .message 3 children)
+  /-- `clauseUnaryMessage → ["<-:"] nameButNotWith [typeArguments]`: a
+  unary message in a NewspeakNext superclass clause's message, never
+  `with` (`r[syntax.next.inheritance-clause]`). -/
+  | clauseUnaryMessage {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect
+        [.optional [.token .eventualSendOperator], .terminal .nameButNotWith,
+          .optional [.rule .typeArguments]] input rest children) :
+      Derives dialect .clauseUnaryMessage input rest (.node .clauseUnaryMessage 0 children)
+  /-- `clauseBinaryMessage → ["<-:"] binaryOperator primary
+  clauseUnaryMessage*`. -/
+  | clauseBinaryMessage {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect
+        [.optional [.token .eventualSendOperator], .rule .binaryOperator, .rule .primary,
+          .many [.rule .clauseUnaryMessage]] input rest children) :
+      Derives dialect .clauseBinaryMessage input rest (.node .clauseBinaryMessage 0 children)
+  /-- `clauseKeywordArgument → primary clauseUnaryMessage*
+  clauseBinaryMessage*`. -/
+  | clauseKeywordArgument {dialect : Dialect} {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems dialect
+        [.rule .primary, .many [.rule .clauseUnaryMessage], .many [.rule .clauseBinaryMessage]]
+        input rest children) :
+      Derives dialect .clauseKeywordArgument input rest
+        (.node .clauseKeywordArgument 0 children)
   /-- `mixinApplications → ("<:" inheritanceClause)+ ("." | classBody)`. -/
   | mixinApplications {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}

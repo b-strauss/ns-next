@@ -28,7 +28,9 @@ Rust 1.100.0, edition 2024, seven crates:
   module it stands in; a module's language id selects its dialect
   (`ast::Dialect`, `Module::dialect`), Newspeak3 for `Newspeak3` or no
   id and NewspeakNext for `NewspeakNext`, whose grammar is its own
-  where a `syntax.next.*` rule says -- so far its class bodies and
+  where a `syntax.next.*` rule says -- so far its class header without
+  `=`, its superclass clause after `extends` and each mixin application
+  after `with`, which ends the clause's message, its class bodies and
   method bodies in braces without `=`, its closures in braces, its
   tuples in brackets and a `[` after a name opening type arguments
   (`Dialect::brackets`) -- and Newspeak3's elsewhere, and any other id

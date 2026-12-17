@@ -2,11 +2,13 @@ NewspeakNext
 'Dialects'
 /// A module headed NewspeakNext is written in the dialect NewspeakNext
 /// (the book's syntax.dialect): a class's three groups, a method's body
-/// and a closure stand in braces, a tuple in brackets, and no `=` stands
-/// before a method's body; its slots, nested classes, cascades and typed
-/// declarations read and run as Newspeak3's do.
-class DialectNewspeakNext = Object new {} {
-  class Counter = Object new {
+/// and a closure stand in braces, a tuple in brackets, no `=` stands in a
+/// class header or before a method's body, `extends` introduces a
+/// superclass clause and a class without one inherits from `Object`; its
+/// slots, nested classes, cascades and typed declarations read and run as
+/// Newspeak3's do.
+class DialectNewspeakNext extends Object new {} {
+  class Counter {
     |
       tally <Integer> ::= 0.
     |

@@ -1739,13 +1739,13 @@ fn prints_as_written(text: &str) {
 fn a_newspeaknext_module_prints_in_its_own_brackets() {
     prints_as_written(indoc! {"
         NewspeakNext
-        class A = {
+        class A {
           |
             slot = 1.
           |
           slot.
         } {
-          class Inner = Object new {} {}
+          class Inner extends Object new {} {}
 
           public at: index put: value {}
 
@@ -1775,7 +1775,7 @@ fn a_newspeaknext_module_prints_in_its_own_brackets() {
     "});
     prints_as_written(indoc! {"
         NewspeakNext
-        class A = {} {
+        class A {} {
           /// A method's doc comment.
           m (* before the body *) {
             ^{:x |
@@ -1797,14 +1797,53 @@ fn a_newspeaknext_module_prints_in_its_own_brackets() {
 #[test]
 fn a_newspeaknext_module_formats_to_its_layout() {
     assert_eq!(
-        formatted("NewspeakNext class A = {} { m { ^{:x | x} value: [1.2] } }"),
+        formatted("NewspeakNext class A {} { m { ^{:x | x} value: [1.2] } }"),
         indoc! {"
             NewspeakNext
-            class A = {} {
+            class A {} {
               m {
                 ^{:x | x} value: [1.2].
               }
             }
+        "}
+    );
+}
+
+/// A NewspeakNext class header is printed without `=`: the factory's
+/// pattern, `extends` and the superclass clause, `with` and each mixin's
+/// clause, broken as Newspeak3's `=` and `<:` are.
+// spec: syntax.next.class-declaration
+// spec: syntax.next.inheritance-clause
+// spec: syntax.next.mixin-application
+#[test]
+fn a_newspeaknext_class_header_prints_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A x: a extends S new: a with M1 m: a with M2 n: a {} {
+          class Plain {} {}
+
+          class Made new: value {} {}
+
+          class Applied extends Object new with Mixin.
+
+          class Long usingPlatform: platform
+              extends Collection new: platform collections size
+              with Enumerable over: platform
+              with Printing in: platform transcript {} {}
+        }
+    "});
+}
+
+/// A NewspeakNext class header written in another layout is printed in
+/// the one layout.
+// spec: syntax.next.class-declaration
+#[test]
+fn a_newspeaknext_class_header_formats_to_its_layout() {
+    assert_eq!(
+        formatted("NewspeakNext class A  x:a   extends  S  with M {} {}"),
+        indoc! {"
+            NewspeakNext
+            class A x: a extends S with M {} {}
         "}
     );
 }

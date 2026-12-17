@@ -669,11 +669,20 @@ impl<'a> Parser<'a> {
         self.parse_unary_messages(primary)
     }
 
+    /// Whether the cursor is at a `with` a NewspeakNext superclass
+    /// clause's message reads as the start of the next mixin application,
+    /// never as a unary message (`Parser::mixin_word_depth`).
+    pub(super) fn at_mixin_word(&self) -> bool {
+        self.mixin_word_depth == Some(self.depth) && self.at_word("with")
+    }
+
     fn parse_unary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
             let before = self.checkpoint();
-            let eventual = self.eat_eventual_send_operator(None, |parser| parser.at_name());
-            if !self.at_name() {
+            let eventual = self.eat_eventual_send_operator(None, |parser| {
+                parser.at_name() && !parser.at_mixin_word()
+            });
+            if !self.at_name() || self.at_mixin_word() {
                 return receiver;
             }
             // The name after `outer` is the enclosing class's

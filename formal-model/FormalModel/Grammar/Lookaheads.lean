@@ -385,6 +385,20 @@ def newspeakNextPredicate : PremisePredicate beginsWithNewspeakNext where
     rw [terminal_succeeds_iff (by decide)]
     cases position.input tokens <;> simp [beginsWithNewspeakNext, Terminal.accepts]
 
+/-- `"extends"`, what `beginsWithExtends` asks
+(`r[syntax.next.class-declaration]`). -/
+-- spec: syntax.next.class-declaration
+def extendsPredicate : PremisePredicate beginsWithExtends where
+  expression := .word "extends"
+  declarative dialect input := by
+    rw [show (∃ rest, Reads dialect (.word "extends") input rest) ↔
+        ∃ rest token, input = token :: rest ∧ Terminal.accepts (.word "extends") token = true
+        from exists_congr fun _ => reads_terminal (by decide)]
+    cases input <;> simp [beginsWithExtends, Terminal.accepts, and_assoc, exists_eq_left']
+  parsed dialect tokens position depth := by
+    rw [terminal_succeeds_iff (by decide)]
+    cases position.input tokens <;> simp [beginsWithExtends, Terminal.accepts]
+
 /-- `("class" | accessModifier)`, what `beginsWithClassOrAccessModifier`
 asks. -/
 def classOrAccessModifierPredicate : PremisePredicate beginsWithClassOrAccessModifier where

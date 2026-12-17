@@ -240,7 +240,7 @@ mod tests {
     fn a_minus_after_an_interpolated_string_is_a_binary_selector() {
         let text = indoc! {"
             NewspeakNext
-            class Module = {} {
+            class Module {} {
               public value: x {
                 ^'a\\(x)' -16r1F.
               }
@@ -270,7 +270,7 @@ mod tests {
     fn a_newspeaknext_radix_number_keeps_its_separators() {
         let text = indoc! {"
             NewspeakNext
-            class Module = {} {
+            class Module {} {
               public values {
                 ^[-1_6rFF. -16rF_F]
               }
@@ -294,7 +294,7 @@ mod tests {
     fn a_newspeaknext_negative_prefixed_number_or_misplaced_separator_gets_no_warning() {
         let text = indoc! {"
             NewspeakNext
-            class Module = {} {
+            class Module {} {
               public values {
                 ^[-0x1F. -0b1_0. -16rF__F. -16rF_. -1__6rF]
               }

@@ -48,6 +48,7 @@ theorem Derives.first_alternative_leaf_head {dialect : Dialect} {nonterminal : N
   cases nonterminal <;> simp only [hasNegativePremise, reduceCtorEq] at negative
   · cases derived with
     | classDeclarationWithFactory items => exact DerivesItems.leaf_head_of_optional_terminal items
+    | classDeclarationNext items => exact DerivesItems.leaf_head_of_optional_terminal items
   · cases derived with
     | slotSectionSimultaneous items =>
       cases items with

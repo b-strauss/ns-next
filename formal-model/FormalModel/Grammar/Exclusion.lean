@@ -118,10 +118,11 @@ theorem firstAlternative_visits_lighter {nonterminal : Nonterminal} {first : Peg
         position reached) :
     weightAt tokens position < weightAt tokens input := by
   cases nonterminal <;> simp only [hasNegativePremise, reduceCtorEq] at negative
-  · simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-      Option.some.injEq] at found
-    subst found
-    exact visits.lighter_after_optional_terminal
+  · cases dialect <;>
+      simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+        Option.some.injEq] at found <;>
+      subst found <;>
+      exact visits.lighter_after_optional_terminal
   · simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
       Option.some.injEq] at found
     subst found
@@ -214,13 +215,13 @@ theorem firstAlternativeExcluded_of {bound : Nat}
       simpa using seeded
     by_cases isClass : nonterminal = .classDeclaration
     · subst isClass
-      exact (classSide_excluded taken derived ((by decide : ∀ shape, shape < 57 →
+      exact (classSide_excluded taken derived ((by decide : ∀ shape, shape < 59 →
         (seedShapes .classDeclaration).has shape = false → shape = 39) _ (headShape_lt after)
         unseeded)).elim
     · have isSlot : nonterminal = .slotSection := by
         cases nonterminal <;> simp_all [hasNegativePremise]
       subst isSlot
-      have everything := (by decide : ∀ shape, shape < 57 → (seedShapes .slotSection).has shape =
+      have everything := (by decide : ∀ shape, shape < 59 → (seedShapes .slotSection).has shape =
         true) _ (headShape_lt after)
       rw [unseeded] at everything
       cases everything

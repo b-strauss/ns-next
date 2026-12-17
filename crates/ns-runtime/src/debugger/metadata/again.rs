@@ -662,7 +662,7 @@ mod tests {
         let dialect_of = |text: &str| chain_in(text, &[]).map(|chain| chain.dialect);
         let newspeak_next = indoc! {"
             NewspeakNext
-            class Root = {} {}
+            class Root {} {}
         "};
         assert_eq!(dialect_of(newspeak_next), Some(ast::Dialect::NewspeakNext));
         let newspeak3 = indoc! {"

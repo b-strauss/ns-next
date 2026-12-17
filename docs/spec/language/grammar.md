@@ -337,21 +337,30 @@ first alternative's `=` and what follows it carry no label of their own,
 so where its pattern derives and no `=`, body or superclass clause
 follows, the second alternative decides: `class A = Object new ( ] )
 ()` is refused in its class header, `class A () ()` and `class A foo ()
-()` at the token after the class's name.
+()` at the token after the class's name. NewspeakNext writes the header
+without `=`, with `extends` before the superclass clause and `with`
+before each mixin application
+([`syntax.next.class-declaration`](#r-syntax.next.class-declaration)).
 
 <!-- generated: syntax.class-declaration -->
 ```text
-classDeclaration → [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
-                 | [accessModifier] "class" name [classTypeParameters] "=" inheritanceListAndOrBody
-inheritanceListAndOrBody → classBody
-                         | inheritanceClause (classBody | mixinApplications)
+classDeclaration (Newspeak3) → [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
+                             | [accessModifier] "class" name [classTypeParameters] "=" inheritanceListAndOrBody
+classDeclaration (NewspeakNext) → [accessModifier] "class" name [classTypeParameters] [classFactory] inheritanceListAndOrBody
+inheritanceListAndOrBody (Newspeak3) → classBody
+                                     | inheritanceClause (classBody | mixinApplications)
+inheritanceListAndOrBody (NewspeakNext) → classBody
+                                        | "extends" inheritanceClause (classBody | ("with" inheritanceClause)+ ("." | classBody))
 ```
 
 ```text
-classDeclaration ← [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
-                   /{L} [accessModifier] "class" name [classTypeParameters] "="^syntax.class-declaration inheritanceListAndOrBody^syntax.class-declaration
-inheritanceListAndOrBody ← classBody
-                         | inheritanceClause (classBody | mixinApplications)^syntax.inheritance-clause
+classDeclaration (Newspeak3) ← [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
+                               /{L} [accessModifier] "class" name [classTypeParameters] "="^syntax.class-declaration inheritanceListAndOrBody^syntax.class-declaration
+classDeclaration (NewspeakNext) ← [accessModifier] "class" name [classTypeParameters] [classFactory] inheritanceListAndOrBody^syntax.next.class-declaration
+inheritanceListAndOrBody (Newspeak3) ← classBody
+                                     | inheritanceClause (classBody | mixinApplications)^syntax.inheritance-clause
+inheritanceListAndOrBody (NewspeakNext) ← classBody
+                                        | "extends" inheritanceClause^syntax.next.inheritance-clause (classBody | ("with" inheritanceClause^syntax.next.mixin-application)+ ("." | classBody)^syntax.next.mixin-application)^syntax.next.inheritance-clause
 ```
 <!-- end generated -->
 
@@ -371,7 +380,9 @@ runs at once on the new object (§6.3), so `class A = S <-: new ( ) ( )`
 is refused under this rule, and `class A = S <: M <-: new.` under
 [`syntax.mixin-application`](#r-syntax.mixin-application). An argument in
 parentheses may still send asynchronously: `class A = S new: (x <-: value)
-( ) ( )`.
+( ) ( )`. In NewspeakNext the clause follows `extends`, and `with` ends
+its message
+([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause)).
 
 <!-- generated: syntax.inheritance-clause -->
 ```text
@@ -380,10 +391,14 @@ inheritanceClause → inheritancePrefix name [typeArguments] [message]
 inheritancePrefix → "outer" name
                   | "self"
                   | "super"
-message → name [typeArguments]
-        | binaryOperator primary unaryMessage*
-        | genericKeyword keywordArgument (keyword keywordArgument)*
-        | (keyword primary unaryMessage* binaryMessage*)+
+message (Newspeak3) → name [typeArguments]
+                    | binaryOperator primary unaryMessage*
+                    | genericKeyword keywordArgument (keyword keywordArgument)*
+                    | (keyword primary unaryMessage* binaryMessage*)+
+message (NewspeakNext) → (name but not "with") [typeArguments]
+                       | binaryOperator primary clauseUnaryMessage*
+                       | genericKeyword clauseKeywordArgument (keyword clauseKeywordArgument)*
+                       | (keyword primary clauseUnaryMessage* clauseBinaryMessage*)+
 ```
 
 ```text
@@ -392,10 +407,14 @@ inheritanceClause ← inheritancePrefix name^syntax.inheritance-clause [typeArgu
 inheritancePrefix ← "outer" name^syntax.inheritance-clause
                   | "self"
                   | "super"
-message ← name [typeArguments] !":"
-        | binaryOperator primary unaryMessage*
-        | genericKeyword keywordArgument (keyword keywordArgument)*
-        | (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
+message (Newspeak3) ← name [typeArguments] !":"
+                    | binaryOperator primary unaryMessage*
+                    | genericKeyword keywordArgument (keyword keywordArgument)*
+                    | (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
+message (NewspeakNext) ← (name but not "with") [typeArguments] !":"
+                       | binaryOperator primary clauseUnaryMessage*
+                       | genericKeyword clauseKeywordArgument (keyword clauseKeywordArgument)*
+                       | (keyword primary^syntax.primary clauseUnaryMessage* clauseBinaryMessage*)+
 ```
 <!-- end generated -->
 
@@ -405,6 +424,8 @@ follow, each `<:` and an inheritance clause, ended by a class body or, for
 a declaration that adds no members of its own, by `.`:
 `class C = S new <: M1 new <: M2 new ( … ) ( … )`, or
 `class C = S new <: M new.` The clauses keep their written order.
+NewspeakNext writes `with` where Newspeak3 writes `<:`
+([`syntax.next.mixin-application`](#r-syntax.next.mixin-application)).
 
 <!-- generated: syntax.mixin-application -->
 ```text
@@ -1497,16 +1518,98 @@ section says otherwise; this section's rules hold in NewspeakNext alone.
 Its productions stand beside Newspeak3's under the rules above, each
 marked with its dialect.
 
+r[syntax.next.class-declaration]
+A class declaration's header has no `=`: an optional access modifier
+([`syntax.access-modifier`](#r-syntax.access-modifier)), `class`, the
+class's name, optional type parameters
+([`syntax.type-parameters`](#r-syntax.type-parameters)), the primary
+factory's message pattern -- or none --, and then either a class body,
+or `extends` and a superclass clause followed by a class body or by
+mixin applications
+([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause),
+[`syntax.next.mixin-application`](#r-syntax.next.mixin-application)):
+`class A {} {}`, `class A x: a {} {}`, `class A x: a extends S new: a
+{} {}`. No pattern begins with `extends`, which begins the superclass
+clause wherever it follows the class's name or its type parameters, so
+`class A extends S {} {}` has the factory `new`, and a declaration is
+read one way only: no reading is tried and dropped as Newspeak3's are
+([`syntax.class-declaration`](#r-syntax.class-declaration)). A
+declaration without `extends` has the superclass `Object`, as
+Newspeak3's `class A = () ()`, and one without a message pattern the
+factory `new`. Where the class's name, its type parameters or its
+pattern are followed by none of a pattern, `extends` and a class body's
+`{`, the declaration is refused under this rule: `class A () ()` at the
+`(`, `class A foo bar {} {}` at `bar`. An `=` after the name begins the
+binary factory pattern `=`: `class A = S {} {}` is a class whose factory
+is `=` with the parameter `S`, and `class A = S new {} {}` is refused at
+`new`.
+
+<!-- generated: syntax.next.class-declaration -->
+```text
+classFactory → !"extends" messagePattern
+```
+
+```text
+classFactory ← !"extends" messagePattern
+```
+<!-- end generated -->
+
+r[syntax.next.inheritance-clause]
+`extends` is followed by a superclass clause, Newspeak3's
+([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)) but for
+`with`, and then by a class body or by mixin applications. In the
+clause's message `with` is never a unary message: it begins the next
+mixin application wherever a unary message would stand, the unary
+messages of the message's arguments included, so that
+`class A extends S new: a with M {} {}` sends `new:` with the argument
+`a`, and `class A extends S new: a + b with M {} {}` with `a + b`;
+inside an argument's parentheses or closure it is a selector as
+anywhere else, `new: (a with)`. Where the clause is followed by neither
+a class body nor `with`, the declaration is refused under this rule:
+`class A extends S <: M {}` at the `<`, since NewspeakNext has no `<:`
+and reads `<` and `:`; `class B extends S.` at the `.`, which ends only
+a mixin application; `class A extends S foo bar {} {}` at `bar`, a
+second message, `a superclass clause sends at most one message to the
+class it names (§6.1)`; and so are a clause without its name,
+`class A extends 3 {} {}`, and `class A extends {} {}`, whose `extends`
+begins a superclass clause.
+
+<!-- generated: syntax.next.inheritance-clause -->
+```text
+clauseUnaryMessage → ["<-:"] (name but not "with") [typeArguments]
+clauseBinaryMessage → ["<-:"] binaryOperator primary clauseUnaryMessage*
+clauseKeywordArgument → primary clauseUnaryMessage* clauseBinaryMessage*
+```
+
+```text
+clauseUnaryMessage ← ["<-:"] (name but not "with") [typeArguments] !":"
+clauseBinaryMessage ← ["<-:"] binaryOperator primary clauseUnaryMessage*
+clauseKeywordArgument ← primary^syntax.primary clauseUnaryMessage* clauseBinaryMessage*
+```
+<!-- end generated -->
+
+r[syntax.next.mixin-application]
+After the superclass clause, one or more mixin applications may follow,
+each `with` and a clause as the superclass's, `with` written before
+every level since each carries a message of its own, ended by a class
+body or, for a declaration that adds no members of its own, by `.`:
+`class A x: a extends S new: a with M1 m: a with M2 n: a {} {}`,
+`class B extends S with M.` The clauses keep their written order. A
+`with` followed by no clause, `class A extends S with 3 {}`, and mixin
+applications ended by neither `.` nor a class body,
+`class A extends S with M`, are refused under this rule.
+
 r[syntax.next.class-body]
 A class body is three groups in braces: the header, the instance side
-and, after `:`, the optional class side, `class A = {} {}`,
-`class A = { | x = 1. | } { x { ^x } } : { new { ^self } }`. Where a
+and, after `:`, the optional class side, `class A {} {}`,
+`class A { | x = 1. | } { x { ^x } } : { new { ^self } }`. Where a
 group's brace is missing, the class body is refused under this rule:
-`class A = {}` and `class A = {} {} : ()`; a member the instance side
+`class A {}` and `class A {} {} : ()`; a member the instance side
 cannot read, `foo = { }`, is refused where its closing `}` is expected.
 A class written in Newspeak3's parentheses is no class body:
-`class A = () ()` reads `(` where a superclass's name is expected
-([`syntax.class-declaration`](#r-syntax.class-declaration)).
+`class A () ()` reads `(` where a pattern, `extends` or a class body's
+`{` is expected
+([`syntax.next.class-declaration`](#r-syntax.next.class-declaration)).
 
 r[syntax.next.method]
 A method is an optional access modifier, a message pattern and its code

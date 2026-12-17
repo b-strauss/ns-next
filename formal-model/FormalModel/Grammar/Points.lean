@@ -1132,6 +1132,68 @@ theorem inheritanceClause_plain_pointComplete (startEnds : (relationFollow diale
     subst earlierFound
     exact ⟨.failure, Evaluates.sequence (.stops prefixFails rfl), rfl⟩
 
+/-- `"extends"` fails where the input does not begin with it. -/
+theorem extendsWord_fails {position : Position} {depth : Nat}
+    (noExtends : beginsWithExtends (position.input tokens) = false) :
+    Evaluates (grammarTable dialect) tokens dialect (.word "extends") position depth .failure := by
+  obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
+    (.word "extends") position depth
+  have obeys := Evaluates.obeys (grammarStarts_closed dialect) (grammarTable_admits dialect).closed
+    evaluated
+  cases result with
+  | failure => exact evaluated
+  | thrown => exact (obeys.never (by cases dialect <;> decide)).elim
+  | success children rest newDepth =>
+    exfalso
+    obtain ⟨token, after, inputIs, isWord⟩ := word_read_begins evaluated
+    rw [inputIs] at noExtends
+    simp_all [beginsWithExtends]
+
+/-- The PEG's class factory after its `!`. -/
+abbrev classFactoryTail : PegExpression := .sequence [.rule .messagePattern]
+
+/-- The obligations of a class factory's message pattern, which the
+first token settles. -/
+theorem classFactoryTail_sites (startEnds : (relationFollow dialect start).has 53 = true) :
+    Sites (grammarTable dialect) tokens dialect (Follows dialect start)
+      .classFactory Placement.entry classFactoryTail [] :=
+  sites_of_point startEnds (root := classFactoryTail) (items := [.rule .messagePattern])
+    (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide)
+
+/-- A NewspeakNext class's factory pattern: the `!` passes, since
+`extends` does not begin it. -/
+-- spec: syntax.next.class-declaration
+theorem classFactory_pointComplete (startEnds : (relationFollow dialect start).has 53 = true) :
+    PointComplete dialect tokens (Follows dialect start) .classFactory 0 := by
+  intro weight size bounded calls input rest children position depth heavy light derived follows
+    bound
+    standing placed
+  have closed := (grammarTable_admits dialect).closed
+  have within : depth ≤ nestingLimit := by omega
+  cases derived with
+  | classFactory items noExtends =>
+    obtain ⟨tailRest, tailEvaluated, tailPlaced⟩ :=
+      Evaluates.complete_flat calls closed within (ownerDepth := depth)
+        (placement := Placement.entry) (Placement.entry_allows depth)
+        (expression := classFactoryTail) rfl (by cases dialect <;> decide)
+        (classFactoryTail_sites startEnds) items heavy (Continued.ofFollow follows)
+        (small_of_node light) (shallow_of_flat_node bound) (Placed.flat_children standing rfl)
+        placed
+    have wordFails := extendsWord_fails (dialect := dialect) (tokens := tokens) (depth := depth)
+      (position := position) (by rw [placed]; exact noExtends)
+    refine ⟨tailRest, ?_, tailPlaced⟩
+    have tailSequence : EvaluatesSequence (grammarTable dialect) tokens dialect
+        [.rule .messagePattern] position depth [] (.success children.toList.reverse tailRest depth) := by
+      cases tailEvaluated with
+      | sequence evaluated => exact evaluated
+    have evaluated : Evaluates (grammarTable dialect) tokens dialect
+        (.sequence [.notFollowedBy (.word "extends"), .rule .messagePattern])
+        position depth (.success children.toList.reverse tailRest depth) :=
+      Evaluates.sequence (.cons (Evaluates.notFollowedBy wordFails) (by simpa using tailSequence))
+    refine EvaluatesNode.of_alternative (by simp [grammarTable, PegExpression.alternativesOf])
+      evaluated (fun earlier earlierExpression below earlierFound => ?_) rfl
+    omega
+
 end Inheritance
 
 section InstanceSide
@@ -1897,7 +1959,8 @@ theorem unitBody_begins {input rest : List GrammarToken} {children : DerivationF
     intro input rest tree derives
     cases derives with
     | classDeclarationWithFactory items
-    | classDeclarationWithoutFactory items =>
+    | classDeclarationWithoutFactory items
+    | classDeclarationNext items =>
       cases items with
       | optionalPresent present _ =>
         cases present with
@@ -2231,15 +2294,19 @@ with one nests within the limit from where it stands. -/
 theorem classDeclaration_second_pointComplete (startEnds : (relationFollow dialect start).has 53 = true)
     {bound : Nat} (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
     (bounded : bound ≤ inputWeight tokens.toList) :
-    PointCompleteUpTo dialect tokens (Follows dialect start) bound .classDeclaration 1 :=
-  secondAlternative_pointComplete sound bounded (second := declarationWithoutFactory) rfl
-    rfl rfl rfl rfl (by cases dialect <;> decide)
-    (sites_of_point startEnds (root := declarationWithoutFactory)
-      (items := [.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
-        .optional [.rule .classTypeParameters], .token .equals, .rule .inheritanceListAndOrBody])
-      (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide))
-    (fun derived => by cases derived with | classDeclarationWithoutFactory items => exact items)
-    (fun _ => rfl)
+    PointCompleteUpTo dialect tokens (Follows dialect start) bound .classDeclaration 1 := by
+  cases dialect
+  · exact secondAlternative_pointComplete sound bounded (second := declarationWithoutFactory) rfl
+      rfl rfl rfl rfl (by decide)
+      (sites_of_point startEnds (root := declarationWithoutFactory)
+        (items := [.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
+          .optional [.rule .classTypeParameters], .token .equals, .rule .inheritanceListAndOrBody])
+        (by simp [pointItems]) rfl rfl (by places_listed) (by decide))
+      (fun derived => by cases derived with | classDeclarationWithoutFactory items => exact items)
+      (fun _ => rfl)
+  · -- NewspeakNext's class declaration has one alternative, its first.
+    intro _ _ _ _ _ _ _ _ _ _ _ derived
+    cases derived
 
 /-- The slot section's second alternative as the PEG writes it. -/
 abbrev sequentialSection : PegExpression :=
@@ -2344,6 +2411,9 @@ theorem points_upTo {dialect : Dialect} {start : Nonterminal} {tokens : Array Gr
   case doubleBarSelector =>
     exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived <;> rfl)
       (doubleBarSelector_pointComplete.mono bounded) alternative
+  case classFactory =>
+    exact pointComplete_of_only (fun _ _ _ _ derived => by cases derived; rfl)
+      ((classFactory_pointComplete startEnds).mono bounded) alternative
 
 end Remaining
 

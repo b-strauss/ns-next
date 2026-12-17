@@ -321,7 +321,23 @@ Two decisions with the user on 2026-12-11:
   trees but where a rule of NewspeakNext's own says otherwise -- its
   brackets: the class body, the method, the closure and the tuple, each
   a constructor of `Derives` and an arm of `grammarTable` of its own,
-  its refusals labeled with its `syntax.next.*` rule. The tables the
+  its refusals labeled with its `syntax.next.*` rule -- and its class
+  header: the declaration without `=` and its factory pattern, which no
+  `extends` begins (`classFactory`, a PEG point), the superclass clause
+  after `extends` with its mixin applications after `with` inside
+  NewspeakNext's `inheritanceListAndOrBody`, and the clause's messages
+  that never take `with` as a unary message (`message`'s NewspeakNext
+  alternatives over `clauseUnaryMessage`, `clauseBinaryMessage` and
+  `clauseKeywordArgument`, the terminal `nameButNotWith`). A production
+  only NewspeakNext reaches stands in Newspeak3's table too, since every
+  production has an alternative in both, so the mixin applications have
+  no production of their own: its superclass clause followed by `with`
+  would put `with` in Newspeak3's follow of the clause, whose message may
+  send `with`. `extends` and `with` are shapes of their own, 57 and 58,
+  after every other kind's, so that no shape was renumbered
+  (`headerWords`), and the class-side lemma, about Newspeak3's second
+  alternative, takes the dialect to be Newspeak3 where it compares the
+  declaration's pieces (`ClassSide.lean`). The tables the
   kernel checks the PEG against stay one over both dialects where a
   fact about them must hold whatever the dialect -- the first shapes
   (`relationLookahead`) and the PEG's analysis (`grammarStarts`) -- and

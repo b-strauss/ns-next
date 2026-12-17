@@ -25,83 +25,87 @@ open FormalModel.Lexical
 least solution over both dialects' tables, checked closed
 (`grammarStarts_closed`). -/
 def grammarStarts : Nonterminal → Starts
-  | .compilationUnit => ⟨3377700727291902, 3377700727291902, 3377700727291902, true⟩
-  | .languageId => ⟨1006764030, 1006764030, 0, false⟩
+  | .compilationUnit => ⟨435723264954859518, 435723264954859518, 435723264954859518, true⟩
+  | .languageId => ⟨432345565234331646, 432345565234331646, 0, false⟩
   | .classCategory => ⟨3377699720527872, 3377699720527872, 0, false⟩
   | .classDeclaration => ⟨1006632960, 1006632960, 1006632960, true⟩
-  | .inheritanceListAndOrBody => ⟨19260375038, 19260375038, 19260375038, true⟩
-  | .inheritanceClause => ⟨1006764030, 1006764030, 1006764030, true⟩
+  | .inheritanceListAndOrBody => ⟨432345583487942654, 432345583487942654, 432345583487942654, true⟩
+  | .inheritanceClause => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
   | .inheritancePrefix => ⟨28, 28, 4, true⟩
-  | .message => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
+  | .message => ⟨432379650128216062, 432379650128216062, 432379650128216062, true⟩
   | .mixinApplications => ⟨70368744177664, 70368744177664, 70368744177664, true⟩
   | .classBody => ⟨18253611008, 18253611008, 18253611008, true⟩
-  | .classHeader => ⟨144115188075855871, 8878580000096254, 135107851382161407, true⟩
-  | .instanceSide => ⟨144115188075855871, 34085900648446, 34085900648446, true⟩
+  | .classHeader => ⟨576460752303423487, 441224144227663870, 567453415609729023, true⟩
+  | .instanceSide => ⟨576460752303423487, 432379650128216062, 432379650128216062, true⟩
   | .nestedClass => ⟨1006632960, 1006632960, 1006632960, true⟩
-  | .classSide => ⟨144115188075855871, 34085900648446, 34085900648446, true⟩
+  | .classSide => ⟨576460752303423487, 432379650128216062, 432379650128216062, true⟩
   | .slotSection => ⟨3298534883328, 3298534883328, 3298534883328, true⟩
-  | .slotDefinition => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .slotName => ⟨1006764030, 1006764030, 1006764030, true⟩
+  | .slotDefinition => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
+  | .slotName => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
   | .lazySlot => ⟨939524128, 939524128, 939524128, true⟩
-  | .method => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
-  | .messagePattern => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
-  | .keywordPattern => ⟨1023541246, 1023541246, 1023541246, true⟩
+  | .method => ⟨432379650128216062, 432379650128216062, 432379650128216062, true⟩
+  | .messagePattern => ⟨432379650128216062, 432379650128216062, 432379650128216062, true⟩
+  | .keywordPattern => ⟨432345565251108862, 432345565251108862, 432345565251108862, true⟩
   | .binaryPattern => ⟨34084877107200, 34084877107200, 34084877107200, true⟩
-  | .unaryPattern => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .parameter => ⟨1006764030, 1006764030, 1006764030, true⟩
+  | .unaryPattern => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
+  | .parameter => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
   | .returnType => ⟨68719476736, 68719476736, 68719476736, true⟩
   | .type => ⟨8796093022208, 8796093022208, 8796093022208, true⟩
-  | .typeExpr => ⟨23555342334, 23555342334, 23555342334, true⟩
-  | .typeTerm => ⟨23555342334, 23555342334, 23555342334, true⟩
-  | .typeFactor => ⟨23555342334, 23555342334, 23555342334, true⟩
-  | .typePrimary => ⟨1006764030, 1006764030, 1006764030, true⟩
+  | .typeExpr => ⟨432345587782909950, 432345587782909950, 432345587782909950, true⟩
+  | .typeTerm => ⟨432345587782909950, 432345587782909950, 432345587782909950, true⟩
+  | .typeFactor => ⟨432345587782909950, 432345587782909950, 432345587782909950, true⟩
+  | .typePrimary => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
   | .typeArguments => ⟨4294967296, 4294967296, 4294967296, true⟩
   | .tupleType => ⟨17179869184, 17179869184, 17179869184, true⟩
   | .blockType => ⟨4294967296, 4294967296, 4294967296, true⟩
   | .nonEmptyBlockArgList => ⟨549755813888, 549755813888, 549755813888, true⟩
-  | .blockArgTypes => ⟨23572119550, 23572119550, 23572119550, true⟩
-  | .keywordTerm => ⟨23572119550, 23572119550, 23555342334, true⟩
-  | .blockReturnType => ⟨23555342334, 23555342334, 23555342334, true⟩
+  | .blockArgTypes => ⟨432345587799687166, 432345587799687166, 432345587799687166, true⟩
+  | .keywordTerm => ⟨432345587799687166, 432345587799687166, 432345587782909950, true⟩
+  | .blockReturnType => ⟨432345587782909950, 432345587782909950, 432345587782909950, true⟩
   | .classTypeParameters => ⟨8800387989504, 8800387989504, 8800387989504, true⟩
   | .typeParameterDecl => ⟨4294967296, 4294967296, 4294967296, true⟩
-  | .typeParameter => ⟨1006764030, 1006764030, 1006764030, true⟩
+  | .typeParameter => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
   | .selectorTypeParameters => ⟨4294967296, 4294967296, 4294967296, true⟩
   | .whereClause => ⟨64, 64, 64, true⟩
-  | .whereClauseEntry => ⟨1040318462, 1040318462, 1040318462, true⟩
-  | .setterBound => ⟨23588896766, 23588896766, 23555342334, true⟩
-  | .setterTerm => ⟨23588896766, 23588896766, 23555342334, true⟩
-  | .inferenceExpr => ⟨144115188075855871, 34085900648446, 144115188075855871, true⟩
+  | .whereClauseEntry => ⟨432345565267886078, 432345565267886078, 432345565267886078, true⟩
+  | .setterBound => ⟨432345587816464382, 432345587816464382, 432345587782909950, true⟩
+  | .setterTerm => ⟨432345587816464382, 432345587816464382, 432345587782909950, true⟩
+  | .inferenceExpr => ⟨576460752303423487, 432379650128216062, 576460752303423487, true⟩
   | .argInferenceExpr => ⟨128, 128, 128, true⟩
   | .receiverTypeInferenceExpr => ⟨512, 512, 0, false⟩
   | .returnTypeInferenceExpr => ⟨1024, 1024, 1024, true⟩
-  | .messageInferenceExpr => ⟨34085900648446, 34085900648446, 34085900648446, true⟩
-  | .messageSelector => ⟨34085900648446, 34085900648446, 0, false⟩
-  | .genericKeyword => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .genericKeywordMessage => ⟨140738495119358, 140738495119358, 140738495119358, true⟩
-  | .genericKeywordPattern => ⟨1006764030, 1006764030, 1006764030, true⟩
-  | .keywordArgument => ⟨144115188075855871, 8734543926525950, 144115188075855871, true⟩
-  | .codeBody => ⟨144115188075855871, 8878648719572990, 144115188075855871, true⟩
-  | .statements => ⟨144115188075855871, 8875350184689662, 144115188075855871, true⟩
-  | .expression => ⟨144115188075855871, 8875281465212926, 144115188075855871, true⟩
-  | .sendExpression => ⟨144115188075855871, 8875281431658494, 144115188075855871, true⟩
-  | .messages => ⟨174823389003774, 174823389003774, 174823389003774, true⟩
-  | .unaryMessage => ⟨140738495119358, 140738495119358, 140738495119358, true⟩
+  | .messageInferenceExpr => ⟨432379650128216062, 432379650128216062, 432379650128216062, true⟩
+  | .messageSelector => ⟨432379650128216062, 432379650128216062, 0, false⟩
+  | .genericKeyword => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
+  | .genericKeywordMessage => ⟨432486302722686974, 432486302722686974, 432486302722686974, true⟩
+  | .genericKeywordPattern => ⟨432345565234331646, 432345565234331646, 432345565234331646, true⟩
+  | .keywordArgument => ⟨576460752303423487, 441080108154093566, 576460752303423487, true⟩
+  | .codeBody => ⟨576460752303423487, 441224212947140606, 576460752303423487, true⟩
+  | .statements => ⟨576460752303423487, 441220914412257278, 576460752303423487, true⟩
+  | .expression => ⟨576460752303423487, 441220845692780542, 576460752303423487, true⟩
+  | .sendExpression => ⟨576460752303423487, 441220845659226110, 576460752303423487, true⟩
+  | .messages => ⟨432520387616571390, 432520387616571390, 432520387616571390, true⟩
+  | .unaryMessage => ⟨432486302722686974, 432486302722686974, 432486302722686974, true⟩
   | .binaryMessage => ⟨174822365462528, 174822365462528, 174822365462528, true⟩
-  | .keywordMessage => ⟨140738511896574, 140738511896574, 140738511896574, true⟩
+  | .keywordMessage => ⟨432486302739464190, 432486302739464190, 432486302739464190, true⟩
   | .binaryOperator => ⟨34084877107200, 34084877107200, 0, false⟩
   | .doubleBarSelector => ⟨2199023255552, 2199023255552, 0, false⟩
   | .specialToken => ⟨34084877107200, 34084877107200, 0, false⟩
   | .cascade => ⟨274877906944, 274877906944, 274877906944, true⟩
-  | .primary => ⟨144115188075855871, 8734543926525950, 144115188075855871, true⟩
+  | .primary => ⟨576460752303423487, 441080108154093566, 576460752303423487, true⟩
   | .literal => ⟨8734541846048768, 8734541846048768, 8817567887360, true⟩
   | .number => ⟨844424930263040, 844424930263040, 0, false⟩
-  | .outerSend => ⟨144115188075855871, 4, 144115188075855871, true⟩
+  | .outerSend => ⟨576460752303423487, 4, 576460752303423487, true⟩
   | .tuple => ⟨21474836480, 21474836480, 21474836480, true⟩
   | .block => ⟨21474836480, 21474836480, 21474836480, true⟩
   | .pattern => ⟨8796093022208, 8796093022208, 8796093022208, true⟩
   | .patternLiteral => ⟨8725745752997888, 8725745752997888, 21474836480, true⟩
   | .patternValue => ⟨8734541846315008, 8734541846315008, 8817567858688, true⟩
-  | .objectLiteral => ⟨19260375038, 19260375038, 19260375038, true⟩
+  | .objectLiteral => ⟨432345583487942654, 432345583487942654, 432345583487942654, true⟩
+  | .classFactory => ⟨288264462052360190, 432379650128216062, 288264462052360190, true⟩
+  | .clauseUnaryMessage => ⟨144255926570975230, 144255926570975230, 144255926570975230, true⟩
+  | .clauseBinaryMessage => ⟨174822365462528, 174822365462528, 174822365462528, true⟩
+  | .clauseKeywordArgument => ⟨576460752303423487, 441080108154093566, 576460752303423487, true⟩
 
 /-- Whether `grammarStarts` is closed under a table's productions. -/
 def startsClosedCheck (dialect : Dialect) : Bool :=
@@ -341,7 +345,8 @@ theorem Placement.allows_levels (placement : Placement) (depth : Nat) :
 /-- Whether a nonterminal has an alternative at a PEG point. -/
 def hasPoint : Nonterminal → Bool
   | .compilationUnit | .languageId | .classDeclaration | .inheritanceClause | .slotSection
-  | .slotDefinition | .instanceSide | .lazySlot | .method | .primary | .doubleBarSelector => true
+  | .slotDefinition | .instanceSide | .lazySlot | .method | .primary | .doubleBarSelector
+  | .classFactory => true
   | _ => false
 
 theorem pegPoint_of_hasPoint {nonterminal : Nonterminal} (alternative : Nat)
@@ -350,9 +355,10 @@ theorem pegPoint_of_hasPoint {nonterminal : Nonterminal} (alternative : Nat)
 
 /-- Whether the clause unfolds a derivation of a nonterminal: one with
 no PEG point, or one whose points' constructors `pointItems` lists in
-full -- a class declaration, a primary, a method and a lazy slot. -/
+full -- a class declaration, a primary, a method, a lazy slot and a
+class's factory. -/
 def unfoldable : Nonterminal → Bool
-  | .classDeclaration | .primary | .method | .lazySlot => true
+  | .classDeclaration | .primary | .method | .lazySlot | .classFactory => true
   | nonterminal => !hasPoint nonterminal
 
 /-- The erased items of a nonterminal's alternatives that are no PEG
@@ -385,9 +391,9 @@ theorem Derives.unfold {dialect : Dialect} {nonterminal : Nonterminal}
     exact List.mem_filterMap.mpr ⟨alternative, List.mem_range.mpr inside, by simp [point, found]⟩
   | true =>
     have listed : nonterminal = .classDeclaration ∨ nonterminal = .primary ∨
-        nonterminal = .method ∨ nonterminal = .lazySlot := by
+        nonterminal = .method ∨ nonterminal = .lazySlot ∨ nonterminal = .classFactory := by
       cases nonterminal <;> simp_all [unfoldable, pegPoint_of_hasPoint alternative]
-    rcases listed with rfl | rfl | rfl | rfl <;> cases derived <;>
+    rcases listed with rfl | rfl | rfl | rfl | rfl <;> cases derived <;>
       simp only [pegPoint, Bool.false_eq_true] at point <;>
       (refine ⟨_, List.mem_append_right _ ?_, _, _, rfl, by assumption⟩; simp [pointItems])
 

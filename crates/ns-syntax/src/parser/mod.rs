@@ -86,6 +86,13 @@ pub struct Parser<'a> {
     /// the reading each level keeps, not anew for every reading of every
     /// level above it, which took work exponential in the nest's depth.
     class_readings: std::collections::HashMap<(u32, u32, u32), bool>,
+    /// The depth a NewspeakNext superclass clause's message is read at,
+    /// while it is: there no unary message `with` is sent, since `with`
+    /// begins the next mixin application (`r[syntax.next.mixin-application]`).
+    /// The unary messages of the message's arguments are read at the same
+    /// depth, those inside a primary of theirs deeper, where `with` is a
+    /// selector again.
+    mixin_word_depth: Option<u32>,
     /// Whether a slot section that opens with two bars was read as a
     /// simultaneous one (`parse_slot_declarations`), keyed as
     /// `class_readings` is, by the offset of its first bar, the innermost
@@ -187,6 +194,7 @@ impl<'a> Parser<'a> {
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
             class_readings: std::collections::HashMap::new(),
+            mixin_word_depth: None,
             slot_section_readings: std::collections::HashMap::new(),
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),

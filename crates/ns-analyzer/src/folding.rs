@@ -465,7 +465,7 @@ mod tests {
     fn a_newspeaknext_module_folds_to_its_own_brackets() {
         let text = indoc! {"
             NewspeakNext
-            class Module = {} {
+            class Module {} {
                 run {
                     ^{:each |
                         each}

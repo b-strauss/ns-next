@@ -19,13 +19,24 @@ since entering a 129th level throws however the reading would go on
 choice numbers the production's alternatives as `Derives` numbers its
 constructors; an inner choice is told apart by its children.
 
-The dialects share every production but the compilation unit's and
-those of their brackets -- the class body's, the method's, the tuple's
-and the block's, NewspeakNext's in braces and brackets and labeled with
-its `syntax.next.*` rules (`r[syntax.next.class-body]`,
+The dialects share every production but the compilation unit's, those
+of their brackets -- the class body's, the method's, the tuple's and the
+block's, NewspeakNext's in braces and brackets and labeled with its
+`syntax.next.*` rules (`r[syntax.next.class-body]`,
 `r[syntax.next.method]`, `r[syntax.next.tuple]`,
-`r[syntax.next.block]`) -- and the predicates that look for where a
-statement or a header's expression ends. A module is derived in the
+`r[syntax.next.block]`) --, those of the class header -- the class
+declaration's, the superclass clause's message's and the mixin
+applications', NewspeakNext's with `extends` and `with` and without `=`
+(`r[syntax.next.class-declaration]`,
+`r[syntax.next.inheritance-clause]`,
+`r[syntax.next.mixin-application]`) -- and the predicates that look for
+where a statement or a header's expression ends. The productions only
+NewspeakNext's header reaches, `classFactory` and the superclass
+clause's messages, are one in both tables; NewspeakNext's mixin
+applications stand inside its `inheritanceListAndOrBody`, since a
+production of their own would stand in Newspeak3's table too, its
+superclass clause followed by `with`, which Newspeak3's superclass
+clause's message may send. A module is derived in the
 dialect its language id selects (`r[syntax.dialect]`,
 `selectedDialect`), so the NewspeakNext table reads a module only where
 its language id is `NewspeakNext`, and the Newspeak3 table every other
@@ -149,6 +160,9 @@ production. -/
 -- spec: syntax.next.method
 -- spec: syntax.next.tuple
 -- spec: syntax.next.block
+-- spec: syntax.next.class-declaration
+-- spec: syntax.next.inheritance-clause
+-- spec: syntax.next.mixin-application
 def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .compilationUnit =>
     let guard : PegExpression :=
@@ -167,18 +181,38 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .terminal .name]]
   | .classCategory => .terminal .string
   | .classDeclaration =>
-    .labeledChoice [
+    match dialect with
+    | .newspeak3 =>
+      .labeledChoice [
+        .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name,
+          .optional (.rule .classTypeParameters), .rule .messagePattern, .token .equals,
+          .rule .inheritanceListAndOrBody],
+        .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name,
+          .optional (.rule .classTypeParameters), .throwing (.token .equals) .classDeclaration,
+          .throwing (.rule .inheritanceListAndOrBody) .classDeclaration]]
+    | .newspeakNext =>
       .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name,
-        .optional (.rule .classTypeParameters), .rule .messagePattern, .token .equals,
-        .rule .inheritanceListAndOrBody],
-      .sequence [.optional (.terminal .accessModifier), .token .classWord, .terminal .name,
-        .optional (.rule .classTypeParameters), .throwing (.token .equals) .classDeclaration,
-        .throwing (.rule .inheritanceListAndOrBody) .classDeclaration]]
+        .optional (.rule .classTypeParameters), .optional (.rule .classFactory),
+        .throwing (.rule .inheritanceListAndOrBody) .nextClassDeclaration]
+  | .classFactory => .sequence [.notFollowedBy (.word "extends"), .rule .messagePattern]
   | .inheritanceListAndOrBody =>
-    .choice [
-      .rule .classBody,
-      .sequence [.rule .inheritanceClause,
-        .throwing (.choice [.rule .classBody, .rule .mixinApplications]) .inheritanceClause]]
+    match dialect with
+    | .newspeak3 =>
+      .choice [
+        .rule .classBody,
+        .sequence [.rule .inheritanceClause,
+          .throwing (.choice [.rule .classBody, .rule .mixinApplications]) .inheritanceClause]]
+    | .newspeakNext =>
+      .choice [
+        .rule .classBody,
+        .sequence [.word "extends",
+          .throwing (.rule .inheritanceClause) .nextInheritanceClause,
+          .throwing (.choice [.rule .classBody,
+              .sequence [
+                .plus (.sequence [.word "with",
+                  .throwing (.rule .inheritanceClause) .nextMixinApplication]),
+                .throwing (.choice [.token .dot, .rule .classBody]) .nextMixinApplication]])
+            .nextInheritanceClause]]
   | .inheritanceClause =>
     .choice [
       .sequence [.rule .inheritancePrefix, .throwing (.terminal .name) .inheritanceClause,
@@ -191,13 +225,34 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .word "self",
       .word "super"]
   | .message =>
-    .choice [
-      .sequence [.terminal .name, .optional (.rule .typeArguments), .notFollowedBy (.token .colon)],
-      .sequence [.rule .binaryOperator, .rule .primary, .star (.rule .unaryMessage)],
-      .sequence [.rule .genericKeyword, .rule .keywordArgument,
-        .star (.sequence [.token .keyword, .rule .keywordArgument])],
-      .sequence [.plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
-        .star (.rule .unaryMessage), .star (.rule .binaryMessage)])]]
+    match dialect with
+    | .newspeak3 =>
+      .choice [
+        .sequence [.terminal .name, .optional (.rule .typeArguments),
+          .notFollowedBy (.token .colon)],
+        .sequence [.rule .binaryOperator, .rule .primary, .star (.rule .unaryMessage)],
+        .sequence [.rule .genericKeyword, .rule .keywordArgument,
+          .star (.sequence [.token .keyword, .rule .keywordArgument])],
+        .sequence [.plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
+          .star (.rule .unaryMessage), .star (.rule .binaryMessage)])]]
+    | .newspeakNext =>
+      .choice [
+        .sequence [.terminal .nameButNotWith, .optional (.rule .typeArguments),
+          .notFollowedBy (.token .colon)],
+        .sequence [.rule .binaryOperator, .rule .primary, .star (.rule .clauseUnaryMessage)],
+        .sequence [.rule .genericKeyword, .rule .clauseKeywordArgument,
+          .star (.sequence [.token .keyword, .rule .clauseKeywordArgument])],
+        .sequence [.plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
+          .star (.rule .clauseUnaryMessage), .star (.rule .clauseBinaryMessage)])]]
+  | .clauseUnaryMessage =>
+    .sequence [.optional (.token .eventualSendOperator), .terminal .nameButNotWith,
+      .optional (.rule .typeArguments), .notFollowedBy (.token .colon)]
+  | .clauseBinaryMessage =>
+    .sequence [.optional (.token .eventualSendOperator), .rule .binaryOperator, .rule .primary,
+      .star (.rule .clauseUnaryMessage)]
+  | .clauseKeywordArgument =>
+    .sequence [.throwing (.rule .primary) .primary, .star (.rule .clauseUnaryMessage),
+      .star (.rule .clauseBinaryMessage)]
   | .mixinApplications =>
     .sequence [
       .plus (.sequence [.token .mixinOperator,

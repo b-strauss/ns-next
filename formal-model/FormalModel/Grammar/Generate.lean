@@ -235,8 +235,10 @@ def selectorAtom (spelling : String) : List Atom :=
 
 /-- The names a generated program uses: identifiers no rule reads by
 their text where a name stands -- no reserved word, which a name's place
-refuses, and not `lazy`, `where` or `_`, which begin a lazy slot, a where
-clause and a wildcard -- so that a draw reads as it was derived. -/
+refuses, not `lazy`, `where` or `_`, which begin a lazy slot, a where
+clause and a wildcard, and not `extends` or `with`, which begin a
+NewspeakNext superclass clause and mixin application -- so that a draw
+reads as it was derived. -/
 def nameAtoms : List Atom :=
   ["a", "zA9_", "r", "e", "rFF", "e1", "classy", "arg", "of", "message", "receiverType",
     "returnType"].flatMap identifierAtom
@@ -266,6 +268,7 @@ def terminalAtoms (dialect : Dialect) : Terminal → List Atom
   | .kind kind => atomsOfKindIn dialect kind
   | .name => nameAtoms
   | .nameButNotReserved => nameAtoms
+  | .nameButNotWith => nameAtoms
   | .accessModifier =>
     atomsOfKind .publicWord ++ atomsOfKind .protectedWord ++ atomsOfKind .privateWord
   | .string => atomsOfKind .singleQuotedString ++ atomsOfKind .doubleQuotedString

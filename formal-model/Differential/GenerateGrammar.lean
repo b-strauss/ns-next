@@ -237,6 +237,7 @@ def terminalText : Terminal → String
   | .selectorButNotMinus => "(binarySelector but not minusSelector)"
   | .closingAngle => "closingAngle"
   | .expectedBar => "expectedBar"
+  | .nameButNotWith => "(name but not \"with\")"
 
 /-- The predicates the PEG writes once and names, so that both blocks
 name them where they stand (`r[syntax.super]`). -/
@@ -392,7 +393,7 @@ def premisePredicates : List (String × PegExpression) :=
   premise_predicates% [accessModifierPredicate, newspeakNextPredicate,
     classOrAccessModifierPredicate, inheritancePrefixPredicate, joinedSpecialTokenPredicate,
     languageIdFollowsPredicate, languageIdBeginsPredicate, classHeadPredicate,
-    messageBeginsPredicate]
+    messageBeginsPredicate, extendsPredicate]
 
 /-- The predicate proved for `function`. -/
 def predicateOf (function : String) : Except String PegExpression :=
@@ -614,6 +615,9 @@ def bookBlocks : List (String × List Nonterminal × List String) :=
     ("syntax.class-declaration", [.classDeclaration, .inheritanceListAndOrBody], []),
     ("syntax.inheritance-clause", [.inheritanceClause, .inheritancePrefix, .message], []),
     ("syntax.mixin-application", [.mixinApplications], []),
+    ("syntax.next.class-declaration", [.classFactory], []),
+    ("syntax.next.inheritance-clause",
+      [.clauseUnaryMessage, .clauseBinaryMessage, .clauseKeywordArgument], []),
     ("syntax.class-body", [.classBody], []),
     ("syntax.class-header", [.classHeader], []),
     ("syntax.instance-side", [.instanceSide, .nestedClass], []),

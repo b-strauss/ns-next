@@ -38,6 +38,19 @@ struct ClassHead {
     type_parameters: Option<TypeParameters>,
 }
 
+/// What a class header reads after its name and type parameters: the
+/// factory, the superclass clause and the mixin applications, and the
+/// label met where neither the body nor a mixin application's `.`
+/// follows them.
+struct ClassInheritance {
+    factory: Option<MessagePattern>,
+    factory_types: PatternTypes,
+    superclass: Option<SuperclassClause>,
+    mixin_applications: Vec<SuperclassClause>,
+    applies_mixin: bool,
+    body_rule: &'static str,
+}
+
 impl<'a> Parser<'a> {
     /// `codeBody → [temporaries] statements` (§5.1.8, and §7.2 for the return), where
     /// `statements → returnStatement | statementSequence | empty`,
@@ -1065,6 +1078,9 @@ impl<'a> Parser<'a> {
             name,
             type_parameters,
         };
+        if self.dialect == Dialect::NewspeakNext {
+            return self.parse_next_class_declaration_rest(head);
+        }
         // §6's two alternatives, `messagePattern equalSign ...` before
         // `empty equalSign ...`. Only an `=` and a name after the class's
         // name begin both; any other token begins one of them at most.
@@ -1265,6 +1281,128 @@ impl<'a> Parser<'a> {
                 ),
             );
         }
+        // What follows a superclass clause is `(classBody |
+        // mixinApplications)^syntax.inheritance-clause`, what follows a
+        // mixin application `("." | classBody)^syntax.mixin-application`.
+        let body_rule = if applies_mixin {
+            "syntax.mixin-application"
+        } else if superclass.is_some() {
+            "syntax.inheritance-clause"
+        } else {
+            "syntax.class-declaration"
+        };
+        self.parse_class_declaration_body(
+            ClassHead {
+                start,
+                access,
+                name,
+                type_parameters,
+            },
+            ClassInheritance {
+                factory,
+                factory_types,
+                superclass,
+                mixin_applications,
+                applies_mixin,
+                body_rule,
+            },
+        )
+    }
+
+    /// A NewspeakNext class declaration after its name and type
+    /// parameters (`r[syntax.next.class-declaration]`): the factory's
+    /// message pattern unless `extends` stands first, then `extends` and
+    /// the superclass clause (`r[syntax.next.inheritance-clause]`), `with`
+    /// and a clause for each mixin application
+    /// (`r[syntax.next.mixin-application]`), and the class body, or a `.`
+    /// after a mixin application. No `=` stands in the header, and no
+    /// declaration is read two ways: a pattern never begins with
+    /// `extends`, and nothing after the name but a pattern, `extends` and
+    /// the body's `{` begins the rest.
+    fn parse_next_class_declaration_rest(&mut self, head: ClassHead) -> ClassDeclaration {
+        // `[!"extends" messagePattern]`: a pattern that fails without a
+        // label is no factory, and what follows the name decides; one that
+        // throws is the refusal.
+        let (factory, factory_types) =
+            if self.at_word("extends") || self.at_kind(TokenKind::LeftBrace) {
+                (None, PatternTypes::default())
+            } else {
+                let checkpoint = self.checkpoint();
+                let (pattern, types) = self.parse_message_pattern();
+                if self.first_failure_throws(checkpoint) == Some(false) {
+                    self.restore(checkpoint);
+                    (None, PatternTypes::default())
+                } else {
+                    (pattern, types)
+                }
+            };
+        let superclass = if self.at_word("extends") {
+            self.bump();
+            self.parse_superclass_clause(
+                "syntax.next.inheritance-clause",
+                "syntax.next.inheritance-clause",
+            )
+        } else {
+            None
+        };
+        // `("with" inheritanceClause)+ ("." | classBody)`, after a
+        // superclass clause only: each mixin level carries a message of its
+        // own, so `with` is written before every one.
+        let mut mixin_applications = Vec::new();
+        let mut applies_mixin = false;
+        if superclass.is_some() {
+            while self.at_word("with") {
+                self.bump();
+                applies_mixin = true;
+                mixin_applications.extend(self.parse_superclass_clause(
+                    "syntax.next.mixin-application",
+                    "syntax.next.mixin-application",
+                ));
+            }
+        }
+        let body_rule = if applies_mixin {
+            "syntax.next.mixin-application"
+        } else if superclass.is_some() {
+            "syntax.next.inheritance-clause"
+        } else {
+            "syntax.next.class-declaration"
+        };
+        self.parse_class_declaration_body(
+            head,
+            ClassInheritance {
+                factory,
+                factory_types,
+                superclass,
+                mixin_applications,
+                applies_mixin,
+                body_rule,
+            },
+        )
+    }
+
+    /// The `.` that ends a mixin application, or the class body, after the
+    /// header's inheritance: `inheritance.body_rule` is the label met where
+    /// neither stands.
+    fn parse_class_declaration_body(
+        &mut self,
+        head: ClassHead,
+        inheritance: ClassInheritance,
+    ) -> ClassDeclaration {
+        let ClassHead {
+            start,
+            access,
+            name,
+            type_parameters,
+        } = head;
+        let ClassInheritance {
+            factory,
+            factory_types,
+            superclass,
+            mixin_applications,
+            applies_mixin,
+            body_rule,
+        } = inheritance;
+        let body = self.dialect.brackets().body;
         // `(dot | classBody)`: a mixin application may end at a `.` instead of
         // carrying a body. It then declares no slots, no methods, no nested
         // classes, no class side and no class comment — the applied mixin
@@ -1298,16 +1436,6 @@ impl<'a> Parser<'a> {
         }
 
         // --- G1: classHeader body `( classComment? slotDecls? initExprs )` ---
-        // What follows a superclass clause is `(classBody |
-        // mixinApplications)^syntax.inheritance-clause`, what follows a
-        // mixin application `("." | classBody)^syntax.mixin-application`.
-        let body_rule = if applies_mixin {
-            "syntax.mixin-application"
-        } else if superclass.is_some() {
-            "syntax.inheritance-clause"
-        } else {
-            "syntax.class-declaration"
-        };
         // NewspeakNext writes the three groups in braces
         // (`r[syntax.next.class-body]`).
         let instance_open = self.expect(body.open, body_rule);
@@ -1442,7 +1570,12 @@ impl<'a> Parser<'a> {
         // `Collection[E] new` — type arguments on the superclass receiver.
         let receiver_type_arguments = self.take_type_arguments();
         let mut messages = Vec::new();
+        let saved = self.mixin_word_depth;
+        if self.dialect == Dialect::NewspeakNext {
+            self.mixin_word_depth = Some(self.depth);
+        }
         self.parse_trailing_sends(&mut messages, end_rule);
+        self.mixin_word_depth = saved;
         let end = messages.last().map_or_else(
             || {
                 super::expression::through_arguments(
@@ -1480,7 +1613,7 @@ impl<'a> Parser<'a> {
                 selector_spans,
                 span: start.merge(end),
             });
-        } else if self.at_name() {
+        } else if self.at_name() && !self.at_mixin_word() {
             let selector_token = self.bump();
             // Any identifier derives the selector, as Bracha's `unaryMsg`
             // reads it; a reserved word is refused after (`r[syntax.reserved-word]`).
@@ -1516,7 +1649,10 @@ impl<'a> Parser<'a> {
                 arguments: vec![argument],
             });
         }
-        if self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword) {
+        if (self.at_name() && !self.at_mixin_word())
+            || self.at_binary_operator()
+            || self.at_kind(TokenKind::Keyword)
+        {
             self.push_refusal(
                 self.current().span,
                 "a superclass clause sends at most one message to the class it names (§6.1)",

@@ -12992,10 +12992,10 @@ mod evaluation {
     /// closures in braces.
     const EVALUATING_NEXT: &str = indoc! {"
         NewspeakNext
-        class Evaluating = Object new {
+        class Evaluating extends Object new {
           | other = Other new. |
         } {
-          class Other = Object new {} {
+          class Other extends Object new {} {
             private secret {
               ^7
             }

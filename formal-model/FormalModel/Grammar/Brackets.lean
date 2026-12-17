@@ -272,7 +272,7 @@ theorem Matches.bracketStep {pair : BracketPair} {terminal : Terminal}
       revert accepted
       simp only [Terminal.accepts, TokenCondition.isName, TokenCondition.isNameButNotReserved,
         TokenCondition.isAccessModifier, TokenCondition.isString, TokenCondition.isWord,
-        TokenCondition.isSelectorButNotMinus]
+        TokenCondition.isSelectorButNotMinus, TokenCondition.isNameButNotWith]
       generalize token.kind = kind
       cases kind <;> simp [isBracketKind]
   | closingAngleSplit split =>

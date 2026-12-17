@@ -52,6 +52,12 @@ def refusedUnder (result : ParseResult) (rule : RefusalRule) : Bool :=
 #guard refusedUnder (parse .newspeakNext .codeBody nextTupleWithoutDotTokens) .nextTuple
 #guard refusedUnder (parse .newspeakNext .codeBody nextClosureWithoutBarTokens) .nextBlock
 #guard refusedUnder (parse .newspeakNext .codeBody nextTupleAfterNameTokens) .type
+#guard refusedUnder (parse .newspeakNext .compilationUnit nextClassInParenthesesTokens)
+  .nextClassDeclaration
+#guard refusedUnder (parse .newspeakNext .compilationUnit nextMixinOperatorTokens)
+  .nextInheritanceClause
+#guard refusedUnder (parse .newspeakNext .compilationUnit nextMixinWithoutEndTokens)
+  .nextMixinApplication
 -- `class A = Object new foo () ()`: `foo` stands where the body begins.
 #guard refusedUnder (parse .newspeak3 .compilationUnit classTwoMessagesTokens)
   .inheritanceClause

@@ -26,9 +26,10 @@
 //!   parameters -- `<` when angled, `[`, each name, `<:` ‹its bound›, the
 //!   `,` between them, `]`, `>` when angled --, the factory pattern's
 //!   tokens (as a method's pattern below), `^` ‹the factory's return
-//!   type›, the factory's `where` clause (as a method's below), `=`; ‹the
-//!   superclass clause›; per
-//!   mixin application `<:` ‹its clause›; then `.` (a mixin application
+//!   type›, the factory's `where` clause (as a method's below), `=` --
+//!   NewspeakNext's `extends`, or nothing where it has no superclass
+//!   clause --; ‹the superclass clause›; per mixin application `<:` --
+//!   NewspeakNext's `with` -- ‹its clause›; then `.` (a mixin application
 //!   without a body) or ‹the instance side›; then `:` ‹the class side›.
 //! - `ClassBody`, instance side: `(`, the slot section's opening bar or
 //!   two, ‹each header slot› and its `.`, its closing bar or two, ‹each

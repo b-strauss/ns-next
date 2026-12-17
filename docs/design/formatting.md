@@ -367,7 +367,13 @@ asks for nothing to be decided (a long line left long).
     groups and a method's body in braces, no `=` between a method's
     pattern and its body, a closure in braces and a tuple in brackets
     (`r[syntax.next.class-body]`, `r[syntax.next.method]`,
-    `r[syntax.next.block]`, `r[syntax.next.tuple]`). A rule that names
+    `r[syntax.next.block]`, `r[syntax.next.tuple]`); a class header
+    without `=`, `extends` where Newspeak3 writes `=` before the
+    superclass clause and `with` where it writes `<:`, a class with no
+    superclass clause written without either, and a header too long for
+    its line broken before `extends` and each `with` at +4, as rule 24
+    breaks before `=` and `<:` (`r[syntax.next.class-declaration]`,
+    `r[syntax.next.mixin-application]`). A rule that names
     `(`, `[` or `{` names the bracket in that role, and a method's
     opened-up body opens at the end of its pattern's line, `foo {`.
     Whether two tokens touching would lex as one is asked in the

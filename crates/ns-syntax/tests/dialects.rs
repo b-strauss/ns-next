@@ -1,10 +1,10 @@
 //! The language id selects the dialect a module is written in
 //! (`docs/spec/language/grammar.md`, "Modules"): Newspeak3 or NewspeakNext,
 //! which derive the same trees but where a production of NewspeakNext's
-//! own says otherwise -- so far its brackets (`syntax.next.*`). The
-//! lexer decides the dialect before the first token (`lex.next.dialect`,
-//! `docs/spec/language/lexical-structure.md`, "NewspeakNext"), as the
-//! parser does from the language id.
+//! own says otherwise -- so far its brackets and its class header
+//! (`syntax.next.*`). The lexer decides the dialect before the first
+//! token (`lex.next.dialect`, `docs/spec/language/lexical-structure.md`,
+//! "NewspeakNext"), as the parser does from the language id.
 
 use std::path::{Path, PathBuf};
 
@@ -53,7 +53,7 @@ fn no_id_and_newspeak3_select_newspeak3() {
 
 /// `BODY` as NewspeakNext writes it, its bodies and closures in braces.
 const BODY_NEXT: &str = indoc! {"
-    class Root usingPlatform: platform = {
+    class Root usingPlatform: platform {
       | count ::= 0. |
     } {
       public run {
@@ -450,7 +450,7 @@ fn numbers_read_by_each_dialect() {
 fn a_newspeaknext_module_parses_its_numbers() {
     let source = indoc! {"
         NewspeakNext
-        class Root = {} {
+        class Root {} {
           public run {
             ^ [1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 2.5e1_0]
           }
@@ -459,7 +459,7 @@ fn a_newspeaknext_module_parses_its_numbers() {
     parsed(source);
     let refused = ns_syntax::parse(indoc! {"
         NewspeakNext
-        class Root = {} {
+        class Root {} {
           public run {
             ^ 4_0r1
           }
@@ -1166,7 +1166,7 @@ fn an_unterminated_interpolation_is_refused_at_its_head() {
 /// dialect and the positions: the two dialects write one tree in
 /// brackets of their own.
 fn same_tree(next: &str, newspeak3: &str) {
-    let next_module = parsed(&format!("NewspeakNext\nclass Root = {{}} {{\n{next}\n}}\n"));
+    let next_module = parsed(&format!("NewspeakNext\nclass Root {{}} {{\n{next}\n}}\n"));
     let three_module = parsed(&format!("Newspeak3\nclass Root = () (\n{newspeak3}\n)\n"));
     assert_eq!(next_module.dialect, Dialect::NewspeakNext);
     assert_eq!(
@@ -1199,16 +1199,16 @@ fn same_statements(next: &str, newspeak3: &str) {
 #[test]
 fn a_class_body_is_three_groups_in_braces() {
     same_tree(
-        "class Inner = { | a = 1. | a } { m { ^a } } : { make { ^self new } }",
+        "class Inner { | a = 1. | a } { m { ^a } } : { make { ^self new } }",
         "class Inner = ( | a = 1. | a ) ( m = ( ^a ) ) : ( make = ( ^self new ) )",
     );
     same_tree(
-        "class Inner = Object new { } { }",
+        "class Inner extends Object new { } { }",
         "class Inner = Object new ( ) ( )",
     );
     let module = parsed(indoc! {"
         NewspeakNext
-        class Root = {
+        class Root {
           | count ::= 0. |
         } {
           public count { ^count }
@@ -1289,4 +1289,84 @@ fn a_code_body_reads_the_dialects_brackets() {
     let next = ns_syntax::parse_code_body("^{:x | [x]}", Dialect::NewspeakNext).expect("parses");
     let three = ns_syntax::parse_code_body("^[:x | {x}]", Dialect::Newspeak3).expect("parses");
     assert_eq!(next, three);
+}
+
+/// `next`, a NewspeakNext module's class, derives the tree `newspeak3`,
+/// a Newspeak3 module's, derives, but for the dialect and the positions.
+fn same_class(next: &str, newspeak3: &str) {
+    let next_module = parsed(&format!("NewspeakNext\n{next}\n"));
+    let three_module = parsed(&format!("Newspeak3\n{newspeak3}\n"));
+    assert_eq!(
+        next_module.without_positions().root_class,
+        three_module.without_positions().root_class,
+        "{next:?} and {newspeak3:?}"
+    );
+}
+
+/// A class header writes no `=`: the factory's pattern follows the name,
+/// `extends` stands before the superclass clause and `with` before each
+/// mixin application, each level with its own message.
+// spec: syntax.next.class-declaration
+// spec: syntax.next.inheritance-clause
+// spec: syntax.next.mixin-application
+#[test]
+fn a_class_header_extends_its_superclass_with_its_mixins() {
+    same_tree(
+        "class A x: a extends S new: a with M1 m: a with M2 n: a { } { }",
+        "class A x: a = S new: a <: M1 m: a <: M2 n: a ( ) ( )",
+    );
+    same_class(
+        "class A x: a extends S new: a with M1 m: a with M2 n: a { } { }",
+        "class A x: a = S new: a <: M1 m: a <: M2 n: a ( ) ( )",
+    );
+    same_tree(
+        "class A extends outer B Base new with self M { } { }",
+        "class A = outer B Base new <: self M ( ) ( )",
+    );
+}
+
+/// A mixin application without a body ends at its `.`.
+// spec: syntax.next.mixin-application
+#[test]
+fn a_mixin_application_ends_at_its_dot() {
+    same_tree("class B extends S with M.", "class B = S <: M.");
+    same_class("class B extends S with M.", "class B = S <: M.");
+}
+
+/// A header without `extends` names no superclass clause, its class
+/// inheriting from `Object`, as Newspeak3's `class A = ( ) ( )`.
+// spec: syntax.next.class-declaration
+#[test]
+fn a_class_without_extends_has_no_superclass_clause() {
+    same_tree("class A { } { }", "class A = ( ) ( )");
+    same_tree("class A new: x { } { }", "class A new: x = ( ) ( )");
+    same_class("class A { } { }", "class A = ( ) ( )");
+    let module = parsed("NewspeakNext\nclass A { } { }\n");
+    assert!(module.root_class.superclass.is_none());
+    assert!(module.root_class.factory.is_none());
+}
+
+/// In a superclass clause's message `with` begins the next mixin
+/// application wherever a unary message would stand, the arguments'
+/// messages included; inside an argument's parentheses it is a selector.
+// spec: syntax.next.mixin-application
+// spec: syntax.next.inheritance-clause
+#[test]
+fn with_ends_a_superclass_clauses_message() {
+    same_tree(
+        "class A extends S new: a + b with M { } { }",
+        "class A = S new: a + b <: M ( ) ( )",
+    );
+    same_tree(
+        "class A extends S new: (a with) with M { } { }",
+        "class A = S new: (a with) <: M ( ) ( )",
+    );
+    same_tree(
+        "class A extends S foo with M bar { } { }",
+        "class A = S foo <: M bar ( ) ( )",
+    );
+    same_tree(
+        "class A extends S + a with M { } { }",
+        "class A = S + a <: M ( ) ( )",
+    );
 }

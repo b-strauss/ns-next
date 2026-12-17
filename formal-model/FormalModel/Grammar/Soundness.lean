@@ -1340,12 +1340,14 @@ theorem bridge_classDeclaration
     (small : ∀ child ∈ children, child.walkWeight < size) :
     Derives dialect .classDeclaration (input.input tokens) (rest.input tokens)
       (.node .classDeclaration 1 (.ofReversed children .nil)) := by
-  have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
-  refine .classDeclarationWithoutFactory ?_
-  simp only [grammarTable, PegExpression.alternativesOf] at found
-  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
-  subst found
-  simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
+  cases dialect
+  · have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
+    refine .classDeclarationWithoutFactory ?_
+    simp only [grammarTable, PegExpression.alternativesOf] at found
+    simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+    subst found
+    simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
+  · simp [grammarTable, PegExpression.alternativesOf] at found
 
 /-- The sequential slot section: its items, the negative premise being
 `Valid`'s (`Placed`). -/
@@ -1394,6 +1396,33 @@ theorem bridge_inheritanceClause
       simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
         Terminal.accepts] at rejects
       simp [beginsWithInheritancePrefix, rejects]
+
+/-- A NewspeakNext class's factory pattern: `!"extends"` succeeded, so
+`extends` does not begin it (`beginsWithExtends`). -/
+theorem bridge_classFactory
+    (calls : CallsDerive (grammarTable dialect) tokens dialect question size)
+    (found : (grammarTable dialect .classFactory).alternativesOf.1[0]? = some expression)
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
+      (.success children rest newDepth))
+    (asked : AtVisited (grammarTable dialect) tokens dialect question expression input depth)
+    (small : ∀ child ∈ children, child.walkWeight < size) :
+    Derives dialect .classFactory (input.input tokens) (rest.input tokens)
+      (.node .classFactory 0 (.ofReversed children .nil)) := by
+  simp only [grammarTable, PegExpression.alternativesOf] at found
+  simp only [List.getElem?_cons_zero, Option.some.injEq] at found
+  subst found
+  have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
+  refine .classFactory ?_ ?_
+  · simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
+  · obtain ⟨_, _, _, first, _⟩ :=
+      EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
+    obtain ⟨innerFailed, _, _⟩ := Evaluates.notFollowedBy_success first rfl
+    cases inputIs : input.input tokens with
+    | nil => rfl
+    | cons token after =>
+      have rejects := readAt_none_rejects (Evaluates.terminal_failure innerFailed) inputIs
+      simp only [Terminal.accepts] at rejects
+      simp [beginsWithExtends, rejects]
 
 /-- A method: `[accessModifier]` takes an access modifier wherever one
 stands first, so a method that took none begins with none. -/
@@ -2568,6 +2597,7 @@ def pegPoint : Nonterminal → Nat → Bool
   | .method, _ => true
   | .primary, 5 => true
   | .doubleBarSelector, _ => true
+  | .classFactory, _ => true
   | _, _ => false
 
 /-- Every other alternative's erased items are its constructor's: a
@@ -2654,6 +2684,8 @@ theorem alternative_derives {nonterminal : Nonterminal} {alternative : Nat}
       exact bridge_primarySuper calls found evaluated asked small
     case doubleBarSelector.zero =>
       exact bridge_doubleBarSelector calls found evaluated asked small
+    case classFactory.zero =>
+      exact bridge_classFactory calls found evaluated asked small
 
 /-- Every success of a nonterminal derives its tree: by induction on the
 tree's weight. The question the run's

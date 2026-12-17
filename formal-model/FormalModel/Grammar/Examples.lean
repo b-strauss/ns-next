@@ -1551,17 +1551,16 @@ theorem next_tuple_without_dot_refused (tree : DerivationTree) :
   unfold nextTupleWithoutDotTokens at derivation
   refute_derivation
 
-/-- The terminals of `class A = {}`. -/
+/-- The terminals of `class A {}`. -/
 def nextClassWithoutSideTokens : List GrammarToken :=
   [⟨.classWord, "class", 0, 5, false⟩,
     ⟨.identifier, "A", 6, 7, false⟩,
-    ⟨.equals, "=", 8, 9, false⟩,
-    ⟨.leftBrace, "{", 10, 11, false⟩,
-    ⟨.rightBrace, "}", 11, 12, true⟩,
-    ⟨.endOfInput, "", 12, 12, true⟩]
+    ⟨.leftBrace, "{", 8, 9, false⟩,
+    ⟨.rightBrace, "}", 9, 10, true⟩,
+    ⟨.endOfInput, "", 10, 10, true⟩]
 
 /-- A NewspeakNext class body is its header's braces, then its
-instance side's (`r[syntax.next.class-body]`): `class A = {}`, a header
+instance side's (`r[syntax.next.class-body]`): `class A {}`, a header
 alone, derives no class declaration, the instance side's `{` expected at
 the end of input. -/
 -- spec: syntax.next.class-body
@@ -1610,6 +1609,75 @@ theorem next_tuple_after_name_refused (tree : DerivationTree) :
     ¬ Valid .newspeakNext .codeBody nextTupleAfterNameTokens tree := by
   rintro ⟨_, last, _, derivation, _⟩
   unfold nextTupleAfterNameTokens at derivation
+  refute_derivation
+
+/-- The terminals of `NewspeakNext class A () ()`. -/
+def nextClassInParenthesesTokens : List GrammarToken :=
+  [⟨.identifier, "NewspeakNext", 0, 12, false⟩,
+    ⟨.classWord, "class", 13, 18, false⟩,
+    ⟨.identifier, "A", 19, 20, false⟩,
+    ⟨.leftParenthesis, "(", 21, 22, false⟩,
+    ⟨.rightParenthesis, ")", 22, 23, true⟩,
+    ⟨.leftParenthesis, "(", 24, 25, false⟩,
+    ⟨.rightParenthesis, ")", 25, 26, true⟩,
+    ⟨.endOfInput, "", 26, 26, true⟩]
+
+/-- A NewspeakNext class's name is followed by its factory pattern,
+`extends` or its class body's `{` (`r[syntax.next.class-declaration]`):
+`class A () ()`, Newspeak3's class without `=`, is no module. -/
+-- spec: syntax.next.class-declaration
+theorem next_class_in_parentheses_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .compilationUnit nextClassInParenthesesTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextClassInParenthesesTokens at derivation
+  refute_derivation
+
+/-- The terminals of `NewspeakNext class A extends S <: M {}`, the `<:`
+read as NewspeakNext reads it, `<` and `:`. -/
+def nextMixinOperatorTokens : List GrammarToken :=
+  [⟨.identifier, "NewspeakNext", 0, 12, false⟩,
+    ⟨.classWord, "class", 13, 18, false⟩,
+    ⟨.identifier, "A", 19, 20, false⟩,
+    ⟨.identifier, "extends", 21, 28, false⟩,
+    ⟨.identifier, "S", 29, 30, false⟩,
+    ⟨.lessThan, "<", 31, 32, false⟩,
+    ⟨.colon, ":", 32, 33, true⟩,
+    ⟨.identifier, "M", 34, 35, false⟩,
+    ⟨.leftBrace, "{", 36, 37, false⟩,
+    ⟨.rightBrace, "}", 37, 38, true⟩,
+    ⟨.endOfInput, "", 38, 38, true⟩]
+
+/-- A NewspeakNext superclass clause is followed by a class body or a
+mixin application's `with`, never Newspeak3's `<:`
+(`r[syntax.next.inheritance-clause]`): `class A extends S <: M {}` is no
+module. -/
+-- spec: syntax.next.inheritance-clause
+theorem next_mixin_operator_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .compilationUnit nextMixinOperatorTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextMixinOperatorTokens at derivation
+  refute_derivation
+
+/-- The terminals of `NewspeakNext class A extends S with M`. -/
+def nextMixinWithoutEndTokens : List GrammarToken :=
+  [⟨.identifier, "NewspeakNext", 0, 12, false⟩,
+    ⟨.classWord, "class", 13, 18, false⟩,
+    ⟨.identifier, "A", 19, 20, false⟩,
+    ⟨.identifier, "extends", 21, 28, false⟩,
+    ⟨.identifier, "S", 29, 30, false⟩,
+    ⟨.identifier, "with", 31, 35, false⟩,
+    ⟨.identifier, "M", 36, 37, false⟩,
+    ⟨.endOfInput, "", 37, 37, true⟩]
+
+/-- NewspeakNext's mixin applications end at a `.` or a class body
+(`r[syntax.next.mixin-application]`): `class A extends S with M`, ended
+by neither, is no module; `with` is no unary message of the superclass
+clause, so the clause does not take it. -/
+-- spec: syntax.next.mixin-application
+theorem next_mixin_without_end_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .compilationUnit nextMixinWithoutEndTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextMixinWithoutEndTokens at derivation
   refute_derivation
 
 end FormalModel.Grammar.Examples

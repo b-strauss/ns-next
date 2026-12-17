@@ -89,7 +89,8 @@ fn class_declaration(dialect: Dialect, class: &ClassDeclaration) -> Document {
 }
 
 /// `[access] class Name [type parameters] [factory] = [superclass] [<: …]`,
-/// broken outside in: in the first of three layouts whose first line fits
+/// in NewspeakNext `… [factory] [extends superclass [with …]]`, broken
+/// outside in: in the first of three layouts whose first line fits
 /// -- all on one line; broken before `=`; every factory keyword on its own
 /// line as well -- and, once broken before `=`, the `<:` chain on the `=`
 /// line while that fits, else before each `<:`.
@@ -127,12 +128,26 @@ fn class_header(dialect: Dialect, class: &ClassDeclaration, tokens: &mut OwnToke
     if let Some(where_clause) = &class.factory_where_clause {
         tail.push(types::where_clause(dialect, where_clause, tokens));
     }
-    tail.push(tokens.next());
+    // NewspeakNext writes no `=`, and `extends` only before a superclass
+    // clause (`r[syntax.next.class-declaration]`): without one the
+    // header ends at its pattern.
+    let inherits = dialect == Dialect::Newspeak3 || class.superclass.is_some();
+    if inherits {
+        tail.push(tokens.next());
+    }
     let lead = Rc::new(concat(lead));
     let factory: Vec<Rc<Document>> = factory.into_iter().map(Rc::new).collect();
     let tail = Rc::new(concat(tail));
     let equals_superclass = Rc::new(equals_superclass(dialect, class, tokens));
     let shared = |document: &Rc<Document>| Document::Shared(Rc::clone(document));
+    // What follows the pattern on its own line: ` = …` or ` extends …`.
+    let inheritance = |separator: Document| {
+        if inherits {
+            concat(vec![separator, shared(&equals_superclass)])
+        } else {
+            text("")
+        }
+    };
 
     let mut pattern_line = vec![shared(&lead)];
     for part in &factory {
@@ -142,19 +157,14 @@ fn class_header(dialect: Dialect, class: &ClassDeclaration, tokens: &mut OwnToke
     pattern_line.push(shared(&tail));
     let pattern_line = Rc::new(concat(pattern_line));
 
-    let one_line = concat(vec![
-        shared(&pattern_line),
-        text(" "),
-        shared(&equals_superclass),
-    ]);
-    let broken_before_equals = concat(vec![
-        shared(&pattern_line),
-        indent(
-            CONTINUATION,
-            concat(vec![hard_line(), shared(&equals_superclass)]),
-        ),
-    ]);
-    let mut alternatives = vec![one_line, broken_before_equals];
+    let one_line = concat(vec![shared(&pattern_line), inheritance(text(" "))]);
+    let mut alternatives = vec![one_line];
+    if inherits {
+        alternatives.push(concat(vec![
+            shared(&pattern_line),
+            indent(CONTINUATION, inheritance(hard_line())),
+        ]));
+    }
     if matches!(class.factory, Some(MessagePattern::Keyword { .. })) {
         let mut keywords = Vec::new();
         for part in &factory {
@@ -162,8 +172,7 @@ fn class_header(dialect: Dialect, class: &ClassDeclaration, tokens: &mut OwnToke
             keywords.push(shared(part));
         }
         keywords.push(shared(&tail));
-        keywords.push(hard_line());
-        keywords.push(shared(&equals_superclass));
+        keywords.push(inheritance(hard_line()));
         alternatives.push(concat(vec![
             shared(&lead),
             indent(CONTINUATION, concat(keywords)),
@@ -172,7 +181,8 @@ fn class_header(dialect: Dialect, class: &ClassDeclaration, tokens: &mut OwnToke
     Document::Choice(alternatives)
 }
 
-/// `= [superclass] [<: mixin …]`, the `=` counted already. The `<:` chain is
+/// `= [superclass] [<: mixin …]`, in NewspeakNext `extends superclass
+/// [with mixin …]`, the `=` or `extends` counted already. The `<:` chain is
 /// the outer level: it stays on the `=` line when all of it fits there, else
 /// every `<:` starts a line of its own, and only then is a clause's message
 /// that is still too long for its line broken.
@@ -181,7 +191,14 @@ fn equals_superclass(
     class: &ClassDeclaration,
     tokens: &mut OwnTokens,
 ) -> Document {
-    let mut parts = vec![text("=")];
+    // NewspeakNext's words for Newspeak3's `=` and `<:`
+    // (`r[syntax.next.inheritance-clause]`,
+    // `r[syntax.next.mixin-application]`).
+    let (equals, mixin_operator) = match dialect {
+        Dialect::Newspeak3 => ("=", "<: "),
+        Dialect::NewspeakNext => ("extends", "with "),
+    };
+    let mut parts = vec![text(equals)];
     if let Some(superclass) = &class.superclass {
         parts.push(text(" "));
         parts.push(clause(dialect, superclass));
@@ -193,7 +210,7 @@ fn equals_superclass(
     let mut links = Vec::new();
     for mixin in &class.mixin_applications {
         let comments = tokens.next();
-        let written = Rc::new(concat(vec![text("<: "), clause(dialect, mixin)]));
+        let written = Rc::new(concat(vec![text(mixin_operator), clause(dialect, mixin)]));
         links.push((Rc::new(comments), written));
         tokens.child();
     }

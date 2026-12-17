@@ -9,7 +9,7 @@ where the relation goes on (`Completeness.lean`, `Sites`). Most of these
 places are decided by the first token alone, and only by what the
 grammar's terminals can tell of it: its kind, and for an identifier or a
 binary selector the few spellings the grammar names. A token's *shape*
-is that much of it (`shapeOf`): one of 56 numbers, 1 to 56, the
+is that much of it (`shapeOf`): one of 58 numbers, 1 to 58, the
 `endOfInput` token's 53, and an empty input 0 (`headShape`), so that a
 set of shapes is one natural number, its bits the shapes it holds, and
 the analyses over the grammar (`FirstFollow.lean`, `Starts.lean`) are
@@ -41,9 +41,22 @@ def shapeAmong : List String → Nat → String → Nat
   | [], index, _ => index
   | word :: words, index, text => if text = word then index else shapeAmong words (index + 1) text
 
-/-- An identifier's shape, 1 to 16: a spelled word's place among
-`spelledWords`, 16 any other identifier. -/
-def identifierShape (text : String) : Nat := shapeAmong spelledWords 1 text
+/-- The words NewspeakNext's class header spells, `extends` and `with`
+(`r[syntax.next.class-declaration]`, `r[syntax.next.mixin-application]`),
+each a shape of its own after every other kind's, 57 and 58, so that
+adding them renumbered no shape. -/
+def headerWords : List String := ["extends", "with"]
+
+/-- An identifier's shape, 1 to 16, 57 or 58: a spelled word's place
+among `spelledWords`, a header word's after the other kinds', and 16 any
+other identifier. -/
+def identifierShape (text : String) : Nat :=
+  if text = "extends" then 57 else if text = "with" then 58 else shapeAmong spelledWords 1 text
+
+/-- Whether the grammar spells an identifier: one of `spelledWords` or
+of `headerWords`, each of which has a shape of its own. -/
+def isSpelledWord (text : String) : Bool :=
+  spelledWords.contains text || headerWords.contains text
 
 /-- A binary selector's shape, 17 to 23: `-`, `?`, `,` and `/`, which
 the grammar spells, one beginning with `>`, which a closing `>` splits
@@ -123,8 +136,8 @@ def ShapeSet.ofList : List Nat → ShapeSet
   | [] => 0
   | shape :: shapes => 2 ^ shape ||| ShapeSet.ofList shapes
 
-/-- Every shape: an empty input's 0 and a token's 1 to 56. -/
-def ShapeSet.everything : ShapeSet := 2 ^ 57 - 1
+/-- Every shape: an empty input's 0 and a token's 1 to 58. -/
+def ShapeSet.everything : ShapeSet := 2 ^ 59 - 1
 
 /-- Whether every shape of the first set is in the second. -/
 def ShapeSet.within (first second : ShapeSet) : Bool := first ||| second == second
@@ -173,7 +186,7 @@ theorem ShapeSet.not_has_of_disjoint {first second : ShapeSet}
   rw [disjoint, ShapeSet.has_zero, member, Bool.and_true] at both
   exact both.symm
 
-theorem ShapeSet.has_everything {shape : Nat} (small : shape < 57) :
+theorem ShapeSet.has_everything {shape : Nat} (small : shape < 59) :
     ShapeSet.everything.has shape = true := by
   simp only [ShapeSet.everything, ShapeSet.has, Nat.testBit_two_pow_sub_one, decide_eq_true_eq]
   exact small
@@ -212,11 +225,60 @@ theorem shapeAmong_injective : (words : List String) → (index : Nat) → {text
       exact shapeAmong_injective words (index + 1) inWords same
 
 theorem identifierShape_bounds (text : String) :
-    1 ≤ identifierShape text ∧ identifierShape text ≤ 16 := by
+    (1 ≤ identifierShape text ∧ identifierShape text ≤ 16) ∨ identifierShape text = 57 ∨
+      identifierShape text = 58 := by
   have bounds := shapeAmong_bounds spelledWords 1 text
   have length : spelledWords.length = 15 := rfl
   unfold identifierShape
-  omega
+  split
+  · exact Or.inr (Or.inl rfl)
+  · split
+    · exact Or.inr (Or.inr rfl)
+    · exact Or.inl (by omega)
+
+/-- A word of `spelledWords` has its place as its shape. -/
+theorem identifierShape_of_spelled {word : String} (member : word ∈ spelledWords) :
+    identifierShape word = shapeAmong spelledWords 1 word := by
+  have notExtends : word ≠ "extends" := by
+    intro same
+    subst same
+    revert member
+    decide
+  have notWith : word ≠ "with" := by
+    intro same
+    subst same
+    revert member
+    decide
+  simp [identifierShape, notExtends, notWith]
+
+/-- Two spellings of the same identifier shape, one of them a word the
+grammar spells, are the same. -/
+theorem identifierShape_injective {text word : String} (listed : isSpelledWord word = true)
+    (same : identifierShape text = identifierShape word) : text = word := by
+  have textBounds := shapeAmong_bounds spelledWords 1 text
+  have length : spelledWords.length = 15 := rfl
+  simp only [isSpelledWord, headerWords, Bool.or_eq_true, List.contains_iff_mem,
+    List.mem_cons, List.not_mem_nil, or_false] at listed
+  rcases listed with member | header | header
+  · rw [identifierShape_of_spelled member] at same
+    have wordBounds := shapeAmong_bounds spelledWords 1 word
+    unfold identifierShape at same
+    split at same
+    · omega
+    · split at same
+      · omega
+      · exact shapeAmong_injective spelledWords 1 member same
+  all_goals
+    subst header
+    simp only [identifierShape, ite_true, show ("with" = "extends") = False by decide,
+      ite_false] at same
+    revert same
+    split
+    · simp_all
+    · split
+      · simp_all
+      · intro same
+        omega
 
 theorem selectorShape_bounds (text : String) :
     17 ≤ selectorShape text ∧ selectorShape text ≤ 23 := by
@@ -225,7 +287,7 @@ theorem selectorShape_bounds (text : String) :
 
 /-- The kind a shape tells, where it tells one. -/
 def kindOfShape (shape : Nat) : TokenKind :=
-  if shape ≤ 16 then .identifier
+  if shape ≤ 16 ∨ shape = 57 ∨ shape = 58 then .identifier
   else if shape ≤ 23 then .binarySelector
   else match shape with
     | 24 => .keyword | 25 => .setterKeyword | 26 => .classWord | 27 => .publicWord
@@ -244,13 +306,19 @@ theorem kindOfShape_shapeOf (token : GrammarToken) : kindOfShape (shapeOf token)
   have identifierBounds := identifierShape_bounds token.text
   have selectorBounds := selectorShape_bounds token.text
   cases token.kind
-  case identifier => simp [kindOfShape, identifierBounds.2]
+  case identifier =>
+    rcases identifierBounds with small | same | same
+    · simp [kindOfShape, small.2]
+    · simp [kindOfShape, same]
+    · simp [kindOfShape, same]
   case binarySelector =>
-    simp [kindOfShape, show ¬ selectorShape token.text ≤ 16 by omega, selectorBounds.2]
+    simp [kindOfShape, show ¬ selectorShape token.text ≤ 16 by omega,
+      show selectorShape token.text ≠ 57 by omega, show selectorShape token.text ≠ 58 by omega,
+      selectorBounds.2]
   all_goals simp [kindOfShape, otherShape]
 
 /-- A token's shape is a shape of a token. -/
-theorem shapeOf_lt (token : GrammarToken) : shapeOf token < 57 := by
+theorem shapeOf_lt (token : GrammarToken) : shapeOf token < 59 := by
   unfold shapeOf
   have identifierBounds := identifierShape_bounds token.text
   have selectorBounds := selectorShape_bounds token.text
@@ -261,7 +329,7 @@ theorem shapeOf_lt (token : GrammarToken) : shapeOf token < 57 := by
 
 /-- The shapes of the tokens of a kind. -/
 def kindShapes : TokenKind → ShapeSet
-  | .identifier => ShapeSet.ofList (List.range' 1 16)
+  | .identifier => ShapeSet.ofList (List.range' 1 16 ++ [57, 58])
   | .binarySelector => ShapeSet.ofList (List.range' 17 7)
   | kind => 2 ^ otherShape kind
 
@@ -272,8 +340,12 @@ theorem kindShapes_shapeOf (token : GrammarToken) :
   have selectorBounds := selectorShape_bounds token.text
   cases token.kind
   case identifier =>
-    simp only [kindShapes, ShapeSet.has_ofList, List.contains_iff_mem, List.mem_range']
-    exact ⟨identifierShape token.text - 1, by omega, by omega⟩
+    simp only [kindShapes, ShapeSet.has_ofList, List.contains_iff_mem, List.mem_append,
+      List.mem_range', List.mem_cons, List.not_mem_nil, or_false]
+    rcases identifierBounds with small | same | same
+    · exact Or.inl ⟨identifierShape token.text - 1, by omega, by omega⟩
+    · exact Or.inr (Or.inl same)
+    · exact Or.inr (Or.inr same)
   case binarySelector =>
     simp only [kindShapes, ShapeSet.has_ofList, List.contains_iff_mem, List.mem_range']
     exact ⟨selectorShape token.text - 17, by omega, by omega⟩
@@ -299,11 +371,11 @@ theorem ShapeSet.has_xor (first second : ShapeSet) (shape : Nat) :
     (first ^^^ second).has shape = (first.has shape ^^ second.has shape) :=
   Nat.testBit_xor first second shape
 
-/-- The shapes of a name's tokens are the identifiers' 1 to 16 and the
-four words' with tokens of their own. -/
+/-- The shapes of a name's tokens are the identifiers' 1 to 16, 57 and
+58 and the four words' with tokens of their own. -/
 theorem nameShapes_has {shape : Nat} (member : nameShapes.has shape = true) :
-    (1 ≤ shape ∧ shape ≤ 16) ∨ (26 ≤ shape ∧ shape ≤ 29) := by
-  have small : shape < 57 ∨ 57 ≤ shape := Nat.lt_or_ge shape 57
+    (1 ≤ shape ∧ shape ≤ 16) ∨ (26 ≤ shape ∧ shape ≤ 29) ∨ shape = 57 ∨ shape = 58 := by
+  have small : shape < 59 ∨ 59 ≤ shape := Nat.lt_or_ge shape 59
   rcases small with small | large
   · revert member
     revert shape
@@ -325,8 +397,8 @@ theorem reserved_of_reservedShapes {token : GrammarToken} (identifier : token.ki
   have listed : identifierShape token.text ∈ [2, 3, 4, 12, 13, 14] := by
     simpa [reservedShapes, ShapeSet.has_ofList] using member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
-  have word : ∀ word ∈ spelledWords, identifierShape token.text = identifierShape word →
-      token.text = word := fun word inWords same => shapeAmong_injective spelledWords 1 inWords same
+  have word : ∀ word, isSpelledWord word = true → identifierShape token.text = identifierShape word →
+      token.text = word := fun _ listed same => identifierShape_injective listed same
   simp only [TokenCondition.isReservedWord, identifier, beq_self_eq_true, Bool.true_and,
     Lexical.isReservedWord, reservedWords]
   rcases listed with same | same | same | same | same | same
@@ -352,6 +424,7 @@ def terminalStarts : Terminal → ShapeSet
   | .selectorButNotMinus => kindShapes .binarySelector
   | .closingAngle => kindShapes .greaterThan ||| 2 ^ 22
   | .expectedBar => kindShapes .bar ||| kindShapes .doubleBar
+  | .nameButNotWith => nameShapes ^^^ 2 ^ identifierShape "with"
 
 theorem kindShapes_of_kind {token : GrammarToken} {kind : TokenKind} (same : token.kind = kind) :
     (kindShapes kind).has (shapeOf token) = true := by
@@ -386,17 +459,42 @@ theorem terminalStarts_of_accepts {terminal : Terminal} {token : GrammarToken}
     cases reserved : reservedShapes.has (shapeOf token)
     · rfl
     · exfalso
+      have inReserved : shapeOf token ∈ [2, 3, 4, 12, 13, 14] := by
+        simpa [reservedShapes, ShapeSet.has_ofList] using reserved
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at inReserved
       have identifier : token.kind = .identifier := by
-        rcases nameShapes_has name with small | word
-        · have kindIs := kindOfShape_shapeOf token
-          rw [← kindIs]
-          simp [kindOfShape, small.2]
-        · have inReserved : shapeOf token ∈ [2, 3, 4, 12, 13, 14] := by
-            simpa [reservedShapes, ShapeSet.has_ofList] using reserved
-          simp only [List.mem_cons, List.not_mem_nil, or_false] at inReserved
-          omega
+        have kindIs := kindOfShape_shapeOf token
+        rw [← kindIs]
+        have small : shapeOf token ≤ 16 := by omega
+        simp [kindOfShape, small]
       rw [reserved_of_reservedShapes identifier reserved] at accepted
       cases accepted.2
+  | nameButNotWith =>
+    simp only [Terminal.accepts, TokenCondition.isNameButNotWith, Bool.and_eq_true,
+      Bool.not_eq_true', Bool.and_eq_false_iff] at accepted
+    have name : nameShapes.has (shapeOf token) = true := by
+      have isName := accepted.1
+      simp only [TokenCondition.isName, Bool.or_eq_true, beq_iff_eq] at isName
+      simp only [nameShapes, ShapeSet.has_or, Bool.or_eq_true]
+      rcases isName with (((same | same) | same) | same) | same <;>
+        simp [kindShapes_of_kind same]
+    simp only [terminalStarts, ShapeSet.has_xor, name, ShapeSet.has_single]
+    cases withShape : decide (identifierShape "with" = shapeOf token)
+    · rfl
+    · exfalso
+      simp only [decide_eq_true_eq] at withShape
+      have small : shapeOf token = 58 := by rw [← withShape]; decide
+      have identifier : token.kind = .identifier := by
+        have kindIs := kindOfShape_shapeOf token
+        rw [← kindIs, small]
+        decide
+      have shapeIs : shapeOf token = identifierShape token.text := by
+        simp [shapeOf, identifier]
+      have text := identifierShape_injective (word := "with") (by decide)
+        (shapeIs.symm.trans withShape.symm)
+      rcases accepted.2 with notIdentifier | notWith
+      · simp [identifier] at notIdentifier
+      · simp [text] at notWith
   | accessModifier =>
     simp only [Terminal.accepts, TokenCondition.isAccessModifier, Bool.or_eq_true,
       beq_iff_eq] at accepted
@@ -493,7 +591,7 @@ def terminalSure : Terminal → ShapeSet
   | .kind .binarySelector => 0
   | .kind kind => 2 ^ otherShape kind
   | .accessModifier => accessModifierShapes
-  | .word text => if spelledWords.contains text then 2 ^ identifierShape text else 0
+  | .word text => if isSpelledWord text then 2 ^ identifierShape text else 0
   | _ => 0
 
 /-- A token whose shape a terminal class surely reads is accepted
@@ -522,11 +620,14 @@ theorem accepts_of_terminalSure {terminal : Terminal} {token : GrammarToken}
       have small := identifierShape_bounds text
       have identifier : token.kind = .identifier := by
         rw [← kindIs, ← sure]
-        simp [kindOfShape, small.2]
+        rcases small with small | same | same
+        · simp [kindOfShape, small.2]
+        · simp [kindOfShape, same]
+        · simp [kindOfShape, same]
       have textShape : identifierShape token.text = identifierShape text := by
         have shape : shapeOf token = identifierShape token.text := by simp [shapeOf, identifier]
         rw [← shape, ← sure]
-      have same := shapeAmong_injective spelledWords 1 (List.contains_iff_mem.mp listed) textShape
+      have same := identifierShape_injective listed textShape
       simp [Terminal.accepts, TokenCondition.isWord, identifier, same]
     · simp [ShapeSet.has_zero] at sure
   | _ => simp [terminalSure, ShapeSet.has_zero] at sure

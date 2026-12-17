@@ -1287,7 +1287,7 @@ fn an_interpolation_is_refused_until_the_grammar_takes_it() {
 
 /// `members` as the instance side of a NewspeakNext class `A`.
 fn in_next_class(members: &str) -> String {
-    format!("NewspeakNext\nclass A = {{}} {{ {members} }}")
+    format!("NewspeakNext\nclass A {{}} {{ {members} }}")
 }
 
 /// NewspeakNext's class body is three groups in braces: a class written
@@ -1297,17 +1297,17 @@ fn in_next_class(members: &str) -> String {
 #[test]
 fn a_newspeaknext_class_body_is_refused_in_parentheses() {
     assert_refused(
-        "NewspeakNext\nclass A = () ()",
-        "expected a name to name a superclass, found LeftParenthesis",
-        "syntax.class-declaration",
+        "NewspeakNext\nclass A () ()",
+        "expected LeftBrace, found LeftParenthesis",
+        "syntax.next.class-declaration",
     );
     assert_refused(
-        "NewspeakNext\nclass A = {}",
+        "NewspeakNext\nclass A {}",
         "expected the instance side's `{ ... }` after the class header (§6.3)",
         "syntax.next.class-body",
     );
     assert_refused(
-        "NewspeakNext\nclass A = {} {} : ()",
+        "NewspeakNext\nclass A {} {} : ()",
         "expected LeftBrace, found LeftParenthesis",
         "syntax.next.class-body",
     );
@@ -1330,7 +1330,7 @@ fn a_newspeaknext_method_is_refused_with_an_equals_or_parentheses() {
         "syntax.next.class-body",
     );
     assert_refused(
-        "NewspeakNext\nclass A = {} { foo { ^1 ",
+        "NewspeakNext\nclass A {} { foo { ^1 ",
         "expected `}` to end the method body, found EndOfInput",
         "syntax.next.method",
     );
@@ -1421,5 +1421,81 @@ fn a_newspeaknext_bracket_after_a_name_is_read_as_type_arguments() {
         &in_next_class("foo { ^x [1. 2] }"),
         "expected a type -- a name, a block type, a tuple type or a type in parentheses -- found Number",
         "syntax.type",
+    );
+}
+
+/// A NewspeakNext class header writes no `=`: an `=` after the name
+/// begins the binary factory pattern `= S`, after which a message to `S`
+/// stands where the class body's `{` is expected, and without its
+/// instance side the class body is refused where that side's braces are
+/// expected.
+// spec: syntax.next.class-declaration
+#[test]
+fn a_newspeaknext_class_header_is_refused_with_an_equals() {
+    assert_refused(
+        "NewspeakNext\nclass A = S new { } { }",
+        "expected LeftBrace, found Identifier",
+        "syntax.next.class-declaration",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A = S { }",
+        "expected the instance side's `{ ... }` after the class header (§6.3)",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A foo bar { } { }",
+        "expected LeftBrace, found Identifier",
+        "syntax.next.class-declaration",
+    );
+}
+
+/// `extends` takes a superclass clause, after which the class body or a
+/// mixin application's `with` follows; NewspeakNext has no `<:`, so `<`
+/// and `:` stand where they are expected.
+// spec: syntax.next.inheritance-clause
+#[test]
+fn a_newspeaknext_superclass_clause_is_refused_without_its_body() {
+    assert_refused(
+        "NewspeakNext\nclass A extends S <: M { }",
+        "expected LeftBrace, found LessThan",
+        "syntax.next.inheritance-clause",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends 3 { } { }",
+        "expected a name to name a superclass, found Number",
+        "syntax.next.inheritance-clause",
+    );
+    assert_refused(
+        "NewspeakNext\nclass B extends S.",
+        "expected LeftBrace, found Dot",
+        "syntax.next.inheritance-clause",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S foo bar { } { }",
+        "a superclass clause sends at most one message to the class it names (§6.1)",
+        "syntax.next.inheritance-clause",
+    );
+}
+
+/// `with` takes a mixin's clause, after which a `.`, the class body or
+/// another `with` follows; a `<-:` before `with` begins no message.
+// spec: syntax.next.mixin-application
+// spec: syntax.next.inheritance-clause
+#[test]
+fn a_newspeaknext_mixin_application_is_refused_without_its_clause_or_end() {
+    assert_refused(
+        "NewspeakNext\nclass A extends S with 3 { }",
+        "expected a name to name a superclass, found Number",
+        "syntax.next.mixin-application",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S with M",
+        "expected LeftBrace, found EndOfInput",
+        "syntax.next.mixin-application",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S new: a <-: with M { } { }",
+        "expected LeftBrace, found EventualSendOperator",
+        "syntax.next.inheritance-clause",
     );
 }

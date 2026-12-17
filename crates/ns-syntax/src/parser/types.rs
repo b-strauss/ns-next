@@ -890,7 +890,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the identifier `word` stands at the cursor.
-    fn at_word(&self, word: &str) -> bool {
+    pub(super) fn at_word(&self, word: &str) -> bool {
         self.word_at(self.position, word)
     }
 

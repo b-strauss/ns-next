@@ -1051,6 +1051,10 @@ def readNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
       | .classParts none mixins instanceSide classSide =>
         return .classParts (some superclass) mixins instanceSide classSide
       | _ => none
+    | _extends :: clause :: rest => do
+      let (instanceSide, classSide) ← (← rest.getLast?).sides?
+      return .classParts (some (← clause.inheritanceClause?))
+        (rest.filterMap Fragment.inheritanceClause?) instanceSide classSide
     | _ => none
   | .inheritanceClause, _ => do
     let inheritancePrefix := children.findSome? Fragment.inheritancePrefix?
@@ -1251,6 +1255,10 @@ def readNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
     some (.messages (children.filterMap Fragment.message?) (children.findSome? Fragment.cascade?))
   | .unaryMessage, _ => readUnaryMessage children
   | .binaryMessage, _ => readBinaryMessage children
+  | .classFactory, _ => children.head?
+  | .clauseUnaryMessage, _ => readUnaryMessage children
+  | .clauseBinaryMessage, _ => readBinaryMessage children
+  | .clauseKeywordArgument, _ => do return .expression (← keywordArgument children)
   | .keywordMessage, 0 => do return .message (← (← children.head?).message?)
   | .keywordMessage, _ => readKeywordMessage children
   | .binaryOperator, 5 => do return .text (← (← children.head?).text?)
