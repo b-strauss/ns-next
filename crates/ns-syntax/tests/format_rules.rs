@@ -2045,3 +2045,99 @@ fn a_parenthesized_receiver_prints_as_written() {
         "}
     );
 }
+
+/// `source` formats to `expected`, which formats to itself and parses to
+/// the tree `source` parses to.
+fn formats_to_the_same_tree(source: &str, expected: &str) {
+    formats_to_a_fixed_point(source, expected);
+    let parsed = |text: &str| {
+        ns_syntax::parse(text)
+            .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"))
+            .without_positions()
+    };
+    assert_eq!(parsed(expected), parsed(source));
+}
+
+/// A one-line string stands on one line, its interpolations included: an
+/// expression in one is laid out flat whatever the width -- a long keyword
+/// send, a closure of several statements, a cascade, comments -- and a
+/// one-line string inside a multi-line string's interpolation too, while
+/// the multi-line string's own expressions break as any expression does.
+// spec: syntax.next.interpolation
+// spec: lex.next.string.interpolation
+#[test]
+fn a_one_line_strings_interpolation_prints_flat() {
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { m: x { ^"value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done" } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              m: x {
+                ^"value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done".
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { n: x { ^"v \(x do: {:e | e print. e print}) w" } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              n: x {
+                ^"v \(x do: {:e | e print. e print}) w".
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { o: x { ^"a \(x foo; bar; baz) b" } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              o: x {
+                ^"a \(x foo; bar; baz) b".
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { q: x { ^'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)' } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              q: x {
+                ^'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)'.
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { p: x { ^"""
+              first \(x do: {:e | e print. "in \(e foo; bar) side" size. e print}) and \(x foo)
+              """ } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              p: x {
+                ^"""
+              first \(x do: {:e |
+                  e print.
+                  "in \(e foo; bar) side" size.
+                  e print.
+                }) and \(x foo)
+              """.
+              }
+            }
+        "#},
+    );
+}

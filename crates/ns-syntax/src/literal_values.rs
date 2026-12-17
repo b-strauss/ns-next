@@ -133,7 +133,7 @@ fn segment_value(segment: &str, indentation: &str, begins_a_line: bool) -> Strin
 }
 
 /// The quotes that open and close a NewspeakNext multi-line string.
-const MULTI_LINE_QUOTES: &str = "\"\"\"";
+pub(crate) const MULTI_LINE_QUOTES: &str = "\"\"\"";
 
 /// A NewspeakNext multi-line string's value (`r[lex.next.string.multi-line]`):
 /// its lines, each without the closing line's indentation

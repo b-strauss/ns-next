@@ -386,8 +386,12 @@ asks for nothing to be decided (a long line left long).
     on a line of its own (`r[syntax.next.slot-section]`,
     `r[syntax.next.vertical-bar]`); an interpolated string's texts as
     their tokens spell them, a multi-line one's lines and indentation
-    among them, and its expressions laid out as any expression is
-    (`r[syntax.next.interpolation]`); a parenthesized
+    among them; a one-line string's expressions laid out flat, whatever
+    the width -- a closure's statements, a cascade's messages and the
+    comments between them on the string's line -- since the lexer reads
+    no line break inside one (`Document::Flat`,
+    `r[lex.next.string.interpolation]`), and a multi-line string's laid
+    out as any expression is (`r[syntax.next.interpolation]`); a parenthesized
     receiver's expression in its parentheses, one space before the
     class's name (`r[syntax.next.inheritance-clause.parenthesized]`);
     and an object literal, which `parse` refuses but the editor's tree

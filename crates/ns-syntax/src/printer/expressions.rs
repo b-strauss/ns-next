@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use super::comments::{OwnTokens, after, before, on_its_line};
 use super::declarations::{code_body, object_literal, parameter};
-use super::document::{Document, concat, group, hard_line, indent, line, soft_line, text};
+use super::document::{Document, concat, flat, group, hard_line, indent, line, soft_line, text};
 use super::{patterns, types};
 use crate::ast::{
     Anchor, AttachedComment, BlockExpression, Cascade, Expression, ExpressionKind, Interpolation,
@@ -136,18 +136,31 @@ pub(super) fn expression_alone(dialect: Dialect, expression: &Expression) -> Doc
 
 /// An interpolated string as written: each head, middle and tail token
 /// byte for byte, a multi-line one kept verbatim, and each expression
-/// between them in the printer's layout, never broken across lines but
-/// inside itself (`r[syntax.next.interpolation]`).
+/// between them in the printer's layout. A one-line string stands on one
+/// line, its interpolations included, so everything after its head is
+/// laid out flat, whatever the width (`r[syntax.next.interpolation]`,
+/// `r[lex.next.string.interpolation]`); a multi-line string's
+/// expressions break as any expression does.
 fn interpolated(
     dialect: Dialect,
     interpolation: &Interpolation,
     tokens: &mut OwnTokens,
 ) -> Document {
+    let one_line = match interpolation.parts.first() {
+        Some(InterpolationPart::Text { text: head, .. }) => {
+            !head.starts_with(crate::literal_values::MULTI_LINE_QUOTES)
+        }
+        _ => true,
+    };
+    // The comments before the head stand outside the string.
+    let before_head = tokens.next();
     let mut parts = Vec::new();
-    for part in &interpolation.parts {
+    for (index, part) in interpolation.parts.iter().enumerate() {
         match part {
             InterpolationPart::Text { text: written, .. } => {
-                parts.push(tokens.next());
+                if index > 0 {
+                    parts.push(tokens.next());
+                }
                 parts.push(as_written(written));
             }
             InterpolationPart::Expression(inner) => {
@@ -156,7 +169,11 @@ fn interpolated(
             }
         }
     }
-    concat(parts)
+    let string = concat(parts);
+    concat(vec![
+        before_head,
+        if one_line { flat(string) } else { string },
+    ])
 }
 
 /// The shape `write` lowers, with what surrounds it in `expression`: each
@@ -1025,7 +1042,9 @@ fn forces_break(document: &Document) -> bool {
             | Document::LineSuffix(_)
             | Document::Trailing(_)
             | Document::LeadingStart
-            | Document::LeadingEnd => {}
+            | Document::LeadingEnd
+            // Nothing inside a `Flat` breaks.
+            | Document::Flat(_) => {}
         }
     }
     false
