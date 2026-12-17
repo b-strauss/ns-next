@@ -14,9 +14,16 @@ use tokens::Tokens;
 /// [`Parser::enter`] / [`Parser::leave`] (`parse_primary`,
 /// `parse_class_declaration`, a chain of setter keywords in `parse_expression`,
 /// `parse_pattern_literal`). The deepest real corpus
-/// program nests in the single digits; 128 is far past any genuine program
-/// and well short of the (uncatchable) debug-build stack-overflow point at
-/// roughly 250 frames.
+/// program nests in the single digits; 128 is far past any genuine program.
+/// A nested class is the costliest level: in a debug build on x86-64 a
+/// NewspeakNext one takes about 6.7 KiB of the stack, its 128 levels about
+/// 900 KiB, within a 1 MiB thread, and a Newspeak3 one, read both ways
+/// (`parse_class_read_both_ways`), about 8.2 KiB, its 128 levels about
+/// 1.1 MiB, within the 2 MiB of a test's thread. Past the limit the
+/// overflow is uncatchable, so a frame on the nested class's path --
+/// `parse_side_body`, `parse_class_sides`, `parse_class_declaration_body`
+/// -- keeps what it does before and after the recursion in frames of
+/// its own.
 const MAX_DEPTH: u32 = 128;
 
 /// How many steps the recovery (`docs/design/frontend.md`, "Recovery") may
@@ -74,9 +81,12 @@ pub struct Parser<'a> {
     /// wrong. Each statement of a run of half-typed members asks again for
     /// the members after it.
     member_ends: std::collections::HashMap<(u32, u32), Option<u32>>,
-    /// The NewspeakNext sides being read, innermost last: the offset of
-    /// each side's opening `{`, `None` where it is missing. A member the
-    /// recovery finds is the innermost side's (`Parser::in_member_scope`).
+    /// The sides being read, innermost last: the offset of each side's
+    /// opening bracket, `None` where it is missing. A member the
+    /// NewspeakNext recovery finds is the innermost side's
+    /// (`Parser::in_member_scope`); a member after a class side whose
+    /// closer its last method took is the side's around it
+    /// (`Parser::at_member_of_enclosing_side`).
     member_scopes: Vec<Option<u32>>,
     /// Whether a class declaration whose name an `=` and a name follow
     /// was read with a message pattern (`parse_class_declaration`), keyed
