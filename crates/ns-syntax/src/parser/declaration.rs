@@ -197,21 +197,40 @@ impl<'a> Parser<'a> {
     fn parse_statement(&mut self) -> Option<Expression> {
         let checkpoint = self.checkpoint();
         let expression = self.parse_expression();
-        let (first_error, dropped) = match self.first_broken_place_since(checkpoint) {
-            Some(first_error) => (first_error, self.first_derivation_failure(checkpoint)),
-            None => match self.unended_statement(checkpoint) {
-                // An object literal's gap before it is still the first
-                // failure `parse` names.
-                Some(unended) => (
-                    unended.span.start,
-                    self.first_derivation_failure(checkpoint).or(Some(unended)),
-                ),
+        // The places a member the statement swallowed may hold: in
+        // Newspeak3 its first error; in NewspeakNext every error, and the
+        // place it stops unended, since an error inside a closure or a
+        // tuple it closed again -- the closure's own statement's, which
+        // that statement's recovery answered -- can stand before the
+        // member: `^{ class {} }` above `second { ^2 }` reads `second` as
+        // the closure's message.
+        let (errors, dropped) = match self.dialect {
+            Dialect::Newspeak3 => match self.first_broken_place_since(checkpoint) {
+                Some(first_error) => (vec![first_error], self.first_derivation_failure(checkpoint)),
                 None => return Some(expression),
             },
+            Dialect::NewspeakNext => {
+                let mut errors = self.broken_places_since(checkpoint);
+                let unended = self.unended_statement(checkpoint);
+                if let Some(unended) = &unended
+                    && errors.last().is_none_or(|last| *last < unended.span.start)
+                {
+                    errors.push(unended.span.start);
+                }
+                if errors.is_empty() {
+                    return Some(expression);
+                }
+                // An object literal's gap before it is still the first
+                // failure `parse` names.
+                (
+                    errors,
+                    self.first_derivation_failure(checkpoint).or(unended),
+                )
+            }
         };
         let reached = self.position;
         let reached_offset = self.current().span.start;
-        let member_start = self.member_holding_error(checkpoint.position, first_error);
+        let member_start = self.member_holding_error(checkpoint.position, &errors);
         // Found by its offset: a negative literal the speculative parses
         // split in two moves the index on.
         self.position = (reached..self.tokens.len())
@@ -229,10 +248,16 @@ impl<'a> Parser<'a> {
             .unwrap_or(member_start);
         // `parse` keeps the failure the recovery drops in front of what it
         // reports instead, so that its first diagnostic is the book's label
-        // (`Parser::keeps_dropped_failure`).
+        // (`Parser::keeps_dropped_failure`). In NewspeakNext the parse up to
+        // the member can meet that failure again -- an object literal's gap
+        // before the member -- and then it is not kept twice.
         let keep_dropped = |parser: &mut Self| {
             if parser.keeps_dropped_failure
                 && let Some(dropped) = dropped.clone()
+                && !(parser.dialect == Dialect::NewspeakNext
+                    && parser.diagnostics[checkpoint.diagnostics..]
+                        .iter()
+                        .any(|met| met.rule == dropped.rule && met.span == dropped.span))
             {
                 parser.insert_diagnostic(checkpoint.diagnostics, dropped);
             }
@@ -307,30 +332,41 @@ impl<'a> Parser<'a> {
         Some(Diagnostic::refusal(token.span, message, self.closer_rule))
     }
 
-    /// The first position, from `first` up to the statement's first error,
-    /// at which a member starts that holds that error: one that parses
-    /// without an error of its own through its `)`, or, its body clean, up to
-    /// where an unclosed body ends. An ordinary comparison such as `size =
-    /// (limit + 1)` reads as a member too, so one that ends before the error,
-    /// or fails itself, is no member the statement swallowed. `None` too once
+    /// The first position, from `first` up to the statement's last error
+    /// in `errors` (in the order of the text), at which a member starts
+    /// that holds the first of them at or after it: one that parses
+    /// without an error of its own through its closer, or, its body clean,
+    /// up to where an unclosed body ends. An ordinary comparison such as
+    /// `size = (limit + 1)` reads as a member too, so one that ends before
+    /// the error, or fails itself, is no member the statement swallowed;
+    /// in NewspeakNext neither is one the innermost side being read cannot
+    /// hold where it stands (`Parser::in_member_scope`). `None` too once
     /// the recovery's work is spent (`RECOVERY_WORK_PER_TOKEN`): the
     /// statement then stays as it was parsed.
-    fn member_holding_error(&mut self, first: usize, first_error: u32) -> Option<usize> {
+    fn member_holding_error(&mut self, first: usize, errors: &[u32]) -> Option<usize> {
+        let &last_error = errors.last()?;
         let mut position = first;
         // The groups the statement opened before `position`, kept as the
         // scan moves on rather than gathered again for each member.
         let mut opened = OpenGroups::default();
         while self.tokens.get(position).is_some_and(|token| {
-            token.span.start <= first_error && token.kind != TokenKind::EndOfInput
+            token.span.start <= last_error && token.kind != TokenKind::EndOfInput
         }) {
             if self.recovery_work_left == 0 {
                 return None;
             }
             self.recovery_work_left -= 1;
             self.count_step();
+            // The first error at or after the member, which it must hold.
+            let start = self.tokens[position].span.start;
+            let held = errors[errors.partition_point(|error| *error < start)];
             if self.member_starts_at(position)
                 && self.speculative_member_end(position).is_some_and(|end| {
-                    first_error < end && !self.inside_block_or_tuple(&opened, end)
+                    held < end
+                        && match self.dialect {
+                            Dialect::Newspeak3 => !self.inside_block_or_tuple(&opened, end),
+                            Dialect::NewspeakNext => self.in_member_scope(position),
+                        }
                 })
             {
                 return Some(position);
@@ -339,6 +375,38 @@ impl<'a> Parser<'a> {
             position += 1;
         }
         None
+    }
+
+    /// Whether a NewspeakNext member found at `position` can be a member
+    /// of the innermost side being read where the statement stands -- the
+    /// class's, or an object literal's, whose class body is a member scope
+    /// of its own. If it is, every group opened between the side's `{` and
+    /// the member is left unclosed above it, so the closers after the
+    /// member, each closing a group open before it, close at most the
+    /// groups open inside that side: the side's own and those around it.
+    /// A closer more closes a group between the side and the member, a
+    /// closure, a tuple, a method body or an inner literal's side, around
+    /// the member: `j` in `^object {} { k { ^1` above `j { ^2 } } }` is the
+    /// literal's member, never the class's, and `foo { 1 }` in `each foo`
+    /// above `{ 1 } } }` is a closure's message and its argument. The
+    /// count is the brace structure of the whole text, so every statement
+    /// that asks about the member answers alike, the one in a closure the
+    /// member ends and the one around that closure. With no side being
+    /// read -- the top-level class's header -- or one whose `{` is missing,
+    /// the member may stand.
+    fn in_member_scope(&mut self, position: usize) -> bool {
+        let Some(scope) = self.member_scopes.last().copied() else {
+            return true;
+        };
+        let start = self.tokens[position].span.start;
+        let free_closers = self.free_closers.get_or_insert_with(|| {
+            FreeClosers::new(&self.tokens.iter().copied().collect::<Vec<_>>())
+        });
+        let closers_after = free_closers.closers_to_end(free_closers.first_at(start));
+        match scope {
+            Some(open) => closers_after <= free_closers.depth_inside(free_closers.first_at(open)),
+            None => true,
+        }
     }
 
     /// Whether a member that ends at `end` stands inside a block or a
@@ -352,17 +420,8 @@ impl<'a> Parser<'a> {
     /// passed over in one step ([`FreeClosers`]): walked token by token, it
     /// is the rest of the class for every member found, and a run of
     /// members spent the recovery's budget on walking instead of on finding
-    /// them. In NewspeakNext no member stands inside one: answers `false`.
+    /// them.
     fn inside_block_or_tuple(&mut self, opened: &OpenGroups, end: u32) -> bool {
-        // No NewspeakNext member's head stands in an expression -- no
-        // expression goes on at a `{` after a name or a selector -- so a
-        // member found in a closure or a tuple the statement opened is the
-        // class's, that group left unclosed above it, as the recovery
-        // inside the group ends it there; and a closure's `}` is the
-        // class's too, which no closer could tell apart.
-        if self.dialect == Dialect::NewspeakNext {
-            return false;
-        }
         // The walk ends at an end of input: the real one, or the member a
         // recovering re-parse around this statement reads as one.
         let stop = self
@@ -437,12 +496,14 @@ impl<'a> Parser<'a> {
         let diagnostics = self.diagnostics.len();
         if self.at_nested_class() {
             let _ = self.parse_class_declaration();
-            return (self.diagnostics.len() == diagnostics).then(|| self.previous_span().end);
+            return (self.clean_since(diagnostics) && self.member_scope_goes_on())
+                .then(|| self.previous_span().end);
         }
         if self.at_lazy_slot() {
             let _ = self.parse_lazy_slot_declaration();
             self.eat(TokenKind::Dot);
-            return (self.diagnostics.len() == diagnostics).then(|| self.previous_span().end);
+            return (self.clean_since(diagnostics) && self.member_scope_goes_on())
+                .then(|| self.previous_span().end);
         }
         if !self.at_derived_method_head() {
             return None;
@@ -461,14 +522,40 @@ impl<'a> Parser<'a> {
             self.dialect.bracket_rule("syntax.method"),
         );
         let _ = self.parse_code_body();
-        if self.diagnostics.len() != diagnostics {
+        if !self.clean_since(diagnostics) {
             return None;
         }
         if self.at_kind(brackets.body.close) {
-            return Some(self.bump().span.end);
+            let end = self.bump().span.end;
+            return self.member_scope_goes_on().then_some(end);
         }
         (self.at_kind(TokenKind::EndOfInput) || self.at_member_start())
             .then(|| self.previous_span().end)
+    }
+
+    /// Whether what follows a member a recovery found is what may follow a
+    /// member where it stands: in NewspeakNext the next member, the side's
+    /// closing `}` or the end of input. A statement whose missing `.` puts
+    /// a closure after a unary or keyword message, `each foo` above
+    /// `{ 1 } value.`, reads `foo { 1 }` as a member's head and body, but
+    /// what follows that body, `value.`, stands in no side: no member
+    /// begins there. Newspeak3's recovery asks nothing more: its
+    /// statement takes a member's `= (` into the expression, which meets
+    /// its error inside the member.
+    fn member_scope_goes_on(&mut self) -> bool {
+        self.dialect == Dialect::Newspeak3
+            || self.at_kind(TokenKind::RightBrace)
+            || self.at_kind(TokenKind::EndOfInput)
+            || self.at_member_start()
+    }
+
+    /// Whether the diagnostics from the index `diagnostics` on refuse
+    /// nothing but object literals, each a gap the parse reads whole: a
+    /// member holding one parses cleanly for the recovery.
+    fn clean_since(&self, diagnostics: usize) -> bool {
+        self.diagnostics[diagnostics..]
+            .iter()
+            .all(|diagnostic| diagnostic.rule == super::OBJECT_LITERAL_GAP)
     }
 
     /// `recovery_at_member_start` at another position, the cursor left
@@ -491,7 +578,8 @@ impl<'a> Parser<'a> {
     fn recovery_at_member_start(&mut self) -> bool {
         self.count_step();
         if self.recovery_work_left == 0 {
-            return self.at_nested_class() || self.at_lazy_slot_prefix();
+            return (self.at_nested_class() || self.at_lazy_slot_prefix())
+                && self.member_may_stand_here();
         }
         self.recovery_work_left -= 1;
         self.recovering += 1;
@@ -784,6 +872,14 @@ impl<'a> Parser<'a> {
             self.dialect.bracket_rule("syntax.method"),
         );
         self.skip_rest_of_body();
+        // A NewspeakNext method's body stands in no parenthesis, so a `)`
+        // that ended it closes nothing: it is skipped with the rest, and
+        // the method keeps its own `}` rather than leaving it to close the
+        // side around it.
+        while self.dialect == Dialect::NewspeakNext && self.at_kind(TokenKind::RightParenthesis) {
+            self.bump();
+            self.skip_rest_of_body();
+        }
         self.eat_token(body.close)
     }
 
@@ -875,6 +971,18 @@ impl<'a> Parser<'a> {
         }
         let mut slots = Vec::new();
         while !self.at_slot_section_end() {
+            // A NewspeakNext section the text leaves open ends at a member
+            // -- `x {`, `public x {` or a word no slot begins with, such as
+            // a keyword -- which no slot definition holds: the member stays
+            // one. Only where a `{` or such a word comes is it asked.
+            if newspeak_next
+                && (!self.at_name()
+                    || self.kind_at(self.position + 1) == TokenKind::LeftBrace
+                    || self.kind_at(self.position + 2) == TokenKind::LeftBrace)
+                && self.at_member_start()
+            {
+                break;
+            }
             let start = self.current().span;
             // `slotDef → [accessModifier] slotDecl ...` (§6.3.2), a PEG: an
             // access modifier's word is taken as the modifier whenever it
@@ -1568,7 +1676,7 @@ impl<'a> Parser<'a> {
         // instance side is not optional, however empty.
         let (members, g2_end, members_delimiters, instance_close) = if self.at_kind(body.open) {
             let open = self.bump();
-            let members = self.parse_side_body();
+            let members = self.in_side(Some(open.span.start), Self::parse_side_body);
             let end = self.end_of_group();
             let close = self.expect(
                 body.close,
@@ -1608,7 +1716,10 @@ impl<'a> Parser<'a> {
         // --- G3: classSideDecl body `: ( methodDecl* )` ---
         let class_side = if self.eat(TokenKind::Colon) {
             let open = self.expect(body.open, self.dialect.bracket_rule("syntax.class-side"));
-            let mut side = self.parse_class_side_body();
+            let mut side = self.in_side(
+                open.map(|open| open.span.start),
+                Self::parse_class_side_body,
+            );
             let close = self.expect(body.close, self.dialect.bracket_rule("syntax.class-side"));
             side.delimiters = open.map(|open| Delimiters {
                 open: open.span,
@@ -1917,6 +2028,18 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// `read` with the NewspeakNext side whose `{` stands at `open` the
+    /// innermost being read (`Parser::member_scopes`).
+    fn in_side<T>(&mut self, open: Option<u32>, read: impl FnOnce(&mut Self) -> T) -> T {
+        if self.dialect == Dialect::Newspeak3 {
+            return read(self);
+        }
+        self.member_scopes.push(open);
+        let result = read(self);
+        self.member_scopes.pop();
+        result
+    }
+
     /// **G2** — `sideDecl` body (`NewspeakGrammar.ns:199`):
     /// `( classDecl | lazySlotDecl | methodDecl )*`. Returns the members in
     /// source order. A `| .. |` slot section, a bare initializer expression or a
@@ -1926,6 +2049,13 @@ impl<'a> Parser<'a> {
         let close = self.dialect.brackets().body.close;
         loop {
             if self.at_kind(close) || self.at_kind(TokenKind::EndOfInput) {
+                break;
+            }
+            // A NewspeakNext `: {` can only begin the class side: no member
+            // starts with a `:`. Met here, the instance side's `}` is
+            // missing -- the last method's body took it -- and the class
+            // side after it stays the class's.
+            if self.at_class_side_start() {
                 break;
             }
             let before = self.position;
@@ -2242,9 +2372,20 @@ impl<'a> Parser<'a> {
     /// Whether a member of a class side starts at the cursor -- a nested
     /// class, a lazy slot or a method, an access modifier before it
     /// included. A recovery skip stops here, so the member after an error is
-    /// read as one rather than swallowed.
+    /// read as one rather than swallowed. In NewspeakNext the member must
+    /// also be one the innermost side being read can hold where it stands
+    /// (`Parser::in_member_scope`): a member's head inside a closure, a
+    /// tuple or an object literal the text closes again after it is that
+    /// group's content, never the end of the body around it.
     pub(super) fn at_member_start(&mut self) -> bool {
-        self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head()
+        (self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head())
+            && self.member_may_stand_here()
+    }
+
+    /// `in_member_scope` at the cursor in NewspeakNext; always in
+    /// Newspeak3, whose recovery decides by `inside_block_or_tuple`.
+    fn member_may_stand_here(&mut self) -> bool {
+        self.dialect == Dialect::Newspeak3 || self.in_member_scope(self.position)
     }
 
     /// Skips what is left of a construct after an error, each bracketed
@@ -2252,14 +2393,18 @@ impl<'a> Parser<'a> {
     /// takes a bracket that closes an enclosing one. Stops -- consuming
     /// nothing more -- at a token of `stops` outside every group, at a
     /// closing bracket no skipped group opened, at a member start
-    /// (`recovery_at_member_start`), or at the end of input. Answers whether
+    /// (`recovery_at_member_start`) or a NewspeakNext class side's `: {`,
+    /// or at the end of input. Answers whether
     /// it skipped anything.
     pub(super) fn skip_balanced(&mut self, stops: &[TokenKind]) -> bool {
         let start = self.position;
         let mut expected_closers: Vec<TokenKind> = Vec::new();
         loop {
             let kind = self.peek();
-            if kind == TokenKind::EndOfInput || self.recovery_at_member_start() {
+            if kind == TokenKind::EndOfInput
+                || self.at_class_side_start()
+                || self.recovery_at_member_start()
+            {
                 break;
             }
             match kind {
@@ -2285,8 +2430,9 @@ impl<'a> Parser<'a> {
 
     /// Whether the cursor is at what ends a code body: its `)` or `]`, or
     /// the end of input, in Newspeak3, where a method's body closes with
-    /// `)` and a block's with `]`; its `}`, a `)` or the end of input in
-    /// NewspeakNext, where both close with `}`. Every closer but the
+    /// `)` and a block's with `]`; its `}`, a `)`, a class side's `: {` or
+    /// the end of input in NewspeakNext, where both close with `}`. Every
+    /// closer but the
     /// tuple's ends a body, since no statement begins at it and the
     /// statements' loop could not get past it; a stray tuple's closer is
     /// skipped instead (`skip_rest_of_statement`).
@@ -2296,11 +2442,23 @@ impl<'a> Parser<'a> {
                 self.peek(),
                 TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::EndOfInput
             ),
-            Dialect::NewspeakNext => matches!(
-                self.peek(),
-                TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::EndOfInput
-            ),
+            // A `: {` begins a class side and stands in no body: met in
+            // one, the body is unclosed, and so is the side around it.
+            Dialect::NewspeakNext => {
+                matches!(
+                    self.peek(),
+                    TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::EndOfInput
+                ) || self.at_class_side_start()
+            }
         }
+    }
+
+    /// Whether a NewspeakNext class side, `: {`, begins at the cursor. No
+    /// member and no expression begins with a `:`.
+    pub(super) fn at_class_side_start(&self) -> bool {
+        self.dialect == Dialect::NewspeakNext
+            && self.at_kind(TokenKind::Colon)
+            && self.kind_at(self.position + 1) == TokenKind::LeftBrace
     }
 
     /// Whether a member of a side is read as a method: `method ←
@@ -2449,6 +2607,13 @@ pub(super) struct FreeClosers {
     /// For each token, the index of its free closer, the token count when
     /// it has none; one more entry, past the last token.
     free_closer: Vec<usize>,
+    /// For each token, how many free closers follow one another from it to
+    /// the end: its free closer's, the free closer after that one's, and so
+    /// on; one more entry, past the last token.
+    closers_to_end: Vec<usize>,
+    /// For each token, how many groups are open just after it, matched as
+    /// `OpenGroups` matches them.
+    depth_after: Vec<usize>,
 }
 
 impl FreeClosers {
@@ -2474,11 +2639,41 @@ impl FreeClosers {
                 free_closer[index + 1]
             };
         }
+        let mut closers_to_end = vec![0; count + 1];
+        for index in (0..count).rev() {
+            let closer = free_closer[index];
+            closers_to_end[index] = if closer < count {
+                1 + closers_to_end[closer + 1]
+            } else {
+                0
+            };
+        }
+        let mut groups = OpenGroups::default();
+        let depth_after = tokens
+            .iter()
+            .map(|token| {
+                groups.take(token.kind);
+                groups.depth
+            })
+            .collect();
         FreeClosers {
             starts: tokens.iter().map(|token| token.span.start).collect(),
             kinds: tokens.iter().map(|token| token.kind).collect(),
             free_closer,
+            closers_to_end,
+            depth_after,
         }
+    }
+
+    /// How many free closers follow one another from the token at `index`
+    /// to the end of the text.
+    fn closers_to_end(&self, index: usize) -> usize {
+        self.closers_to_end.get(index).copied().unwrap_or(0)
+    }
+
+    /// How many groups are open just inside the bracket at `index`.
+    fn depth_inside(&self, index: usize) -> usize {
+        self.depth_after.get(index).copied().unwrap_or(0)
     }
 
     /// The index of the first token that starts at or after `offset`.

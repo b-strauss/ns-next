@@ -74,6 +74,10 @@ pub struct Parser<'a> {
     /// wrong. Each statement of a run of half-typed members asks again for
     /// the members after it.
     member_ends: std::collections::HashMap<(u32, u32), Option<u32>>,
+    /// The NewspeakNext sides being read, innermost last: the offset of
+    /// each side's opening `{`, `None` where it is missing. A member the
+    /// recovery finds is the innermost side's (`Parser::in_member_scope`).
+    member_scopes: Vec<Option<u32>>,
     /// Whether a class declaration whose name an `=` and a name follow
     /// was read with a message pattern (`parse_class_declaration`), keyed
     /// by the offset of that `=`, the innermost bound after it and the
@@ -193,6 +197,7 @@ impl<'a> Parser<'a> {
             recovering: 0,
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
+            member_scopes: Vec::new(),
             class_readings: std::collections::HashMap::new(),
             mixin_word_depth: None,
             slot_section_readings: std::collections::HashMap::new(),
@@ -410,6 +415,23 @@ impl<'a> Parser<'a> {
                     && diagnostic.rule != OBJECT_LITERAL_GAP
             })
             .map(|diagnostic| diagnostic.span.start)
+    }
+
+    /// Where every error since `checkpoint` that
+    /// [`Parser::first_broken_place_since`] would count stands, in the
+    /// order of the text.
+    pub(super) fn broken_places_since(&self, checkpoint: Checkpoint) -> Vec<u32> {
+        let mut places: Vec<u32> = self.diagnostics[checkpoint.diagnostics..]
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == crate::diagnostic::Severity::Error
+                    && !is_condition(diagnostic)
+                    && diagnostic.rule != OBJECT_LITERAL_GAP
+            })
+            .map(|diagnostic| diagnostic.span.start)
+            .collect();
+        places.sort_unstable();
+        places
     }
 
     /// The index in `diagnostics` of the first diagnostic since

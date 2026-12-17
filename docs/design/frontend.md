@@ -1143,7 +1143,8 @@ them, since an editor shows each where it stands.
   first closing bracket of any kind. A skip stops at a token it was asked to
   stop at outside every group, at a closer no skipped group opened -- an
   owner's -- at a member start (once rule 1's budget is spent, only a
-  nested class or a lazy slot), or at the end of input.
+  nested class or a lazy slot), at a NewspeakNext class side's `: {`, or
+  at the end of input.
 - *A member start* (`Parser::at_member_start`): what opens a member of a
   class side, an access modifier before it included -- a nested class,
   `class` and a name (`at_nested_class`); a lazy slot's modifiers and name
@@ -1155,8 +1156,8 @@ them, since an editor shows each where it stands.
 **The rules.**
 
 1. **Method body.** A body ends at its `)`, at a `]` or the end of input --
-   in NewspeakNext at its `}`, a `)` or the end of input
-   (`Parser::at_body_close`) -- and at a member start after a statement. A missing `)` is reported once;
+   in NewspeakNext at its `}`, a `)`, a class side's `: {` or the end of
+   input (`Parser::at_body_close`) -- and at a member start after a statement. A missing `)` is reported once;
    what is left is skipped, balanced, up to a member start or the method's
    `)`, which the method then takes. So the method being typed, `foo = (`
    with its body unfinished, keeps every member after it and the class side.
@@ -1197,15 +1198,47 @@ them, since an editor shows each where it stands.
    member after it and the class side too, whether it holds a return, a
    statement or nothing yet. A Newspeak3 statement is never so looked at:
    its member's `= (` continues the expression, which meets the error
-   inside the member. For the same reason a NewspeakNext member stands
-   inside no closure or tuple: none holds a member's head, so a member
-   found there is the class's, the group left unclosed above it, as the
-   recovery inside the group ends it there (`inside_block_or_tuple`), and
-   the one `}` that closes a closure and a class's group decides nothing.
-   And an object literal's gap is no error the member search starts from
-   (`Parser::first_broken_place_since`): the parser reads the literal on
-   whole after refusing it, so a complete one, whose `object {` reads as a
-   method's head, keeps the members after it.
+   inside the member.
+
+   Where a NewspeakNext member can stand is decided by the brace
+   structure of the whole text (`Parser::in_member_scope`). A member is
+   one of the innermost side being read where it is asked -- the class's,
+   or an object literal's, whose class body is a member scope of its own
+   (`Parser::member_scopes`) -- only if the closers after it close no
+   group opened between that side's `{` and the member: at most as many
+   as are open just inside the side, the groups between left unclosed
+   above it. So a member's head inside a closure or a tuple the text
+   closes again, `^{ second { ^2 } }`, is that group's content, one below
+   a closure the text leaves open is the class's, and `j` below a
+   half-typed method of an object literal is the literal's, never the
+   class's. The count is the text's, so every statement that asks about
+   one member answers alike, the closure's own and the one around the
+   closure, and it is computed once per parse with the free closers
+   (`FreeClosers::closers_to_end`, `FreeClosers::depth_inside`). A member
+   start a statement or a body ends at, a skip stops at and the member
+   search finds all ask it (`Parser::at_member_start`). A member the
+   search finds is also followed by what may follow a member there -- the
+   next member, a `}` or the end of input (`member_scope_goes_on`): `each
+   foo` above `{ 1 } value.` reads `foo { 1 }` as a member's head and
+   body, but `value.` stands in no side, and the method keeps its
+   statements. The search looks at every error of a NewspeakNext
+   statement, and the place it stops unended, for a member that holds the
+   first of them at or after its start: an error inside a closure the
+   statement closed again can stand before the member it swallowed,
+   `^{ class {} }` above `second { ^2 }`. A `: {` begins nothing but a
+   class side: a body, a balanced skip and an instance side's members end
+   at it (`Parser::at_class_side_start`), so a method that took its
+   side's `}` leaves the class side the class's. A `)` that ends a
+   NewspeakNext method's body closes nothing, and is skipped with the rest
+   of it. A slot section the text leaves open ends at a member start. An
+   object literal's gap is no error the member search starts from
+   (`Parser::first_broken_place_since`, `Parser::broken_places_since`),
+   nor one that makes a member found unclean (`clean_since`): the parser
+   reads the literal on whole after refusing it, so a complete one, whose
+   `object {` reads as a method's head, keeps the members after it, and
+   `parse` names its gap once. A literal without its class body,
+   `object extends`, ends where its clause does, so the `}`, `)` or `.`
+   after it stays the enclosing construct's.
 
    Whether the member stands inside a block or a tuple is answered without
    walking the tokens after it: the first closer after a token that closes
@@ -1255,8 +1288,8 @@ them, since an editor shows each where it stands.
      elements after it, and stops at its own `}` -- a NewspeakNext
      tuple's `]` -- and at an enclosing body's close;
    - a slot section ends at its bar or at a closing bracket, which no slot
-     holds at its top level; a slot without its name is skipped to its `.`
-     or the bar;
+     holds at its top level, and in NewspeakNext at a member start; a
+     slot without its name is skipped to its `.` or the bar;
    - a type that does not follow the type grammar is refused with one
      diagnostic and skipped, its nested groups each closed by their own
      closer: a closer the type did not open, `=`, `::=` or the end of input
@@ -1309,6 +1342,23 @@ them, since an editor shows each where it stands.
    `Module::without_positions` ([formatting.md](formatting.md)).
    The compiler still recurses along a chain
    ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
+
+Damage to one method of a well-formed NewspeakNext module keeps
+decision 16's two properties and every member of every class the method
+does not overlap: `crates/ns-syntax/tests/recovery.rs`'s
+`damage_to_one_newspeak_next_method_keeps_every_other_member` takes each
+token of each method's body away, cuts each body off after each token
+and takes each method's `}` away, over the NewspeakNext goldens and
+fixtures `parse` accepts but for object literals and modules written for
+it. It leaves out the damage whose text holds both readings, where only
+the layout tells them apart, each named in the test: a `{` taken away,
+whose `}` then closes the method early; a body left open in the last
+member of its side or in an object literal's class body, which takes the
+side's `}` and makes what follows the side's own; and the member after
+the method where its head joins the unended text -- a lazy slot, `lazy x
+= e` being messages to it, a unary head after a keyword or a binary
+selector, which together are a keyword or a binary method's head, and a
+binary method named with a `|`, which after a `{` opens temporaries.
 
 A half-written NewspeakNext module keeps decision 16's two properties
 ([formal-model.md](formal-model.md)), and its class:

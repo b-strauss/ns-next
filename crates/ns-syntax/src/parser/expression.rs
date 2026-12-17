@@ -275,6 +275,37 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
+        // A literal without its class body ends where it stops, so that the
+        // closer, the `.` or the member after it stays the enclosing
+        // construct's, which a class body's recovery would read past.
+        if !self.at_kind(TokenKind::LeftBrace) {
+            let token = self.current();
+            self.push_refusal(
+                token.span,
+                &format!(
+                    "expected the object literal's class body `{{ ... }} {{ ... }}`, found {}",
+                    self.found(token)
+                ),
+                "syntax.next.class-body",
+            );
+            let end = self.previous_span();
+            return bare(ExpressionKind::ObjectLiteral(Box::new(ObjectLiteral {
+                superclass,
+                mixin_applications,
+                body: ClassBody {
+                    header_slots: Vec::new(),
+                    initializer_expressions: Vec::new(),
+                    members: Vec::new(),
+                    delimiters: None,
+                    members_delimiters: None,
+                    slot_delimiters: None,
+                    comments: Vec::new(),
+                    span: end,
+                },
+                class_side: None,
+                span: word.span.merge(end),
+            })));
+        }
         let (body, class_side, end) = self.parse_class_sides("syntax.next.class-body");
         bare(ExpressionKind::ObjectLiteral(Box::new(ObjectLiteral {
             superclass,
