@@ -351,8 +351,9 @@ Two decisions with the user on 2026-12-11:
   `r[syntax.next.vertical-bar]`), the sequential section's constructor
   shared with Newspeak3 and its PEG alternative labeled
   `syntax.next.slot-section`; the two stay a labeled choice, as
-  Newspeak3's, so that the negative premise and the proofs over it hold
-  as they stand, the premise vacuous where no text begins both. A production
+  Newspeak3's, which reads as a plain one would -- the same language
+  and the same refusals -- since no text begins both alternatives, the
+  negative premise vacuous. A production
   only NewspeakNext reaches stands in Newspeak3's table too, since every
   production has an alternative in both, so the mixin applications have
   no production of their own: its superclass clause followed by `with`
@@ -1060,11 +1061,11 @@ character (`splitAfterFirst`): `splitClosingAngle`, a binary selector
 that begins with `>` read in Newspeak3 as `>` and the terminals `lex`
 reads from the rest of its characters (`r[syntax.closing-angle]`), the
 rest of `>|||` `||` and `|` (`splitClosingAngle_reads_its_rest`), and in
-NewspeakNext as nothing, since NewspeakNext splits no closing `>`
+NewspeakNext nowhere, since NewspeakNext splits no closing `>`
 (`r[syntax.next.closing-angle]`, `splitClosingAngle_none_in_newspeakNext`),
 and `splitDoubleBar`, a `||` read in Newspeak3 as `|` and the `|` `lex`
-reads after it (`r[syntax.vertical-bar]`), and in NewspeakNext as
-nothing (`r[syntax.next.vertical-bar]`,
+reads after it (`r[syntax.vertical-bar]`), and in NewspeakNext split
+nowhere, the `||` one token (`r[syntax.next.vertical-bar]`,
 `splitDoubleBar_none_in_newspeakNext`), each rest read in the
 module's dialect (`restRead`), as `Parser::take_closing_angle` and
 `Parser::take_bar` read it. The dialect is
