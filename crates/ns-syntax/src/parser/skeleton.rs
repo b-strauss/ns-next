@@ -24,6 +24,17 @@ pub(super) struct Skeleton {
     /// recovery's, until the header's closer is expected: met there
     /// again, it stands once.
     pub(super) kept_header_failure: Option<crate::diagnostic::Diagnostic>,
+    /// For each group's opening bracket, by its index in the free closers'
+    /// table, whether the group is a type's (`Parser::type_group`).
+    type_groups: std::collections::HashMap<usize, bool>,
+    /// For each `:` by its offset, and the side being read by its opening
+    /// bracket's, whether a class side begins there
+    /// (`Parser::class_side_starts_at`).
+    class_side_starts: std::collections::HashMap<(Option<u32>, u32), bool>,
+    /// For each slot initializer that ran past its `.`, by its first
+    /// token's and its end's offsets, where the slot it swallowed begins
+    /// (`Parser::slot_inside_initializer`).
+    slot_restarts: std::collections::HashMap<(u32, u32), Option<u32>>,
 }
 
 impl<'a> Parser<'a> {
@@ -235,19 +246,180 @@ impl<'a> Parser<'a> {
         class
     }
 
-    /// Whether the closer at `position` closes a type's group: one whose
-    /// opening bracket follows a `<` or a `:` -- a block type, or a block
-    /// type's parameter --, which no side's and no body's does.
+    /// Whether the closer at `position` closes a type's group
+    /// (`Parser::type_group`).
     pub(super) fn closes_a_type(&mut self, position: usize) -> bool {
         let offset = self.tokens[position].span.start;
-        let table = self.free_closer_table();
-        let index = table.first_at(offset);
-        table
-            .opener_of(index)
-            .and_then(|opener| opener.checked_sub(1))
-            .is_some_and(|before| {
-                matches!(table.kind(before), TokenKind::Colon | TokenKind::LessThan)
-            })
+        let opener = {
+            let table = self.free_closer_table();
+            table.opener_of(table.first_at(offset))
+        };
+        opener.is_some_and(|opener| self.type_group(opener))
+    }
+
+    /// Whether the group the bracket at `group` -- its index in the free
+    /// closers' table -- opens is a type's: one whose opening bracket
+    /// follows the `<` that opens a type, or the `:` of a block type's
+    /// parameter, a `:` right after a type group's opening bracket or
+    /// after the closer of another such parameter's type, as the second
+    /// `{` in `<{:{:Integer} :{:Integer} | Integer}>`. A class side's `{`
+    /// follows a `:` too, but one after a side's `}`, never a type's:
+    /// `} : {` after a nested class side is a class side. Decided by the
+    /// chain of such `:`s back to its start, each group once.
+    pub(super) fn type_group(&mut self, group: usize) -> bool {
+        let mut chain = Vec::new();
+        let mut current = group;
+        let answer = loop {
+            if let Some(known) = self.skeleton.type_groups.get(&current) {
+                break *known;
+            }
+            chain.push(current);
+            let table = self.free_closer_table();
+            let Some(before) = current.checked_sub(1) else {
+                break false;
+            };
+            match table.kind(before) {
+                TokenKind::LessThan => break true,
+                TokenKind::Colon => {
+                    let Some(previous) = before.checked_sub(1) else {
+                        break false;
+                    };
+                    let kind = table.kind(previous);
+                    if super::declaration::opens_group(kind) {
+                        current = previous;
+                    } else if let Some(opener) = table.opener_of(previous) {
+                        current = opener;
+                    } else {
+                        break false;
+                    }
+                }
+                _ => break false,
+            }
+        };
+        for group in chain {
+            self.skeleton.type_groups.insert(group, answer);
+        }
+        answer
+    }
+
+    /// Whether the class side of the class whose side opens at `scope`
+    /// begins at the `:` at `position`: a `: {` -- `: (` in Newspeak3 --
+    /// after a side's closer, where a member of that side may stand
+    /// (`Parser::in_member_scope_of`), the closer before it no type's.
+    /// Decided once for each `:` and side.
+    pub(super) fn class_side_starts_at(&mut self, scope: Option<u32>, position: usize) -> bool {
+        let body = self.dialect.brackets().body;
+        if self.kind_at(position) != TokenKind::Colon
+            || self.kind_at(position + 1) != body.open
+            || position == 0
+            || self.kind_at(position - 1) != body.close
+        {
+            return false;
+        }
+        let key = (scope, self.tokens[position].span.start);
+        if let Some(known) = self.skeleton.class_side_starts.get(&key) {
+            return *known;
+        }
+        let starts = self.in_member_scope_of(scope, position) && !self.closes_a_type(position - 1);
+        self.skeleton.class_side_starts.insert(key, starts);
+        starts
+    }
+
+    /// Whether the side's opening bracket at `position` follows a class
+    /// side's `:`, only closers between them: those are surplus, a closer
+    /// the text holds one too many of, and the group the class side's
+    /// either way -- `) : ) (`.
+    pub(super) fn colon_before_group(&self, position: usize) -> bool {
+        let mut before = position;
+        while let Some(previous) = before.checked_sub(1) {
+            match self.kind_at(previous) {
+                TokenKind::Colon => return true,
+                TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::RightBracket => {
+                    before = previous;
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The position of the first `kind` at the cursor or after it, only
+    /// closers before it; past the end where another token comes first.
+    pub(super) fn position_of_next(&self, kind: TokenKind) -> usize {
+        let mut position = self.position;
+        while matches!(
+            self.kind_at(position),
+            TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::RightBracket
+        ) {
+            position += 1;
+        }
+        if self.kind_at(position) == kind {
+            position
+        } else {
+            self.tokens.len()
+        }
+    }
+
+    /// The offset of the first word after the initializer's first token
+    /// and up to `reached`, at the initializer's own level, from which a
+    /// slot definition derives, its `.`, the section's bar or a closer
+    /// after it. Paid for by the recovery's budget, and decided once for
+    /// each initializer.
+    pub(super) fn slot_inside_initializer(&mut self, start: u32, reached: u32) -> Option<u32> {
+        if let Some(known) = self.skeleton.slot_restarts.get(&(start, reached)) {
+            return *known;
+        }
+        let cursor = self.position;
+        let mut index = self.free_closer_table().first_at(start);
+        let mut found = None;
+        self.recovering += 1;
+        while self.recovery_work_left > 0 {
+            let table = self.free_closer_table();
+            index = match table.group_closer(index) {
+                Some(closer) => closer + 1,
+                None => index + 1,
+            };
+            if table.kind(index) == TokenKind::EndOfInput || table.start(index) > reached {
+                break;
+            }
+            let offset = table.start(index);
+            if !super::is_name(table.kind(index)) {
+                continue;
+            }
+            let Some(position) = self.position_of(offset) else {
+                continue;
+            };
+            self.position = position;
+            if !self.slot_fails_at(true) {
+                found = Some(offset);
+                break;
+            }
+        }
+        self.recovering -= 1;
+        self.position = cursor;
+        if self.recovery_work_left > 0 {
+            self.skeleton.slot_restarts.insert((start, reached), found);
+        }
+        found
+    }
+
+    /// Whether, on a class side, a nested class or a lazy slot starts at
+    /// the cursor that the side around the class may hold where it stands
+    /// (`Parser::in_member_scope_of`, `recovers_lost_closers`). The
+    /// top-level class's class side has no side around it.
+    pub(super) fn at_member_of_enclosing_side(&mut self) -> bool {
+        if !self.recovers_lost_closers() || self.member_scopes.is_empty() {
+            return false;
+        }
+        // The top-level class's class side: nothing stands around the
+        // class, so the member is its instance side's
+        // (`read_members_after_root`).
+        if self.member_scopes.len() == 1 {
+            return self.at_nested_class() || self.at_lazy_slot_prefix();
+        }
+        let enclosing = self.member_scopes[self.member_scopes.len() - 2];
+        (self.at_nested_class() || self.at_lazy_slot_prefix())
+            && self.in_member_scope_of(enclosing, self.position)
     }
 
     /// The index of the token that starts at `offset`.

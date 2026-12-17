@@ -417,7 +417,7 @@ impl<'a> Parser<'a> {
 
     /// `in_member_scope` for the side whose opening bracket stands at
     /// `scope`.
-    fn in_member_scope_of(&mut self, scope: Option<u32>, position: usize) -> bool {
+    pub(super) fn in_member_scope_of(&mut self, scope: Option<u32>, position: usize) -> bool {
         let start = self.tokens[position].span.start;
         let free_closers = self.free_closers.get_or_insert_with(|| {
             FreeClosers::new(&self.tokens.iter().copied().collect::<Vec<_>>())
@@ -515,9 +515,31 @@ impl<'a> Parser<'a> {
     fn clean_member_end(&mut self) -> Option<u32> {
         let diagnostics = self.diagnostics.len();
         if self.at_nested_class() {
-            let _ = self.parse_class_declaration();
-            return (self.clean_since(diagnostics) && self.member_scope_goes_on())
-                .then(|| self.previous_span().end);
+            let class = self.parse_class_declaration();
+            if self.clean_since(diagnostics) {
+                return self
+                    .member_scope_goes_on()
+                    .then(|| self.previous_span().end);
+            }
+            // For the editor a Newspeak3 nested class whose header closed
+            // clean and whose instance side opened is a member however its
+            // members are damaged: `) (` stands in no statement, so no
+            // reading takes the class into the statement above it.
+            let body_open = class
+                .instance_side
+                .members_delimiters
+                .map(|delimiters| delimiters.open.start);
+            let first_failure = self.diagnostics[diagnostics..]
+                .iter()
+                .filter(|diagnostic| diagnostic.rule != super::OBJECT_LITERAL_GAP)
+                .map(|diagnostic| diagnostic.span.start)
+                .min();
+            return (self.dialect == Dialect::Newspeak3
+                && !self.keeps_dropped_failure
+                && body_open
+                    .zip(first_failure)
+                    .is_some_and(|(open, failure)| open < failure))
+            .then(|| self.previous_span().end);
         }
         if self.at_lazy_slot() {
             let _ = self.parse_lazy_slot_declaration();
@@ -1198,15 +1220,24 @@ impl<'a> Parser<'a> {
         let restart = (checkpoint.position..self.tokens.len())
             .find(|index| self.tokens[*index].span.start == restart)
             .unwrap_or(checkpoint.position);
-        let bound = self.tokens[restart];
-        self.tokens[restart].kind = TokenKind::EndOfInput;
-        self.bounds.push(bound.span);
         self.recovering += 1;
-        let initializer = self.parse_slot_initializer();
+        let initializer = self.bounded_at(restart, Self::parse_slot_initializer);
         self.recovering -= 1;
+        initializer
+    }
+
+    /// `parse` run with the token at `position` read as the end of input,
+    /// so that nothing it parses reaches past it -- an unfinished
+    /// expression's operand above all. A diagnostic there names the
+    /// member it stands for (`Parser::found`).
+    fn bounded_at<T>(&mut self, position: usize, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let bound = self.tokens[position];
+        self.tokens[position].kind = TokenKind::EndOfInput;
+        self.bounds.push(bound.span);
+        let parsed = parse(self);
         self.bounds.pop();
         // A negative literal split in two before the bound moves it on.
-        let index = (restart..self.tokens.len()).find(|index| {
+        let index = (position..self.tokens.len()).find(|index| {
             self.tokens[*index].span == bound.span
                 && self.tokens[*index].kind == TokenKind::EndOfInput
         });
@@ -1214,43 +1245,7 @@ impl<'a> Parser<'a> {
         if let Some(index) = index {
             self.tokens[index] = bound;
         }
-        initializer
-    }
-
-    /// The offset of the first word after the initializer's first token
-    /// and up to `reached`, at the initializer's own level, from which a
-    /// slot definition derives, its `.`, the section's bar or a closer
-    /// after it. Paid for by the recovery's budget.
-    fn slot_inside_initializer(&mut self, start: u32, reached: u32) -> Option<u32> {
-        let cursor = self.position;
-        let mut index = self.free_closer_table().first_at(start);
-        let mut found = None;
-        self.recovering += 1;
-        while self.recovery_work_left > 0 {
-            let table = self.free_closer_table();
-            index = match table.group_closer(index) {
-                Some(closer) => closer + 1,
-                None => index + 1,
-            };
-            if table.kind(index) == TokenKind::EndOfInput || table.start(index) > reached {
-                break;
-            }
-            let offset = table.start(index);
-            if !super::is_name(table.kind(index)) {
-                continue;
-            }
-            let Some(position) = self.position_of(offset) else {
-                continue;
-            };
-            self.position = position;
-            if !self.slot_fails_at(true) {
-                found = Some(offset);
-                break;
-            }
-        }
-        self.recovering -= 1;
-        self.position = cursor;
-        found
+        parsed
     }
 
     /// What ends a slot section's loop: a bar, which closes it, or a
@@ -1397,10 +1392,11 @@ impl<'a> Parser<'a> {
             } else if self.at_kind(body.open) && self.group_at_cursor_holds_member() {
                 // A group of members is a side's, the class side's after a
                 // `:`, the instance side's otherwise.
+                let after_colon = self.colon_before_group(self.position);
                 let open = self.bump();
                 self.enter_side(Some(open.span.start));
                 if onto_class_side
-                    && self.kind_at(self.position.saturating_sub(2)) == TokenKind::Colon
+                    && after_colon
                     && let Some(class_side) = root_class.class_side.as_mut()
                 {
                     let methods = self.parse_class_side_body();
@@ -2020,6 +2016,18 @@ impl<'a> Parser<'a> {
     fn parse_class_side(&mut self) -> Option<ClassBody> {
         let body = self.dialect.brackets().body;
         if self.eat(TokenKind::Colon) {
+            // The `:` after a side's closer marks the class side: closers
+            // between it and the side's opening bracket are surplus,
+            // refused and passed over (`recovers_lost_closers`).
+            if self.recovers_lost_closers()
+                && !self.at_kind(body.open)
+                && self.colon_before_group(self.position_of_next(body.open))
+            {
+                while !self.at_kind(body.open) {
+                    self.expect(body.open, self.dialect.bracket_rule("syntax.class-side"));
+                    self.bump();
+                }
+            }
             let open = self.expect(body.open, self.dialect.bracket_rule("syntax.class-side"));
             self.enter_side(open.map(|open| open.span.start));
             let mut side = self.parse_class_side_body();
@@ -2289,7 +2297,15 @@ impl<'a> Parser<'a> {
             self.keep_plain_header_failure();
         }
         let mut initializer_expressions = Vec::new();
-        self.read_initializer_expressions(header_end, &mut initializer_expressions);
+        // The skeleton's end bounds every expression, so that an
+        // unfinished last one, `x +` or `x at:`, never takes the instance
+        // side as its argument.
+        match header_end.and_then(|end| self.position_of(end)) {
+            Some(end) => self.bounded_at(end, |parser| {
+                parser.read_initializer_expressions(header_end, &mut initializer_expressions);
+            }),
+            None => self.read_initializer_expressions(header_end, &mut initializer_expressions),
+        }
         let end = self.current().span;
         (
             slots,
@@ -2634,25 +2650,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether, on a class side, a nested class or a lazy slot starts at
-    /// the cursor that the side around the class may hold where it stands
-    /// (`Parser::in_member_scope_of`, `recovers_lost_closers`). The
-    /// top-level class's class side has no side around it.
-    fn at_member_of_enclosing_side(&mut self) -> bool {
-        if !self.recovers_lost_closers() || self.member_scopes.is_empty() {
-            return false;
-        }
-        // The top-level class's class side: nothing stands around the
-        // class, so the member is its instance side's
-        // (`read_members_after_root`).
-        if self.member_scopes.len() == 1 {
-            return self.at_nested_class() || self.at_lazy_slot_prefix();
-        }
-        let enclosing = self.member_scopes[self.member_scopes.len() - 2];
-        (self.at_nested_class() || self.at_lazy_slot_prefix())
-            && self.in_member_scope_of(enclosing, self.position)
-    }
-
     /// Where a class's `( … )` group ends: its `)` (`}` in NewspeakNext),
     /// or, when recovery found none, the last token it consumed.
     fn end_of_group(&self) -> crate::span::Span {
@@ -2824,7 +2821,7 @@ impl<'a> Parser<'a> {
     /// initializer any name is a bare slot's --, and an initializer that stops at a `::=` after a name ends
     /// whole as well: the name and the `::=` are the next slot's, whose
     /// `.` the text lost too, as `b` in `| a ::= 1 b ::= 2 c ::= 3. |`.
-    fn slot_fails_at(&mut self, next_lost_dot: bool) -> bool {
+    pub(super) fn slot_fails_at(&mut self, next_lost_dot: bool) -> bool {
         let checkpoint = self.checkpoint();
         let access = self.parse_access_modifier();
         let mut fails = !self.at_name();
@@ -2939,25 +2936,18 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the class side of the class whose instance side is the
-    /// innermost side being read begins at the cursor: a `: {` after a
-    /// `}` -- `: (` after a `)` in Newspeak3 -- where a member of that side
-    /// may stand (`Parser::in_member_scope`), the side's closer lost. A
-    /// `: {` holds no member and begins no expression, but it is no class
-    /// side by its tokens alone: a block type whose parameters are block
-    /// types, `{:{:Integer} :{:Integer} | Integer}`, holds one, the `}`
-    /// before it closing a parameter's type (`Parser::closes_a_type`).
+    /// innermost side being read begins at the cursor, the side's closer
+    /// lost, as the class skeleton decides (`Parser::class_side_starts_at`).
     /// Newspeak3's for the editor only (`recovers_lost_closers`); in a
     /// class header, where no side is being read, none begins.
     pub(super) fn at_class_side_start(&mut self) -> bool {
-        let body = self.dialect.brackets().body;
-        self.recovers_lost_closers()
-            && !self.member_scopes.is_empty()
-            && self.at_kind(TokenKind::Colon)
-            && self.kind_at(self.position + 1) == body.open
-            && self.position > 0
-            && self.kind_at(self.position - 1) == body.close
-            && self.in_member_scope(self.position)
-            && !self.closes_a_type(self.position - 1)
+        if !self.recovers_lost_closers() {
+            return false;
+        }
+        let Some(scope) = self.member_scopes.last().copied() else {
+            return false;
+        };
+        self.class_side_starts_at(scope, self.position)
     }
 
     /// Whether a member of a side is read as a method: `method ←

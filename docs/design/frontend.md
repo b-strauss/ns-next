@@ -1229,14 +1229,21 @@ them, since an editor shows each where it stands.
    statement closed again can stand before the member it swallowed,
    `^{ class {} }` above `second { ^2 }`. A class side begins at a `: {`
    that stands after a `}` where a member of the side being read may
-   stand (`Parser::at_class_side_start`): a body, a balanced skip and an
+   stand, as the class skeleton decides (below;
+   `Parser::class_side_starts_at`): a body, a balanced skip and an
    instance side's members end there, refused as any token no member
    begins with, so a method that took its side's `}` leaves the class
    side the class's. A `: {` is no class side by its tokens alone: a
    block type whose parameter is a block type, `{:{:Integer} :{:Integer}
-   | Integer}`, holds one, the `}` before it closing a group whose
-   opening bracket follows a `:` or a `<`, which no side's and no body's
-   does (`Parser::closes_a_type`).
+   | Integer}`, holds one, the `}` before it closing a type's group --
+   one whose opening bracket follows the `<` that opens a type, or the
+   `:` of a block type's parameter, itself right after a type group's
+   opening bracket or after another such parameter's type
+   (`Parser::type_group`). A class side's `:` follows a side's `}`, so
+   `} : {` after a nested class's class side is the class side of the
+   class around it. Closers between a class side's `:` and its opening
+   bracket, `} : } {`, are surplus: refused, passed over, and the group
+   is the class side (`Parser::colon_before_group`).
    A `)` that ends a NewspeakNext method's body closes nothing, and is
    skipped with the rest of it. A slot section the text leaves open ends
    at a member start. An
@@ -1251,11 +1258,19 @@ them, since an editor shows each where it stands.
 
    A lost closer leaves members the text's structure still places, and
    the recovery reads them there (`Parser::recovers_lost_closers`). The
-   rule it follows, by the user's decision, is one class skeleton: where
-   a class's groups end -- its header, its instance side and its class
-   side -- is decided from §6's shape of a class and from the member
-   heads the text holds, by its tokens and never by its layout, once per
-   parse and at the first question (`parser/skeleton.rs`). A header
+   rule it follows, by the user's decision, is one class skeleton
+   (`parser/skeleton.rs`): where a class's groups begin and end is
+   decided from §6's shape of a class, the free closers of the whole
+   text and the member heads it holds, by its tokens and never by its
+   layout, each question answered once and kept -- a header's end, a
+   class side's start at each `:` for the side being read, whether a
+   group is a type's, where a slot an initializer swallowed begins --
+   and every reader asks the skeleton: the header's reader, both side
+   loops, a skip, the enclosing side's check, the members after the
+   top-level class and the slot readers. A side's end is its free
+   closer, counted once per parse (`FreeClosers`), a member standing in
+   the innermost side being read where no more closers follow it than
+   that side's groups hold (`Parser::in_member_scope_of`). A header
    keeps its closer when the group it opens closes and the instance
    side's opening bracket follows. Otherwise the closer it takes is a
    later group's, and the header ends before the first group at its top
@@ -1276,7 +1291,10 @@ them, since an editor shows each where it stands.
    `class G { | x | m { ^1 } } class H {} { … }` is the class `G` with
    the method `m`, and the class `H` and every member after it stand in
    the side around `G`, where the text places them; two headers that
-   lost their closers each end at their own members. `parse` keeps the
+   lost their closers each end at their own members. The header's end
+   bounds its initializer expressions, read as if the text ended there,
+   so an unfinished last one, `x +` or `x at:`, never takes the
+   instance side as its operand. `parse` keeps the
    refusal the header read without the skeleton meets first in front of
    the recovery's (`keep_plain_header_failure`), so that its first
    diagnostic is the book's label.
@@ -1284,7 +1302,11 @@ them, since an editor shows each where it stands.
    A class side holds methods only, so a class side whose last method
    took its closer ends at a nested class or a lazy slot the side around
    the class may hold, which holds it and what follows
-   (`Parser::at_member_of_enclosing_side`); on the top-level class's
+   (`Parser::at_member_of_enclosing_side`). For the editor a Newspeak3
+   nested class whose header closes clean and whose instance side opens
+   is a member however damaged its members are, since `) (` continues no
+   statement: the method above it, left open, ends there
+   (`clean_member_end`). On the top-level class's
    class side, which no side surrounds, such a member is the class's
    instance side's. Nothing stands after the top-level class, so the
    members after a closer that ended one of its sides early -- a block's
@@ -1293,7 +1315,8 @@ them, since an editor shows each where it stands.
    class side where it has none, the methods right after its class side
    are the class side's, and a nested class or a lazy slot, with every
    member after it, the instance side's; a group that holds members is
-   read as a side's, the class side's after a `:`; what no member begins
+   read as a side's, the class side's after a `:` and any surplus
+   closers; what no member begins
    with between them is passed over. `parse` names the tokens after the class
    where the reference parser does. A temporaries' or a nested side's
    slot section the text leaves open ends at a member start, in
@@ -1446,8 +1469,13 @@ of each method's body away, cut each body off after each token and take
 each method's closer away, and take away each class header's closer,
 each class side's closer, the header closers of each two nested classes
 of one side together and the `.` after each header slot's initializer,
+replace each header's closer with an unfinished expression, `x +` and
+`x at:`, and put a stray closer before each class side's opening
+bracket,
 over the goldens of the syntax and the fixtures `parse` accepts,
-NewspeakNext's but for object literals, and modules written for them.
+NewspeakNext's but for object literals, and modules written for them,
+one of nested classes whose class sides methods and the enclosing class's
+class side follow.
 `a_lost_closer_leaves_every_member_where_the_text_places_it` holds the
 shapes the reviews named to the structure each must keep. The property
 tests leave a member free only where the text holds both readings and
@@ -1455,7 +1483,9 @@ only the layout tells them apart, each named with its reason in the
 test (`damage_of`, `class_damage_of`, `check_damage`): an opening
 bracket taken away in a nested class, whose closer then closes the
 method early, so that the members after it may stand in the side or the
-enclosing side but must stand in one; a body left open in the last
+enclosing side but must stand in one, and a member left free stands in
+its place or one class out or in as the two readings give it, never on
+its class's other side (`may_move`); a body left open in the last
 member of a nested class's instance side with no class side after it,
 which takes the side's closer, its missing closer anywhere up to the end
 of the text; in the last method of a nested class's class side, the

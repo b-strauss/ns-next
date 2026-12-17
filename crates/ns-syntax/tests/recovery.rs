@@ -1041,8 +1041,10 @@ fn a_run_of_unclosed_methods_in_a_long_class_keeps_every_method() {
 /// members, and parsed afresh each time the run cost work cubic in its
 /// length and spent the budget before `createFailureResultFor:description:`
 /// was found. The `) : (` after the last of them begins the class side,
-/// which keeps `TEST_CONTEXT` first; the next class, whose groups the text
-/// leaves open too, is no member the class side's closers place.
+/// which holds `TEST_CONTEXT`; the next class, a class side holding no
+/// class, is the module's, its own groups left open too.
+// spec: syntax.class-side
+// spec: syntax.method
 #[test]
 fn a_run_of_unclosed_methods_through_a_class_side_keeps_its_members() {
     let source = indoc! {"
@@ -1102,20 +1104,17 @@ fn a_run_of_unclosed_methods_through_a_class_side_keeps_its_members() {
         ) : ()
     "};
     let (module, messages) = recovered(source);
-    let context = module
-        .root_class
-        .instance_side
-        .nested_classes()
-        .next()
-        .expect("a nested class");
+    // Each unclosed method's body reads the methods after it as its
+    // expression's continuation as well as members, until an error stops
+    // it -- the type `<TestCase>` in `createFailureResultFor:`'s pattern
+    // in `Context`, nothing before the class side's `) : (` in
+    // `ShouldShouldntTestContext` --, so the first method of each run
+    // holds the rest. A nested class's `) (` continues no statement: the
+    // second class is the module's, after `Context`'s class side.
     assert_eq!(
-        method_names(&context.instance_side),
-        ["testErrorCreation", "createFailureResultFor:description:"],
-        "{messages:?}"
-    );
-    assert_eq!(
-        method_names(context.class_side.as_ref().expect("a class side")).first(),
-        Some(&"TEST_CONTEXT".to_string()),
+        class_structure(&module.root_class),
+        "Module||[Context||[testErrorCreation, createFailureResultFor:description:]\
+         :[TEST_CONTEXT], ShouldShouldntTestContext||[testShouldFail]:[TEST_CONTEXT]]",
         "{messages:?}"
     );
 }
@@ -1939,6 +1938,7 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
     struct Damageable {
         /// Its header's opening bracket.
         header: Option<ns_syntax::Span>,
+        class_side_open: Option<ns_syntax::Span>,
         class_side_close: Option<ns_syntax::Span>,
         /// The `.` after each header slot's initializer.
         slot_dots: Vec<ns_syntax::Span>,
@@ -1975,6 +1975,11 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
             header: class
                 .instance_side
                 .delimiters
+                .map(|delimiters| delimiters.open),
+            class_side_open: class
+                .class_side
+                .as_ref()
+                .and_then(|body| body.delimiters)
                 .map(|delimiters| delimiters.open),
             class_side_close: class
                 .class_side
@@ -2038,6 +2043,18 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
             joined: None,
         }
     };
+    // The text with `replacement` in the place of `span`: what the damage
+    // adds is no member.
+    let damaged_with = |damage: String, span: ns_syntax::Span, replacement: &str| Damaged {
+        damage,
+        text: replaced(source, span.start, span.end, replacement),
+        damaged: span,
+        damaged_end: span.start + u32::try_from(replacement.len()).expect("a short replacement"),
+        exempt: Vec::new(),
+        movable: Vec::new(),
+        joined: None,
+    };
+    let newspeak3 = !source.starts_with("NewspeakNext");
     let mut damaged = Vec::new();
     let headers: Vec<_> = classes
         .iter()
@@ -2049,6 +2066,28 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
                 format!("without the header's closer at {}", header.start),
                 &[*header],
                 Vec::new(),
+            ));
+            for unfinished in [" x + ", " x at: "] {
+                damaged.push(damaged_with(
+                    format!(
+                        "without the header's closer at {}, ending in `{}`",
+                        header.start,
+                        unfinished.trim()
+                    ),
+                    *header,
+                    unfinished,
+                ));
+            }
+        }
+        if let Some(open) = class.class_side_open {
+            let stray = if newspeak3 { ") " } else { "} " };
+            damaged.push(damaged_with(
+                format!(
+                    "a stray closer before the class side's opener at {}",
+                    open.start
+                ),
+                ns_syntax::Span::new(open.start, open.start),
+                stray,
             ));
         }
         if let Some(close) = class.class_side_close {
@@ -2217,11 +2256,10 @@ fn check_damage(
         .filter(|(_, _, span)| {
             !(damaged.damaged.start <= span.start && span.start < damaged.damaged_end)
         })
-        .filter(|(_, member, _)| {
-            match movable
-                .iter()
-                .position(|(other, _, _)| *other == member.as_str())
-            {
+        .filter(|(found_place, member, _)| {
+            match movable.iter().position(|(other, _, place)| {
+                *other == member.as_str() && may_move(place, found_place)
+            }) {
                 Some(index) => {
                     movable.remove(index);
                     false
@@ -2246,6 +2284,56 @@ fn check_damage(
         (false, true) => Some(format!("lost {lost:?}")),
         (true, false) => Some(format!("invented {invented:?}")),
         (false, false) => Some(format!("lost {lost:?}, invented {invented:?}")),
+    }
+}
+
+/// Whether a member a damage leaves free to move, at `original`, may be
+/// found at `found`: in its place, or one class out or in, as the two
+/// readings of a lost or a surplus closer give it. One class out, the
+/// side of a class `C` a damaged method closes early, the members after
+/// the method are the side around `C`'s, `C`'s instance members on that
+/// side and `C`'s class-side ones on that class's class side -- a `} : {`
+/// after it then that class's class side --, a class nested in `C` with
+/// them. One class in, a class side `C` left open holds the methods after
+/// `C`. Never the same class's other side: `m`, an instance method in
+/// both readings, on the class side is wrong.
+fn may_move(original: &str, found: &str) -> bool {
+    if original == found {
+        return true;
+    }
+    let split = |place: &str| -> Option<(Vec<String>, String)> {
+        let (path, side) = place.rsplit_once(' ')?;
+        Some((
+            path.split('/').map(str::to_string).collect(),
+            side.to_string(),
+        ))
+    };
+    let (Some((path, side)), Some((found_path, found_side))) = (split(original), split(found))
+    else {
+        return false;
+    };
+    if side == "header" || found_side == "header" {
+        return false;
+    }
+    // One path shorter than the other by one class, anywhere but the
+    // root's segment, and whether that class was the last of the longer.
+    let one_class_apart = |longer: &[String], shorter: &[String]| {
+        (2..longer.len()).find_map(|removed| {
+            let mut without = longer.to_vec();
+            without.remove(removed);
+            (without == shorter).then_some(removed + 1 == longer.len())
+        })
+    };
+    if found_path.len() + 1 == path.len() {
+        one_class_apart(&path, &found_path).is_some() && found_side == side
+    } else if found_path.len() == path.len() + 1 {
+        match one_class_apart(&found_path, &path) {
+            Some(true) => side == "instance" && found_side == "class",
+            Some(false) => found_side == side,
+            None => false,
+        }
+    } else {
+        false
     }
 }
 
@@ -2711,8 +2799,37 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
               }
             }
         "},
+        indoc! {"
+            NewspeakNext
+            class Sides {} {
+              class Inner {} {
+                im { ^1 }
+              } : {
+                ik { ^2 }
+              }
+
+              am { ^3 }
+
+              class Middle {} {
+                class Deep {} {
+                  dm { ^4 }
+                } : {
+                  dk { ^5 }
+                }
+
+                mm { ^6 }
+              } : {
+                mk { ^7 }
+              }
+
+              an { ^8 }
+            } : {
+              ak { ^9 }
+            }
+        "},
     ];
-    let written_newspeak3 = [indoc! {"
+    let written_newspeak3 = [
+        indoc! {"
         class Shapes = (
           | count ::= 0. |
         ) (
@@ -2779,7 +2896,35 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
             ^made
           )
         )
-    "}];
+    "},
+        indoc! {"
+        class Sides = () (
+          class Inner = () (
+            im = ( ^1 )
+          ) : (
+            ik = ( ^2 )
+          )
+
+          am = ( ^3 )
+
+          class Middle = () (
+            class Deep = () (
+              dm = ( ^4 )
+            ) : (
+              dk = ( ^5 )
+            )
+
+            mm = ( ^6 )
+          ) : (
+            mk = ( ^7 )
+          )
+
+          an = ( ^8 )
+        ) : (
+          ak = ( ^9 )
+        )
+    "},
+    ];
     let written = if newspeak_next {
         written.to_vec()
     } else {
@@ -2911,10 +3056,10 @@ fn a_nested_class_whose_header_lost_its_closer_keeps_the_members_after_it() {
         "},
     ] {
         let (module, messages) = recovered(source);
-        let shape = member_shape(&module.root_class.instance_side);
-        assert!(
-            shape.ends_with(&["class H [h] []".to_string(), "z".to_string()]),
-            "{shape:?} {messages:?}"
+        assert_eq!(
+            class_structure(&module.root_class),
+            "A||[G|x|[m], H||[h], z]",
+            "{messages:?}"
         );
     }
 }
