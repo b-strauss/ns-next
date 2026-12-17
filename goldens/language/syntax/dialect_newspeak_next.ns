@@ -4,9 +4,12 @@ NewspeakNext
 /// (the book's syntax.dialect): a class's three groups, a method's body
 /// and a closure stand in braces, a tuple in brackets, no `=` stands in a
 /// class header or before a method's body, `extends` introduces a
-/// superclass clause and a class without one inherits from `Object`; its
-/// slots, nested classes, cascades and typed declarations read and run as
-/// Newspeak3's do.
+/// superclass clause and a class without one inherits from `Object`, and
+/// `with` introduces each mixin application, with a body or ended by `.`;
+/// its slots, nested classes, mixin applications, cascades and typed
+/// declarations read and run as Newspeak3's do. Greeter's factory argument
+/// reaches its superclass clause's message, Greeting is applied to Named
+/// in Greeter and in Plain, and Greeting's `greet` reads Named's `name`.
 class DialectNewspeakNext extends Object new {} {
   class Counter {
     |
@@ -22,6 +25,34 @@ class DialectNewspeakNext extends Object new {} {
     }
   }
 
+  class Named prefix: text {
+    |
+      prefix = text.
+    |
+  } {
+    public name {
+      ^prefix.
+    }
+  }
+
+  class Greeting label: text {
+    |
+      label = text.
+    |
+  } {
+    public greet {
+      ^label , ' ' , name.
+    }
+  }
+
+  class Greeter prefix: text extends Named prefix: text with Greeting label: 'hello' {} {
+    public loud {
+      ^greet , '!'.
+    }
+  }
+
+  class Plain extends Named prefix: 'plain' with Greeting label: 'hi'.
+
   public main: platform args: arguments {
     |
       counter = Counter new.
@@ -35,6 +66,10 @@ class DialectNewspeakNext extends Object new {} {
         show: total printString;
         newLine;
         show: counter count printString;
+        newLine;
+        show: (Greeter prefix: 'world') loud;
+        newLine;
+        show: Plain new greet;
         newLine.
   }
 }

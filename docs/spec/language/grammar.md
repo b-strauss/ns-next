@@ -1597,7 +1597,11 @@ body or, for a declaration that adds no members of its own, by `.`:
 `class B extends S with M.` The clauses keep their written order. A
 `with` followed by no clause, `class A extends S with 3 {}`, and mixin
 applications ended by neither `.` nor a class body,
-`class A extends S with M`, are refused under this rule.
+`class A extends S with M`, are refused under this rule. Their
+production is NewspeakNext's `inheritanceListAndOrBody`, which the
+region under [`syntax.class-declaration`](#r-syntax.class-declaration)
+states: they stand in it after the superclass clause, with no
+production of their own.
 
 r[syntax.next.class-body]
 A class body is three groups in braces: the header, the instance side

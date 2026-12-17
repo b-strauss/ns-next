@@ -1370,3 +1370,24 @@ fn with_ends_a_superclass_clauses_message() {
         "class A = S + a <: M ( ) ( )",
     );
 }
+
+/// A NewspeakNext class header written halfway -- after `extends`, inside
+/// the factory pattern, after a `with` -- still answers the editor a
+/// module whose class keeps its name, so that the outline names it while
+/// the header is typed.
+// spec: syntax.next.class-declaration
+// spec: syntax.next.inheritance-clause
+// spec: syntax.next.mixin-application
+#[test]
+fn an_editor_keeps_the_name_of_a_half_written_newspeaknext_header() {
+    for source in [
+        "NewspeakNext class A extends",
+        "NewspeakNext class A x:",
+        "NewspeakNext class A extends S with",
+    ] {
+        let parse = ns_syntax::parse_for_editor(source);
+        assert_eq!(parse.module.dialect, Dialect::NewspeakNext, "{source}");
+        assert_eq!(parse.module.root_class.name.name, "A", "{source}");
+        assert!(!parse.diagnostics.is_empty(), "{source}");
+    }
+}
