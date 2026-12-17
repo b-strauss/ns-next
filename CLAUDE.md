@@ -8,9 +8,9 @@ Rust 1.100.0, edition 2024, seven crates:
   the AST is lossless except for layout -- parentheses, literal spellings,
   structured types by the canonical type grammar (`parser/types.rs`),
   structured pattern literals, the
-  closing `>` of a type or a pattern touching what follows and a `||`
-  where a `|` is expected split in two places (`Parser::take_closing_angle`,
-  `Parser::take_bar`), the prologue, `<-:`, members in
+  closing `>` of a type or a pattern touching what follows, in Newspeak3,
+  and a `||` where a `|` is expected split in two places
+  (`Parser::take_closing_angle`, `Parser::take_bar`), the prologue, `<-:`, members in
   source order,
   a message's selector tokens' spans -- and every comment is attached to its node (`attach.rs`;
   `docs/design/frontend.md`, "AST", "Comments"); a doc comment's tags and
@@ -33,10 +33,14 @@ Rust 1.100.0, edition 2024, seven crates:
   after `with`, which ends the clause's message, its class bodies and
   method bodies in braces without `=`, its closures in braces, its
   tuples in brackets, a `[` after a name opening type arguments
-  (`Dialect::brackets`) and its contextual words, `extends` before a
+  (`Dialect::brackets`), its block types in braces and tuple types in
+  brackets, a bound after `satisfies`, a closing `>` that splits no
+  token, and its contextual words, `extends` before a
   `{` a factory's pattern, `with` before a `{` a clause's unary message
   and `object` before a `{` or `extends` an object literal, refused as
-  a gap, each a name elsewhere -- and Newspeak3's elsewhere, and any other id
+  a gap, `satisfies` after a type parameter's or a where clause entry's
+  name a bound's word, each a name elsewhere -- and Newspeak3's
+  elsewhere, and any other id
   is refused; the lexer decides the
   same dialect before the first token (`lexer::dialect_of`) and reads
   NewspeakNext's lexical structure, which is its own -- its numbers,

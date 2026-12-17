@@ -28,9 +28,11 @@ nothing, and `identifier`, `keyword`, `setterKeyword`, `binarySelector`,
 [Lexical structure](lexical-structure.md), a decimal number without its
 sign, which the grammar reads as a `-` joined to it
 ([`syntax.literal.number`](#r-syntax.literal.number)), and `end` is the
-end of the input. `closingAngle` is a `>`, or the first `>` of a binary
-selector that begins with one
-([`syntax.closing-angle`](#r-syntax.closing-angle)), and `expectedBar`
+end of the input. `closingAngle` is a `>`, or in Newspeak3 the first
+`>` of a binary selector that begins with one
+([`syntax.closing-angle`](#r-syntax.closing-angle),
+[`syntax.next.closing-angle`](#r-syntax.next.closing-angle)), and
+`expectedBar`
 a `|`, or the first `|` of a `||`
 ([`syntax.vertical-bar`](#r-syntax.vertical-bar)). `name` is an identifier --
 a reserved word among them, which is lexed as one
@@ -274,7 +276,9 @@ dialect alone. The compilation unit's is, to read a module in the
 dialect its language id selects: NewspeakNext's begins with the language
 id `NewspeakNext`, Newspeak3's with none or another. The class body's,
 the method's, the tuple's and the block's are, NewspeakNext's brackets
-([NewspeakNext](#newspeaknext)) differing from Newspeak3's. The lexical
+([NewspeakNext](#newspeaknext)) differing from Newspeak3's, and so are
+the types' and the pattern's, NewspeakNext's brackets, its `satisfies`
+before a bound and its closing `>`, which splits no token, differing. The lexical
 structure ([Lexical structure](lexical-structure.md)) is the
 same in both. A code body the debugger evaluates at a stop is read in the
 dialect of the module its frame stands in.
@@ -756,7 +760,9 @@ the binary selector tokens and the punctuation spelled so
 [`lex.punctuation`](lexical-structure.md#r-lex.punctuation)). Nothing
 else stands inside a type: `<Foo <: Bar>` and `<List<E>>` are refused.
 Where a type's `>` touches the characters after it, `<Integer>=`,
-[`syntax.closing-angle`](#r-syntax.closing-angle) reads it.
+[`syntax.closing-angle`](#r-syntax.closing-angle) reads it. NewspeakNext
+writes a block type in braces and a tuple type in brackets
+([`syntax.next.type`](#r-syntax.next.type)).
 
 <!-- generated: syntax.type -->
 ```text
@@ -769,8 +775,10 @@ typeFactor → typePrimary
            | "(" typeExpr ")"
 typePrimary → name [typeArguments]
 typeArguments → "[" typeExpr ("," typeExpr)* "]"
-tupleType → "{" [typeExpr ("." typeExpr)*] "}"
-blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"
+tupleType (Newspeak3) → "{" [typeExpr ("." typeExpr)*] "}"
+tupleType (NewspeakNext) → "[" [typeExpr ("." typeExpr)*] "]"
+blockType (Newspeak3) → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"
+blockType (NewspeakNext) → "{" (nonEmptyBlockArgList | [blockReturnType]) "}"
 nonEmptyBlockArgList → ":" blockArgTypes ["|" blockReturnType]
 blockArgTypes → keywordTerm blockArgTypes
               | typeTerm [":" blockArgTypes]
@@ -780,17 +788,24 @@ blockReturnType → typeExpr
 ```
 
 ```text
-type ← "<" typeExpr^syntax.type closingAngle^syntax.type
+type (Newspeak3) ← "<" typeExpr^syntax.type closingAngle^syntax.type
+type (NewspeakNext) ← "<" typeExpr^syntax.type closingAngle^syntax.next.closing-angle
 typeExpr ← typeTerm [("|" | ";" | "/") typeExpr^syntax.type]
 typeTerm ← typeFactor typePrimary*
-typeFactor ← typePrimary
-           | &"[" level(blockType)
-           | &"{" level(tupleType)
-           | &"(" level("(" typeExpr^syntax.type ")"^syntax.type)
+typeFactor (Newspeak3) ← typePrimary
+                       | &"[" level(blockType)
+                       | &"{" level(tupleType)
+                       | &"(" level("(" typeExpr^syntax.type ")"^syntax.type)
+typeFactor (NewspeakNext) ← typePrimary
+                          | &"{" level(blockType)
+                          | &"[" level(tupleType)
+                          | &"(" level("(" typeExpr^syntax.type ")"^syntax.type)
 typePrimary ← name [typeArguments]
 typeArguments ← &"[" level("[" typeExpr^syntax.type ("," typeExpr^syntax.type)* "]"^syntax.type)
-tupleType ← "{" [typeExpr ("." typeExpr^syntax.type)*] "}"^syntax.type
-blockType ← "[" (nonEmptyBlockArgList | [blockReturnType]) "]"^syntax.type
+tupleType (Newspeak3) ← "{" [typeExpr ("." typeExpr^syntax.type)*] "}"^syntax.type
+tupleType (NewspeakNext) ← "[" [typeExpr ("." typeExpr^syntax.type)*] "]"^syntax.next.type
+blockType (Newspeak3) ← "[" (nonEmptyBlockArgList | [blockReturnType]) "]"^syntax.type
+blockType (NewspeakNext) ← "{" (nonEmptyBlockArgList | [blockReturnType]) "}"^syntax.next.type
 nonEmptyBlockArgList ← ":" blockArgTypes ["|" blockReturnType]
 blockArgTypes ← keywordTerm blockArgTypes
               | typeTerm [":" blockArgTypes]
@@ -807,7 +822,9 @@ capacity <Integer>`. Bracha's canonical grammar's is `[`, type
 parameters separated by `,`, and `]`, each a name optionally followed by
 `<:` -- the mixin operator's token
 ([`lex.punctuation`](lexical-structure.md#r-lex.punctuation)) -- and a
-bound: `class List[E]`, `class Sorted[E <: Comparable] = ( ) ( )`. A
+bound: `class List[E]`, `class Sorted[E <: Comparable] = ( ) ( )`;
+NewspeakNext writes the bound after `satisfies`
+([`syntax.next.type-parameters`](#r-syntax.next.type-parameters)). A
 class takes one form at most: `class M <[K]>[E] = ( ) ( )` is refused
 under [`syntax.class-declaration`](#r-syntax.class-declaration), whose
 `=` cannot follow the first form's list.
@@ -817,22 +834,29 @@ A unary message pattern's selector may be followed by type parameters,
 refused. The generic keyword pattern, tried first, reads the same `[` as
 type arguments, which throw their label wherever these names fail, so a
 selector's type parameters are refused under
-[`syntax.type`](#r-syntax.type).
+[`syntax.type`](#r-syntax.type), or under the label a type inside them
+throws: NewspeakNext's block or tuple type not closed by its own bracket,
+`of[{:A] { }`, under [`syntax.next.type`](#r-syntax.next.type).
 
 <!-- generated: syntax.type-parameters -->
 ```text
 classTypeParameters → "<" "[" name ("," name)* "]" closingAngle
                     | typeParameterDecl
 typeParameterDecl → "[" typeParameter ("," typeParameter)* "]"
-typeParameter → name ["<:" typeExpr]
+typeParameter (Newspeak3) → name ["<:" typeExpr]
+typeParameter (NewspeakNext) → name ["satisfies" typeExpr]
 selectorTypeParameters → "[" name ("," name)* "]"
 ```
 
 ```text
-classTypeParameters ← "<" "[" name^syntax.type-parameters ("," name^syntax.type-parameters)* "]"^syntax.type-parameters closingAngle^syntax.type-parameters
-                    | typeParameterDecl
-typeParameterDecl ← "[" typeParameter^syntax.type-parameters ("," typeParameter^syntax.type-parameters)* "]"^syntax.type-parameters
-typeParameter ← name ["<:" typeExpr^syntax.type]
+classTypeParameters (Newspeak3) ← "<" "[" name^syntax.type-parameters ("," name^syntax.type-parameters)* "]"^syntax.type-parameters closingAngle^syntax.type-parameters
+                                | typeParameterDecl
+classTypeParameters (NewspeakNext) ← "<" "[" name^syntax.next.type-parameters ("," name^syntax.next.type-parameters)* "]"^syntax.next.type-parameters closingAngle^syntax.next.closing-angle
+                                   | typeParameterDecl
+typeParameterDecl (Newspeak3) ← "[" typeParameter^syntax.type-parameters ("," typeParameter^syntax.type-parameters)* "]"^syntax.type-parameters
+typeParameterDecl (NewspeakNext) ← "[" typeParameter^syntax.next.type-parameters ("," typeParameter^syntax.next.type-parameters)* "]"^syntax.next.type-parameters
+typeParameter (Newspeak3) ← name ["<:" typeExpr^syntax.type]
+typeParameter (NewspeakNext) ← name ["satisfies" typeExpr^syntax.type]
 selectorTypeParameters ← "[" name^syntax.type ("," name^syntax.type)* "]"^syntax.type
 ```
 <!-- end generated -->
@@ -841,7 +865,9 @@ r[syntax.where-clause]
 A where clause, after a message pattern and its return type, is the
 word `where`, `{`, entries separated by `,`, and `}`. An entry is a
 name, optionally `<:` and a bound, `::` and an inference expression:
-`where { E :: returnType of (at: message of (arg 1)) }`. The `::` is two
+`where { E :: returnType of (at: message of (arg 1)) }`; NewspeakNext
+writes the bound after `satisfies`
+([`syntax.next.where-clause`](#r-syntax.next.where-clause)). The `::` is two
 `:` tokens, the second touching the first, which the lexer reads apart
 ([`lex.punctuation`](lexical-structure.md#r-lex.punctuation)); a name
 the `::` touches is read by the lexer as a setter keyword
@@ -880,9 +906,12 @@ where clause: `where { E <: Object :: nil }` is refused.
 <!-- generated: syntax.where-clause -->
 ```text
 whereClause → "where" "{" whereClauseEntry ("," whereClauseEntry)* "}"
-whereClauseEntry → name "<:" setterBound inferenceExpr
-                 | name ["<:" typeExpr] ":" ~ ":" inferenceExpr
-                 | setterKeyword inferenceExpr
+whereClauseEntry (Newspeak3) → name "<:" setterBound inferenceExpr
+                             | name ["<:" typeExpr] ":" ~ ":" inferenceExpr
+                             | setterKeyword inferenceExpr
+whereClauseEntry (NewspeakNext) → name "satisfies" setterBound inferenceExpr
+                                | name ["satisfies" typeExpr] ":" ~ ":" inferenceExpr
+                                | setterKeyword inferenceExpr
 setterBound → setterTerm
             | typeTerm ("|" | ";" | "/") setterBound
 setterTerm → setterKeyword
@@ -901,10 +930,14 @@ messageSelector → keyword+
 ```
 
 ```text
-whereClause ← "where" "{" whereClauseEntry^syntax.where-clause ("," whereClauseEntry^syntax.where-clause)* "}"^syntax.where-clause
-whereClauseEntry ← name "<:" setterBound inferenceExpr^syntax.where-clause
-                   /{L} name ["<:" typeExpr] ":" ~ ":" inferenceExpr
-                   /{L} setterKeyword inferenceExpr
+whereClause (Newspeak3) ← "where" "{" whereClauseEntry^syntax.where-clause ("," whereClauseEntry^syntax.where-clause)* "}"^syntax.where-clause
+whereClause (NewspeakNext) ← "where" "{" whereClauseEntry^syntax.next.where-clause ("," whereClauseEntry^syntax.next.where-clause)* "}"^syntax.next.where-clause
+whereClauseEntry (Newspeak3) ← name "<:" setterBound inferenceExpr^syntax.where-clause
+                               /{L} name ["<:" typeExpr] ":" ~ ":" inferenceExpr
+                               /{L} setterKeyword inferenceExpr
+whereClauseEntry (NewspeakNext) ← name "satisfies" setterBound inferenceExpr^syntax.next.where-clause
+                                  /{L} name ["satisfies" typeExpr] ":" ~ ":" inferenceExpr
+                                  /{L} setterKeyword inferenceExpr
 setterBound ← setterTerm
             | typeTerm ("|" | ";" | "/") setterBound
 setterTerm ← setterKeyword
@@ -959,19 +992,17 @@ type parameters in Bracha §6's form
 ([`syntax.type-parameters`](#r-syntax.type-parameters)) or a pattern
 literal ([`syntax.pattern`](#r-syntax.pattern)), the grammar's
 `closingAngle`, a binary selector that
-begins with `>` is read as that `>` followed by the tokens the lexical
-rules read from the rest of its characters, which a closing `>` further
-out may split again. So `| count <Integer>| … |` closes the slot section
+begins with `>` is read in Newspeak3 as that `>` followed by the tokens
+the lexical rules read from the rest of its characters, which a closing
+`>` further out may split again; NewspeakNext splits none
+([`syntax.next.closing-angle`](#r-syntax.next.closing-angle)). So
+`| count <Integer>| … |` closes the slot section
 with the `|` after the type, `[:count <Integer>| count]` ends the block's
 parameters, `| count <Integer>= 1. |` initializes the slot, `|| a <A>||`
 ends the simultaneous section with the `||`, `run ^<Integer>= ( ^1 )`
-reads the method's `=`, and `<x: <y: 1>>` and `<x: <y: <z: 1>>>` close
-each pattern with one `>`. The rest is read in the module's dialect:
-in NewspeakNext, whose lexer reads three bars as one binary selector
-([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)),
-`[:x <A>||| x]` leaves the selector `|||` where the parameters' `|` is
-expected and is refused, where Newspeak3 reads `||` and `|` and ends
-the parameters before an empty section. Nowhere else is a binary
+reads the method's `=`, `[:x <A>||| x]` reads `||` and `|`, ending the
+parameters before an empty section, and `<x: <y: 1>>` and
+`<x: <y: <z: 1>>>` close each pattern with one `>`. Nowhere else is a binary
 selector split but a `||` where a `|` is expected
 ([`syntax.vertical-bar`](#r-syntax.vertical-bar)): `a >| b` and
 `a >= b` send `>|` and `>=`. Bracha's canonical grammar,
@@ -1492,7 +1523,9 @@ optional value, `_`, a literal, `?` and a name, or a nested pattern; a
 keyword's value may be left out before `>` and before the next keyword,
 `<x:>`, `<x: y: 1>`.
 `<x: <y: 1>>` closes two patterns with the one token `>>`, read as two
-`>` ([`syntax.closing-angle`](#r-syntax.closing-angle)). A pattern none of
+`>` ([`syntax.closing-angle`](#r-syntax.closing-angle)), in Newspeak3;
+NewspeakNext writes them apart, `<x: <y: 1> >`
+([`syntax.next.closing-angle`](#r-syntax.next.closing-angle)). A pattern none of
 these forms is refused, ``expected `_`, a literal or a keyword in a
 pattern (§5.1.9)``, and a keyword's value none of its forms
 ``expected `_`, a literal, `?name` or a nested pattern (§5.1.9)``. What a
@@ -1513,7 +1546,8 @@ patternValue → "_"
 ```
 
 ```text
-pattern ← &"<" level("<" ("_" | patternLiteral | (keyword [patternValue])+)^syntax.pattern closingAngle^syntax.pattern)
+pattern (Newspeak3) ← &"<" level("<" ("_" | patternLiteral | (keyword [patternValue])+)^syntax.pattern closingAngle^syntax.pattern)
+pattern (NewspeakNext) ← &"<" level("<" ("_" | patternLiteral | (keyword [patternValue])+)^syntax.pattern closingAngle^syntax.next.closing-angle)
 patternLiteral ← number
                | symbol
                | string
@@ -1681,9 +1715,72 @@ anything after it is read and committed at its `[`: `typeArguments ←
 follows, so a primary's tuple is never tried there.
 Parentheses group an expression alone in both dialects: `(3 + 4) * 2`.
 
+r[syntax.next.type]
+A block type is written in braces and a tuple type in brackets, as a
+closure and a tuple are
+([`syntax.next.block`](#r-syntax.next.block),
+[`syntax.next.tuple`](#r-syntax.next.tuple)): `<{:A :B | R}>`,
+`<{R}>`, `<{}>`, `<[A. B]>`, `<[]>`; every other part of a type is
+Newspeak3's ([`syntax.type`](#r-syntax.type)). A block type or a tuple
+type its productions stop deriving before its closing bracket is
+refused under this rule, where that bracket is expected: `<[A. B}>`,
+`<{:A | R]>`, `<{:A | }>`, `<{| R}>`, and `<[:A | R]>`, a tuple type
+whose first element is no type. A parameter's type after its `:` and
+the result type after the bar are read only where a type begins -- a
+name, a `(`, a `[` or a `{`, and for a parameter a keyword -- so that
+`<{:A:: B | R}>` is refused here, where the `}` is expected, never
+where a type is; and a parameter list whose last type ends in a keyword
+no type follows derives nothing, so that `<{:at:}>` is refused here
+where its first `:` stands.
+
+r[syntax.next.type-parameters]
+A class's type parameter takes its bound after the word `satisfies`:
+`class Sorted[E satisfies Comparable] {} {}`,
+`class Map[K satisfies Hashable, V] {} {}`. Bracha §6's form,
+`<[K, V]>`, is Newspeak3's
+([`syntax.type-parameters`](#r-syntax.type-parameters)), and a class
+takes one form at most, `class M <[K]>[E] {} {}` refused under
+[`syntax.next.class-declaration`](#r-syntax.next.class-declaration).
+`<:` is no bound's operator: `class Sorted[E <: Comparable] {} {}` is
+refused under this rule where its `]` is expected, as is every list of
+type parameters in either form its productions stop deriving, but for
+a missing type after `satisfies`, refused under
+[`syntax.type`](#r-syntax.type), and a missing closing `>`
+([`syntax.next.closing-angle`](#r-syntax.next.closing-angle)).
+`satisfies` is the word only after a type parameter's name, and a name
+everywhere else: `class Inner[satisfies satisfies satisfies] {} {}`
+declares the parameter `satisfies`, bounded by the type `satisfies`.
+
+r[syntax.next.where-clause]
+A where clause's entry takes its bound after the word `satisfies`:
+`where { E satisfies B:: arg 1 }`,
+`where { E satisfies Integer :: arg 1 }`; its forms and their order are
+Newspeak3's ([`syntax.where-clause`](#r-syntax.where-clause)). `<:` is
+no bound's operator: `where { E <: B:: arg 1 }` is refused under this
+rule, as is every where clause its productions stop deriving,
+`where { E satisfies B:: nil }` among them. `satisfies` is the word
+only after an entry's name, and a name everywhere else:
+`where { satisfies satisfies B:: arg 1 }`.
+
+r[syntax.next.closing-angle]
+NewspeakNext splits no token at a closing `>`: where a `>` closes a
+type, a class's type parameters in Bracha §6's form or a pattern
+literal, that `>` is a token of its own, and a binary selector that
+begins with `>` -- `>>`, `>=`, `>|`, `>||` -- is refused under this
+rule where the `>` is expected. A type whose `>` touches the binary
+selector after it is so refused, `| count <Integer>= 1. |`,
+`| count <Integer>| … |` and `{:x <A>| x}`, and written with the two
+apart is accepted, `| count <Integer> = 1. |`, `{:x <A> | x}`; nested
+patterns close with `> >`, `<x: <y: 1> >`, where `<x: <y: 1>>` is
+refused. The lexer reads `>>` as one binary selector in both dialects
+([`lex.binary-selector`](lexical-structure.md#r-lex.binary-selector)),
+so that `a >> b` sends `>>`; a `||` where a `|` is expected is still
+read as two `|` ([`syntax.vertical-bar`](#r-syntax.vertical-bar)).
+
 r[syntax.next.unreserved-word]
 NewspeakNext's words `class`, `public`, `protected`, `private`, `lazy`,
-`extends`, `with` and `object` reserve nothing beyond what Newspeak3's
+`extends`, `with`, `object` and `satisfies` reserve nothing beyond what
+Newspeak3's
 do ([`syntax.reserved-word`](#r-syntax.reserved-word)): each is a name
 wherever a name may stand, and the token after it decides where it is
 the word. At a member's start, `class` before a name begins a nested
@@ -1708,8 +1805,13 @@ else is a name, `object foo`, `^object`; so `object := 1` is refused as
 `x := 1` is. A keyword argument is a primary's place, so
 `class A extends S new: object {} {}` is refused as an object literal,
 and a name `object` there is written `new: (object)`; a superclass's
-name is no primary, so `class A extends object {} {}` is accepted. Two tokens decide `class`, `extends`, `with` and `object`:
-no reading of them is tried and dropped.
+name is no primary, so `class A extends object {} {}` is accepted.
+After a type parameter's name and a where clause entry's, `satisfies` is
+the word before a bound, and a name everywhere else
+([`syntax.next.type-parameters`](#r-syntax.next.type-parameters),
+[`syntax.next.where-clause`](#r-syntax.next.where-clause)). Two tokens
+decide `class`, `extends`, `with` and `object`, and one `satisfies`: no
+reading of them is tried and dropped.
 
 ## Gaps
 

@@ -23,7 +23,8 @@
 //!
 //! - `Module`: the language id, the category string; ‹the root class›.
 //! - `ClassDeclaration`: the access modifier, `class`, the name, the type
-//!   parameters -- `<` when angled, `[`, each name, `<:` ‹its bound›, the
+//!   parameters -- `<` when angled, `[`, each name, `<:` -- NewspeakNext's
+//!   `satisfies` -- ‹its bound›, the
 //!   `,` between them, `]`, `>` when angled --, the factory pattern's
 //!   tokens (as a method's pattern below), `^` ‹the factory's return
 //!   type›, the factory's `where` clause (as a method's below), `=` --
@@ -44,7 +45,8 @@
 //!   binary selector, its parameter's name and ‹its type›, or each
 //!   keyword (a generic one's name, its type arguments and its `:`), its
 //!   parameter's name and ‹its type›; `^` ‹the return type›; the `where`
-//!   clause's `where`, `{`, and per entry its name, `<:` ‹its bound›, its
+//!   clause's `where`, `{`, and per entry its name, `<:` -- NewspeakNext's
+//!   `satisfies` -- ‹its bound›, its
 //!   `:` `:` (none of its own where a setter keyword spells the name and
 //!   the `::`), every token of its inference expression, the `,` between
 //!   entries, `}`; `=`, `(` ‹the code body› and the `.` after its last

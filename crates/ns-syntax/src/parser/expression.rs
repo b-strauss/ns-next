@@ -312,7 +312,10 @@ impl<'a> Parser<'a> {
             let mut keywords = Vec::new();
             while self.at_kind(TokenKind::Keyword) {
                 let keyword = self.identifier();
-                let value = if self.at_closing_angle() || self.at_kind(TokenKind::Keyword) {
+                let value = if self.at_closing_angle()
+                    || self.at_kind(TokenKind::Keyword)
+                    || !self.pattern_value_may_begin()
+                {
                     None
                 } else {
                     self.parse_pattern_value()
@@ -334,7 +337,11 @@ impl<'a> Parser<'a> {
         };
         let close = self.take_closing_angle();
         if close.is_none() {
-            self.expect(TokenKind::GreaterThan, PATTERN);
+            self.expect(
+                TokenKind::GreaterThan,
+                self.dialect
+                    .rule_of(PATTERN, super::types::NEXT_CLOSING_ANGLE),
+            );
         }
         let span = open.merge(close.unwrap_or_else(|| self.previous_span()));
         Pattern {
@@ -342,6 +349,35 @@ impl<'a> Parser<'a> {
             delimiters: Delimiters { open, close },
             comments: Vec::new(),
             span,
+        }
+    }
+
+    /// Whether a keyword's value may begin at the cursor. In Newspeak3
+    /// whatever stands there is read as one and refused if it is none; in
+    /// NewspeakNext only `<`, `?` and a name, `_` and a literal's first
+    /// token begin one, since the reference parser's optional value
+    /// backtracks to the closing `>`, whose label is NewspeakNext's own
+    /// (`r[syntax.next.closing-angle]`).
+    fn pattern_value_may_begin(&self) -> bool {
+        match self.dialect {
+            crate::ast::Dialect::Newspeak3 => true,
+            crate::ast::Dialect::NewspeakNext => {
+                let wildcard =
+                    self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_";
+                let binding = self.at_kind(TokenKind::BinarySelector)
+                    && self.text(self.current()) == "?"
+                    && super::is_name(self.peek2());
+                wildcard
+                    || binding
+                    || matches!(
+                        self.peek(),
+                        TokenKind::LessThan
+                            | TokenKind::Number
+                            | TokenKind::String
+                            | TokenKind::Symbol
+                    )
+                    || self.peek() == self.dialect.brackets().tuple.open
+            }
         }
     }
 

@@ -501,25 +501,28 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the cursor is at a `>` that can close a type, a class's §6
-    /// type parameters or a pattern literal: the `>` token, or a binary
-    /// selector that begins with one (`r[syntax.closing-angle]`).
+    /// type parameters or a pattern literal: the `>` token, or in
+    /// Newspeak3 a binary selector that begins with one
+    /// (`r[syntax.closing-angle]`, `r[syntax.next.closing-angle]`).
     pub(super) fn at_closing_angle(&self) -> bool {
         self.at_kind(TokenKind::GreaterThan)
-            || (self.at_kind(TokenKind::BinarySelector)
+            || (self.dialect.splits_closing_angle()
+                && self.at_kind(TokenKind::BinarySelector)
                 && self.text(self.current()).starts_with('>'))
     }
 
     /// Consumes the `>` that closes a type, a class's §6 type parameters or
     /// a pattern literal, and answers its span; `None`, consuming nothing,
-    /// when no `>` stands at the cursor. A binary selector that begins
-    /// with `>` is split: its first character is the `>` consumed, and the
+    /// when no `>` stands at the cursor. In Newspeak3 a binary selector
+    /// that begins with `>` is split: its first character is the `>` consumed, and the
     /// rest of its characters are read by the lexical rules into the
     /// tokens that follow it, so that `| count <Integer>| … |` closes the
     /// slot section with the `|` and `<x: <y: 1>>` closes both patterns
     /// (`r[syntax.closing-angle]`; a closing `>` further out may split the
     /// rest again). The split is undone by [`Parser::restore`] when a
     /// speculative parse made it; [`Parser::take_bar`] splits a `||` the
-    /// same way.
+    /// same way. NewspeakNext splits nothing: its closing `>` is the token
+    /// `>` alone (`r[syntax.next.closing-angle]`).
     pub(super) fn take_closing_angle(&mut self) -> Option<crate::span::Span> {
         if self.at_kind(TokenKind::GreaterThan) {
             return Some(self.bump().span);

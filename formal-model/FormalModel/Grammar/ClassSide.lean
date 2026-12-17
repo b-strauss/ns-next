@@ -485,99 +485,150 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
     cases factorDone
     cases blockType with
     | blockType blockTypeItems =>
-    cases primary with
-    | primaryBlock items =>
-      cases items with
-      | symbol block blockDone =>
-      cases blockDone
-      cases block with
-      | block blockItems =>
-        obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
-        obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
-        cases same
-        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
-          (pair := .squareBrackets) (firstInside := blockInside) (secondInside := blockTypeInside)
-          (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
-        exact walk firstAfter secondAfter
-      | blockNext blockItems =>
-        exact (blockItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
-    | primaryName items | primaryNameNext items _ | primarySelf items | primarySuper items _
-    | primaryParenthesized items
-    | primaryOuter items =>
-      exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
-    | primaryLiteral items =>
-      cases items with
-      | symbol literal literalDone =>
-      cases literal with
-      | literalTuple items =>
+      cases primary with
+      | primaryBlock items =>
         cases items with
-        | symbol tuple tupleDone =>
-        cases literalDone
-        cases tupleDone
-        cases tuple with
-        | tuple tupleItems =>
-          exact (tupleItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
-        | tupleNext tupleItems =>
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | block blockItems =>
           obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
-          obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
           cases same
           obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
-            (pair := .squareBrackets) (firstInside := tupleInside)
+            (pair := .squareBrackets) (firstInside := blockInside)
             (secondInside := blockTypeInside) (firstTail.append firstLater)
             (secondTail.append secondLater) (by decide) (by decide)
           exact walk firstAfter secondAfter
-      | literalNumber items | literalString items | literalSymbol items
-      | literalPattern items | literalWord items =>
+      | primaryName items | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items =>
         exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryLiteral items =>
+        cases items with
+        | symbol literal literalDone =>
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases literalDone
+          cases tupleDone
+          cases tuple with
+          | tuple tupleItems =>
+            exact (tupleItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+        | literalNumber items | literalString items | literalSymbol items
+        | literalPattern items | literalWord items =>
+          exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+    | blockTypeNext blockTypeItems =>
+      cases primary with
+      | primaryBlock items =>
+        cases items with
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | blockNext blockItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .braces) (firstInside := blockInside)
+            (secondInside := blockTypeInside) (firstTail.append firstLater)
+            (secondTail.append secondLater) (by decide) (by decide)
+          exact walk firstAfter secondAfter
+      | primaryNameNext items _ | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items =>
+        exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryLiteral items =>
+        cases items with
+        | symbol literal literalDone =>
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases literalDone
+          cases tupleDone
+          cases tuple with
+          | tupleNext tupleItems =>
+            exact (tupleItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+        | literalNumber items | literalString items | literalSymbol items
+        | literalPattern items | literalWord items =>
+          exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorTuple factorItems =>
     cases factorItems with
     | symbol tupleType factorDone =>
     cases factorDone
     cases tupleType with
     | tupleType tupleTypeItems =>
-    cases primary with
-    | primaryLiteral items =>
-      cases items with
-      | symbol literal literalDone =>
-      cases literalDone
-      cases literal with
-      | literalTuple items =>
+      cases primary with
+      | primaryLiteral items =>
         cases items with
-        | symbol tuple tupleDone =>
-        cases tupleDone
-        cases tuple with
-        | tuple tupleItems =>
-          obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
-          obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
-          cases same
-          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
-            (firstInside := tupleInside) (secondInside := tupleTypeInside)
-            (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
-          exact walk firstAfter secondAfter
-        | tupleNext tupleItems =>
-          exact (tupleItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
-      | literalNumber items | literalString items | literalSymbol items | literalPattern items
-      | literalWord items =>
+        | symbol literal literalDone =>
+        cases literalDone
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases tupleDone
+          cases tuple with
+          | tuple tupleItems =>
+            obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
+            obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
+            cases same
+            obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+              (pair := .braces) (firstInside := tupleInside) (secondInside := tupleTypeInside)
+              (firstTail.append firstLater) (secondTail.append secondLater) (by decide)
+              (by decide)
+            exact walk firstAfter secondAfter
+        | literalNumber items | literalString items | literalSymbol items | literalPattern items
+        | literalWord items =>
+          exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryBlock items =>
+        cases items with
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | block blockItems =>
+          exact (blockItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryName items | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items =>
         exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
-    | primaryBlock items =>
-      cases items with
-      | symbol block blockDone =>
-      cases blockDone
-      cases block with
-      | block blockItems =>
-        exact (blockItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
-      | blockNext blockItems =>
-        obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
-        obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
-        cases same
-        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
-          (firstInside := blockInside) (secondInside := tupleTypeInside)
-          (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
-        exact walk firstAfter secondAfter
-    | primaryName items | primaryNameNext items _ | primarySelf items | primarySuper items _
-    | primaryParenthesized items
-    | primaryOuter items =>
-      exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+    | tupleTypeNext tupleTypeItems =>
+      cases primary with
+      | primaryLiteral items =>
+        cases items with
+        | symbol literal literalDone =>
+        cases literalDone
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases tupleDone
+          cases tuple with
+          | tupleNext tupleItems =>
+            obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
+            obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
+            cases same
+            obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+              (pair := .squareBrackets) (firstInside := tupleInside)
+              (secondInside := tupleTypeInside) (firstTail.append firstLater)
+              (secondTail.append secondLater) (by decide) (by decide)
+            exact walk firstAfter secondAfter
+        | literalNumber items | literalString items | literalSymbol items | literalPattern items
+        | literalWord items =>
+          exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryBlock items =>
+        cases items with
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | blockNext blockItems =>
+          exact (blockItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryNameNext items _ | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items =>
+        exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorParenthesized factorItems =>
     cases primary with
     | primaryParenthesized items =>

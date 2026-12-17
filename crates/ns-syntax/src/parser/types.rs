@@ -2,7 +2,12 @@
 //! annotations"): types, type arguments, type parameters and where
 //! clauses, each parsed into its node. A type has no meaning
 //! (`r[syntax.type-annotation]`); the tree keeps it for the printer and
-//! the later type checker.
+//! the later type checker. NewspeakNext writes a tuple type in brackets
+//! and a block type in braces, as their values are written, a bound after
+//! `satisfies` where Newspeak3 writes `<:`, and closes at the token `>`
+//! alone (`r[syntax.next.type]`, `r[syntax.next.type-parameters]`,
+//! `r[syntax.next.where-clause]`, `r[syntax.next.closing-angle]`); its
+//! refusals name its own rules where its productions differ.
 
 use super::Parser;
 use crate::ast::*;
@@ -13,6 +18,10 @@ use crate::token::{Token, TokenKind};
 const TYPE: &str = "syntax.type";
 const TYPE_PARAMETERS: &str = "syntax.type-parameters";
 const WHERE_CLAUSE: &str = "syntax.where-clause";
+const NEXT_TYPE: &str = "syntax.next.type";
+const NEXT_TYPE_PARAMETERS: &str = "syntax.next.type-parameters";
+const NEXT_WHERE_CLAUSE: &str = "syntax.next.where-clause";
+pub(super) const NEXT_CLOSING_ANGLE: &str = "syntax.next.closing-angle";
 pub(super) const NESTING_LIMIT: &str = "syntax.nesting-limit";
 
 impl<'a> Parser<'a> {
@@ -43,7 +52,7 @@ impl<'a> Parser<'a> {
                          expression",
                         self.found(token)
                     ),
-                    TYPE,
+                    self.dialect.rule_of(TYPE, NEXT_CLOSING_ANGLE),
                 );
                 self.skip_rest_of_type()
             }
@@ -219,7 +228,8 @@ impl<'a> Parser<'a> {
     }
 
     /// `typeFactor → typePrimary | blockType | tupleType | "(" typeExpr ")"`,
-    /// each nesting counted against the depth limit.
+    /// each nesting counted against the depth limit; the block type and
+    /// the tuple type in the dialect's brackets of a block and a tuple.
     fn parse_type_factor(&mut self) -> Option<TypeExpression> {
         if self.at_name() {
             let primary = self.parse_type_primary()?;
@@ -245,9 +255,10 @@ impl<'a> Parser<'a> {
         if !self.enter_type() {
             return None;
         }
+        let brackets = self.dialect.brackets();
         let factor = match self.peek() {
-            TokenKind::LeftBracket => self.parse_block_type(),
-            TokenKind::LeftBrace => self.parse_tuple_type(),
+            kind if kind == brackets.block.open => self.parse_block_type(),
+            kind if kind == brackets.tuple.open => self.parse_tuple_type(),
             _ => self.parse_parenthesized_type(),
         };
         self.leave();
@@ -268,28 +279,70 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// `blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"`.
+    /// `blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"`,
+    /// in braces in NewspeakNext. There a `:` or `|` after which no type
+    /// begins, and a block type's first type, are read only where one
+    /// begins, as the reference parser's optional parts backtrack to the
+    /// closing brace, whose label is NewspeakNext's own
+    /// (`r[syntax.next.type]`); a type that begins either derives or
+    /// throws a label of its own, but for a parameter list whose last
+    /// type ends in a keyword no type follows, which derives nothing and
+    /// gives way to the closing brace, expected at the list's first `:`.
     fn parse_block_type(&mut self) -> Option<TypeExpression> {
+        let bracket = self.dialect.brackets().block;
+        let backtracks = self.dialect == Dialect::NewspeakNext;
+        let close_expected = format!("`{}` to close the block type", bracket.close_text);
+        let refused_close = |parser: &mut Self| {
+            parser.expect_in_type(
+                bracket.close,
+                &close_expected,
+                parser.dialect.rule_of(TYPE, NEXT_TYPE),
+            )
+        };
         let open = self.bump().span;
         let mut parameters = Vec::new();
         let mut colons_in_keywords = Vec::new();
         let mut result = None;
-        if self.at_kind(TokenKind::Colon) {
+        let parameter_follows =
+            |parser: &Self| !backtracks || parser.term_begins_at(parser.position + 1);
+        if self.at_kind(TokenKind::Colon) && parameter_follows(self) {
+            let first_colon = self.current();
             let mut colon_in_keyword = false;
-            while colon_in_keyword || self.eat(TokenKind::Colon) {
+            loop {
+                if colon_in_keyword {
+                    if backtracks && !self.term_begins_at(self.position) {
+                        self.push_refusal(
+                            first_colon.span,
+                            &format!(
+                                "expected {close_expected}, found {}",
+                                self.found(first_colon)
+                            ),
+                            NEXT_TYPE,
+                        );
+                        return None;
+                    }
+                } else if self.at_kind(TokenKind::Colon) && parameter_follows(self) {
+                    self.bump();
+                } else {
+                    break;
+                }
                 let (parameter, ended_by_keyword) = self.parse_type_term(TermEnd::Keyword)?;
                 parameters.push(parameter);
                 colons_in_keywords.push(colon_in_keyword);
                 colon_in_keyword = ended_by_keyword;
             }
-            if self.eat(TokenKind::Bar) {
+            if self.at_kind(TokenKind::Bar)
+                && (!backtracks || self.type_begins_at(self.position + 1))
+            {
+                self.bump();
                 result = Some(Box::new(self.parse_type_expression(false)?.0));
             }
-        } else if !self.at_kind(TokenKind::RightBracket) {
+        } else if (backtracks && self.type_begins_at(self.position))
+            || (!backtracks && !self.at_kind(bracket.close))
+        {
             result = Some(Box::new(self.parse_type_expression(false)?.0));
         }
-        let close =
-            self.expect_in_type(TokenKind::RightBracket, "`]` to close the block type", TYPE)?;
+        let close = refused_close(self)?;
         Some(TypeExpression {
             kind: TypeExpressionKind::Block {
                 parameters,
@@ -301,11 +354,18 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `tupleType → "{" [typeExpr ("." typeExpr)*] "}"`.
+    /// `tupleType → "{" [typeExpr ("." typeExpr)*] "}"`, in brackets in
+    /// NewspeakNext, where its first type is read only where one begins,
+    /// as in a block type (`Parser::parse_block_type`).
     fn parse_tuple_type(&mut self) -> Option<TypeExpression> {
+        let bracket = self.dialect.brackets().tuple;
         let open = self.bump().span;
         let mut elements = Vec::new();
-        if !self.at_kind(TokenKind::RightBrace) {
+        let first_follows = match self.dialect {
+            Dialect::Newspeak3 => !self.at_kind(bracket.close),
+            Dialect::NewspeakNext => self.type_begins_at(self.position),
+        };
+        if first_follows {
             loop {
                 elements.push(self.parse_type_expression(false)?.0);
                 if !self.eat(TokenKind::Dot) {
@@ -313,13 +373,38 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let close =
-            self.expect_in_type(TokenKind::RightBrace, "`}` to close the tuple type", TYPE)?;
+        let close = self.expect_in_type(
+            bracket.close,
+            &format!("`{}` to close the tuple type", bracket.close_text),
+            self.dialect.rule_of(TYPE, NEXT_TYPE),
+        )?;
         Some(TypeExpression {
             kind: TypeExpressionKind::Tuple(elements),
             comments: Vec::new(),
             span: open.merge(close),
         })
+    }
+
+    /// Whether a type expression begins at token `position`: a name, a
+    /// block type's or a tuple type's opening bracket or a parenthesis.
+    fn type_begins_at(&self, position: usize) -> bool {
+        self.tokens.get(position).is_some_and(|token| {
+            super::is_name(token.kind)
+                || matches!(
+                    token.kind,
+                    TokenKind::LeftBracket | TokenKind::LeftBrace | TokenKind::LeftParenthesis
+                )
+        })
+    }
+
+    /// Whether a block type's argument type begins at token `position`: a
+    /// type, or a keyword that spells its name and the next `:`.
+    fn term_begins_at(&self, position: usize) -> bool {
+        self.type_begins_at(position)
+            || self
+                .tokens
+                .get(position)
+                .is_some_and(|token| token.kind == TokenKind::Keyword)
     }
 
     /// `"(" typeExpr ")"`.
@@ -403,6 +488,48 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The rule a refusal in a class's type parameters names: its own
+    /// in NewspeakNext, whose type parameters take `satisfies`.
+    fn type_parameters_rule(&self) -> &'static str {
+        self.dialect.rule_of(TYPE_PARAMETERS, NEXT_TYPE_PARAMETERS)
+    }
+
+    /// The rule a refusal in a where clause names: its own in
+    /// NewspeakNext, whose where clause takes `satisfies`.
+    fn where_clause_rule(&self) -> &'static str {
+        self.dialect.rule_of(WHERE_CLAUSE, NEXT_WHERE_CLAUSE)
+    }
+
+    /// How the dialect writes a bound's operator: Newspeak3's mixin
+    /// operator `<:`, NewspeakNext's word `satisfies`
+    /// (`r[syntax.next.type-parameters]`).
+    fn bound_word(&self) -> &'static str {
+        match self.dialect {
+            Dialect::Newspeak3 => "<:",
+            Dialect::NewspeakNext => "satisfies",
+        }
+    }
+
+    /// Whether a bound's operator stands at the cursor, after a type
+    /// parameter's or a where clause entry's name: Newspeak3's token
+    /// `<:`, NewspeakNext's identifier `satisfies`, which only that
+    /// place makes the word (`r[syntax.next.unreserved-word]`).
+    fn at_bound_word(&self) -> bool {
+        match self.dialect {
+            Dialect::Newspeak3 => self.at_kind(TokenKind::MixinOperator),
+            Dialect::NewspeakNext => self.at_word("satisfies"),
+        }
+    }
+
+    /// Consumes the bound's operator at the cursor, if one stands there.
+    fn take_bound_word(&mut self) -> bool {
+        let found = self.at_bound_word();
+        if found {
+            self.bump();
+        }
+        found
+    }
+
     fn at_comma(&self) -> bool {
         self.at_kind(TokenKind::BinarySelector) && self.text(self.current()) == ","
     }
@@ -445,9 +572,13 @@ impl<'a> Parser<'a> {
                 self.drop_diagnostics_since(skipped);
                 self.push_refusal(
                     start.merge(self.previous_span()),
-                    "a class takes its type parameters in one form, `<[K, V]>` or `[E <: Bound]`, \
-                     not both",
-                    "syntax.class-declaration",
+                    &format!(
+                        "a class takes its type parameters in one form, `<[K, V]>` or `[E {} \
+                         Bound]`, not both",
+                        self.bound_word()
+                    ),
+                    self.dialect
+                        .rule_of("syntax.class-declaration", "syntax.next.class-declaration"),
                 );
             } else {
                 return Some(bracketed);
@@ -460,15 +591,19 @@ impl<'a> Parser<'a> {
     fn parse_angled_type_parameters(&mut self) -> TypeParameters {
         let open = self.bump().span; // `<`
         self.bump(); // `[`
+        let rule = self.type_parameters_rule();
         let parameters = self.parse_type_parameter_names(
-            "§6's type parameters, `<[K, V]>`, are names only: a bound is written in the \
-             form `[E <: Bound]`",
-            TYPE_PARAMETERS,
+            &format!(
+                "§6's type parameters, `<[K, V]>`, are names only: a bound is written in the \
+                 form `[E {} Bound]`",
+                self.bound_word()
+            ),
+            rule,
         );
         self.expect_in_type(
             TokenKind::RightBracket,
             "`]` to close the type parameters",
-            TYPE_PARAMETERS,
+            rule,
         );
         let close = match self.take_closing_angle() {
             Some(close) => close,
@@ -480,7 +615,7 @@ impl<'a> Parser<'a> {
                         "expected `>` to close the type parameters, found {}",
                         self.found(token)
                     ),
-                    TYPE_PARAMETERS,
+                    self.dialect.rule_of(TYPE_PARAMETERS, NEXT_CLOSING_ANGLE),
                 );
                 self.previous_span()
             }
@@ -493,13 +628,15 @@ impl<'a> Parser<'a> {
     }
 
     /// `typeParameterDecl → "[" typeParameter ("," typeParameter)* "]"`,
-    /// `typeParameter → name ["<:" typeExpr]`, the cursor at the `[`.
+    /// `typeParameter → name ["<:" typeExpr]`, `name ["satisfies"
+    /// typeExpr]` in NewspeakNext, the cursor at the `[`.
     fn parse_bracketed_type_parameters(&mut self) -> TypeParameters {
+        let rule = self.type_parameters_rule();
         let open = self.bump().span;
         let mut parameters = Vec::new();
         loop {
-            let name = self.declared_identifier("name a type parameter", TYPE_PARAMETERS);
-            let bound = if self.eat(TokenKind::MixinOperator) {
+            let name = self.declared_identifier("name a type parameter", rule);
+            let bound = if self.take_bound_word() {
                 let bound = self.parse_type_expression(false).map(|(bound, _)| bound);
                 if bound.is_none() {
                     self.skip_rest_of_brackets();
@@ -519,7 +656,7 @@ impl<'a> Parser<'a> {
             .expect_in_type(
                 TokenKind::RightBracket,
                 "`]` to close the type parameters",
-                TYPE_PARAMETERS,
+                rule,
             )
             .unwrap_or_else(|| self.previous_span());
         TypeParameters {
@@ -566,7 +703,7 @@ impl<'a> Parser<'a> {
         let mut parameters = Vec::new();
         loop {
             let name = self.declared_identifier("name a type parameter", rule);
-            if self.at_kind(TokenKind::MixinOperator) {
+            if self.at_bound_word() {
                 let operator = self.bump().span;
                 self.push_refusal(operator, bound_refused, rule);
                 let _ = self.parse_type_expression(false);
@@ -619,7 +756,7 @@ impl<'a> Parser<'a> {
                         "expected `,` or `}}` after a where clause's entry, found {}",
                         self.found(token)
                     ),
-                    WHERE_CLAUSE,
+                    self.where_clause_rule(),
                 );
                 self.skip_rest_of_where_clause();
                 self.previous_span()
@@ -651,7 +788,7 @@ impl<'a> Parser<'a> {
             (primary.name, None, true)
         } else if self.at_name() {
             let name = self.identifier();
-            if self.eat(TokenKind::MixinOperator) {
+            if self.take_bound_word() {
                 // A bound no type can begin derives none of the entry's
                 // forms, none throwing a label of its own: the refusal is
                 // the entry's (`r[syntax.where-clause]`), not the type's.
@@ -668,10 +805,11 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         token.span,
                         &format!(
-                            "expected a bound after `<:` in a where clause's entry, found {}",
+                            "expected a bound after `{}` in a where clause's entry, found {}",
+                            self.bound_word(),
                             self.found(token)
                         ),
-                        WHERE_CLAUSE,
+                        self.where_clause_rule(),
                     );
                     return None;
                 }
@@ -688,7 +826,7 @@ impl<'a> Parser<'a> {
                     "expected a where clause's entry, a name, found {}",
                     self.found(token)
                 ),
-                WHERE_CLAUSE,
+                self.where_clause_rule(),
             );
             return None;
         };
@@ -723,7 +861,7 @@ impl<'a> Parser<'a> {
                 "expected `::` before a where clause's inference expression, found {}",
                 self.found(first)
             ),
-            WHERE_CLAUSE,
+            self.where_clause_rule(),
         );
         None
     }
@@ -885,7 +1023,7 @@ impl<'a> Parser<'a> {
         self.push_refusal(
             token.span,
             &format!("expected {expected}, found {}", self.found(token)),
-            WHERE_CLAUSE,
+            self.where_clause_rule(),
         );
     }
 
@@ -933,12 +1071,15 @@ impl<'a> Parser<'a> {
         throws
     }
 
-    /// The nesting limit's refusal a generic keyword's type arguments
-    /// throw at the cursor, if they throw it: the cursor at a name and a
+    /// The refusal a generic keyword's type arguments throw at the
+    /// cursor under a label other than `syntax.type`, if they throw one --
+    /// the nesting limit's, or NewspeakNext's closing bracket of a block
+    /// or tuple type (`r[syntax.next.type]`): the cursor at a name and a
     /// `[`, the type arguments read and given up, nothing consumed. A
     /// message pattern's labeled choice refuses with it where no later
-    /// form derives (`r[syntax.message-pattern]`).
-    pub(super) fn generic_keyword_nesting_refusal(
+    /// form derives (`r[syntax.message-pattern]`); a selector's type
+    /// parameters refuse under `syntax.type` themselves.
+    pub(super) fn generic_keyword_labeled_refusal(
         &mut self,
     ) -> Option<crate::diagnostic::Diagnostic> {
         if !(self.at_name() && self.peek2() == TokenKind::LeftBracket) {
@@ -949,7 +1090,7 @@ impl<'a> Parser<'a> {
         let _ = self.parse_type_arguments();
         let refusal = self
             .first_derivation_failure(checkpoint)
-            .filter(|diagnostic| diagnostic.rule == NESTING_LIMIT);
+            .filter(|diagnostic| diagnostic.rule != TYPE);
         self.restore(checkpoint);
         refusal
     }

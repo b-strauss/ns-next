@@ -73,7 +73,7 @@ pub(super) fn type_parameters(
         }
         writer.name(tokens.next(), &parameter.name.name);
         if let Some(bound) = &parameter.bound {
-            writer.token(tokens.next(), TokenKind::MixinOperator, "<:");
+            writer.bound_operator(tokens.next());
             writer.child(bound);
             tokens.child();
         }
@@ -107,7 +107,7 @@ pub(super) fn where_clause(
         }
         writer.name(tokens.next(), &entry.name.name);
         if let Some(bound) = &entry.bound {
-            writer.token(tokens.next(), TokenKind::MixinOperator, "<:");
+            writer.bound_operator(tokens.next());
             writer.child(bound);
             tokens.child();
         }
@@ -136,6 +136,7 @@ enum Item {
     Leading(Document),
     Token {
         kind: TokenKind,
+        role: TokenKind,
         text: String,
     },
     /// Text that touches the token before it: the `::` of a setter keyword
@@ -148,6 +149,11 @@ enum Item {
 #[derive(Clone)]
 struct Written {
     kind: TokenKind,
+    /// The kind Newspeak3 writes the token's role as, which the spacing
+    /// reads: a NewspeakNext block type's braces are spaced as Newspeak3's
+    /// brackets are, and its tuple type's brackets as Newspeak3's braces,
+    /// so that both dialects lay a type out alike (rule 26).
+    role: TokenKind,
     text: String,
 }
 
@@ -172,6 +178,40 @@ impl Writer {
         self.comments(comments);
         self.items.push(Item::Token {
             kind,
+            role: kind,
+            text: written.to_string(),
+        });
+    }
+
+    /// A block type's or a tuple type's bracket in the dialect's `bracket`,
+    /// spaced as Newspeak3's `role` is.
+    fn bracket(&mut self, comments: Document, bracket: TokenKind, role: TokenKind) {
+        self.comments(comments);
+        let text = match bracket {
+            TokenKind::LeftBracket => "[",
+            TokenKind::RightBracket => "]",
+            TokenKind::LeftBrace => "{",
+            _ => "}",
+        };
+        self.items.push(Item::Token {
+            kind: bracket,
+            role,
+            text: text.to_string(),
+        });
+    }
+
+    /// A bound's operator in the dialect's spelling, Newspeak3's `<:` or
+    /// NewspeakNext's `satisfies` (`r[syntax.next.type-parameters]`),
+    /// spaced as the operator is.
+    fn bound_operator(&mut self, comments: Document) {
+        let (kind, written) = match self.dialect {
+            Dialect::Newspeak3 => (TokenKind::MixinOperator, "<:"),
+            Dialect::NewspeakNext => (TokenKind::Identifier, "satisfies"),
+        };
+        self.comments(comments);
+        self.items.push(Item::Token {
+            kind,
+            role: TokenKind::MixinOperator,
             text: written.to_string(),
         });
     }
@@ -223,7 +263,8 @@ impl Writer {
                 colons_in_keywords,
                 result,
             } => {
-                self.token(tokens.next_opener(), TokenKind::LeftBracket, "[");
+                let bracket = self.dialect.brackets().block;
+                self.bracket(tokens.next_opener(), bracket.open, TokenKind::LeftBracket);
                 for (index, parameter) in parameters.iter().enumerate() {
                     if colons_in_keywords.get(index).copied().unwrap_or(false) {
                         // The end of the keyword the name before spelled.
@@ -241,10 +282,11 @@ impl Writer {
                     self.child(result);
                     tokens.child();
                 }
-                self.token(tokens.next_closer(), TokenKind::RightBracket, "]");
+                self.bracket(tokens.next_closer(), bracket.close, TokenKind::RightBracket);
             }
             TypeExpressionKind::Tuple(elements) => {
-                self.token(tokens.next_opener(), TokenKind::LeftBrace, "{");
+                let bracket = self.dialect.brackets().tuple;
+                self.bracket(tokens.next_opener(), bracket.open, TokenKind::LeftBrace);
                 for (index, element) in elements.iter().enumerate() {
                     if index > 0 {
                         // A `.` right after a child goes with it, and is not
@@ -254,7 +296,7 @@ impl Writer {
                     self.child(element);
                     tokens.child();
                 }
-                self.token(tokens.next_closer(), TokenKind::RightBrace, "}");
+                self.bracket(tokens.next_closer(), bracket.close, TokenKind::RightBrace);
             }
             TypeExpressionKind::Parenthesized(inner) => {
                 self.token(tokens.next_opener(), TokenKind::LeftParenthesis, "(");
@@ -348,8 +390,16 @@ impl Writer {
             match item {
                 Item::Comments(document) => comments.push(document),
                 Item::Leading(document) => leading.push(document),
-                Item::Token { kind, text: token } => {
-                    let next = Written { kind, text: token };
+                Item::Token {
+                    kind,
+                    role,
+                    text: token,
+                } => {
+                    let next = Written {
+                        kind,
+                        role,
+                        text: token,
+                    };
                     let space = match &previous {
                         None => separator,
                         Some(_) if after_glued => " ",
@@ -431,7 +481,7 @@ fn spaced(
     } else if is_comma(previous) || (previous.kind == Colon && is_double_colon) {
         true
     } else {
-        match (previous.kind, next.kind) {
+        match (previous.role, next.role) {
             (Bar | DoubleBar | MixinOperator | BinarySelector | Keyword | LeftBrace, _)
             | (_, Bar | DoubleBar | MixinOperator | BinarySelector | LeftBrace | RightBrace) => {
                 true

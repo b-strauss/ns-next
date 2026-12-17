@@ -464,6 +464,96 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-150.ns`, `NewspeakNext class A {} { m { ^object {`,
   with no newline: an object literal begun at the input's last token,
   refused (`syntax.gap.object-literal`).
+- `modules/text-151.ns`, `NewspeakNext class A[K satisfies Comparable,
+  V] {} { m: p <[A. B]> ^<{:A :B | R}> where { E satisfies B:: arg 1 }
+  { ^p } }`: a bound after `satisfies`, a tuple type in brackets, a
+  block type in braces and a where clause's bound
+  (`syntax.next.type`, `syntax.next.type-parameters`,
+  `syntax.next.where-clause`).
+- `modules/text-152.ns`, `NewspeakNext class A {} { class
+  Inner[satisfies satisfies satisfies] {} {} }`: `satisfies` the word
+  after a type parameter's name and a name before and after it
+  (`syntax.next.unreserved-word`, `syntax.next.type-parameters`).
+- `modules/text-153.ns`, `NewspeakNext class A { | count <Integer> = 1.
+  pair <[A. B]> | } { m: p <{}> ^<[]> { ^{:x <{R}> | x} } }`: a slot's
+  type closed apart from its `=`, and the empty block and tuple types
+  (`syntax.next.type`, `syntax.next.closing-angle`).
+- `modules/text-154.ns`, `NewspeakNext class A {} { m { ^<x: <y: 1> > }
+  }`: nested patterns closed with `> >` (`syntax.next.closing-angle`).
+- `modules/text-155.ns`, `NewspeakNext class A { | count <Integer>= 1. |
+  } {}`: a type's `>` touching the `=`, the binary selector `>=`
+  refused where the `>` is expected (`syntax.next.closing-angle`).
+- `modules/text-156.ns`, `NewspeakNext class A {} { m { ^<x: <y: 1>> }
+  }`: nested patterns closed with `>>`, refused
+  (`syntax.next.closing-angle`).
+- `modules/text-157.ns`, `NewspeakNext class A <[K]>= {} {}`: Bracha
+  §6's type parameters closed by `>=`, refused
+  (`syntax.next.closing-angle`).
+- `modules/text-158.ns`, `NewspeakNext class A[K <: C] {} {}`: a bound
+  after `<:`, refused where the `]` is expected
+  (`syntax.next.type-parameters`).
+- `modules/text-159.ns`, `NewspeakNext class A {} { m: p <T> where { E
+  <: B:: arg 1 } { ^p } }`: a where clause's bound after `<:`, refused
+  (`syntax.next.where-clause`).
+- `modules/text-160.ns`, `NewspeakNext class A {} { m: p <[A. B}> { ^p }
+  }`: a tuple type closed by a `}`, refused
+  (`syntax.next.type`).
+- `modules/text-161.ns`, `NewspeakNext class A {} { m: p <[:A | R]> {
+  ^p } }`: Newspeak3's block type, a tuple type whose first element is
+  no type, refused where its `]` is expected (`syntax.next.type`).
+- `modules/text-162.ns`, `NewspeakNext class A {} { m: p <{:A:: B | R}>
+  { ^p } }`: a block type's parameter type followed by a setter
+  keyword, no type, refused where the `}` is expected
+  (`syntax.next.type`).
+- `modules/text-163.ns`, `NewspeakNext class A { | x <Integer`, with no
+  newline: a slot's type at the end of input, refused where its `>` is
+  expected (`syntax.next.closing-angle`).
+- `modules/text-164.ns`, `NewspeakNext class A {} { m: p <{:A`, with no
+  newline: a block type at the end of input, refused where its `}` is
+  expected (`syntax.next.type`).
+- `modules/text-165.ns`, `NewspeakNext class A[K satisfies`, with no
+  newline: `satisfies` at the end of input, refused where its bound is
+  expected (`syntax.next.type-parameters`, `syntax.type`).
+- `modules/text-166.ns`, `NewspeakNext class A {} { m: p <T> where { E
+  satisfies`, with no newline: a where clause's `satisfies` at the end
+  of input, refused (`syntax.next.where-clause`).
+- `modules/text-167.ns`, `NewspeakNext class A { | x <`, 128 `{`, `A`,
+  128 `}` and `> | } {}`: a slot's block types nested as deep as the
+  limit allows (`syntax.next.type`, `syntax.nesting-limit`).
+- `modules/text-168.ns`, the same with 129, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-169.ns`, `NewspeakNext class A[K satisfies `, 128 `[`,
+  `A`, 128 `]` and `] {} {}`: a bound's tuple types nested as deep as
+  the limit allows (`syntax.next.type-parameters`,
+  `syntax.nesting-limit`).
+- `modules/text-170.ns`, the same with 129, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-171.ns`, `NewspeakNext class A {} { m: p <`, 128 `{:`,
+  `A`, 128 `}` and `> { ^p } }`: a parameter's block types nested as
+  deep as the limit allows (`syntax.next.type`,
+  `syntax.nesting-limit`).
+- `modules/text-172.ns`, the same with 129, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-173.ns`, `NewspeakNext class A {} { m ^<`, 128 `[`,
+  `A`, 128 `]` and `> { } }`: a return type's tuple types nested as
+  deep as the limit allows (`syntax.next.type`,
+  `syntax.nesting-limit`).
+- `modules/text-174.ns`, the same with 129, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-175.ns`, `NewspeakNext class A {} { m: p <T> where { E
+  satisfies `, 128 `(`, `A`, 128 `)` and `:: arg 1 } { ^p } }`: a where
+  clause's bound nested as deep as the limit allows
+  (`syntax.next.where-clause`, `syntax.nesting-limit`).
+- `modules/text-176.ns`, the same with 129, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-177.ns`, `NewspeakNext class A {} { m: p <{:at:}> { ^p }
+  }`: a block type's parameter list whose keyword `at:` no type follows,
+  which derives nothing, refused where the `}` is expected at its first
+  `:` (`syntax.next.type`).
+- `modules/text-178.ns`, `NewspeakNext class A {} { of[{:A] { } }`: a
+  selector's type parameters holding a block type closed by `]`, refused
+  under the label the generic keyword's type arguments throw
+  (`syntax.next.type`, `syntax.message-pattern`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -550,3 +640,20 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-022.ns`, `^(object) foo: object`:
   `object` before a `)` and before the end of input, a name
   (`syntax.next.unreserved-word`).
+- `code-bodies/NewspeakNext/body-023.ns`, `^<x: <y: 1> >`: nested
+  patterns closed with `> >` (`syntax.next.closing-angle`).
+- `code-bodies/NewspeakNext/body-024.ns`, `^<x: <y: 1>>`: nested
+  patterns closed with `>>`, refused (`syntax.next.closing-angle`).
+- `code-bodies/NewspeakNext/body-025.ns`, `^{:x <{:A | R}> | x}`: a
+  closure's parameter of a block type (`syntax.next.type`).
+- `code-bodies/NewspeakNext/body-026.ns`, `| t <[A. B]>| ^t`: a
+  temporary's type touching the closing bar, refused
+  (`syntax.next.closing-angle`).
+- `code-bodies/NewspeakNext/body-027.ns`, `^<x:`, with no newline: a
+  pattern at the end of input, refused where its `>` is expected
+  (`syntax.next.closing-angle`).
+- `code-bodies/NewspeakNext/body-028.ns`, `^`, 127 `<x: `, `1` and 127
+  ` >`: patterns nested as deep as the limit allows
+  (`syntax.next.closing-angle`, `syntax.nesting-limit`).
+- `code-bodies/NewspeakNext/body-029.ns`, the same with 128, refused at
+  the level past the limit (`syntax.nesting-limit`).

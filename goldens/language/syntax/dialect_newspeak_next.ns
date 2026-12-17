@@ -12,7 +12,12 @@ NewspeakNext
 /// in Greeter and in Plain, and Greeting's `greet` reads Named's `name`.
 /// `extends`, `with` and `object` are names where the token after them
 /// says so: Box's factory is `extends`, its slot `object` and its method
-/// `with`, and adding what `with` answers leaves the total as it is.
+/// `with`, and adding what `with` answers leaves the total as it is. A
+/// block type stands in braces and a tuple type in brackets, a bound
+/// after `satisfies`, and every closing `>` apart from what follows it:
+/// Tally's type parameter, its slot's tuple type, the block type of its
+/// method's parameter and that method's where clause read as Newspeak3's
+/// types do and change nothing that runs.
 class DialectNewspeakNext extends Object new {} {
   class Counter {
     |
@@ -56,6 +61,18 @@ class DialectNewspeakNext extends Object new {} {
 
   class Plain extends Named prefix: 'plain' with Greeting label: 'hi'.
 
+  class Tally[E satisfies Object] {
+    |
+      last < [ Integer.Integer ]> ::= [0. 0].
+    |
+  } {
+    public add: item <E>
+        using: action <{:E | Integer}> ^<Integer> where { E satisfies Object :: arg 1 } {
+      last:: [item. action value: item].
+      ^last at: 2.
+    }
+  }
+
   class Box extends {
     |
       object ::= 0.
@@ -71,10 +88,11 @@ class DialectNewspeakNext extends Object new {} {
       counter = Counter new.
       total ::= 0.
     |
-    [1. 2. 3] do: {:index |
+    [1. 2. 3] do: {:index <Integer> |
       total:: total + index.
       counter increment.
     }.
+    total:: total + (Tally new add: 0 using: {:item <Integer> | item * 2}).
     total:: total + Box extends with.
     platform transcript
         show: total printString;

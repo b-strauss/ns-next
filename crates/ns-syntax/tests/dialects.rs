@@ -1466,3 +1466,73 @@ fn object_is_a_name_where_it_begins_no_object_literal() {
     );
     same_class("class A extends object { } { }", "class A = object ( ) ( )");
 }
+
+/// A type parameter's bound follows `satisfies`, a word of its own after
+/// the parameter's name, as `<:` follows it in Newspeak3; `satisfies` is a
+/// name wherever else a name stands.
+// spec: syntax.next.type-parameters
+// spec: syntax.next.unreserved-word
+#[test]
+fn a_type_parameters_bound_follows_satisfies() {
+    same_tree(
+        "class Inner[K satisfies Comparable, V] { } { }",
+        "class Inner[K <: Comparable, V] = ( ) ( )",
+    );
+    same_tree(
+        "class Inner[satisfies satisfies satisfies] { } { }",
+        "class Inner[satisfies <: satisfies] = ( ) ( )",
+    );
+    same_tree(
+        "class Inner <[K, V]> { } { }",
+        "class Inner <[K, V]> = ( ) ( )",
+    );
+}
+
+/// A where clause's bound follows `satisfies` too, before two colons or
+/// ending in a setter keyword.
+// spec: syntax.next.where-clause
+#[test]
+fn a_where_clauses_bound_follows_satisfies() {
+    same_tree(
+        "m ^<E> where { E satisfies B:: arg 1 } { ^nil }",
+        "m ^<E> where { E <: B:: arg 1 } = ( ^nil )",
+    );
+    same_tree(
+        "m ^<E> where { E satisfies A | B :: arg 1, R:: receiverType } { ^nil }",
+        "m ^<E> where { E <: A | B :: arg 1, R:: receiverType } = ( ^nil )",
+    );
+}
+
+/// A tuple type is written in brackets and a block type in braces, as the
+/// values they type are.
+// spec: syntax.next.type
+#[test]
+fn a_tuple_type_is_bracketed_and_a_block_type_braced() {
+    same_tree("m ^<[A. B]> { ^nil }", "m ^<{A. B}> = ( ^nil )");
+    same_tree("m ^<[]> { ^nil }", "m ^<{}> = ( ^nil )");
+    same_tree("m ^<{:A | R}> { ^nil }", "m ^<[:A | R]> = ( ^nil )");
+    same_tree(
+        "m ^<{:Class:Symbol}> { ^nil }",
+        "m ^<[:Class:Symbol]> = ( ^nil )",
+    );
+    same_tree("m ^<{R}> { ^nil }", "m ^<[R]> = ( ^nil )");
+    same_tree("m ^<{}> { ^nil }", "m ^<[]> = ( ^nil )");
+    same_tree(
+        "m: x <List[{:[A. B] | R}]> { | t <[{}. JS Array[E]]> | ^x }",
+        "m: x <List[[:{A. B} | R]]> = ( | t <{[]. JS Array[E]}> | ^x )",
+    );
+}
+
+/// A closing `>` is the token `>`: written apart from what follows it, it
+/// closes a type and a pattern as Newspeak3's split `>` does.
+// spec: syntax.next.closing-angle
+#[test]
+fn a_closing_angle_stands_apart() {
+    same_tree(
+        "class Inner { | count <Integer> = 1. | } { }",
+        "class Inner = ( | count <Integer>= 1. | ) ( )",
+    );
+    same_tree("m { | t <T> | ^t }", "m = ( | t <T>| ^t )");
+    same_statements("^<x: <y: 1> >", "^<x: <y: 1>>");
+    same_statements("^<x: <y: <z: 1> > >", "^<x: <y: <z: 1>>>");
+}

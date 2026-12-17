@@ -95,7 +95,20 @@ them decides otherwise (`r[syntax.next.unreserved-word]`): `extends`
 before a `{` is the factory's unary pattern and `with` before a `{` a
 clause's unary message, and `object` before a `{` or `extends`, where a
 primary stands, begins an object literal, refused as a gap
-(`Parser::at_object_literal`).
+(`Parser::at_object_literal`). NewspeakNext's types write a block type
+in braces and a tuple type in brackets, a bound after `satisfies` --
+the word only after a type parameter's or a where clause entry's name
+(`Parser::at_bound_word`) -- and split no closing `>`
+(`Dialect::splits_closing_angle`), so that a type touching the binary
+selector after it is refused and nested patterns close with `> >`
+(`r[syntax.next.type]`, `r[syntax.next.type-parameters]`,
+`r[syntax.next.where-clause]`, `r[syntax.next.closing-angle]`). Where
+the reference parser's optional parts give way to a closer's label --
+a block type's parameter type and result type, a tuple type's first
+element, a pattern keyword's value -- `parser/types.rs` and the
+pattern's parser read them only where they may begin
+(`type_begins_at`, `pattern_value_may_begin`), so that the refusal
+names the closer's rule as the model's does.
 The printer writes a module in its
 dialect's brackets, so that a NewspeakNext module formats as NewspeakNext. The lexer decides the same dialect before the module's first token,
 from the characters alone (`lexer::dialect_of`, `r[lex.next.dialect]`): the
@@ -309,7 +322,8 @@ The productions, and what the parser does with each:
 - `pattern → "<" patternLiteral ">"` (§5.1.9, `r[syntax.pattern]`): `_`, a
   number, symbol, string or tuple, or keywords each with an optional value
   -- `_`, a literal, `?name` or a nested pattern (`<x: <y: 1>>`, whose
-  closing `>>` the parser splits, `r[syntax.closing-angle]`). Parsed
+  closing `>>` the parser splits in Newspeak3, `r[syntax.closing-angle]`;
+  NewspeakNext writes `<x: <y: 1> >`). Parsed
   into its structure ("AST"); evaluating it signals the gap
   `r[semantics.gap.pattern]` ("What is kept but ignored, and what a reprint
   drops").
@@ -330,8 +344,9 @@ The productions, and what the parser does with each:
 
 The parser splits a token where the grammar reads it as several, at
 three places: a binary selector that begins with `>` where a `>`
-closes a type or a pattern (`Parser::take_closing_angle`,
-`r[syntax.closing-angle]`), a `||` where a `|` is expected
+closes a type or a pattern, in Newspeak3 alone
+(`Parser::take_closing_angle`, `r[syntax.closing-angle]`,
+`r[syntax.next.closing-angle]`), a `||` where a `|` is expected
 (`Parser::take_bar`, `r[syntax.vertical-bar]`), and a negative number
 where a binary message stands (`Parser::split_negative_number`,
 `r[lex.number.sign]`). Each goes through `Parser::split_current`: the
@@ -719,8 +734,8 @@ What a reader of the source sees beyond the meaning is therefore kept:
   receiver's, and a `WhereClause` its entries, each a name, an optional
   bound, whether a setter keyword spelled the name before the `::`
   (`setter_keyword`) and an `InferenceExpression`. The parser of the
-  types is `parser/types.rs`; it splits a closing `>` touching what
-  follows (`Parser::take_closing_angle` in `parser/mod.rs`,
+  types is `parser/types.rs`; in Newspeak3 it splits a closing `>`
+  touching what follows (`Parser::take_closing_angle` in `parser/mod.rs`,
   `r[syntax.closing-angle]`), one of the three places a token is split
   ("Splitting a token"), and undoes a split when it backtracks past it.
   Nothing after the parser reads a type: the resolver and the compiler
@@ -733,7 +748,7 @@ What a reader of the source sees beyond the meaning is therefore kept:
   a number, a string or a symbol, its spelling kept, or a tuple, an
   ordinary tuple expression ([formatting.md](formatting.md), rule 18). Its
   closing `>` is taken by `Parser::take_closing_angle`, so `<x: <y: 1>>`
-  closes both patterns with the one token `>>`. The runtime lowers a pattern
+  closes both patterns with the one token `>>` in Newspeak3. The runtime lowers a pattern
   literal to the error naming the gap ("What is kept but ignored, and what a
   reprint drops").
 - **Members in source order.** See below.

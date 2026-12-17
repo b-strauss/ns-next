@@ -267,7 +267,9 @@ asks for nothing to be decided (a long line left long).
     between the pairs, `?` touching its name -- `<_>`, `<x:>`,
     `<x: ?y z: <w: 1>>`, `<{1. 2}>` -- its literals as written; a `>` is
     kept apart from a token it would join, `<#+ >`, but for a nested
-    pattern's, so `>>` closes two (`r[syntax.closing-angle]`). A comment
+    pattern's in Newspeak3, so `>>` closes two (`r[syntax.closing-angle]`),
+    and `> >` in NewspeakNext, which splits no `>`
+    (`r[syntax.next.closing-angle]`). A comment
     among a pattern's tokens stays where it stood, one between `?` and its
     name between them, `? (* c *)y`; one that ends its line keeps ending
     it, and the pattern goes on at the start of the next line, at the
@@ -373,11 +375,17 @@ asks for nothing to be decided (a long line left long).
     superclass clause written without either, and a header too long for
     its line broken before `extends` and each `with` at +4, as rule 24
     breaks before `=` and `<:` (`r[syntax.next.class-declaration]`,
-    `r[syntax.next.mixin-application]`). A rule that names
+    `r[syntax.next.mixin-application]`); a block type in braces and a
+    tuple type in brackets, laid out as Newspeak3's tuple and block types
+    are, and `satisfies` where Newspeak3 writes `<:` before a bound
+    (`r[syntax.next.type]`, `r[syntax.next.type-parameters]`,
+    `r[syntax.next.where-clause]`). A rule that names
     `(`, `[` or `{` names the bracket in that role, and a method's
     opened-up body opens at the end of its pattern's line, `foo {`.
     Whether two tokens touching would lex as one is asked in the
-    module's dialect (`joins_cleanly`, `swallows`). *Why:* the dialect
+    module's dialect (`joins_cleanly`, `swallows`), and a closing `>`
+    is never written against a `>` or anything else it would join, since
+    NewspeakNext splits none. *Why:* the dialect
     changes the brackets and nothing the layout decides; one layout for
     both keeps a module's shape when it moves to NewspeakNext.
 

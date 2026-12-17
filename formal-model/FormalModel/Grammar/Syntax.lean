@@ -81,6 +81,10 @@ inductive RefusalRule where
   | nextClassDeclaration
   | nextInheritanceClause
   | nextMixinApplication
+  | nextType
+  | nextTypeParameters
+  | nextWhereClause
+  | nextClosingAngle
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -129,6 +133,10 @@ reports a parser diagnostic under. -/
 -- spec: syntax.next.class-declaration
 -- spec: syntax.next.inheritance-clause
 -- spec: syntax.next.mixin-application
+-- spec: syntax.next.type
+-- spec: syntax.next.type-parameters
+-- spec: syntax.next.where-clause
+-- spec: syntax.next.closing-angle
 def RefusalRule.identifier : RefusalRule → String
   | .compilationUnit => "syntax.compilation-unit"
   | .codeBody => "syntax.code-body"
@@ -173,6 +181,10 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextClassDeclaration => "syntax.next.class-declaration"
   | .nextInheritanceClause => "syntax.next.inheritance-clause"
   | .nextMixinApplication => "syntax.next.mixin-application"
+  | .nextType => "syntax.next.type"
+  | .nextTypeParameters => "syntax.next.type-parameters"
+  | .nextWhereClause => "syntax.next.where-clause"
+  | .nextClosingAngle => "syntax.next.closing-angle"
 
 /-- Every rule, in the order of the constructors. -/
 def RefusalRule.all : List RefusalRule :=
@@ -183,7 +195,8 @@ def RefusalRule.all : List RefusalRule :=
     .expression, .eventualSend, .implicitKeywordSend, .cascade, .primary, .super, .outerSend,
     .tuple, .block, .pattern, .gapObjectLiteral, .gapChain, .gapClassExpression,
     .nextClassBody, .nextMethod, .nextTuple, .nextBlock, .nextClassDeclaration,
-    .nextInheritanceClause, .nextMixinApplication]
+    .nextInheritanceClause, .nextMixinApplication, .nextType, .nextTypeParameters,
+    .nextWhereClause, .nextClosingAngle]
 
 /-- The rule an identifier names, none for one that names no rule: how
 the differential run reads `ns-syntax`'s refusal. -/

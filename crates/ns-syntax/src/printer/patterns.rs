@@ -5,8 +5,9 @@
 //! every tuple is (rule 18). Nothing stands inside its angles, one space
 //! follows each keyword and separates the pairs, `?` touches its name and
 //! a literal is spelled as written. A `>` that would join the token before
-//! it into another token is kept apart from it, but for the `>` of a
-//! nested pattern: `>>` closes both (`r[syntax.closing-angle]`).
+//! it into another token is kept apart from it, but in Newspeak3 for the
+//! `>` of a nested pattern: `>>` closes both (`r[syntax.closing-angle]`),
+//! where NewspeakNext writes `> >` (`r[syntax.next.closing-angle]`).
 
 use super::comments::{OwnTokens, after, before};
 use super::document::{Document, concat, text};
@@ -31,7 +32,7 @@ enum Space {
     None,
     One,
     /// A closing `>`: a space only where the token before it would
-    /// swallow it.
+    /// swallow it, a nested pattern's `>` among them in NewspeakNext.
     Closing,
 }
 
@@ -150,7 +151,8 @@ impl Writer {
                         Space::None => false,
                         Space::One => true,
                         Space::Closing => previous.as_deref().is_some_and(|previous| {
-                            previous != ">" && swallows(self.dialect, previous)
+                            (previous != ">" || !self.dialect.splits_closing_angle())
+                                && swallows(self.dialect, previous)
                         }),
                     };
                     parts.append(&mut comments);

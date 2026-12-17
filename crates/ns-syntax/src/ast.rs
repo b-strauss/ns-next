@@ -31,7 +31,10 @@ pub struct Module {
 /// trees but where a production of NewspeakNext's own says otherwise: so
 /// far its brackets (`Dialect::brackets`) -- class bodies and method
 /// bodies in braces without `=`, closures in braces, tuples in brackets
-/// and a `[` after a name opening type arguments (the `syntax.next` rules).
+/// and a `[` after a name opening type arguments --, its class header
+/// with `extends` and `with`, and its types -- a tuple type in brackets,
+/// a block type in braces, a bound after `satisfies` and a closing `>`
+/// never split (the `syntax.next` rules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
     /// Bracha's Newspeak3, selected by `Newspeak3` and by a module without
@@ -114,6 +117,30 @@ impl Dialect {
                 other => other,
             },
         }
+    }
+
+    /// The rule a refusal names where NewspeakNext's production differs
+    /// from Newspeak3's by more than its brackets: `newspeak3` in
+    /// Newspeak3 and `next` in NewspeakNext, as the formal model's
+    /// reference parser labels the two dialects' productions -- a type's
+    /// tuple and block brackets (`r[syntax.next.type]`), a class's type
+    /// parameters (`r[syntax.next.type-parameters]`), a where clause
+    /// (`r[syntax.next.where-clause]`) and a closing `>`
+    /// (`r[syntax.next.closing-angle]`).
+    pub fn rule_of(self, newspeak3: &'static str, next: &'static str) -> &'static str {
+        match self {
+            Dialect::Newspeak3 => newspeak3,
+            Dialect::NewspeakNext => next,
+        }
+    }
+
+    /// Whether a binary selector that begins with `>` is split where a
+    /// `>` closes a type, a class's §6 type parameters or a pattern
+    /// literal (`r[syntax.closing-angle]`): in Newspeak3 alone, since
+    /// NewspeakNext's closing `>` is the token `>` and nothing else
+    /// (`r[syntax.next.closing-angle]`).
+    pub fn splits_closing_angle(self) -> bool {
+        self == Dialect::Newspeak3
     }
 }
 

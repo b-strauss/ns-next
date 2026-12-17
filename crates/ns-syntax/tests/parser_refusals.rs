@@ -1545,3 +1545,119 @@ fn a_newspeaknext_object_is_refused_only_where_a_name_is() {
     assert_eq!(refusals("object"), refusals("x"));
     assert_ne!(refusals("object").0, "syntax.gap.object-literal");
 }
+
+/// A NewspeakNext type, a class's §6 type parameters and a pattern literal
+/// close at the token `>` alone: a `>` touching the special characters
+/// after it is a binary selector, refused where the `>` is expected.
+// spec: syntax.next.closing-angle
+#[test]
+fn a_newspeaknext_closing_angle_is_never_split() {
+    assert_refused(
+        "NewspeakNext\nclass A { | count <Integer>= 1. | } { }",
+        "expected `>` to close the type, found BinarySelector",
+        "syntax.next.closing-angle",
+    );
+    assert_refused(
+        &in_next_class("m { | t <T>| ^t }"),
+        "expected `>` to close the type, found BinarySelector",
+        "syntax.next.closing-angle",
+    );
+    assert_refused(
+        &in_next_class("m { ^<x: <y: 1>> }"),
+        "expected GreaterThan, found BinarySelector",
+        "syntax.next.closing-angle",
+    );
+    assert_refused(
+        "NewspeakNext\nclass M <[K]>= { } { }",
+        "expected `>` to close the type parameters, found BinarySelector",
+        "syntax.next.closing-angle",
+    );
+}
+
+/// NewspeakNext has no `<:`: a type parameter's bound follows `satisfies`,
+/// and `<` and `:` after a parameter's name are refused where its list's
+/// `,` or `]` is expected.
+// spec: syntax.next.type-parameters
+#[test]
+fn a_newspeaknext_type_parameter_takes_no_mixin_operator() {
+    assert_refused(
+        "NewspeakNext\nclass A[K <: C] { } { }",
+        "expected `]` to close the type parameters, found LessThan",
+        "syntax.next.type-parameters",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A[K satisfies] { } { }",
+        "expected a type",
+        "syntax.type",
+    );
+    assert_refused(
+        "NewspeakNext\nclass M <[K]>[E] { } { }",
+        "a class takes its type parameters in one form",
+        "syntax.next.class-declaration",
+    );
+}
+
+/// A NewspeakNext where clause's bound follows `satisfies`, never `<:`.
+// spec: syntax.next.where-clause
+#[test]
+fn a_newspeaknext_where_clause_takes_no_mixin_operator() {
+    assert_refused(
+        &in_next_class("m ^<E> where { E <: B:: arg 1 } { ^nil }"),
+        "expected `::` before a where clause's inference expression",
+        "syntax.next.where-clause",
+    );
+    assert_refused(
+        &in_next_class("m ^<E> where { E satisfies B:: nil } { ^nil }"),
+        "expected an inference expression",
+        "syntax.next.where-clause",
+    );
+}
+
+/// A NewspeakNext tuple type closes with its `]` and a block type with its
+/// `}`; Newspeak3's brackets for them are refused there.
+// spec: syntax.next.type
+#[test]
+fn a_newspeaknext_tuple_or_block_type_is_refused_unclosed() {
+    assert_refused(
+        &in_next_class("m ^<[A. B}> { ^nil }"),
+        "expected `]` to close the tuple type, found RightBrace",
+        "syntax.next.type",
+    );
+    assert_refused(
+        &in_next_class("m ^<{:A | R]> { ^nil }"),
+        "expected `}` to close the block type, found RightBracket",
+        "syntax.next.type",
+    );
+    assert_refused(
+        &in_next_class("m ^<[:A | R]> { ^nil }"),
+        "expected `]` to close the tuple type, found Colon",
+        "syntax.next.type",
+    );
+}
+
+/// A block type's parameter list whose last type ends in a keyword no type
+/// follows derives nothing and gives way to the closing brace, expected at
+/// the list's first `:`, as the reference parser's optional part does.
+// spec: syntax.next.type
+#[test]
+fn a_newspeaknext_block_type_refuses_a_keyword_without_its_next_type() {
+    assert_refused(
+        &in_next_class("m: p <{:at:}> { ^p }"),
+        "expected `}` to close the block type, found Colon",
+        "syntax.next.type",
+    );
+}
+
+/// A selector's type parameters that are no names are refused under the
+/// label the generic keyword's type arguments, tried first, throw: in
+/// NewspeakNext a block type's closing brace.
+// spec: syntax.next.type
+// spec: syntax.message-pattern
+#[test]
+fn a_newspeaknext_selectors_type_parameters_refuse_as_type_arguments_do() {
+    assert_refused(
+        &in_next_class("of[{:A] { }"),
+        "expected `}` to close the block type, found RightBracket",
+        "syntax.next.type",
+    );
+}

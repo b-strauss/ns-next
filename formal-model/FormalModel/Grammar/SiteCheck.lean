@@ -805,7 +805,7 @@ nonterminal's alternatives that are no PEG point leave one, in either
 dialect. -/
 theorem nodeResidue_empty_check (dialect : Dialect) :
     (allNonterminals.all fun owner => (nodeResidue dialect owner).isEmpty) = true := by
-  cases dialect <;> decide
+  cases dialect <;> decide +kernel
 
 /-- Every nonterminal's obligations the checks settle. -/
 theorem nodeResidue_empty (dialect : Dialect) (owner : Nonterminal) :

@@ -1875,3 +1875,55 @@ fn newspeaknext_contextual_words_print_as_written() {
         }
     "});
 }
+
+/// NewspeakNext's types print as written: a block type in braces, a bound
+/// after `satisfies`, Bracha §6's type parameters, a where clause, and
+/// every closing `>` apart from the token after it, so that nested
+/// patterns close with `> >`.
+// spec: syntax.next.type
+// spec: syntax.next.type-parameters
+// spec: syntax.next.where-clause
+// spec: syntax.next.closing-angle
+#[test]
+fn newspeaknext_types_print_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A[K satisfies Comparable, V] {
+          |
+            slot <Integer> = 1.
+            block <{:K :V | Boolean}>.
+          |
+        } {
+          class Inner <[E, F]> {} {}
+
+          at: key <K> put: value <{V}> ^<{}> where { E satisfies B:: arg 1 } {
+            ^<x: <y: <z: 1> > >.
+          }
+
+          each: action <{:K}> {
+            ^{:each <{R}> | each}.
+          }
+        }
+    "});
+}
+
+/// A NewspeakNext tuple type is laid out as Newspeak3's is, its brackets
+/// where Newspeak3 writes braces, and formats to a fixed point.
+// spec: syntax.next.type
+#[test]
+fn a_newspeaknext_tuple_type_is_laid_out_as_newspeak3s() {
+    let newspeak3 = formatted("class A = () ( m: p <{A. B}> ^<{}> = ( ^p ) )\n");
+    let next = formatted("NewspeakNext\nclass A {} { m: p <[A. B]> ^<[]> { ^p } }\n");
+    let pattern_line = |text: &str| -> String {
+        match text.lines().find(|line| line.contains("m: p")) {
+            Some(line) => line.to_string(),
+            None => panic!("no method in {text}"),
+        }
+    };
+    let expected = pattern_line(&newspeak3)
+        .replace('{', "[")
+        .replace('}', "]")
+        .replace(" = (", " {");
+    assert_eq!(pattern_line(&next), expected);
+    formats_to_a_fixed_point(&next, &next);
+}

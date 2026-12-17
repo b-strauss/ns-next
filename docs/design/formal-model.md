@@ -336,14 +336,26 @@ Two decisions with the user on 2026-12-11:
   point of its own, is no `object` before a `{` or `extends`
   (`primaryNameNext`'s premise `beginsWithObjectLiteral`), where the PEG
   throws `syntax.gap.object-literal` before the name
-  (`r[syntax.next.unreserved-word]`). A production
+  (`r[syntax.next.unreserved-word]`) -- and its types: the block type in
+  braces and the tuple type in brackets (`blockTypeNext`,
+  `tupleTypeNext`, a type factor's `&"{"` and `&"["` swapped,
+  `r[syntax.next.type]`), a bound after the word `satisfies`
+  (`typeParameterNext`, `whereClauseEntrySetterBoundNext`,
+  `whereClauseEntryColonsNext`, `r[syntax.next.type-parameters]`,
+  `r[syntax.next.where-clause]`), the closers' and the type parameters'
+  and where clauses' labels NewspeakNext's own, and a closing `>` that
+  splits nothing, missing labeled `syntax.next.closing-angle`. A production
   only NewspeakNext reaches stands in Newspeak3's table too, since every
   production has an alternative in both, so the mixin applications have
   no production of their own: its superclass clause followed by `with`
   would put `with` in Newspeak3's follow of the clause, whose message may
-  send `with`. `extends`, `with` and `object` are shapes of their own,
-  57, 58 and 59, after every other kind's, so that no shape was
-  renumbered (`headerWords`); the PEG's analysis reads a throw over a
+  send `with`. `extends`, `with`, `object` and `satisfies` are shapes of
+  their own, 57 to 60, after every other kind's, so that no shape was
+  renumbered (`headerWords`); the lockstep clause steps both sides where
+  a predicate meets a nonterminal it unfolds (`stepSide`), so that a
+  type factor's `&"["`, whose block type's first shapes the one table
+  over both dialects counts with the tuple type's, is settled by the
+  dialect's own unfolding; the PEG's analysis reads a throw over a
   negative predicate, `!x^r`, as throwing only where `x` may succeed or
   throw (`startsOf`), so that the object literal's refusal before the
   primary's name leaves the other first tokens to settle the primary's
@@ -1037,13 +1049,15 @@ likewise (`r[lex.next.string.interpolation]`).
 The two splits of decision 28 are functions from a terminal to the
 terminals it is read as, or none, both a split after the token's first
 character (`splitAfterFirst`): `splitClosingAngle`, a binary selector
-that begins with `>` read as `>` and the terminals `lex` reads from the
-rest of its characters (`r[syntax.closing-angle]`), and
-`splitDoubleBar`, a `||` read as `|` and the `|` `lex` reads after it
-(`r[syntax.vertical-bar]`), each rest read in the module's dialect
-(`restRead`), as `Parser::take_closing_angle` reads it: in NewspeakNext
-the rest of `>|||` is the selector `|||`, in Newspeak3 `||` and `|`
-(`splitClosingAngle_reads_its_rest_in_the_dialect`). The dialect is
+that begins with `>` read in Newspeak3 as `>` and the terminals `lex`
+reads from the rest of its characters (`r[syntax.closing-angle]`), the
+rest of `>|||` `||` and `|` (`splitClosingAngle_reads_its_rest`), and in
+NewspeakNext as nothing, since NewspeakNext splits no closing `>`
+(`r[syntax.next.closing-angle]`, `splitClosingAngle_none_in_newspeakNext`),
+and `splitDoubleBar`, a `||` read as `|` and the `|` `lex` reads after it
+(`r[syntax.vertical-bar]`), in both dialects, each rest read in the
+module's dialect (`restRead`), as `Parser::take_closing_angle` and
+`Parser::take_bar` read it. The dialect is
 therefore a parameter of everything that reads a terminal -- `Matches`,
 `consumeAll`, `premiseSites`, the interpreter's `readTerminal` and the
 relation's `readAt`. Each is proved to cover the terminal it

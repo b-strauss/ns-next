@@ -242,6 +242,42 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard module s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 128 "("}object \{ } \{ }{repeated 128 ")"} } }" ==
   .thrown .nestingLimit
 
+-- NewspeakNext's types (`r[syntax.next.type]`,
+-- `r[syntax.next.type-parameters]`, `r[syntax.next.where-clause]`,
+-- `r[syntax.next.closing-angle]`): a tuple type in brackets, a block
+-- type in braces, a bound after `satisfies`, and every closing `>` a
+-- token of its own, a binary selector that begins with one refused.
+#guard accepted "NewspeakNext class A { } { m: p <[A. B]> ^<{:A | R}> { ^p } }"
+#guard accepted "NewspeakNext class A { } { m ^<{}> { } n ^<[]> { } }"
+#guard accepted "NewspeakNext class A[K satisfies Comparable, V] { } { }"
+#guard accepted "NewspeakNext class A { } { class Inner[satisfies satisfies satisfies] { } { } }"
+#guard accepted "NewspeakNext class A { } { class Inner <[K, V]> { } { } }"
+#guard accepted "NewspeakNext class A { } { m: p <T> where { E satisfies B:: arg 1 } { ^p } }"
+#guard accepted "NewspeakNext class A { | x <Integer> = 1. | } { }"
+#guard accepted "NewspeakNext class A { } { m { ^<x: <y: 1> > } }"
+#guard module "NewspeakNext class A { | x <Integer>= 1. | } { }" == .thrown .nextClosingAngle
+#guard module "NewspeakNext class A { | x <T>| } { }" == .thrown .nextClosingAngle
+#guard module "NewspeakNext class A { } { m { ^<x: <y: 1>> } }" == .thrown .nextClosingAngle
+#guard module "NewspeakNext class A <[K]>= { } { }" == .thrown .nextClosingAngle
+#guard module "NewspeakNext class A[K <: C] { } { }" == .thrown .nextTypeParameters
+#guard module "NewspeakNext class A { } { m: p <T> where { E <: B:: arg 1 } { } }" ==
+  .thrown .nextWhereClause
+#guard module "NewspeakNext class A { } { m: p <[A. B}> { } }" == .thrown .nextType
+#guard module "NewspeakNext class A { } { m: p <[:A | R]> { } }" == .thrown .nextType
+#guard module "NewspeakNext class A { } { m: p <{:at:}> { } }" == .thrown .nextType
+#guard module "NewspeakNext class A { } { of[{:A] { } }" == .thrown .nextType
+-- Newspeak3 still splits the closing `>` (`r[syntax.closing-angle]`).
+#guard accepted "class A = ( | x <Integer>= 1. | ) ( )"
+#guard accepted "class A = ( ) ( m = ( ^<x: <y: 1>> ) )"
+-- At the nesting limit: the innermost of 128 tuple types or block types
+-- nested in one another stands at the 128th level, of 129 at the 129th.
+#guard accepted s!"NewspeakNext class A \{ } \{ m: p <{repeated 128 "["}A{repeated 128 "]"}> \{ } }"
+#guard module s!"NewspeakNext class A \{ } \{ m: p <{repeated 129 "["}A{repeated 129 "]"}> \{ } }" ==
+  .thrown .nestingLimit
+#guard accepted s!"NewspeakNext class A \{ } \{ m: p <{repeated 128 "{"}A{repeated 128 "}"}> \{ } }"
+#guard module s!"NewspeakNext class A \{ } \{ m: p <{repeated 129 "{"}A{repeated 129 "}"}> \{ } }" ==
+  .thrown .nestingLimit
+
 -- Nested parts that more than one alternative begins with, read once by
 -- the memoized interpreter (`PegMemo.lean`) and 2 to the depth times
 -- without it: block types, a keyword term's type factor and a type

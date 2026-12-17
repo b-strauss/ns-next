@@ -1,0 +1,1 @@
+NewspeakNext class A {} { m: p <T> where { E <: B:: arg 1 } { ^p } }

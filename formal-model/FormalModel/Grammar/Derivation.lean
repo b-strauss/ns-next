@@ -340,8 +340,9 @@ end TokenCondition
 /-- A class of terminals the grammar reads at one place. `closingAngle`
 and `expectedBar` are the two places a token is split (decision 28):
 besides the `>` or the `|` itself, a binary selector that begins with
-`>` is read as its `>` (`r[syntax.closing-angle]`) and a `||` as its
-first `|` (`r[syntax.vertical-bar]`), the rest left to what follows
+`>` is read as its `>` in Newspeak3 (`r[syntax.closing-angle]`; never in
+NewspeakNext, `r[syntax.next.closing-angle]`) and a `||` as its first
+`|` (`r[syntax.vertical-bar]`), the rest left to what follows
 (`Matches`). -/
 -- spec: syntax.closing-angle
 -- spec: syntax.vertical-bar
@@ -1233,8 +1234,9 @@ inductive Derives :
       {children : DerivationForest}
       (items : DerivesItems dialect [.token .caret, .rule .type] input rest children) :
       Derives dialect .returnType input rest (.node .returnType 0 children)
-  /-- `type → "<" typeExpr closingAngle`, a `>` or the first character
-  of a binary selector that begins with one (`r[syntax.closing-angle]`). -/
+  /-- `type → "<" typeExpr closingAngle`, a `>` or in Newspeak3 the first
+  character of a binary selector that begins with one
+  (`r[syntax.closing-angle]`, `r[syntax.next.closing-angle]`). -/
   | type {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect
@@ -1287,21 +1289,39 @@ inductive Derives :
         [.token .leftBracket, .rule .typeExpr, .many [.comma, .rule .typeExpr],
           .token .rightBracket] input rest children) :
       Derives dialect .typeArguments input rest (.node .typeArguments 0 children)
-  /-- `tupleType → "{" [typeExpr ("." typeExpr)*] "}"`. -/
-  | tupleType {dialect : Dialect} {input rest : List GrammarToken}
+  /-- `tupleType → "{" [typeExpr ("." typeExpr)*] "}"`, in Newspeak3. -/
+  | tupleType {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.token .leftBrace, .optional [.rule .typeExpr, .many [.token .dot, .rule .typeExpr]],
           .token .rightBrace] input rest children) :
-      Derives dialect .tupleType input rest (.node .tupleType 0 children)
-  /-- `blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"`. -/
-  | blockType {dialect : Dialect} {input rest : List GrammarToken}
+      Derives .newspeak3 .tupleType input rest (.node .tupleType 0 children)
+  /-- `tupleType → "[" [typeExpr ("." typeExpr)*] "]"`, in NewspeakNext
+  (`r[syntax.next.type]`). -/
+  | tupleTypeNext {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeakNext
+        [.token .leftBracket, .optional [.rule .typeExpr, .many [.token .dot, .rule .typeExpr]],
+          .token .rightBracket] input rest children) :
+      Derives .newspeakNext .tupleType input rest (.node .tupleType 0 children)
+  /-- `blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"`, in
+  Newspeak3. -/
+  | blockType {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeak3
         [.token .leftBracket,
           .choice [[.rule .nonEmptyBlockArgList], [.optional [.rule .blockReturnType]]],
           .token .rightBracket] input rest children) :
-      Derives dialect .blockType input rest (.node .blockType 0 children)
+      Derives .newspeak3 .blockType input rest (.node .blockType 0 children)
+  /-- `blockType → "{" (nonEmptyBlockArgList | [blockReturnType]) "}"`, in
+  NewspeakNext (`r[syntax.next.type]`). -/
+  | blockTypeNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.token .leftBrace,
+          .choice [[.rule .nonEmptyBlockArgList], [.optional [.rule .blockReturnType]]],
+          .token .rightBrace] input rest children) :
+      Derives .newspeakNext .blockType input rest (.node .blockType 0 children)
   /-- `nonEmptyBlockArgList → ":" blockArgTypes ["|" blockReturnType]`. -/
   | nonEmptyBlockArgList {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
@@ -1361,13 +1381,21 @@ inductive Derives :
         [.token .leftBracket, .rule .typeParameter, .many [.comma, .rule .typeParameter],
           .token .rightBracket] input rest children) :
       Derives dialect .typeParameterDecl input rest (.node .typeParameterDecl 0 children)
-  /-- `typeParameter → name ["<:" typeExpr]`. -/
-  | typeParameter {dialect : Dialect} {input rest : List GrammarToken}
+  /-- `typeParameter → name ["<:" typeExpr]`, in Newspeak3. -/
+  | typeParameter {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.terminal .name, .optional [.token .mixinOperator, .rule .typeExpr]]
         input rest children) :
-      Derives dialect .typeParameter input rest (.node .typeParameter 0 children)
+      Derives .newspeak3 .typeParameter input rest (.node .typeParameter 0 children)
+  /-- `typeParameter → name ["satisfies" typeExpr]`, in NewspeakNext
+  (`r[syntax.next.type-parameters]`). -/
+  | typeParameterNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.terminal .name, .optional [.word "satisfies", .rule .typeExpr]]
+        input rest children) :
+      Derives .newspeakNext .typeParameter input rest (.node .typeParameter 0 children)
   /-- `selectorTypeParameters → "[" name ("," name)* "]"`. -/
   | selectorTypeParameters {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
@@ -1384,20 +1412,38 @@ inductive Derives :
         [.word "where", .token .leftBrace, .rule .whereClauseEntry,
           .many [.comma, .rule .whereClauseEntry], .token .rightBrace] input rest children) :
       Derives dialect .whereClause input rest (.node .whereClause 0 children)
-  /-- `whereClauseEntry → name "<:" setterBound inferenceExpr`. -/
-  | whereClauseEntrySetterBound {dialect : Dialect} {input rest : List GrammarToken}
+  /-- `whereClauseEntry → name "<:" setterBound inferenceExpr`, in
+  Newspeak3. -/
+  | whereClauseEntrySetterBound {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.terminal .name, .token .mixinOperator, .rule .setterBound, .rule .inferenceExpr]
         input rest children) :
-      Derives dialect .whereClauseEntry input rest (.node .whereClauseEntry 0 children)
-  /-- `whereClauseEntry → name ["<:" typeExpr] ":" ~ ":" inferenceExpr`. -/
-  | whereClauseEntryColons {dialect : Dialect} {input rest : List GrammarToken}
+      Derives .newspeak3 .whereClauseEntry input rest (.node .whereClauseEntry 0 children)
+  /-- `whereClauseEntry → name "satisfies" setterBound inferenceExpr`, in
+  NewspeakNext (`r[syntax.next.where-clause]`). -/
+  | whereClauseEntrySetterBoundNext {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeakNext
+        [.terminal .name, .word "satisfies", .rule .setterBound, .rule .inferenceExpr]
+        input rest children) :
+      Derives .newspeakNext .whereClauseEntry input rest (.node .whereClauseEntry 0 children)
+  /-- `whereClauseEntry → name ["<:" typeExpr] ":" ~ ":" inferenceExpr`, in
+  Newspeak3. -/
+  | whereClauseEntryColons {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeak3
         [.terminal .name, .optional [.token .mixinOperator, .rule .typeExpr], .token .colon,
           .touching [.token .colon], .rule .inferenceExpr] input rest children) :
-      Derives dialect .whereClauseEntry input rest (.node .whereClauseEntry 1 children)
+      Derives .newspeak3 .whereClauseEntry input rest (.node .whereClauseEntry 1 children)
+  /-- `whereClauseEntry → name ["satisfies" typeExpr] ":" ~ ":"
+  inferenceExpr`, in NewspeakNext (`r[syntax.next.where-clause]`). -/
+  | whereClauseEntryColonsNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.terminal .name, .optional [.word "satisfies", .rule .typeExpr], .token .colon,
+          .touching [.token .colon], .rule .inferenceExpr] input rest children) :
+      Derives .newspeakNext .whereClauseEntry input rest (.node .whereClauseEntry 1 children)
   /-- `whereClauseEntry → setterKeyword inferenceExpr`. -/
   | whereClauseEntrySetterKeyword {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
@@ -1841,8 +1887,8 @@ inductive Derives :
             .terminal .expectedBar], .rule .codeBody, .token .rightBrace] input rest children) :
       Derives .newspeakNext .block input rest (.node .block 0 children)
   /-- `pattern → "<" ("_" | patternLiteral | (keyword [patternValue])+)
-  closingAngle`, a `>` or the first character of a binary selector that
-  begins with one. -/
+  closingAngle`, a `>` or in Newspeak3 the first character of a binary
+  selector that begins with one. -/
   | pattern {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect

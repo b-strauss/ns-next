@@ -124,6 +124,43 @@ object literal, which ns-next does not parse, refused where it stands
 def objectLiteralRefused : PegExpression :=
   .throwing (.notFollowedBy objectLiteralBegins) .gapObjectLiteral
 
+/-- The rule a closing `>` throws where it is missing: `newspeak3`, the
+rule of what it closes, in Newspeak3, and in NewspeakNext, which splits
+no `>` (`r[syntax.next.closing-angle]`), the closing `>`'s own. -/
+def closingAngleRule : Dialect → RefusalRule → RefusalRule
+  | .newspeak3, newspeak3 => newspeak3
+  | .newspeakNext, _ => .nextClosingAngle
+
+/-- The rule a class's type parameters throw: NewspeakNext's own, whose
+bound follows `satisfies` (`r[syntax.next.type-parameters]`). -/
+def typeParametersRule : Dialect → RefusalRule
+  | .newspeak3 => .typeParameters
+  | .newspeakNext => .nextTypeParameters
+
+/-- The rule a where clause throws: NewspeakNext's own, whose bound
+follows `satisfies` (`r[syntax.next.where-clause]`). -/
+def whereClauseRule : Dialect → RefusalRule
+  | .newspeak3 => .whereClause
+  | .newspeakNext => .nextWhereClause
+
+/-- A bound's operator: Newspeak3's `<:`, NewspeakNext's `satisfies`
+(`r[syntax.next.type-parameters]`, `r[syntax.next.where-clause]`). -/
+def boundOperator : Dialect → PegExpression
+  | .newspeak3 => .token .mixinOperator
+  | .newspeakNext => .word "satisfies"
+
+/-- The token a block type opens with: Newspeak3's `[`, NewspeakNext's
+`{`, a block's (`r[syntax.next.type]`). -/
+def blockOpens : Dialect → TokenKind
+  | .newspeak3 => .leftBracket
+  | .newspeakNext => .leftBrace
+
+/-- The token a tuple type opens with: Newspeak3's `{`, NewspeakNext's
+`[`, a tuple's (`r[syntax.next.type]`). -/
+def tupleOpens : Dialect → TokenKind
+  | .newspeak3 => .leftBrace
+  | .newspeakNext => .leftBracket
+
 /-- The book's PEG in `dialect` (`r[syntax.peg]`), production by
 production. -/
 -- spec: syntax.peg
@@ -176,6 +213,10 @@ production. -/
 -- spec: syntax.next.inheritance-clause
 -- spec: syntax.next.mixin-application
 -- spec: syntax.next.unreserved-word
+-- spec: syntax.next.type
+-- spec: syntax.next.type-parameters
+-- spec: syntax.next.where-clause
+-- spec: syntax.next.closing-angle
 def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .compilationUnit =>
     let guard : PegExpression :=
@@ -359,7 +400,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .returnType => .sequence [.token .caret, .rule .type]
   | .type =>
     .sequence [.token .lessThan, .throwing (.rule .typeExpr) .type,
-      .throwing (.terminal .closingAngle) .type]
+      .throwing (.terminal .closingAngle) (closingAngleRule dialect .type)]
   | .typeExpr =>
     .sequence [.rule .typeTerm,
       .optional (.sequence [typeOperator, .throwing (.rule .typeExpr) .type])]
@@ -367,8 +408,8 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .typeFactor =>
     .choice [
       .rule .typePrimary,
-      .sequence [.followedBy (.token .leftBracket), .level (.rule .blockType)],
-      .sequence [.followedBy (.token .leftBrace), .level (.rule .tupleType)],
+      .sequence [.followedBy (.token (blockOpens dialect)), .level (.rule .blockType)],
+      .sequence [.followedBy (.token (tupleOpens dialect)), .level (.rule .tupleType)],
       .sequence [.followedBy (.token .leftParenthesis),
         .level (.sequence [.token .leftParenthesis, .throwing (.rule .typeExpr) .type,
           .throwing (.token .rightParenthesis) .type])]]
@@ -378,14 +419,27 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .star (.sequence [.selector ",", .throwing (.rule .typeExpr) .type]),
       .throwing (.token .rightBracket) .type])]
   | .tupleType =>
-    .sequence [.token .leftBrace,
-      .optional (.sequence [.rule .typeExpr,
-        .star (.sequence [.token .dot, .throwing (.rule .typeExpr) .type])]),
-      .throwing (.token .rightBrace) .type]
+    match dialect with
+    | .newspeak3 =>
+      .sequence [.token .leftBrace,
+        .optional (.sequence [.rule .typeExpr,
+          .star (.sequence [.token .dot, .throwing (.rule .typeExpr) .type])]),
+        .throwing (.token .rightBrace) .type]
+    | .newspeakNext =>
+      .sequence [.token .leftBracket,
+        .optional (.sequence [.rule .typeExpr,
+          .star (.sequence [.token .dot, .throwing (.rule .typeExpr) .type])]),
+        .throwing (.token .rightBracket) .nextType]
   | .blockType =>
-    .sequence [.token .leftBracket,
-      .choice [.rule .nonEmptyBlockArgList, .optional (.rule .blockReturnType)],
-      .throwing (.token .rightBracket) .type]
+    match dialect with
+    | .newspeak3 =>
+      .sequence [.token .leftBracket,
+        .choice [.rule .nonEmptyBlockArgList, .optional (.rule .blockReturnType)],
+        .throwing (.token .rightBracket) .type]
+    | .newspeakNext =>
+      .sequence [.token .leftBrace,
+        .choice [.rule .nonEmptyBlockArgList, .optional (.rule .blockReturnType)],
+        .throwing (.token .rightBrace) .nextType]
   | .nonEmptyBlockArgList =>
     .sequence [.token .colon, .rule .blockArgTypes,
       .optional (.sequence [.token .bar, .rule .blockReturnType])]
@@ -399,35 +453,38 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .sequence [.rule .typeFactor, .star (.rule .typePrimary), .token .keyword]]
   | .blockReturnType => .rule .typeExpr
   | .classTypeParameters =>
+    let rule := typeParametersRule dialect
     .choice [
       .sequence [.token .lessThan, .token .leftBracket,
-        .throwing (.terminal .name) .typeParameters,
-        .star (.sequence [.selector ",", .throwing (.terminal .name) .typeParameters]),
-        .throwing (.token .rightBracket) .typeParameters,
-        .throwing (.terminal .closingAngle) .typeParameters],
+        .throwing (.terminal .name) rule,
+        .star (.sequence [.selector ",", .throwing (.terminal .name) rule]),
+        .throwing (.token .rightBracket) rule,
+        .throwing (.terminal .closingAngle) (closingAngleRule dialect .typeParameters)],
       .rule .typeParameterDecl]
   | .typeParameterDecl =>
-    .sequence [.token .leftBracket, .throwing (.rule .typeParameter) .typeParameters,
-      .star (.sequence [.selector ",", .throwing (.rule .typeParameter) .typeParameters]),
-      .throwing (.token .rightBracket) .typeParameters]
+    let rule := typeParametersRule dialect
+    .sequence [.token .leftBracket, .throwing (.rule .typeParameter) rule,
+      .star (.sequence [.selector ",", .throwing (.rule .typeParameter) rule]),
+      .throwing (.token .rightBracket) rule]
   | .typeParameter =>
     .sequence [.terminal .name,
-      .optional (.sequence [.token .mixinOperator, .throwing (.rule .typeExpr) .type])]
+      .optional (.sequence [boundOperator dialect, .throwing (.rule .typeExpr) .type])]
   | .selectorTypeParameters =>
     .sequence [.token .leftBracket, .throwing (.terminal .name) .type,
       .star (.sequence [.selector ",", .throwing (.terminal .name) .type]),
       .throwing (.token .rightBracket) .type]
   | .whereClause =>
+    let rule := whereClauseRule dialect
     .sequence [.word "where", .token .leftBrace,
-      .throwing (.rule .whereClauseEntry) .whereClause,
-      .star (.sequence [.selector ",", .throwing (.rule .whereClauseEntry) .whereClause]),
-      .throwing (.token .rightBrace) .whereClause]
+      .throwing (.rule .whereClauseEntry) rule,
+      .star (.sequence [.selector ",", .throwing (.rule .whereClauseEntry) rule]),
+      .throwing (.token .rightBrace) rule]
   | .whereClauseEntry =>
     .labeledChoice [
-      .sequence [.terminal .name, .token .mixinOperator, .rule .setterBound,
-        .throwing (.rule .inferenceExpr) .whereClause],
+      .sequence [.terminal .name, boundOperator dialect, .rule .setterBound,
+        .throwing (.rule .inferenceExpr) (whereClauseRule dialect)],
       .sequence [.terminal .name,
-        .optional (.sequence [.token .mixinOperator, .rule .typeExpr]), .token .colon,
+        .optional (.sequence [boundOperator dialect, .rule .typeExpr]), .token .colon,
         .touching (.token .colon), .rule .inferenceExpr],
       .sequence [.token .setterKeyword, .rule .inferenceExpr]]
   | .setterBound =>
@@ -574,7 +631,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
     .sequence [.followedBy (.token .lessThan), .level (.sequence [.token .lessThan,
       .throwing (.choice [.word "_", .rule .patternLiteral,
         .plus (.sequence [.token .keyword, .optional (.rule .patternValue)])]) .pattern,
-      .throwing (.terminal .closingAngle) .pattern])]
+      .throwing (.terminal .closingAngle) (closingAngleRule dialect .pattern)])]
   | .patternLiteral =>
     .choice [.rule .number, .token .symbol, .terminal .string, .rule .tuple]
   | .patternValue =>

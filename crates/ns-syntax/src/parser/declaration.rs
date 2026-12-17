@@ -599,10 +599,12 @@ impl<'a> Parser<'a> {
             // next alternative. The patterns are a labeled choice
             // (`r[syntax.message-pattern]`), the generic keyword pattern
             // tried first: where its type arguments threw the nesting limit,
+            // or NewspeakNext's closing bracket of a block or tuple type,
             // the refusal is that label unless the unary pattern
             // `name [selectorTypeParameters] !":" !"<"` derives, since a
-            // unary pattern's type parameters open no level.
-            let generic_refusal = self.generic_keyword_nesting_refusal();
+            // unary pattern's type parameters open no level and hold names
+            // only.
+            let generic_refusal = self.generic_keyword_labeled_refusal();
             let selector = self.declared_identifier_without_label(
                 "be a message selector",
                 "syntax.message-pattern",
@@ -620,7 +622,7 @@ impl<'a> Parser<'a> {
             if let Some(refusal) = generic_refusal.filter(|_| !unary_derives) {
                 self.restore(checkpoint);
                 type_parameters = None;
-                self.push_refusal(refusal.span, &refusal.message, super::types::NESTING_LIMIT);
+                self.push_refusal(refusal.span, &refusal.message, refusal.rule);
                 self.skip_to_structural();
             } else if self.at_kind(TokenKind::LessThan) {
                 // `!"<"^syntax.message-pattern` throws at the `<`, before

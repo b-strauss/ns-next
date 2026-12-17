@@ -362,11 +362,13 @@ token of the rest to be of a kind a selector's characters are read as
 (`continuesSelector`), as the bar's split checks its rest; both hold for
 every binary selector the lexer reads: `>>` is two `>`, `>>=` the `>`
 and the selector `>=`, which a closing `>` further out may split
-again. -/
+again. The split is Newspeak3's alone: NewspeakNext's closing `>` is
+the token `>` and nothing else (`r[syntax.next.closing-angle]`). -/
 -- spec: syntax.closing-angle
+-- spec: syntax.next.closing-angle
 def splitClosingAngle (dialect : Dialect) (token : GrammarToken) :
     Option (GrammarToken × List GrammarToken) :=
-  if token.kind == .binarySelector then
+  if dialect == .newspeak3 && token.kind == .binarySelector then
     match splitAfterFirst dialect .greaterThan '>' token with
     | some (first, rest) =>
       if rest.all (fun later => continuesSelector later.kind) then some (first, rest) else none
@@ -394,7 +396,8 @@ theorem splitClosingAngle_covers {dialect : Dialect} {token first : GrammarToken
         simp only [Option.some.injEq, Prod.mk.injEq] at split
         obtain ⟨rfl, rfl⟩ := split
         obtain ⟨kind, spelled, stops, covers⟩ := splitAfterFirst_covers splitAfter
-        exact ⟨by simpa using selector, kind, by rw [spelled], stops,
+        exact ⟨by simp only [Bool.and_eq_true, beq_iff_eq] at selector; exact selector.2, kind,
+          by rw [spelled], stops,
           fun later member => List.all_eq_true.mp kinds later member, covers⟩
       · cases split
     · cases split
@@ -447,38 +450,38 @@ theorem splitDoubleBar_covers {dialect : Dialect} {token first : GrammarToken}
 
 /-! ## The splits computed
 
-Each example holds in both dialects, but for the rest that begins with
-`||` and goes on, which the dialects read apart. -/
+A closing `>` is split in Newspeak3 alone; a `||` where a `|` is
+expected in both dialects. -/
 
 /-- `>>` closes two types or patterns, `<x: <y: 1>>`: two `>`. -/
 -- spec: syntax.closing-angle
-theorem splitClosingAngle_twice (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">>", 4, 6, true⟩ =
+theorem splitClosingAngle_twice :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">>", 4, 6, true⟩ =
       some (⟨.greaterThan, ">", 4, 5, true⟩, [⟨.greaterThan, ">", 5, 6, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- `>=` after a type, `| count <Integer>= 1. |`: the `>` and `=`. -/
 -- spec: syntax.closing-angle
-theorem splitClosingAngle_equals (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">=", 3, 5, true⟩ =
+theorem splitClosingAngle_equals :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">=", 3, 5, true⟩ =
       some (⟨.greaterThan, ">", 3, 4, true⟩, [⟨.equals, "=", 4, 5, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- `>||` after a type, `|| a <A>||`: the `>` and the `||` that ends the
 simultaneous section. -/
 -- spec: syntax.closing-angle
-theorem splitClosingAngle_double_bar (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">||", 0, 3, false⟩ =
+theorem splitClosingAngle_double_bar :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">||", 0, 3, false⟩ =
       some (⟨.greaterThan, ">", 0, 1, false⟩, [⟨.doubleBar, "||", 1, 3, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- `>>=` is the `>` and the selector `>=`, which a closing `>` further
 out splits again. -/
 -- spec: syntax.closing-angle
-theorem splitClosingAngle_again (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">>=", 7, 10, true⟩ =
+theorem splitClosingAngle_again :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">>=", 7, 10, true⟩ =
       some (⟨.greaterThan, ">", 7, 8, true⟩, [⟨.binarySelector, ">=", 8, 10, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- No other token is split at a closing `>`: `>` alone is already one,
 and a selector that does not begin with `>` stays whole. -/
@@ -495,17 +498,21 @@ theorem splitDoubleBar_two_bars (dialect : Dialect) :
       some (⟨.bar, "|", 5, 6, false⟩, [⟨.bar, "|", 6, 7, true⟩]) := by
   cases dialect <;> decide +kernel
 
-/-- `>|||` after a type: the `>`, then what each dialect reads from
-`|||` -- Newspeak3 `||` and `|`, NewspeakNext, which reads the bar by
-maximal munch, the one binary selector `|||`. -/
+/-- `>|||` after a type: the `>`, then `||` and `|`, which Newspeak3
+reads from `|||`. -/
 -- spec: syntax.closing-angle
--- spec: lex.next.binary-selector
-theorem splitClosingAngle_reads_its_rest_in_the_dialect :
+theorem splitClosingAngle_reads_its_rest :
     splitClosingAngle .newspeak3 ⟨.binarySelector, ">|||", 0, 4, false⟩ =
-        some (⟨.greaterThan, ">", 0, 1, false⟩,
-          [⟨.doubleBar, "||", 1, 3, true⟩, ⟨.bar, "|", 3, 4, true⟩]) ∧
-      splitClosingAngle .newspeakNext ⟨.binarySelector, ">|||", 0, 4, false⟩ =
-        some (⟨.greaterThan, ">", 0, 1, false⟩, [⟨.binarySelector, "|||", 1, 4, true⟩]) := by
+      some (⟨.greaterThan, ">", 0, 1, false⟩,
+        [⟨.doubleBar, "||", 1, 3, true⟩, ⟨.bar, "|", 3, 4, true⟩]) := by
   decide +kernel
+
+/-- NewspeakNext splits no closing `>`: `>>`, `>=` and `>|` stay the
+binary selectors they are, refused where a `>` closes a type, a class's
+type parameters or a pattern. -/
+-- spec: syntax.next.closing-angle
+theorem splitClosingAngle_none_in_newspeakNext (token : GrammarToken) :
+    splitClosingAngle .newspeakNext token = none := by
+  simp [splitClosingAngle]
 
 end FormalModel.Grammar

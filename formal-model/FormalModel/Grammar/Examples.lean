@@ -522,19 +522,19 @@ def superEventualTokens : List GrammarToken :=
 
 /-! ## The splits the texts need -/
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
-theorem angleBarAtSixteen (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">|", 16, 18, true⟩ =
+theorem angleBarAtSixteen :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">|", 16, 18, true⟩ =
       some (⟨.greaterThan, ">", 16, 17, true⟩, [⟨.bar, "|", 17, 18, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
-theorem angleEqualsAtSixteen (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">=", 16, 18, true⟩ =
+theorem angleEqualsAtSixteen :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">=", 16, 18, true⟩ =
       some (⟨.greaterThan, ">", 16, 17, true⟩, [⟨.equals, "=", 17, 18, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- A split the texts need, the same in either dialect, decided by evaluation. -/
 -- spec: syntax.vertical-bar
@@ -550,12 +550,12 @@ theorem doubleBarAtZero (dialect : Dialect) :
       some (⟨.bar, "|", 0, 1, false⟩, [⟨.bar, "|", 1, 2, true⟩]) := by
   cases dialect <;> decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
-theorem angleDoubleBarAtSeven (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">||", 7, 10, true⟩ =
+theorem angleDoubleBarAtSeven :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">||", 7, 10, true⟩ =
       some (⟨.greaterThan, ">", 7, 8, true⟩, [⟨.doubleBar, "||", 8, 10, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- A split the texts need, the same in either dialect, decided by evaluation. -/
 -- spec: syntax.vertical-bar
@@ -564,47 +564,47 @@ theorem doubleBarAtEight (dialect : Dialect) :
       some (⟨.bar, "|", 8, 9, true⟩, [⟨.bar, "|", 9, 10, true⟩]) := by
   cases dialect <;> decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
-theorem angleEqualsAtThirteen (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">=", 13, 15, true⟩ =
+theorem angleEqualsAtThirteen :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">=", 13, 15, true⟩ =
       some (⟨.greaterThan, ">", 13, 14, true⟩, [⟨.equals, "=", 14, 15, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
-theorem angleAngleAtNine (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">>", 9, 11, true⟩ =
+theorem angleAngleAtNine :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">>", 9, 11, true⟩ =
       some (⟨.greaterThan, ">", 9, 10, true⟩, [⟨.greaterThan, ">", 10, 11, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
-theorem angleAngleAngleAtThirteen (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">>>", 13, 16, true⟩ =
+theorem angleAngleAngleAtThirteen :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">>>", 13, 16, true⟩ =
       some (⟨.greaterThan, ">", 13, 14, true⟩, [⟨.binarySelector, ">>", 14, 16, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
-theorem angleAngleAtFourteen (dialect : Dialect) :
-    splitClosingAngle dialect ⟨.binarySelector, ">>", 14, 16, true⟩ =
+theorem angleAngleAtFourteen :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">>", 14, 16, true⟩ =
       some (⟨.greaterThan, ">", 14, 15, true⟩, [⟨.greaterThan, ">", 15, 16, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- Brings every split the texts need into the context, where the search
 and the inversion find them. -/
 macro "use_splits" dialect:term : tactic => `(tactic| (
-    have := angleBarAtSixteen $dialect
-    have := angleEqualsAtSixteen $dialect
+    have := angleBarAtSixteen
+    have := angleEqualsAtSixteen
     have := doubleBarAtSix $dialect
     have := doubleBarAtZero $dialect
-    have := angleDoubleBarAtSeven $dialect
+    have := angleDoubleBarAtSeven
     have := doubleBarAtEight $dialect
-    have := angleEqualsAtThirteen $dialect
-    have := angleAngleAtNine $dialect
-    have := angleAngleAngleAtThirteen $dialect
-    have := angleAngleAtFourteen $dialect))
+    have := angleEqualsAtThirteen
+    have := angleAngleAtNine
+    have := angleAngleAngleAtThirteen
+    have := angleAngleAtFourteen))
 
 /-! ## The trees -/
 
