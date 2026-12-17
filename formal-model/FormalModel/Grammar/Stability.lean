@@ -53,6 +53,9 @@ theorem Derives.first_alternative_leaf_head {dialect : Dialect} {nonterminal : N
     | slotSectionSimultaneous items =>
       cases items with
       | terminal _ _ => exact ⟨_, _, rfl⟩
+    | slotSectionSimultaneousNext items =>
+      cases items with
+      | terminal _ _ => exact ⟨_, _, rfl⟩
 
 /-- What follows a leading leaf is strictly lighter than the input it
 was consumed from. -/

@@ -405,11 +405,14 @@ theorem splitClosingAngle_covers {dialect : Dialect} {token first : GrammarToken
 
 /-- Decision 28's bar: where a `|` is expected, the token `||` is two
 `|`, the second the bar the lexer reads after the first, joined to it;
-none for any other token. -/
+none for any other token. The split is Newspeak3's alone: NewspeakNext's
+delimiter `|` is the token `|` and nothing else
+(`r[syntax.next.vertical-bar]`). -/
 -- spec: syntax.vertical-bar
+-- spec: syntax.next.vertical-bar
 def splitDoubleBar (dialect : Dialect) (token : GrammarToken) :
     Option (GrammarToken × List GrammarToken) :=
-  if token.kind == .doubleBar then
+  if token.kind == .doubleBar && dialect == .newspeak3 then
     match splitAfterFirst dialect .bar '|' token with
     | some (first, rest) =>
       if rest.map GrammarToken.kind == [.bar] then some (first, rest) else none
@@ -437,7 +440,7 @@ theorem splitDoubleBar_covers {dialect : Dialect} {token first : GrammarToken}
         subst sameFirst sameRest
         obtain ⟨kind, spelled, _, covers⟩ := splitAfterFirst_covers splitAfter
         simp only [beq_iff_eq] at kinds
-        refine ⟨by simpa using bars, kind, by rw [spelled], ?_, ?_, covers⟩
+        refine ⟨by simp only [Bool.and_eq_true, beq_iff_eq] at bars; exact bars.1, kind, by rw [spelled], ?_, ?_, covers⟩
         · intro later member
           have mapped : later.kind ∈ madeRest.map GrammarToken.kind :=
             List.mem_map_of_mem member
@@ -450,8 +453,8 @@ theorem splitDoubleBar_covers {dialect : Dialect} {token first : GrammarToken}
 
 /-! ## The splits computed
 
-A closing `>` is split in Newspeak3 alone; a `||` where a `|` is
-expected in both dialects. -/
+A closing `>` is split in Newspeak3 alone, and so is a `||` where a `|`
+is expected. -/
 
 /-- `>>` closes two types or patterns, `<x: <y: 1>>`: two `>`. -/
 -- spec: syntax.closing-angle
@@ -493,10 +496,10 @@ theorem splitClosingAngle_only_angles (dialect : Dialect) :
 
 /-- `||` where a `|` is expected, `[:x || t | t]`: two `|`. -/
 -- spec: syntax.vertical-bar
-theorem splitDoubleBar_two_bars (dialect : Dialect) :
-    splitDoubleBar dialect ⟨.doubleBar, "||", 5, 7, false⟩ =
+theorem splitDoubleBar_two_bars :
+    splitDoubleBar .newspeak3 ⟨.doubleBar, "||", 5, 7, false⟩ =
       some (⟨.bar, "|", 5, 6, false⟩, [⟨.bar, "|", 6, 7, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- `>|||` after a type: the `>`, then `||` and `|`, which Newspeak3
 reads from `|||`. -/
@@ -514,5 +517,12 @@ type parameters or a pattern. -/
 theorem splitClosingAngle_none_in_newspeakNext (token : GrammarToken) :
     splitClosingAngle .newspeakNext token = none := by
   simp [splitClosingAngle]
+
+/-- NewspeakNext splits no `||`: where a `|` is expected, `||` stays the
+token it is, refused there, `{:x || t | t}`. -/
+-- spec: syntax.next.vertical-bar
+theorem splitDoubleBar_none_in_newspeakNext (token : GrammarToken) :
+    splitDoubleBar .newspeakNext token = none := by
+  simp [splitDoubleBar]
 
 end FormalModel.Grammar

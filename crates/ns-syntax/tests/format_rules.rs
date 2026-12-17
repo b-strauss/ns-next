@@ -1927,3 +1927,68 @@ fn a_newspeaknext_tuple_type_is_laid_out_as_newspeak3s() {
     assert_eq!(pattern_line(&next), expected);
     formats_to_a_fixed_point(&next, &next);
 }
+
+/// NewspeakNext's bars print as written: a closure's parameters' `|`
+/// apart from its temporaries', a simultaneous section's `||` and a
+/// binary method named by bars.
+// spec: syntax.next.vertical-bar
+// spec: syntax.next.slot-section
+#[test]
+fn newspeaknext_bars_print_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {
+          ||
+            a = 1.
+            b = a.
+          ||
+        } {
+          ||| other {
+            ^{:x |
+              |
+                t
+              |
+              t:: x.
+              t.
+            }.
+          }
+
+          || other {
+            ||
+              c = other.
+            ||
+            ^c.
+          }
+        }
+    "});
+}
+
+/// A comment in a NewspeakNext slot section stays where it stands: in an
+/// empty simultaneous section, whose `||` is one token, and among the
+/// slots and temporaries.
+// spec: syntax.next.slot-section
+#[test]
+fn newspeaknext_slot_sections_hold_their_comments() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {
+          ||
+            /// note
+          ||
+        } {
+          m {
+            ||
+              a = 1. /// after a
+              /// before b
+              b = 2.
+            ||
+            ^{:x |
+              | /// t
+                t
+              |
+              t.
+            }.
+          }
+        }
+    "});
+}

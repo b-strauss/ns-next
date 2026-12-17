@@ -85,6 +85,7 @@ inductive RefusalRule where
   | nextTypeParameters
   | nextWhereClause
   | nextClosingAngle
+  | nextSlotSection
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -137,6 +138,7 @@ reports a parser diagnostic under. -/
 -- spec: syntax.next.type-parameters
 -- spec: syntax.next.where-clause
 -- spec: syntax.next.closing-angle
+-- spec: syntax.next.slot-section
 def RefusalRule.identifier : RefusalRule → String
   | .compilationUnit => "syntax.compilation-unit"
   | .codeBody => "syntax.code-body"
@@ -185,6 +187,7 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextTypeParameters => "syntax.next.type-parameters"
   | .nextWhereClause => "syntax.next.where-clause"
   | .nextClosingAngle => "syntax.next.closing-angle"
+  | .nextSlotSection => "syntax.next.slot-section"
 
 /-- Every rule, in the order of the constructors. -/
 def RefusalRule.all : List RefusalRule :=
@@ -196,7 +199,7 @@ def RefusalRule.all : List RefusalRule :=
     .tuple, .block, .pattern, .gapObjectLiteral, .gapChain, .gapClassExpression,
     .nextClassBody, .nextMethod, .nextTuple, .nextBlock, .nextClassDeclaration,
     .nextInheritanceClause, .nextMixinApplication, .nextType, .nextTypeParameters,
-    .nextWhereClause, .nextClosingAngle]
+    .nextWhereClause, .nextClosingAngle, .nextSlotSection]
 
 /-- The rule an identifier names, none for one that names no rule: how
 the differential run reads `ns-syntax`'s refusal. -/

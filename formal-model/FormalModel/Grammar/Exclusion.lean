@@ -123,10 +123,11 @@ theorem firstAlternative_visits_lighter {nonterminal : Nonterminal} {first : Peg
         Option.some.injEq] at found <;>
       subst found <;>
       exact visits.lighter_after_optional_terminal
-  · simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-      Option.some.injEq] at found
-    subst found
-    exact visits.lighter_after_terminal
+  · cases dialect <;>
+      simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+        Option.some.injEq] at found <;>
+      subst found <;>
+      exact visits.lighter_after_terminal
 
 /-- The first alternatives are sound on inputs no heavier than `bound`
 wherever the question holds at every lighter evaluation: a success of

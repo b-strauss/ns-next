@@ -102,7 +102,14 @@ the word only after a type parameter's or a where clause entry's name
 (`Dialect::splits_closing_angle`), so that a type touching the binary
 selector after it is refused and nested patterns close with `> >`
 (`r[syntax.next.type]`, `r[syntax.next.type-parameters]`,
-`r[syntax.next.where-clause]`, `r[syntax.next.closing-angle]`). Where
+`r[syntax.next.where-clause]`, `r[syntax.next.closing-angle]`). Nor
+does NewspeakNext split a `||` (`Dialect::splits_double_bar`): a
+delimiter `|` is the token `|` alone and a simultaneous section's the
+token `||`, the token at a section's start deciding its form with no
+second reading tried, and a `||` or a `|` where the other is expected
+refused, named as written (`Parser::expect_bar`,
+`Parser::expect_double_bar`; `r[syntax.next.vertical-bar]`,
+`r[syntax.next.slot-section]`). Where
 the reference parser's optional parts give way to a closer's label --
 a block type's parameter type and result type, a tuple type's first
 element, a pattern keyword's value -- `parser/types.rs` and the
@@ -195,7 +202,9 @@ its own prose decides, and otherwise the canonical grammar:
   section from any two bars. The reading a section takes is kept
   by where it starts (`Parser::slot_section_readings`), as a class
   header's is, so that a nest of sections whose simultaneous reading fails
-  is not read both ways afresh at every level.
+  is not read both ways afresh at every level. NewspeakNext needs no
+  fallback: its `||` opens a simultaneous section and its `|` a
+  sequential one (`r[syntax.next.slot-section]`).
 - `comma → ""` and the quoting inside `specialCharacter`, `twoDblQuotes` and
   `wildcardPattern` are transcription damage; the lexer reads them as a comma,
   a backslash, a doubled quote and an underscore.
@@ -269,7 +278,10 @@ The productions, and what the parser does with each:
   (`r[syntax.slot-section]`), over the token `|`: a `||` where a bar is
   expected is two (`r[syntax.vertical-bar]`), so `| |` delimits a
   simultaneous section as `||` does and `[:x || t | t]` ends the
-  parameters and opens the temporaries. `Parser::take_bar` splits the
+  parameters and opens the temporaries, in Newspeak3; NewspeakNext reads
+  `||` as one token there (`r[syntax.next.vertical-bar]`), its
+  simultaneous section's delimiter, which the attachment and the printer
+  count as one. `Parser::take_bar` splits the
   `||` in the parser's tokens, logged for `Parser::restore`, as
   `Parser::take_closing_angle` splits a closing `>` ("Splitting a
   token"); a simultaneous
@@ -346,8 +358,9 @@ The parser splits a token where the grammar reads it as several, at
 three places: a binary selector that begins with `>` where a `>`
 closes a type or a pattern, in Newspeak3 alone
 (`Parser::take_closing_angle`, `r[syntax.closing-angle]`,
-`r[syntax.next.closing-angle]`), a `||` where a `|` is expected
-(`Parser::take_bar`, `r[syntax.vertical-bar]`), and a negative number
+`r[syntax.next.closing-angle]`), a `||` where a `|` is expected, in
+Newspeak3 alone (`Parser::take_bar`, `r[syntax.vertical-bar]`,
+`r[syntax.next.vertical-bar]`), and a negative number
 where a binary message stands (`Parser::split_negative_number`,
 `r[lex.number.sign]`). Each goes through `Parser::split_current`: the
 token at the cursor becomes its first piece and the rest follow it as

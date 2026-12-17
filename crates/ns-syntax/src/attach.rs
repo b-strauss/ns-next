@@ -100,9 +100,10 @@
 //!
 //! The tokens counted are the parser's final ones (`Parser::into_parts`):
 //! `3 -4` is the three tokens `3`, `-`, `4`, as a printer prints it, and a
-//! slot section's `||` the two bars the parser split it into
+//! Newspeak3 slot section's `||` the two bars the parser split it into
 //! (`r[syntax.vertical-bar]`), each its own token as the printer writes
-//! it, a comment between them standing between them. The
+//! it, a comment between them standing between them; a NewspeakNext
+//! simultaneous section's `||` is one token (`r[syntax.next.vertical-bar]`). The
 //! tokens of an *empty part*, which a reprint drops, are nobody's: a slot
 //! section or temporaries without a declaration and without a comment
 //! between the bars (`| |`, `||`, `|| ||`), and a class side without a

@@ -8,8 +8,8 @@ Rust 1.100.0, edition 2024, seven crates:
   the AST is lossless except for layout -- parentheses, literal spellings,
   structured types by the canonical type grammar (`parser/types.rs`),
   structured pattern literals, the
-  closing `>` of a type or a pattern touching what follows, in Newspeak3,
-  and a `||` where a `|` is expected split in two places
+  closing `>` of a type or a pattern touching what follows and a `||`
+  where a `|` is expected split in two places in Newspeak3
   (`Parser::take_closing_angle`, `Parser::take_bar`), the prologue, `<-:`, members in
   source order,
   a message's selector tokens' spans -- and every comment is attached to its node (`attach.rs`;
@@ -35,7 +35,8 @@ Rust 1.100.0, edition 2024, seven crates:
   tuples in brackets, a `[` after a name opening type arguments
   (`Dialect::brackets`), its block types in braces and tuple types in
   brackets, a bound after `satisfies`, a closing `>` that splits no
-  token, and its contextual words, `extends` before a
+  token, a `||` read as one token, a simultaneous slot section's
+  delimiter, and never as two `|`, and its contextual words, `extends` before a
   `{` a factory's pattern, `with` before a `{` a clause's unary message
   and `object` before a `{` or `extends` an object literal, refused as
   a gap, `satisfies` after a type parameter's or a where clause entry's

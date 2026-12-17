@@ -554,6 +554,71 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   selector's type parameters holding a block type closed by `]`, refused
   under the label the generic keyword's type arguments throw
   (`syntax.next.type`, `syntax.message-pattern`).
+- `modules/text-179.ns`, `NewspeakNext class A { || a = 1. b = a. || } {
+  ||| other { ^{:x | | t | t:: x. t} } || other { } | other { } }`: a
+  simultaneous section between two tokens `||`, a closure's parameters
+  ending apart from its temporaries and binary methods named by bars
+  (`syntax.next.slot-section`, `syntax.next.vertical-bar`).
+- `modules/text-180.ns`, `NewspeakNext class A {} { m { ^{:x || t | t}
+  } }`: a `||` where a closure's parameters end, refused
+  (`syntax.next.vertical-bar`, `syntax.next.block`).
+- `modules/text-181.ns`, `NewspeakNext class A { | | a | | } {}`: two
+  `|` apart, an empty sequential section and the initializer `a`
+  followed by bars, refused (`syntax.next.slot-section`,
+  `syntax.next.class-body`).
+- `modules/text-182.ns`, `NewspeakNext class A { || a = 1. | } {}`: a
+  simultaneous section closed by one `|`, refused
+  (`syntax.next.slot-section`).
+- `modules/text-183.ns`, `NewspeakNext class A {} { m { | t || ^t } }`:
+  a sequential section closed by `||`, refused
+  (`syntax.next.slot-section`, `syntax.next.vertical-bar`).
+- `modules/text-184.ns`, `NewspeakNext class A { || a = 1.`, with no
+  newline: a simultaneous section at the end of input, refused where
+  its `||` is expected (`syntax.next.slot-section`).
+- `modules/text-185.ns`, `NewspeakNext class A { | a`, with no newline:
+  a sequential section at the end of input (`syntax.next.slot-section`).
+- `modules/text-186.ns`, `NewspeakNext class A {} { m { ^{:x`, with no
+  newline: a closure's parameters at the end of input, refused where
+  their `|` is expected (`syntax.next.block`).
+- `modules/text-187.ns`, `NewspeakNext class A {} { m { ^{:x |`, with no
+  newline: a closure ended by the end of input (`syntax.next.block`).
+- `modules/text-188.ns`, `NewspeakNext class A {} { m { || a ||`, with
+  no newline: a method's simultaneous temporaries closed at the end of
+  input, refused where the method's `}` is expected
+  (`syntax.next.method`).
+- `modules/text-189.ns`, `NewspeakNext class A { || a = `, 127 `(`, `1`,
+  127 `)` and `. || } {}`: a simultaneous section's initializer nested
+  as deep as the limit allows (`syntax.next.slot-section`,
+  `syntax.nesting-limit`).
+- `modules/text-190.ns`, the same with 128, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-191.ns`, `NewspeakNext class A {} { m { ^`, 127
+  `{:x | || a = `, `1`, 127 `. || a}` and ` } }`: closures each with a
+  simultaneous section, nested as deep as the limit allows
+  (`syntax.next.slot-section`, `syntax.nesting-limit`).
+- `modules/text-192.ns`, the same with 128, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-193.ns`, `NewspeakNext class A { | a = `, 127 `(`, `1`,
+  127 `)` and `. | } {}`: a sequential section's initializer nested as
+  deep as the limit allows (`syntax.next.slot-section`,
+  `syntax.nesting-limit`).
+- `modules/text-194.ns`, the same with 128, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-195.ns`, `NewspeakNext class A {} { m { ^`, 127
+  `{:x | `, `1`, 127 `}` and ` } }`: closures whose parameters end at a
+  `|`, nested as deep as the limit allows (`syntax.next.block`,
+  `syntax.nesting-limit`).
+- `modules/text-196.ns`, the same with 128, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-197.ns`, `NewspeakNext class A {} { m { | t = `, 127
+  `(`, `1`, 127 `)` and `. | ^t } }`: a temporary's initializer nested
+  as deep as the limit allows (`syntax.next.slot-section`,
+  `syntax.nesting-limit`).
+- `modules/text-198.ns`, the same with 128, refused at the level past
+  the limit (`syntax.nesting-limit`).
+- `modules/text-199.ns`, `Newspeak3 class A = ( | | a = 1. | | ) ( m = (
+  ^[:x || t | t] ) )`: Newspeak3 still reads a `||` where a `|` is
+  expected as two `|` (`syntax.vertical-bar`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -657,3 +722,24 @@ Code bodies, each read whole in the dialect its directory names
   (`syntax.next.closing-angle`, `syntax.nesting-limit`).
 - `code-bodies/NewspeakNext/body-029.ns`, the same with 128, refused at
   the level past the limit (`syntax.nesting-limit`).
+- `code-bodies/NewspeakNext/body-030.ns`, `^{:x | | t | t:: x. t}`: a
+  closure's parameters ending apart from its temporaries
+  (`syntax.next.vertical-bar`).
+- `code-bodies/NewspeakNext/body-031.ns`, `|| a = 1. b ::= a. || ^b`: a
+  simultaneous section between two tokens `||`
+  (`syntax.next.slot-section`).
+- `code-bodies/NewspeakNext/body-032.ns`, `| | a | | ^a`: two `|` apart
+  delimit no simultaneous section, refused (`syntax.next.slot-section`,
+  `syntax.code-body`).
+- `code-bodies/NewspeakNext/body-033.ns`, `|| ^1`: a `||` opens a
+  simultaneous section, never an empty sequential one, refused
+  (`syntax.next.slot-section`).
+- `code-bodies/NewspeakNext/body-034.ns`, `^{:x | || x + 1}`: the same in
+  a closure, refused where the `+` stands (`syntax.next.slot-section`).
+- `code-bodies/NewspeakNext/body-035.ns`, `||`, with no newline: a
+  simultaneous section at the end of input (`syntax.next.slot-section`).
+- `code-bodies/NewspeakNext/body-036.ns`, `| t`, with no newline: a
+  sequential section at the end of input (`syntax.next.slot-section`).
+- `code-bodies/NewspeakNext/body-037.ns`, `^a || b ||| c | d`: bars as
+  binary selectors (`syntax.next.vertical-bar`,
+  `syntax.binary-operator`).

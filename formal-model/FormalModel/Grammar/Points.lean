@@ -2684,25 +2684,36 @@ theorem classDeclaration_second_pointComplete (startEnds : (relationFollow diale
     intro _ _ _ _ _ _ _ _ _ _ _ derived
     cases derived
 
-/-- The slot section's second alternative as the PEG writes it. -/
-abbrev sequentialSection : PegExpression :=
+/-- The slot section's second alternative as the PEG writes it in
+`dialect`, its closing bar labeled with the dialect's rule. -/
+abbrev sequentialSection (dialect : Dialect) : PegExpression :=
   .sequence [.terminal .expectedBar, .star (.rule .slotDefinition),
-    .throwing (.terminal .expectedBar) .slotSection]
+    .throwing (.terminal .expectedBar)
+      (match dialect with | .newspeak3 => .slotSection | .newspeakNext => .nextSlotSection)]
 
 /-- A sequential slot section, where no simultaneous one nests within
 the limit from where it stands. -/
 -- spec: syntax.slot-section
+-- spec: syntax.next.slot-section
 theorem slotSection_second_pointComplete (startEnds : (relationFollow dialect start).has 53 = true)
     {bound : Nat} (sound : FirstAlternativesSoundBelow dialect tokens (bound + 1))
     (bounded : bound ≤ inputWeight tokens.toList) :
-    PointCompleteUpTo dialect tokens (Follows dialect start) bound .slotSection 1 :=
-  secondAlternative_pointComplete sound bounded (second := sequentialSection) rfl
-    rfl rfl rfl rfl (by cases dialect <;> decide)
-    (sites_of_point startEnds (root := sequentialSection)
-      (items := [.terminal .expectedBar, .many [.rule .slotDefinition], .terminal .expectedBar])
-      (by simp [pointItems]) rfl rfl (by places_listed) (by cases dialect <;> decide))
-    (fun derived => by cases derived with | slotSectionSequential items => exact items)
-    (fun _ => rfl)
+    PointCompleteUpTo dialect tokens (Follows dialect start) bound .slotSection 1 := by
+  cases dialect
+  · exact secondAlternative_pointComplete sound bounded (second := sequentialSection .newspeak3) rfl
+      rfl rfl rfl rfl (by decide)
+      (sites_of_point startEnds (root := sequentialSection .newspeak3)
+        (items := [.terminal .expectedBar, .many [.rule .slotDefinition], .terminal .expectedBar])
+        (by simp [pointItems]) rfl rfl (by places_listed) (by decide))
+      (fun derived => by cases derived with | slotSectionSequential items => exact items)
+      (fun _ => rfl)
+  · exact secondAlternative_pointComplete sound bounded (second := sequentialSection .newspeakNext) rfl
+      rfl rfl rfl rfl (by decide)
+      (sites_of_point startEnds (root := sequentialSection .newspeakNext)
+        (items := [.terminal .expectedBar, .many [.rule .slotDefinition], .terminal .expectedBar])
+        (by simp [pointItems]) rfl rfl (by places_listed) (by decide))
+      (fun derived => by cases derived with | slotSectionSequential items => exact items)
+      (fun _ => rfl)
 
 end NegativePremises
 

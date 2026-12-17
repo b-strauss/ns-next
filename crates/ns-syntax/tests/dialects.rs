@@ -1536,3 +1536,48 @@ fn a_closing_angle_stands_apart() {
     same_statements("^<x: <y: 1> >", "^<x: <y: 1>>");
     same_statements("^<x: <y: <z: 1> > >", "^<x: <y: <z: 1>>>");
 }
+
+/// A delimiter `|` is the token `|` alone: a closure's parameters end at a
+/// `|` written apart from the temporaries' bars, and an empty sequential
+/// section is two bars apart, as Newspeak3 may write them.
+// spec: syntax.next.vertical-bar
+// spec: syntax.next.block
+#[test]
+fn a_newspeaknext_delimiter_bar_is_the_token_bar() {
+    same_statements("^{:x | | t | t}", "^[:x | | t | t]");
+    same_statements("^{:x | | t | t}", "^[:x || t | t]");
+    same_statements("^{:x :y | | | x}", "^[:x :y | | | x]");
+    same_statements("| | ^1", "| | ^1");
+}
+
+/// A simultaneous slot section is delimited by the token `||`, in a
+/// class's header, a method's temporaries and a closure's.
+// spec: syntax.next.slot-section
+// spec: syntax.next.vertical-bar
+#[test]
+fn a_newspeaknext_simultaneous_section_is_delimited_by_the_token_double_bar() {
+    same_tree(
+        "class Inner { || a = 1. b = 2. || } { }",
+        "class Inner = ( || a = 1. b = 2. || ) ( )",
+    );
+    same_tree(
+        "class Inner { || a = 1. b = 2. || } { }",
+        "class Inner = ( | | a = 1. b = 2. | | ) ( )",
+    );
+    same_statements("|| a = 1. b ::= a. c || ^a", "|| a = 1. b ::= a. c || ^a");
+    same_statements("^{:x | || a = x. || a}", "^[:x | || a = x. || a]");
+    same_statements("|| || ^1", "|| || ^1");
+    same_statements("| a = 1. b | ^a", "| a = 1. b | ^a");
+}
+
+/// A binary method may be named `|`, `||` or `|||`, declared among the
+/// members, where no slot section stands.
+// spec: syntax.next.vertical-bar
+// spec: syntax.next.method
+#[test]
+fn a_newspeaknext_binary_method_may_be_named_by_bars() {
+    same_tree("| other { ^other }", "| other = ( ^other )");
+    same_tree("|| other { ^other }", "|| other = ( ^other )");
+    same_tree("||| other { ^other }", "||| other = ( ^other )");
+    same_statements("^a || b ||| c | d", "^a || b ||| c | d");
+}

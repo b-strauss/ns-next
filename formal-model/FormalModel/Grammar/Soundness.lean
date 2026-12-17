@@ -1362,10 +1362,11 @@ theorem bridge_slotSection
       (.node .slotSection 1 (.ofReversed children .nil)) := by
   have derived := Evaluates.items_derive calls evaluated rfl asked small (later := []) .done
   refine .slotSectionSequential ?_
-  simp only [grammarTable, PegExpression.alternativesOf] at found
-  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
-  subst found
-  simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
+  cases dialect <;>
+  · simp only [grammarTable, PegExpression.alternativesOf] at found
+    simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at found
+    subst found
+    simpa [PegExpression.items, PegExpression.itemsOfSequence] using derived
 
 /-- An inheritance clause without a prefix: `!("outer" | "self" |
 "super")` succeeded, so none of the three words begins it

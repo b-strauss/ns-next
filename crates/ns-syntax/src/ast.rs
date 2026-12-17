@@ -142,6 +142,15 @@ impl Dialect {
     pub fn splits_closing_angle(self) -> bool {
         self == Dialect::Newspeak3
     }
+
+    /// Whether a `||` is read as two `|` where the grammar expects one --
+    /// a block's parameters' end, a slot section's delimiter
+    /// (`r[syntax.vertical-bar]`): in Newspeak3 alone, since NewspeakNext's
+    /// delimiter `|` is the token `|` alone and its simultaneous section's
+    /// the token `||` (`r[syntax.next.vertical-bar]`).
+    pub fn splits_double_bar(self) -> bool {
+        self == Dialect::Newspeak3
+    }
 }
 
 /// One kind of group: the token that opens it and the one that closes it.

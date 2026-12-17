@@ -342,10 +342,12 @@ and `expectedBar` are the two places a token is split (decision 28):
 besides the `>` or the `|` itself, a binary selector that begins with
 `>` is read as its `>` in Newspeak3 (`r[syntax.closing-angle]`; never in
 NewspeakNext, `r[syntax.next.closing-angle]`) and a `||` as its first
-`|` (`r[syntax.vertical-bar]`), the rest left to what follows
+`|` in Newspeak3 (`r[syntax.vertical-bar]`; never in NewspeakNext,
+`r[syntax.next.vertical-bar]`), the rest left to what follows
 (`Matches`). -/
 -- spec: syntax.closing-angle
 -- spec: syntax.vertical-bar
+-- spec: syntax.next.vertical-bar
 -- spec: syntax.whitespace-free
 inductive Terminal where
   /-- A token of exactly this kind. -/
@@ -1086,16 +1088,26 @@ inductive Derives :
       (items : DerivesItems dialect [.many [.rule .method]] input rest children) :
       Derives dialect .classSide input rest (.node .classSide 0 children)
   /-- `slotSection → expectedBar expectedBar slotDefinition* expectedBar
-  expectedBar`, the simultaneous form, each `expectedBar` a `|` or half
-  of a `||`. -/
-  | slotSectionSimultaneous {dialect : Dialect} {input rest : List GrammarToken}
+  expectedBar`, the simultaneous form in Newspeak3, each `expectedBar` a
+  `|` or half of a `||`. -/
+  | slotSectionSimultaneous {input rest : List GrammarToken}
       {children : DerivationForest}
-      (items : DerivesItems dialect
+      (items : DerivesItems .newspeak3
         [.terminal .expectedBar, .terminal .expectedBar, .many [.rule .slotDefinition],
           .terminal .expectedBar, .terminal .expectedBar] input rest children) :
-      Derives dialect .slotSection input rest (.node .slotSection 0 children)
+      Derives .newspeak3 .slotSection input rest (.node .slotSection 0 children)
+  /-- `slotSection → "||" slotDefinition* "||"`, the simultaneous form in
+  NewspeakNext, whose delimiters are the token `||`
+  (`r[syntax.next.slot-section]`). -/
+  | slotSectionSimultaneousNext {input rest : List GrammarToken}
+      {children : DerivationForest}
+      (items : DerivesItems .newspeakNext
+        [.token .doubleBar, .many [.rule .slotDefinition], .token .doubleBar]
+        input rest children) :
+      Derives .newspeakNext .slotSection input rest (.node .slotSection 0 children)
   /-- `slotSection → expectedBar slotDefinition* expectedBar`, the
-  sequential form;
+  sequential form, `expectedBar` in NewspeakNext the token `|` alone
+  (`r[syntax.next.vertical-bar]`);
   that no simultaneous section nests within the limit from where it
   stands is `Valid`'s (`Placed`, decision 39). -/
   | slotSectionSequential {dialect : Dialect} {input rest : List GrammarToken}

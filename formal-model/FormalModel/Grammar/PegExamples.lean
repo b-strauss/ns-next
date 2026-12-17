@@ -51,6 +51,10 @@ def refusedUnder (result : ParseResult) (rule : RefusalRule) : Bool :=
 #guard refusedUnder (parse .newspeak3 .codeBody barPublicBarTokens) .slotDefinition
 #guard refusedUnder (parse .newspeakNext .codeBody nextTupleWithoutDotTokens) .nextTuple
 #guard refusedUnder (parse .newspeakNext .codeBody nextClosureWithoutBarTokens) .nextBlock
+#guard refusedUnder (parse .newspeakNext .codeBody nextClosureDoubleBarTokens) .nextBlock
+#guard refusedUnder (parse .newspeakNext .codeBody nextSimultaneousClosedByBarTokens)
+  .nextSlotSection
+#guard refusedUnder (parse .newspeakNext .codeBody barsApartTokens) .codeBody
 #guard refusedUnder (parse .newspeakNext .codeBody nextTupleAfterNameTokens) .type
 #guard refusedUnder (parse .newspeakNext .compilationUnit nextClassInParenthesesTokens)
   .nextClassDeclaration
@@ -277,6 +281,38 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard accepted s!"NewspeakNext class A \{ } \{ m: p <{repeated 128 "{"}A{repeated 128 "}"}> \{ } }"
 #guard module s!"NewspeakNext class A \{ } \{ m: p <{repeated 129 "{"}A{repeated 129 "}"}> \{ } }" ==
   .thrown .nestingLimit
+-- NewspeakNext's bars (`r[syntax.next.vertical-bar]`,
+-- `r[syntax.next.slot-section]`): a delimiter `|` is the token `|` alone
+-- and a simultaneous section's the token `||`; a `||` is never two bars.
+#guard accepted "NewspeakNext class A { || a = 1. b = 2. || } { }"
+#guard accepted "NewspeakNext class A { || || } { m { | | ^{:x | | t | t} } }"
+#guard accepted "NewspeakNext class A { } { m { || a = 1. || ^{:x | || b = x. || b} } }"
+#guard accepted "NewspeakNext class A { } { ||| o { ^a || b ||| c | d } || o { } | o { } }"
+#guard module "NewspeakNext class A { } { m { ^{:x || t | t} } }" == .thrown .nextBlock
+#guard module "NewspeakNext class A { } { m { | t || ^t } }" == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { || a = 1. | } { }" == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { } { m { || ^1 } }" == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { } { m { ^{:x | || x + 1} } }" == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { | | a | | } { }" == .thrown .nextClassBody
+#guard module "NewspeakNext class A { } { m { | | a | | ^a } }" == .thrown .nextMethod
+-- Newspeak3 still reads a `||` where a `|` is expected as two bars
+-- (`r[syntax.vertical-bar]`).
+#guard accepted "class A = ( | | a = 1. | | ) ( m = ( ^[:x || t | t] ) )"
+-- At the end of input, where a bar ends something.
+#guard module "NewspeakNext class A { || a = 1." == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { | a" == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { } { m { ^{:x" == .thrown .nextBlock
+#guard module "NewspeakNext class A { } { m { || a ||" == .thrown .nextMethod
+-- At the nesting limit, in a simultaneous section's initializer: 127
+-- parentheses and the number they hold stand at the 128th level, 128 at
+-- the 129th.
+#guard accepted s!"NewspeakNext class A \{ || a = {repeated 127 "("}1{repeated 127 ")"}. || } \{ }"
+#guard module s!"NewspeakNext class A \{ || a = {repeated 128 "("}1{repeated 128 ")"}. || } \{ }" ==
+  .thrown .nestingLimit
+#guard accepted (s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 127 "{:x | || a = "}" ++
+  s!"1{repeated 127 ". || a}"} } }")
+#guard module (s!"NewspeakNext class A \{ } \{ m \{ ^{repeated 128 "{:x | || a = "}" ++
+  s!"1{repeated 128 ". || a}"} } }") == .thrown .nestingLimit
 
 -- Nested parts that more than one alternative begins with, read once by
 -- the memoized interpreter (`PegMemo.lean`) and 2 to the depth times

@@ -344,7 +344,15 @@ Two decisions with the user on 2026-12-11:
   `whereClauseEntryColonsNext`, `r[syntax.next.type-parameters]`,
   `r[syntax.next.where-clause]`), the closers' and the type parameters'
   and where clauses' labels NewspeakNext's own, and a closing `>` that
-  splits nothing, missing labeled `syntax.next.closing-angle`. A production
+  splits nothing, missing labeled `syntax.next.closing-angle` -- and its
+  bars: a `||` split nowhere, so that `expectedBar` is the token `|`
+  alone, and the simultaneous slot section between two tokens `||`
+  (`slotSectionSimultaneousNext`, `r[syntax.next.slot-section]`,
+  `r[syntax.next.vertical-bar]`), the sequential section's constructor
+  shared with Newspeak3 and its PEG alternative labeled
+  `syntax.next.slot-section`; the two stay a labeled choice, as
+  Newspeak3's, so that the negative premise and the proofs over it hold
+  as they stand, the premise vacuous where no text begins both. A production
   only NewspeakNext reaches stands in Newspeak3's table too, since every
   production has an alternative in both, so the mixin applications have
   no production of their own: its superclass clause followed by `with`
@@ -1054,8 +1062,10 @@ reads from the rest of its characters (`r[syntax.closing-angle]`), the
 rest of `>|||` `||` and `|` (`splitClosingAngle_reads_its_rest`), and in
 NewspeakNext as nothing, since NewspeakNext splits no closing `>`
 (`r[syntax.next.closing-angle]`, `splitClosingAngle_none_in_newspeakNext`),
-and `splitDoubleBar`, a `||` read as `|` and the `|` `lex` reads after it
-(`r[syntax.vertical-bar]`), in both dialects, each rest read in the
+and `splitDoubleBar`, a `||` read in Newspeak3 as `|` and the `|` `lex`
+reads after it (`r[syntax.vertical-bar]`), and in NewspeakNext as
+nothing (`r[syntax.next.vertical-bar]`,
+`splitDoubleBar_none_in_newspeakNext`), each rest read in the
 module's dialect (`restRead`), as `Parser::take_closing_angle` and
 `Parser::take_bar` read it. The dialect is
 therefore a parameter of everything that reads a terminal -- `Matches`,

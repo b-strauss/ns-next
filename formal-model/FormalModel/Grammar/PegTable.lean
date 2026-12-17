@@ -217,6 +217,8 @@ production. -/
 -- spec: syntax.next.type-parameters
 -- spec: syntax.next.where-clause
 -- spec: syntax.next.closing-angle
+-- spec: syntax.next.slot-section
+-- spec: syntax.next.vertical-bar
 def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .compilationUnit =>
     let guard : PegExpression :=
@@ -353,12 +355,20 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .level (.rule .classDeclaration)]
   | .classSide => .star (.rule .method)
   | .slotSection =>
-    .labeledChoice [
-      .sequence [.terminal .expectedBar, .terminal .expectedBar, .star (.rule .slotDefinition),
-        .throwing (.terminal .expectedBar) .slotSection,
-        .throwing (.terminal .expectedBar) .slotSection],
-      .sequence [.terminal .expectedBar, .star (.rule .slotDefinition),
-        .throwing (.terminal .expectedBar) .slotSection]]
+    match dialect with
+    | .newspeak3 =>
+      .labeledChoice [
+        .sequence [.terminal .expectedBar, .terminal .expectedBar, .star (.rule .slotDefinition),
+          .throwing (.terminal .expectedBar) .slotSection,
+          .throwing (.terminal .expectedBar) .slotSection],
+        .sequence [.terminal .expectedBar, .star (.rule .slotDefinition),
+          .throwing (.terminal .expectedBar) .slotSection]]
+    | .newspeakNext =>
+      .labeledChoice [
+        .sequence [.token .doubleBar, .star (.rule .slotDefinition),
+          .throwing (.token .doubleBar) .nextSlotSection],
+        .sequence [.terminal .expectedBar, .star (.rule .slotDefinition),
+          .throwing (.terminal .expectedBar) .nextSlotSection]]
   | .slotDefinition =>
     .sequence [
       .choice [

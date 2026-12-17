@@ -106,8 +106,9 @@ asks for nothing to be decided (a long line left long).
 5. **Slots.** The opening and the closing bar each on their own line at +2,
    one slot per line at +4, each with its period; the access modifiers
    as written, and a simultaneous section's two bars `||` however
-   written, `| |` too -- a comment between them on a line of its own
-   between them (`r[syntax.vertical-bar]`); an initializer breaks by the
+   written, `| |` too in Newspeak3 -- a comment between them on a line
+   of its own between them (`r[syntax.vertical-bar]`); an initializer
+   breaks by the
    expression rules relative to its slot. An empty slot list (`| |`,
    `|| ||`) is dropped, unless a comment stands between its bars, and
    one kept so keeps its kind, a simultaneous one its `||` on each side.
@@ -379,7 +380,11 @@ asks for nothing to be decided (a long line left long).
     tuple type in brackets, laid out as Newspeak3's tuple and block types
     are, and `satisfies` where Newspeak3 writes `<:` before a bound
     (`r[syntax.next.type]`, `r[syntax.next.type-parameters]`,
-    `r[syntax.next.where-clause]`). A rule that names
+    `r[syntax.next.where-clause]`); a simultaneous section's delimiter
+    the one token `||`, which holds no comment, and a closure's
+    parameters' `|` apart from its temporaries' bar, which rule 5 puts
+    on a line of its own (`r[syntax.next.slot-section]`,
+    `r[syntax.next.vertical-bar]`). A rule that names
     `(`, `[` or `{` names the bracket in that role, and a method's
     opened-up body opens at the end of its pattern's line, `foo {`.
     Whether two tokens touching would lex as one is asked in the

@@ -1680,3 +1680,54 @@ fn a_newspeaknext_selectors_type_parameters_refuse_as_type_arguments_do() {
         "syntax.next.type",
     );
 }
+
+/// A NewspeakNext `||` is one token, never two `|`: where one `|` is
+/// expected it is refused, named as written, and two `|` apart never
+/// delimit a simultaneous section.
+// spec: syntax.next.vertical-bar
+// spec: syntax.next.block
+// spec: syntax.next.slot-section
+#[test]
+fn a_newspeaknext_double_bar_is_never_two_bars() {
+    let one_bar = "`||` stands where one `|` is expected: NewspeakNext reads `||` as one \
+                   token, never as two `|`";
+    assert_refused_exactly(
+        &in_next_class("m { ^{:x || t | t} }"),
+        one_bar,
+        "syntax.next.block",
+    );
+    assert_refused_exactly(
+        &in_next_class("m { | t || ^t }"),
+        one_bar,
+        "syntax.next.slot-section",
+    );
+    assert_refused_exactly(
+        "NewspeakNext\nclass A { || a = 1. | } { }",
+        "`|` stands where `||` ends a simultaneous slot section: NewspeakNext writes \
+         it as the one token `||`, never as two `|`",
+        "syntax.next.slot-section",
+    );
+    assert_refused_exactly(
+        &in_next_class("m { || a = 1. ^a }"),
+        "expected a slot name or `||` to end the simultaneous slot section, found Caret",
+        "syntax.next.slot-section",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A { | | a | | } { }",
+        "expected `.` between initializer expressions (§6.3)",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        &in_next_class("m { | | a | | ^a }"),
+        "expected `.` between statements, found Bar",
+        "syntax.next.method",
+    );
+}
+
+/// Newspeak3 still reads a `||` where a `|` is expected as two bars.
+// spec: syntax.vertical-bar
+#[test]
+fn a_newspeak3_double_bar_is_still_two_bars_where_a_bar_is_expected() {
+    assert_accepted("class A = () ( m = ( ^[:x || t | t] ) )");
+    assert_accepted("class A = ( | | a = 1. | | ) ( )");
+}

@@ -295,7 +295,7 @@ fn instance_side_body(dialect: Dialect, side: &ClassBody) -> Document {
         inner.push(tokens.next());
         inner.push(hard_line());
         inner.push(text("|"));
-        inner.push(slot_delimiter(bars - 1, &mut tokens));
+        inner.push(later_bars(dialect, bars, &mut tokens));
         let mut slots = Vec::new();
         for each in &side.header_slots {
             slots.push(on_its_line(
@@ -311,7 +311,7 @@ fn instance_side_body(dialect: Dialect, side: &ClassBody) -> Document {
         inner.push(indent(LEVEL, concat(slots)));
         inner.push(hard_line());
         inner.push(text("|"));
-        inner.push(slot_delimiter(bars - 1, &mut tokens));
+        inner.push(later_bars(dialect, bars, &mut tokens));
     }
     for each in &side.initializer_expressions {
         inner.push(on_its_line(
@@ -500,7 +500,8 @@ pub(super) fn code_body(dialect: Dialect, body: &CodeBody, in_block: bool) -> Bo
     let mut written = false;
     if bars_kept {
         let bars = bars_of(&body.temporaries, body.temporaries_delimiters);
-        lines.push(slot_delimiter(bars, &mut tokens));
+        lines.push(slot_delimiter(1, &mut tokens));
+        lines.push(later_bars(dialect, bars, &mut tokens));
         let mut temporaries = Vec::new();
         for each in &body.temporaries {
             temporaries.push(on_its_line(
@@ -514,7 +515,7 @@ pub(super) fn code_body(dialect: Dialect, body: &CodeBody, in_block: bool) -> Bo
         lines.push(indent(LEVEL, concat(temporaries)));
         lines.push(hard_line());
         lines.push(text("|"));
-        lines.push(slot_delimiter(bars - 1, &mut tokens));
+        lines.push(later_bars(dialect, bars, &mut tokens));
         written = true;
     }
     let count = body.statements.len();
@@ -715,6 +716,19 @@ fn slot_delimiter(bars: usize, tokens: &mut OwnTokens) -> Document {
         parts.push(text("|"));
     }
     concat(parts)
+}
+
+/// The bars of a slot section's delimiter after its first, whose token
+/// is counted with that bar: in Newspeak3 each its own token, as the
+/// parser splits a `||` (`r[syntax.vertical-bar]`); NewspeakNext's
+/// simultaneous delimiter is the one token `||`, its second bar counted
+/// with its first (`r[syntax.next.vertical-bar]`).
+fn later_bars(dialect: Dialect, bars: usize, tokens: &mut OwnTokens) -> Document {
+    if dialect.splits_double_bar() {
+        slot_delimiter(bars - 1, tokens)
+    } else {
+        text("|".repeat(bars - 1))
+    }
 }
 
 fn access_word(access: AccessModifier) -> &'static str {

@@ -17,7 +17,11 @@ NewspeakNext
 /// after `satisfies`, and every closing `>` apart from what follows it:
 /// Tally's type parameter, its slot's tuple type, the block type of its
 /// method's parameter and that method's where clause read as Newspeak3's
-/// types do and change nothing that runs.
+/// types do and change nothing that runs. A delimiter `|` is the token `|`
+/// alone and a simultaneous section's the token `||`: `main:` declares
+/// its temporaries simultaneously, the closure's parameter ends apart from
+/// its temporaries, and Box's binary method `|||` adds what `with` answers
+/// to its argument, which is zero.
 class DialectNewspeakNext extends Object new {} {
   class Counter {
     |
@@ -81,19 +85,27 @@ class DialectNewspeakNext extends Object new {} {
     public with {
       ^object.
     }
+
+    public ||| other {
+      ^object + other.
+    }
   }
 
   public main: platform args: arguments {
-    |
+    ||
       counter = Counter new.
       total ::= 0.
-    |
+    ||
     [1. 2. 3] do: {:index <Integer> |
-      total:: total + index.
+      |
+        step
+      |
+      step:: index.
+      total:: total + step.
       counter increment.
     }.
     total:: total + (Tally new add: 0 using: {:item <Integer> | item * 2}).
-    total:: total + Box extends with.
+    total:: total + (Box extends ||| Box extends with).
     platform transcript
         show: total printString;
         newLine;

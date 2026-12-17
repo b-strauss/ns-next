@@ -578,25 +578,30 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether two `|` stand at the cursor, as a simultaneous slot section
-    /// opens: `||`, or `|` and a `|` or `||` after it, whatever stands
-    /// between them (`r[syntax.vertical-bar]`).
+    /// opens: `||`, or in Newspeak3 `|` and a `|` or `||` after it,
+    /// whatever stands between them (`r[syntax.vertical-bar]`); in
+    /// NewspeakNext the token `||` alone (`r[syntax.next.vertical-bar]`).
     pub(super) fn at_two_bars(&self) -> bool {
         self.at_kind(TokenKind::DoubleBar)
-            || (self.at_kind(TokenKind::Bar)
+            || (self.dialect.splits_double_bar()
+                && self.at_kind(TokenKind::Bar)
                 && matches!(self.peek2(), TokenKind::Bar | TokenKind::DoubleBar))
     }
 
     /// Consumes the `|` the grammar expects at the cursor -- a block's
     /// parameters' end, a slot section's delimiter -- and answers it;
-    /// `None`, consuming nothing, when no bar stands there. A `||` is
-    /// split into its two `|`, the first consumed, as Bracha's grammar,
-    /// which has no `||` token, reads it (`r[syntax.vertical-bar]`); the
-    /// split is undone by [`Parser::restore`] when a speculative parse
-    /// made it, as [`Parser::take_closing_angle`]'s is.
+    /// `None`, consuming nothing, when no bar stands there. In Newspeak3 a
+    /// `||` is split into its two `|`, the first consumed, as Bracha's
+    /// grammar, which has no `||` token, reads it
+    /// (`r[syntax.vertical-bar]`); the split is undone by
+    /// [`Parser::restore`] when a speculative parse made it, as
+    /// [`Parser::take_closing_angle`]'s is. NewspeakNext splits nothing:
+    /// its delimiter `|` is the token `|` alone
+    /// (`r[syntax.next.vertical-bar]`).
     pub(super) fn take_bar(&mut self) -> Option<Token> {
         match self.peek() {
             TokenKind::Bar => Some(self.bump()),
-            TokenKind::DoubleBar => {
+            TokenKind::DoubleBar if self.dialect.splits_double_bar() => {
                 let start = self.current().span.start;
                 let bar = |offset: u32| Token {
                     kind: TokenKind::Bar,
@@ -610,12 +615,46 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Parser::take_bar`], refusing the text under `rule` where no bar
-    /// stands, as [`Parser::expect`] refuses a missing token.
+    /// stands, as [`Parser::expect`] refuses a missing token. A NewspeakNext
+    /// `||` there is named as written, its bars to be written apart
+    /// (`r[syntax.next.vertical-bar]`).
     pub(super) fn expect_bar(&mut self, rule: &'static str) -> Option<Token> {
-        match self.take_bar() {
-            Some(bar) => Some(bar),
-            None => self.expect(TokenKind::Bar, rule),
+        if let Some(bar) = self.take_bar() {
+            return Some(bar);
         }
+        if self.at_kind(TokenKind::DoubleBar) {
+            self.push_refusal(
+                self.current().span,
+                "`||` stands where one `|` is expected: NewspeakNext reads `||` as one \
+                 token, never as two `|`",
+                rule,
+            );
+            return None;
+        }
+        self.expect(TokenKind::Bar, rule)
+    }
+
+    /// The `||` that closes a NewspeakNext simultaneous slot section,
+    /// refusing the text under `r[syntax.next.slot-section]` where none
+    /// stands; a `|` there is named as written, the section's bars to be
+    /// written together (`r[syntax.next.vertical-bar]`).
+    pub(super) fn expect_double_bar(&mut self) -> Option<Token> {
+        if let Some(bars) = self.eat_token(TokenKind::DoubleBar) {
+            return Some(bars);
+        }
+        let token = self.current();
+        let message = if token.kind == TokenKind::Bar {
+            "`|` stands where `||` ends a simultaneous slot section: NewspeakNext \
+             writes it as the one token `||`, never as two `|`"
+                .to_string()
+        } else {
+            format!(
+                "expected `||` to end the simultaneous slot section, found {}",
+                self.found(token)
+            )
+        };
+        self.push_refusal(token.span, &message, NEXT_SLOT_SECTION);
+        None
     }
 
     /// The index of the first token past the binary selector that begins
@@ -763,6 +802,10 @@ impl<'a> Parser<'a> {
     // `parse_expression` and the full precedence ladder live in
     // `expression.rs`.
 }
+
+/// The rule a NewspeakNext slot section is refused under where its
+/// productions stop deriving (`r[syntax.next.slot-section]`).
+pub(super) const NEXT_SLOT_SECTION: &str = "syntax.next.slot-section";
 
 /// §4.1's reserved words, which no program may use as an ordinary identifier.
 /// The rule a reserved word where a name stands is refused under, a side

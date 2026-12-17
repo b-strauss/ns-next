@@ -33,8 +33,9 @@ end of the input. `closingAngle` is a `>`, or in Newspeak3 the first
 ([`syntax.closing-angle`](#r-syntax.closing-angle),
 [`syntax.next.closing-angle`](#r-syntax.next.closing-angle)), and
 `expectedBar`
-a `|`, or the first `|` of a `||`
-([`syntax.vertical-bar`](#r-syntax.vertical-bar)). `name` is an identifier --
+a `|`, or in Newspeak3 the first `|` of a `||`
+([`syntax.vertical-bar`](#r-syntax.vertical-bar),
+[`syntax.next.vertical-bar`](#r-syntax.next.vertical-bar)). `name` is an identifier --
 a reserved word among them, which is lexed as one
 ([`lex.reserved-words`](lexical-structure.md#r-lex.reserved-words)) and
 which [`syntax.reserved-word`](#r-syntax.reserved-word) refuses where it
@@ -552,17 +553,24 @@ are a labeled choice ([`syntax.peg`](#r-syntax.peg)), whose refusal
 where both fail, the simultaneous form's label, is never met: the
 simultaneous form throws only after its two bars, and from those the
 sequential form derives an empty section. So `[:x | || x + ]` is
-refused where the statement `x` ends.
+refused where the statement `x` ends. NewspeakNext writes the
+simultaneous section between two tokens `||` and the sequential one
+between two `|`, the token at the section's start deciding which it is
+([`syntax.next.slot-section`](#r-syntax.next.slot-section)).
 
 <!-- generated: syntax.slot-section -->
 ```text
-slotSection → expectedBar expectedBar slotDefinition* expectedBar expectedBar
-            | expectedBar slotDefinition* expectedBar
+slotSection (Newspeak3) → expectedBar expectedBar slotDefinition* expectedBar expectedBar
+                        | expectedBar slotDefinition* expectedBar
+slotSection (NewspeakNext) → "||" slotDefinition* "||"
+                           | expectedBar slotDefinition* expectedBar
 ```
 
 ```text
-slotSection ← expectedBar expectedBar slotDefinition* expectedBar^syntax.slot-section expectedBar^syntax.slot-section
-              /{L} expectedBar slotDefinition* expectedBar^syntax.slot-section
+slotSection (Newspeak3) ← expectedBar expectedBar slotDefinition* expectedBar^syntax.slot-section expectedBar^syntax.slot-section
+                          /{L} expectedBar slotDefinition* expectedBar^syntax.slot-section
+slotSection (NewspeakNext) ← "||" slotDefinition* "||"^syntax.next.slot-section
+                             /{L} expectedBar slotDefinition* expectedBar^syntax.next.slot-section
 ```
 <!-- end generated -->
 
@@ -1022,12 +1030,9 @@ them and writes the empty section `||`, and `||` and `| |` delimit a
 simultaneous section alike, `( | | a = 1. | | ^a )`; `[:x |||| y = 1. ||
 y]` is refused, its bars after the parameters' an empty section and a `|`
 no statement begins with, and so is `[:x || x]`, whose second bar opens a
-section never closed. In NewspeakNext, whose lexer reads three bars or
-more as one binary selector
-([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)),
-`[:x ||| x]` is refused, a selector standing where the `|` is expected,
-and `[:x || t | t]` reads as in Newspeak3. Nowhere else is a `||` split:
-where a binary selector stands it is one
+section never closed. This is Newspeak3's: NewspeakNext reads no `||`
+as two `|` ([`syntax.next.vertical-bar`](#r-syntax.next.vertical-bar)).
+Nowhere else is a `||` split: where a binary selector stands it is one
 ([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)), `a || b`.
 Bracha's canonical grammar has no `||` token: its `vbar` is one character,
 whitespace allowed before it, and `blockParameters`, `seqSlotDecls` and
@@ -1220,7 +1225,9 @@ delimiter ([`syntax.slot-section`](#r-syntax.slot-section)), `||` is
 two bars ([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
 `|| a = b ||| c. ||` declares the slot `a`, initialized to `b ||| c`,
 and a code body that begins with `|||` begins with an empty slot
-section and a `|` no statement begins with, and is refused. In
+section and a `|` no statement begins with, and is refused; NewspeakNext
+splits no `||` there
+([`syntax.next.vertical-bar`](#r-syntax.next.vertical-bar)). In
 NewspeakNext the lexer reads such a run as one binary selector already
 ([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)),
 so the token `||` never touches a special character there and this
@@ -1500,9 +1507,11 @@ optional type annotation, the last followed by `|` -- a code body, and
 `]`: `[:each | each + 1]`, `[:x :y | | sum | sum:: x + y. sum]`, `[]`,
 in Newspeak3; NewspeakNext writes it in braces, a closure
 ([`syntax.next.block`](#r-syntax.next.block)).
-The parameters' `|` may be the first bar of a `||`
+The parameters' `|` may be the first bar of a `||` in Newspeak3
 ([`syntax.vertical-bar`](#r-syntax.vertical-bar)):
-`[:x || sum | sum:: x. sum]`.
+`[:x || sum | sum:: x. sum]`; NewspeakNext writes the two bars apart,
+`{:x | | sum | sum:: x. sum}`
+([`syntax.next.vertical-bar`](#r-syntax.next.vertical-bar)).
 
 <!-- generated: syntax.block -->
 ```text
@@ -1774,8 +1783,48 @@ apart is accepted, `| count <Integer> = 1. |`, `{:x <A> | x}`; nested
 patterns close with `> >`, `<x: <y: 1> >`, where `<x: <y: 1>>` is
 refused. The lexer reads `>>` as one binary selector in both dialects
 ([`lex.binary-selector`](lexical-structure.md#r-lex.binary-selector)),
-so that `a >> b` sends `>>`; a `||` where a `|` is expected is still
-read as two `|` ([`syntax.vertical-bar`](#r-syntax.vertical-bar)).
+so that `a >> b` sends `>>`; NewspeakNext splits no `||` either
+([`syntax.next.vertical-bar`](#r-syntax.next.vertical-bar)).
+
+r[syntax.next.vertical-bar]
+NewspeakNext splits no `||`: where the grammar expects a `|` -- a
+closure's parameters' end, a sequential slot section's delimiters --
+the `|` is the token `|` alone, and a simultaneous slot section's
+delimiters are the token `||`
+([`syntax.next.slot-section`](#r-syntax.next.slot-section)); the split
+of [`syntax.vertical-bar`](#r-syntax.vertical-bar) and the join of
+[`syntax.double-bar-selector`](#r-syntax.double-bar-selector) are
+Newspeak3's, NewspeakNext's lexer reading a run of bars as one token
+already
+([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)).
+So a closure's parameters end apart from its temporaries,
+`{:x | | t | t}`, and an empty sequential section is two `|` apart,
+`| | ^1`. A `||` where one `|` is expected is refused under the rule of
+what the `|` ends, named as written: `{:x || t | t}` under
+[`syntax.next.block`](#r-syntax.next.block), `| t || ^t` under
+[`syntax.next.slot-section`](#r-syntax.next.slot-section). A bar written
+as a binary selector or a binary method's name is the token the lexer
+reads, `a || b`, `a ||| b`, and the member `||| other { ^other }` a
+binary method, since no slot section stands among a class's members.
+
+r[syntax.next.slot-section]
+A slot section is a simultaneous one, between two tokens `||`, or a
+sequential one, between two tokens `|`, its form decided by the token
+it begins with, and nothing else is a slot section:
+`|| a = 1. b = 2. ||`, `|| ||`, `| a = 1. b |`, `| |`. Two `|` apart
+delimit no simultaneous section, so `| | a | |` is an empty sequential
+section followed by what is refused where it stands, the statement `a`
+and a `|`. A slot section its productions stop deriving is refused
+under this rule where its closing delimiter is expected: `|| a = 1. |`,
+`|| ^1`, `| t || ^t`; a `||` at a code body's start opens a
+simultaneous section, which no reading as an empty sequential one and
+a statement replaces, so that `{:x | || x + 1}` is refused where the
+`+` stands. The two forms are a labeled choice, as Newspeak3's are
+([`syntax.slot-section`](#r-syntax.slot-section)), but no text begins
+both, so that what the first alternative throws -- its closing `||`'s
+label, a slot definition's, or the nesting limit's
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)) -- is the refusal,
+the second deriving nothing from a `||`.
 
 r[syntax.next.unreserved-word]
 NewspeakNext's words `class`, `public`, `protected`, `private`, `lazy`,

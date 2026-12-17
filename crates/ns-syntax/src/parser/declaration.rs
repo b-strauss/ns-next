@@ -739,10 +739,16 @@ impl<'a> Parser<'a> {
     /// the empty section and leave `simSlotDecls` unreachable.) The reading
     /// a section takes is kept (`Parser::slot_section_readings`), so that a
     /// nest of sections whose simultaneous reading fails is not read both
-    /// ways again at each level of it.
+    /// ways again at each level of it. NewspeakNext decides by the token
+    /// at the cursor: `||` opens a simultaneous section and `|` a
+    /// sequential one, neither ever read the other way
+    /// (`r[syntax.next.slot-section]`).
     pub(crate) fn parse_slot_declarations(&mut self) -> (Vec<SlotDeclaration>, Option<Delimiters>) {
         if !self.at_two_bars() {
             return self.parse_slot_section(false);
+        }
+        if !self.dialect.splits_double_bar() {
+            return self.parse_slot_section(true);
         }
         let start = self.current().span.start;
         let bound = self
@@ -783,16 +789,29 @@ impl<'a> Parser<'a> {
 
     /// One section, opened and closed by two bars when `simultaneous`, by
     /// one otherwise. A simultaneous section's delimiter spans both its
-    /// bars, and whatever stands between them.
+    /// bars, and whatever stands between them; NewspeakNext's is the
+    /// token `||` (`r[syntax.next.slot-section]`).
     fn parse_slot_section(
         &mut self,
         simultaneous: bool,
     ) -> (Vec<SlotDeclaration>, Option<Delimiters>) {
-        let Some(first) = self.take_bar() else {
+        let newspeak_next = !self.dialect.splits_double_bar();
+        let section_rule = self
+            .dialect
+            .rule_of("syntax.slot-section", super::NEXT_SLOT_SECTION);
+        let first = if simultaneous && newspeak_next {
+            self.eat_token(TokenKind::DoubleBar)
+        } else {
+            self.take_bar()
+        };
+        let Some(first) = first else {
             return (Vec::new(), None);
         };
         let mut open = first.span;
-        if simultaneous && let Some(second) = self.expect_bar("syntax.slot-section") {
+        if simultaneous
+            && !newspeak_next
+            && let Some(second) = self.expect_bar("syntax.slot-section")
+        {
             open = open.merge(second.span);
         }
         let mut slots = Vec::new();
@@ -810,12 +829,21 @@ impl<'a> Parser<'a> {
                 // definition's label; with none, no slot definition
                 // begins and the section's closing bar is met
                 // (`r[syntax.slot-section]`).
-                let rule = if access.is_some() {
-                    "syntax.slot-definition"
-                } else {
-                    "syntax.slot-section"
+                // NewspeakNext names the delimiter it expects there.
+                let (rule, message) = match (access, newspeak_next) {
+                    (Some(_), _) => ("syntax.slot-definition", "expected a slot name".to_string()),
+                    (None, false) => (section_rule, "expected a slot name".to_string()),
+                    (None, true) => (
+                        section_rule,
+                        format!(
+                            "expected a slot name or `{}` to end the {}slot section, found {}",
+                            if simultaneous { "||" } else { "|" },
+                            if simultaneous { "simultaneous " } else { "" },
+                            self.found(token)
+                        ),
+                    ),
                 };
-                self.push_refusal(token.span, "expected a slot name", rule);
+                self.push_refusal(token.span, &message, rule);
                 // The section's close stays for `expect` below, and an
                 // owner's bracket for its owner; a token the skip refuses
                 // that is neither is taken, so the loop always moves on.
@@ -881,9 +909,11 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
         }
-        let mut close = self
-            .expect_bar("syntax.slot-section")
-            .map(|token| token.span);
+        if simultaneous && newspeak_next {
+            let close = self.expect_double_bar().map(|token| token.span);
+            return (slots, Some(Delimiters { open, close }));
+        }
+        let mut close = self.expect_bar(section_rule).map(|token| token.span);
         if simultaneous
             && let Some(first) = close
             && let Some(second) = self.expect_bar("syntax.slot-section")

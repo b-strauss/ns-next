@@ -536,19 +536,19 @@ theorem angleEqualsAtSixteen :
       some (⟨.greaterThan, ">", 16, 17, true⟩, [⟨.equals, "=", 17, 18, true⟩]) := by
   decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.vertical-bar
-theorem doubleBarAtSix (dialect : Dialect) :
-    splitDoubleBar dialect ⟨.doubleBar, "||", 6, 8, false⟩ =
+theorem doubleBarAtSix :
+    splitDoubleBar .newspeak3 ⟨.doubleBar, "||", 6, 8, false⟩ =
       some (⟨.bar, "|", 6, 7, false⟩, [⟨.bar, "|", 7, 8, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.vertical-bar
-theorem doubleBarAtZero (dialect : Dialect) :
-    splitDoubleBar dialect ⟨.doubleBar, "||", 0, 2, false⟩ =
+theorem doubleBarAtZero :
+    splitDoubleBar .newspeak3 ⟨.doubleBar, "||", 0, 2, false⟩ =
       some (⟨.bar, "|", 0, 1, false⟩, [⟨.bar, "|", 1, 2, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
@@ -557,12 +557,12 @@ theorem angleDoubleBarAtSeven :
       some (⟨.greaterThan, ">", 7, 8, true⟩, [⟨.doubleBar, "||", 8, 10, true⟩]) := by
   decide +kernel
 
-/-- A split the texts need, the same in either dialect, decided by evaluation. -/
+/-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.vertical-bar
-theorem doubleBarAtEight (dialect : Dialect) :
-    splitDoubleBar dialect ⟨.doubleBar, "||", 8, 10, true⟩ =
+theorem doubleBarAtEight :
+    splitDoubleBar .newspeak3 ⟨.doubleBar, "||", 8, 10, true⟩ =
       some (⟨.bar, "|", 8, 9, true⟩, [⟨.bar, "|", 9, 10, true⟩]) := by
-  cases dialect <;> decide +kernel
+  decide +kernel
 
 /-- A split the texts need, Newspeak3's, decided by evaluation. -/
 -- spec: syntax.closing-angle
@@ -594,13 +594,13 @@ theorem angleAngleAtFourteen :
 
 /-- Brings every split the texts need into the context, where the search
 and the inversion find them. -/
-macro "use_splits" dialect:term : tactic => `(tactic| (
+macro "use_splits" : tactic => `(tactic| (
     have := angleBarAtSixteen
     have := angleEqualsAtSixteen
-    have := doubleBarAtSix $dialect
-    have := doubleBarAtZero $dialect
+    have := doubleBarAtSix
+    have := doubleBarAtZero
     have := angleDoubleBarAtSeven
-    have := doubleBarAtEight $dialect
+    have := doubleBarAtEight
     have := angleEqualsAtThirteen
     have := angleAngleAtNine
     have := angleAngleAngleAtThirteen
@@ -1094,8 +1094,8 @@ theorem block_double_bar_has_no_simultaneous_section (dialect : Dialect) :
       ⟨.endOfInput, "", 15, 15, true⟩]
       after (.node .slotSection 0 children) := by
   rintro ⟨after, children, derivation⟩
-  use_splits dialect
-  refute_derivation
+  use_splits
+  cases dialect <;> refute_derivation
 
 /-- `[:x | || x + 1]` is a block with an empty temporary section
 (`r[syntax.slot-section]`): the simultaneous form derives nothing from
@@ -1107,7 +1107,7 @@ the split of decision 28. -/
 theorem block_double_bar_is_empty_temporaries : Valid .newspeak3 .codeBody blockDoubleBarTokens blockDoubleBarTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 15, 15, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold blockDoubleBarTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_of_premise_sites (sites := [(.slotSection, blockDoubleBarTokens.drop 4)])
     (by decide +kernel) (by simpa [blockDoubleBarTokens] using block_double_bar_has_no_simultaneous_section .newspeak3)
@@ -1120,7 +1120,7 @@ derives the declaration. -/
 theorem class_pair_has_binary_factory : Valid .newspeak3 .compilationUnit classPairTokens classPairTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 37, 37, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold classPairTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
@@ -1133,7 +1133,7 @@ theorem class_pair_factory_reading (level depth : Nat) :
       [⟨.endOfInput, "", 37, 37, true⟩] classPairDeclaration depth := by
   refine ⟨?_, placed_without_premises (by decide +kernel)⟩
   unfold classPairTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
 
 /-- `class Pair = other = Object new () ()` read without a factory is not
@@ -1204,7 +1204,7 @@ without derives it. -/
 theorem class_superclass_sends_equals : Valid .newspeak3 .compilationUnit classSuperclassSendTokens classSuperclassSendTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 29, 29, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold classSuperclassSendTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_of_premise_sites (sites := [(.classDeclaration, classSuperclassSendTokens)])
     (by decide +kernel) (by simpa using class_superclass_send_has_no_factory_reading .newspeak3)
@@ -1237,8 +1237,8 @@ theorem temporary_typed_has_no_simultaneous_section (dialect : Dialect) :
       ⟨.endOfInput, "", 24, 24, true⟩]
       after (.node .slotSection 0 children) := by
   rintro ⟨after, children, derivation⟩
-  use_splits dialect
-  refute_derivation
+  use_splits
+  cases dialect <;> refute_derivation
 
 /-- `| count <Integer>| count`: the type's closing `>` is the first
 character of `>|` (`r[syntax.closing-angle]`), and the `|` it leaves
@@ -1248,7 +1248,7 @@ closes the temporary section. -/
 theorem temporary_section_closed_by_split_angle : Valid .newspeak3 .codeBody temporaryTypedTokens temporaryTypedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 24, 24, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold temporaryTypedTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_of_premise_sites (sites := [(.slotSection, temporaryTypedTokens)])
     (by decide +kernel) (by simpa [temporaryTypedTokens] using temporary_typed_has_no_simultaneous_section .newspeak3)
@@ -1260,7 +1260,7 @@ the block's parameters (`r[syntax.closing-angle]`). -/
 theorem block_parameters_closed_by_split_angle : Valid .newspeak3 .codeBody blockParameterTypedTokens blockParameterTypedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 25, 25, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold blockParameterTypedTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
@@ -1280,8 +1280,8 @@ theorem temporary_initialized_has_no_simultaneous_section (dialect : Dialect) :
       ⟨.endOfInput, "", 23, 23, true⟩]
       after (.node .slotSection 0 children) := by
   rintro ⟨after, children, derivation⟩
-  use_splits dialect
-  refute_derivation
+  use_splits
+  cases dialect <;> refute_derivation
 
 /-- `| count <Integer>= 1. |`: the `=` the type's split `>=` leaves
 initializes the temporary (`r[syntax.closing-angle]`). -/
@@ -1290,7 +1290,7 @@ initializes the temporary (`r[syntax.closing-angle]`). -/
 theorem temporary_initialized_after_split_angle : Valid .newspeak3 .codeBody temporaryTypedInitializedTokens temporaryTypedInitializedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 23, 23, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold temporaryTypedInitializedTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_of_premise_sites (sites := [(.slotSection, temporaryTypedInitializedTokens)])
     (by decide +kernel) (by simpa [temporaryTypedInitializedTokens] using
@@ -1306,7 +1306,7 @@ character of `>||`, whose `||` is the two bars that close it
 theorem simultaneous_section_closed_by_splits : Valid .newspeak3 .codeBody simultaneousTypedTokens simultaneousTypedTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 10, 10, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold simultaneousTypedTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
@@ -1319,7 +1319,7 @@ theorem simultaneous_section_reading (level depth : Nat) :
       [⟨.endOfInput, "", 10, 10, true⟩] simultaneousTypedSection depth := by
   refine ⟨?_, placed_without_premises (by decide +kernel)⟩
   unfold simultaneousTypedTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
 
 /-- `|| a <A>||` read with a sequential slot section is not valid
@@ -1348,7 +1348,7 @@ theorem return_type_closed_by_split_angle :
       WellFormed returnTypeMethodTree := by
   refine ⟨?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold returnTypeMethodTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
 
 /-- `<x: <y: 1>>`: the inner pattern's closing `>` is the first character
@@ -1359,7 +1359,7 @@ of `>>`, and the `>` it leaves closes the outer one
 theorem pattern_two_deep_closed_by_split : Valid .newspeak3 .codeBody patternTwoDeepTokens patternTwoDeepTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 11, 11, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold patternTwoDeepTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
@@ -1370,7 +1370,7 @@ pattern (`r[syntax.closing-angle]`). -/
 theorem pattern_three_deep_closed_by_splits : Valid .newspeak3 .codeBody patternThreeDeepTokens patternThreeDeepTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 16, 16, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold patternThreeDeepTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
@@ -1439,7 +1439,7 @@ clause `p = outer[T] B`, the superclass `p` sent `=` with the outer send
 theorem outer_typed_superclass_sends_equals : Valid .newspeak3 .compilationUnit outerTypedSuperclassTokens outerTypedSuperclassTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 30, 30, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold outerTypedSuperclassTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_of_premise_sites (sites := [(.classDeclaration, outerTypedSuperclassTokens)])
     (by decide +kernel) (by simpa using outer_typed_superclass_has_no_factory_reading .newspeak3)
@@ -1454,7 +1454,7 @@ messages after it are any primary's, its cascade included. -/
 theorem super_cascade : Valid .newspeak3 .codeBody superCascadeTokens superCascadeTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 14, 14, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold superCascadeTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
@@ -1466,7 +1466,7 @@ primary and the messages after it are any primary's. -/
 theorem outer_cascade : Valid .newspeak3 .codeBody outerCascadeTokens outerCascadeTree := by
   refine ⟨rfl, ⟨.endOfInput, "", 16, 16, true⟩, rfl, ?_, ?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold outerCascadeTokens
-  use_splits .newspeak3
+  use_splits
   derive_tree
   exact placed_without_premises (by decide +kernel)
 
@@ -1704,6 +1704,76 @@ theorem next_object_before_brace_names_nothing (tree : DerivationTree) :
     ¬ Valid .newspeakNext .compilationUnit nextObjectArgumentTokens tree := by
   rintro ⟨_, last, _, derivation, _⟩
   unfold nextObjectArgumentTokens at derivation
+  refute_derivation
+
+/-- The terminals of `{:x || t | t}`. -/
+def nextClosureDoubleBarTokens : List GrammarToken :=
+  [⟨.leftBrace, "{", 0, 1, false⟩,
+    ⟨.colon, ":", 1, 2, true⟩,
+    ⟨.identifier, "x", 2, 3, true⟩,
+    ⟨.doubleBar, "||", 4, 6, false⟩,
+    ⟨.identifier, "t", 7, 8, false⟩,
+    ⟨.bar, "|", 9, 10, false⟩,
+    ⟨.identifier, "t", 11, 12, false⟩,
+    ⟨.rightBrace, "}", 12, 13, true⟩,
+    ⟨.endOfInput, "", 13, 13, true⟩]
+
+/-- A NewspeakNext closure's parameters end at the token `|` alone
+(`r[syntax.next.vertical-bar]`): `{:x || t | t}`, which Newspeak3 reads
+as `[:x | | t | t]`, is no code body, since NewspeakNext splits no `||`
+where a `|` is expected. -/
+-- spec: syntax.next.vertical-bar
+-- spec: syntax.next.block
+theorem next_closure_double_bar_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody nextClosureDoubleBarTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextClosureDoubleBarTokens at derivation
+  refute_derivation
+
+/-- The terminals of `| | a | | ^a`. -/
+def barsApartTokens : List GrammarToken :=
+  [⟨.bar, "|", 0, 1, false⟩,
+    ⟨.bar, "|", 2, 3, false⟩,
+    ⟨.identifier, "a", 4, 5, false⟩,
+    ⟨.bar, "|", 6, 7, false⟩,
+    ⟨.bar, "|", 8, 9, false⟩,
+    ⟨.caret, "^", 10, 11, false⟩,
+    ⟨.identifier, "a", 11, 12, true⟩,
+    ⟨.endOfInput, "", 12, 12, true⟩]
+
+/-- Two `|` apart delimit no NewspeakNext simultaneous section
+(`r[syntax.next.slot-section]`): `| | a | | ^a`, a simultaneous section
+in Newspeak3, is an empty sequential section and the statement `a`,
+followed by bars no statement takes, and so no code body. -/
+-- spec: syntax.next.slot-section
+-- spec: syntax.next.vertical-bar
+theorem next_bars_apart_delimit_no_simultaneous_section (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody barsApartTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold barsApartTokens at derivation
+  refute_derivation
+
+/-- The terminals of `|| a = 1. | ^a`. -/
+def nextSimultaneousClosedByBarTokens : List GrammarToken :=
+  [⟨.doubleBar, "||", 0, 2, false⟩,
+    ⟨.identifier, "a", 3, 4, false⟩,
+    ⟨.equals, "=", 5, 6, false⟩,
+    ⟨.decimalNumber, "1", 7, 8, false⟩,
+    ⟨.dot, ".", 8, 9, true⟩,
+    ⟨.bar, "|", 10, 11, false⟩,
+    ⟨.caret, "^", 12, 13, false⟩,
+    ⟨.identifier, "a", 13, 14, true⟩,
+    ⟨.endOfInput, "", 14, 14, true⟩]
+
+/-- A NewspeakNext simultaneous section ends at the token `||`
+(`r[syntax.next.slot-section]`): `|| a = 1. | ^a` is no code body, the
+`|` standing where the `||` is expected, and a `||` opening no empty
+sequential section. -/
+-- spec: syntax.next.slot-section
+theorem next_simultaneous_closed_by_bar_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody nextSimultaneousClosedByBarTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextSimultaneousClosedByBarTokens at derivation
   refute_derivation
 
 end FormalModel.Grammar.Examples
