@@ -514,6 +514,7 @@ impl<'a> Parser<'a> {
     /// `speculative_member_end`'s parse, at the member start.
     fn clean_member_end(&mut self) -> Option<u32> {
         let diagnostics = self.diagnostics.len();
+        let start_position = self.position;
         if self.at_nested_class() {
             let class = self.parse_class_declaration();
             if self.clean_since(diagnostics) {
@@ -523,8 +524,16 @@ impl<'a> Parser<'a> {
             }
             // For the editor a Newspeak3 nested class whose header closed
             // clean and whose instance side opened is a member however its
-            // members are damaged: `) (` stands in no statement, so no
-            // reading takes the class into the statement above it.
+            // members are damaged, where no statement reads it: where a
+            // statement may begin, or where its header is no expression,
+            // empty or holding a slot section, so that `class Foo = () (`
+            // after an operand continues no statement. After an operand a
+            // header that is an expression makes `class` a unary message:
+            // `self class name = (self other)` above `(x foo: 1)` is a
+            // statement that lost its `.`.
+            let header = &class.instance_side;
+            let header_is_expression =
+                header.slot_delimiters.is_none() && !header.initializer_expressions.is_empty();
             let body_open = class
                 .instance_side
                 .members_delimiters
@@ -536,6 +545,7 @@ impl<'a> Parser<'a> {
                 .min();
             return (self.dialect == Dialect::Newspeak3
                 && !self.keeps_dropped_failure
+                && (self.statement_may_begin_at(start_position) || !header_is_expression)
                 && body_open
                     .zip(first_failure)
                     .is_some_and(|(open, failure)| open < failure))
@@ -3243,6 +3253,11 @@ impl FreeClosers {
             .get(index + 1)
             .copied()
             .unwrap_or(self.kinds.len())
+    }
+
+    /// How many tokens the table holds.
+    pub(super) fn token_count(&self) -> usize {
+        self.kinds.len()
     }
 
     /// The index of the bracket whose group the closer at `index` closes.

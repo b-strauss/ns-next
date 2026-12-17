@@ -1235,11 +1235,18 @@ them, since an editor shows each where it stands.
    begins with, so a method that took its side's `}` leaves the class
    side the class's. A `: {` is no class side by its tokens alone: a
    block type whose parameter is a block type, `{:{:Integer} :{:Integer}
-   | Integer}`, holds one, the `}` before it closing a type's group --
-   one whose opening bracket follows the `<` that opens a type, or the
-   `:` of a block type's parameter, itself right after a type group's
-   opening bracket or after another such parameter's type
-   (`Parser::type_group`). A class side's `:` follows a side's `}`, so
+   | Integer}`, holds one, the `}` before it closing a type's group
+   (`Parser::type_group`): every group inside an open `<…>`, the type
+   grammar's only brackets -- a `<` whose `>` at its level follows
+   before anything no type holds, a name, a `:`, a bar, a `,` and
+   groups being what one holds, so that a comparison's `<` opens none
+   -- and every group inside a type's group, as each of
+   `<{:Integer :{:Integer} :{:Integer} | Integer}>`'s, `List[Integer]`'s
+   and `<[:Integer :(Integer | String) | Integer]>`'s; and a block type
+   parameter's, whose opening bracket follows a `:` right after a
+   group's opening bracket or a type group's closer, which keeps it a
+   type's where a stray closer cut it off from its `<`. A class side's
+   `:` follows a side's `}`, so
    `} : {` after a nested class's class side is the class side of the
    class around it. Closers between a class side's `:` and its opening
    bracket, `} : } {`, are surplus: refused, passed over, and the group
@@ -1264,7 +1271,8 @@ them, since an editor shows each where it stands.
    text and the member heads it holds, by its tokens and never by its
    layout, each question answered once and kept -- a header's end, a
    class side's start at each `:` for the side being read, whether a
-   group is a type's, where a slot an initializer swallowed begins --
+   group is a type's, where a slot an initializer swallowed begins,
+   whether a statement may begin at a token --
    and every reader asks the skeleton: the header's reader, both side
    loops, a skip, the enclosing side's check, the members after the
    top-level class and the slot readers. A side's end is its free
@@ -1278,7 +1286,13 @@ them, since an editor shows each where it stands.
    side, the heads before it the header's initializer expressions -- or
    else before the first member's head at its top level, or the empty
    group right before that head, an empty instance side
-   (`Parser::header_end`). The level is the header's from where its
+   (`Parser::header_end`). A side's first token begins its first member,
+   so only a group whose content begins with a member's head is a side;
+   a group whose content begins otherwise, `(x + ( m = ( ^1 ) ) …`, or a
+   closure with parameters, `x do: { :a | a`, and a bracket the text
+   leaves open with no closer of its kind hold nothing past the header's
+   end: the walk goes on inside them, where the instance side ends the
+   header. The level is the header's from where its
    initializer expressions begin -- the level around the class where
    the text lost the header's opening bracket -- and ends at the next
    nested class, whose groups are its own, so a run of damaged headers
@@ -1304,8 +1318,14 @@ them, since an editor shows each where it stands.
    the class may hold, which holds it and what follows
    (`Parser::at_member_of_enclosing_side`). For the editor a Newspeak3
    nested class whose header closes clean and whose instance side opens
-   is a member however damaged its members are, since `) (` continues no
-   statement: the method above it, left open, ends there
+   is a member however damaged its members are where no statement reads
+   it: where a statement may begin -- after a group's opening bracket, a
+   `.` or a bar (`Parser::statement_may_begin_at`) -- or where its header
+   is no expression, empty or holding a slot section. After an operand,
+   `class` is a unary message's selector where the header can be an
+   expression: `x:: self class name = (self other)` above
+   `(x foo: 1) printString.` is a statement that lost its `.`, not a
+   class `name`. The method above such a class, left open, ends there
    (`clean_member_end`). On the top-level class's
    class side, which no side surrounds, such a member is the class's
    instance side's. Nothing stands after the top-level class, so the
@@ -1470,7 +1490,8 @@ each method's closer away, and take away each class header's closer,
 each class side's closer, the header closers of each two nested classes
 of one side together and the `.` after each header slot's initializer,
 replace each header's closer with an unfinished expression, `x +` and
-`x at:`, and put a stray closer before each class side's opening
+`x at:`, and with one that leaves a bracket open as well, `(x +`, a block
+or a closure with a parameter and a tuple, and put a stray closer before each class side's opening
 bracket,
 over the goldens of the syntax and the fixtures `parse` accepts,
 NewspeakNext's but for object literals, and modules written for them,
@@ -1484,8 +1505,11 @@ test (`damage_of`, `class_damage_of`, `check_damage`): an opening
 bracket taken away in a nested class, whose closer then closes the
 method early, so that the members after it may stand in the side or the
 enclosing side but must stand in one, and a member left free stands in
-its place or one class out or in as the two readings give it, never on
-its class's other side (`may_move`); a body left open in the last
+its place or where the damage's other reading puts it (`may_move`): a
+closer the damage makes surplus reads every member after it one class
+out, without the innermost class around both the damage and the
+member, on the same side, and a closer the damage takes away reads the
+member right after the damaged class on that class's class side; a body left open in the last
 member of a nested class's instance side with no class side after it,
 which takes the side's closer, its missing closer anywhere up to the end
 of the text; in the last method of a nested class's class side, the

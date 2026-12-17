@@ -1663,6 +1663,184 @@ fn parse_names_an_object_literals_gap_once() {
     }
 }
 
+/// The skeleton decides by the text's structure, never by a token's
+/// shape. `class` after an operand is a unary message's selector where
+/// the header after it can be an expression, so a statement that lost its
+/// `.` stays one, its first diagnostic the missing `.`; where the header
+/// is empty no statement reads it, and the class stands. A bracket a
+/// damaged header leaves open holds nothing past the header's end, and a
+/// group whose content begins with no member is no side. A type's group
+/// is any group inside an open `<…>`, so no class side begins inside a
+/// block type whose parameters' types are names.
+// spec: syntax.class-header
+// spec: syntax.class-side
+// spec: syntax.method
+// spec: syntax.next.class-body
+#[test]
+fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
+    let cases = [
+        (
+            indoc! {"
+                class A = () (
+                  m = (
+                    | x |
+                    x:: self class name = (self other)
+                    (x foo: 1) printString.
+                    ^x
+                  )
+                  z = ( ^3 )
+                )
+            "},
+            "A||[m, z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^self class name = (1) (2) )
+                  z = ( ^3 )
+                )
+            "},
+            "A||[m, z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^[ :x | x
+                  class Foo = () ( bad = ( ^1 + ) good = ( ^2 ) )
+                  z = ( ^3 )
+                )
+            "},
+            "A||[m, Foo||[bad, good], z]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class G {
+                    | x = 1. |
+                    (x +
+                  {
+                    m { ^1 }
+                  }
+                  z { ^2 }
+                  w { ^3 }
+                }
+            "},
+            "A||[G|x|[m], z, w]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class G {
+                    | x = 1. |
+                    x do: { :a | a
+                  {
+                    m { ^1 }
+                  }
+                  z { ^2 }
+                  w { ^3 }
+                }
+            "},
+            "A||[G|x|[m], z, w]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | x = 1. |
+                    x do: [ :a | a
+                  (
+                    m = ( ^1 )
+                  )
+                  z = ( ^2 )
+                  w = ( ^3 )
+                )
+            "},
+            "A||[G|x|[m], z, w]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | x = 1. |
+                    (x +
+                  (
+                    m = ( ^1 )
+                  )
+                  z = ( ^2 )
+                  w = ( ^3 )
+                )
+            "},
+            "A||[G|x|[m], z, w]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {
+                  | x = 1. |
+                  x at: object {
+                {
+                  m { ^1 }
+                  class H {} { h { ^2 } }
+                  z { ^3 }
+                } : {
+                  k { ^4 }
+                }
+            "},
+            "A|x|[m, H||[h], z]:[k]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class B {} {
+                    m { ^1 }
+                    n: f <{:List[Integer] :{:Integer} :{:Integer} | Integer}> x { ^f }
+                    p { ^5 }
+
+                  am { ^3 }
+                } : {
+                  ak { ^4 }
+                }
+            "},
+            "A||[B||[m, >, p, am]:[ak]]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class B = () (
+                    m = ( ^1 )
+                    n: f <[:Integer :(Integer | String) :(Integer | String) | Integer]> x = ( ^f )
+                    p = ( ^5 )
+
+                  am = ( ^3 )
+                ) : (
+                  ak = ( ^4 )
+                )
+            "},
+            "A||[B||[m, >, p, am]:[ak]]",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, expected) in cases {
+        let (module, messages) = recovered(source);
+        let found = class_structure(&module.root_class);
+        if found != expected {
+            failures.push(format!(
+                "expected {expected}\n   found {found}\n{messages:?}\n{source}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // The missing `.` is the editor's first error, as it is `parse`'s.
+    let (_, messages) = recovered(cases[0].0);
+    assert!(
+        messages[0].starts_with("expected `.` between statements"),
+        "{messages:?}"
+    );
+}
+
 /// Damage to one method of a well-formed NewspeakNext module, made in
 /// every way a half-typed method is: one token of its body taken away, its
 /// own closing `}` taken away, or its body cut off after any token, the
@@ -2067,7 +2245,14 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
                 &[*header],
                 Vec::new(),
             ));
-            for unfinished in [" x + ", " x at: "] {
+            // An unfinished last expression, and one that leaves a
+            // bracket open as well.
+            let open_brackets = if newspeak3 {
+                [" (x + ", " x do: [ :a | a ", " x at: {1. 2 "]
+            } else {
+                [" (x + ", " x at: [1. 2 ", " x do: { :a | a "]
+            };
+            for unfinished in [" x + ", " x at: "].into_iter().chain(open_brackets) {
                 damaged.push(damaged_with(
                     format!(
                         "without the header's closer at {}, ending in `{}`",
@@ -2205,6 +2390,24 @@ fn check_damage(
     let free = |span: &ns_syntax::Span| {
         inside(span) || damaged.exempt.contains(span) || damaged.movable.contains(span)
     };
+    // The innermost class the damage stands in, by its path.
+    let damaged_class = members
+        .iter()
+        .filter(|(_, member, span)| {
+            member.starts_with("class ")
+                && span.start <= damaged.damaged.start
+                && damaged.damaged.start < span.end
+        })
+        .filter_map(|(place, member, _)| {
+            let (path, _) = place.rsplit_once(' ')?;
+            Some(format!("{path}/{}", &member["class ".len()..]))
+        })
+        .max_by_key(String::len)
+        .or_else(|| {
+            let (path, _) = members.first()?.0.rsplit_once(' ')?;
+            Some(format!("/{}", path.split('/').nth(1)?))
+        })
+        .unwrap_or_default();
     // A slot's `.` taken away can leave slots with two readings:
     // `| x = 3 y = 4. |` is the slots `x = 3` and `y = 4` with a `.` lost,
     // or the one slot `x = (3 y) = 4`, and `side = length public scale =
@@ -2258,7 +2461,7 @@ fn check_damage(
         })
         .filter(|(found_place, member, _)| {
             match movable.iter().position(|(other, _, place)| {
-                *other == member.as_str() && may_move(place, found_place)
+                *other == member.as_str() && may_move(place, found_place, &damaged_class)
             }) {
                 Some(index) => {
                     movable.remove(index);
@@ -2288,16 +2491,16 @@ fn check_damage(
 }
 
 /// Whether a member a damage leaves free to move, at `original`, may be
-/// found at `found`: in its place, or one class out or in, as the two
-/// readings of a lost or a surplus closer give it. One class out, the
-/// side of a class `C` a damaged method closes early, the members after
-/// the method are the side around `C`'s, `C`'s instance members on that
-/// side and `C`'s class-side ones on that class's class side -- a `} : {`
-/// after it then that class's class side --, a class nested in `C` with
-/// them. One class in, a class side `C` left open holds the methods after
-/// `C`. Never the same class's other side: `m`, an instance method in
-/// both readings, on the class side is wrong.
-fn may_move(original: &str, found: &str) -> bool {
+/// found at `found`: in its place, or where the other reading of the
+/// damage in the class `damaged` puts it. A closer the damage makes surplus
+/// -- an opening bracket taken away -- closes every group after it one
+/// level early, so a member after it is read one class out: the innermost
+/// class around both the damage and the member, but the top-level class,
+/// gone from its path, on the same side -- `C`'s instance members on the
+/// side around `C`, its class side's on that class's class side. A closer
+/// the damage takes away leaves `damaged`'s class side open, so a member
+/// right after `damaged` is read one class in: on `damaged`'s class side.
+fn may_move(original: &str, found: &str, damaged: &str) -> bool {
     if original == found {
         return true;
     }
@@ -2315,26 +2518,30 @@ fn may_move(original: &str, found: &str) -> bool {
     if side == "header" || found_side == "header" {
         return false;
     }
-    // One path shorter than the other by one class, anywhere but the
-    // root's segment, and whether that class was the last of the longer.
-    let one_class_apart = |longer: &[String], shorter: &[String]| {
-        (2..longer.len()).find_map(|removed| {
-            let mut without = longer.to_vec();
-            without.remove(removed);
-            (without == shorter).then_some(removed + 1 == longer.len())
-        })
-    };
-    if found_path.len() + 1 == path.len() {
-        one_class_apart(&path, &found_path).is_some() && found_side == side
-    } else if found_path.len() == path.len() + 1 {
-        match one_class_apart(&found_path, &path) {
-            Some(true) => side == "instance" && found_side == "class",
-            Some(false) => found_side == side,
-            None => false,
-        }
-    } else {
-        false
+    let damaged: Vec<String> = damaged.split('/').map(str::to_string).collect();
+    // One class in: `damaged`'s class side, from the side `damaged`
+    // stands on.
+    if damaged.len() == path.len() + 1
+        && damaged[..path.len()] == path[..]
+        && side == "instance"
+        && found_path == damaged
+        && found_side == "class"
+    {
+        return true;
     }
+    // One class out: without the innermost class around both, never the
+    // top-level class (index 1, after the leading empty segment).
+    let common = path
+        .iter()
+        .zip(&damaged)
+        .take_while(|(one, other)| one == other)
+        .count();
+    if common < 3 {
+        return false;
+    }
+    let mut without = path.clone();
+    without.remove(common - 1);
+    without == found_path && found_side == side
 }
 
 /// Every member of every class in `module` by the path of the class and
