@@ -892,7 +892,7 @@ fn a_primary_is_refused_under_the_rule_of_its_form() {
     );
     assert_refused(
         &in_method("<x: 1"),
-        "expected GreaterThan, found RightParenthesis",
+        "expected `>` to close the pattern, found RightParenthesis",
         "syntax.pattern",
     );
     assert_refused(
@@ -1548,28 +1548,47 @@ fn a_newspeaknext_object_is_refused_only_where_a_name_is() {
 
 /// A NewspeakNext type, a class's §6 type parameters and a pattern literal
 /// close at the token `>` alone: a `>` touching the special characters
-/// after it is a binary selector, refused where the `>` is expected.
+/// after it is a binary selector, refused where the `>` is expected and
+/// named as written, the `>` to be written apart.
 // spec: syntax.next.closing-angle
 #[test]
 fn a_newspeaknext_closing_angle_is_never_split() {
-    assert_refused(
+    assert_refused_exactly(
         "NewspeakNext\nclass A { | count <Integer>= 1. | } { }",
-        "expected `>` to close the type, found BinarySelector",
+        "`>=` closes no type in NewspeakNext, whose closing `>` stands apart: write `> =`",
         "syntax.next.closing-angle",
     );
-    assert_refused(
+    assert_refused_exactly(
         &in_next_class("m { | t <T>| ^t }"),
-        "expected `>` to close the type, found BinarySelector",
+        "`>|` closes no type in NewspeakNext, whose closing `>` stands apart: write `> |`",
         "syntax.next.closing-angle",
     );
-    assert_refused(
+    assert_refused_exactly(
         &in_next_class("m { ^<x: <y: 1>> }"),
-        "expected GreaterThan, found BinarySelector",
+        "`>>` closes no pattern in NewspeakNext, whose closing `>` stands apart: write `> >`",
+        "syntax.next.closing-angle",
+    );
+    assert_refused_exactly(
+        "NewspeakNext\nclass M <[K]>= { } { }",
+        "`>=` closes no type parameters in NewspeakNext, whose closing `>` stands apart: \
+         write `> =`",
+        "syntax.next.closing-angle",
+    );
+}
+
+/// A NewspeakNext closing `>` missing before anything but a binary
+/// selector that begins with `>` is refused as Newspeak3's is.
+// spec: syntax.next.closing-angle
+#[test]
+fn a_newspeaknext_closing_angle_missing_otherwise_names_what_stands_there() {
+    assert_refused(
+        &in_next_class("m { ^<x: 1 }"),
+        "expected `>` to close the pattern, found RightBrace",
         "syntax.next.closing-angle",
     );
     assert_refused(
-        "NewspeakNext\nclass M <[K]>= { } { }",
-        "expected `>` to close the type parameters, found BinarySelector",
+        &in_next_class("m ^<Integer = { ^1 }"),
+        "expected `>` to close the type, found Equals",
         "syntax.next.closing-angle",
     );
 }

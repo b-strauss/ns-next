@@ -337,8 +337,16 @@ impl<'a> Parser<'a> {
         };
         let close = self.take_closing_angle();
         if close.is_none() {
-            self.expect(
-                TokenKind::GreaterThan,
+            let token = self.current();
+            let message = self.unclosed_angle_message("pattern", || {
+                format!(
+                    "expected `>` to close the pattern, found {}",
+                    self.found(token)
+                )
+            });
+            self.push_refusal(
+                token.span,
+                &message,
                 self.dialect
                     .rule_of(PATTERN, super::types::NEXT_CLOSING_ANGLE),
             );
@@ -362,23 +370,35 @@ impl<'a> Parser<'a> {
         match self.dialect {
             crate::ast::Dialect::Newspeak3 => true,
             crate::ast::Dialect::NewspeakNext => {
-                let wildcard =
-                    self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_";
-                let binding = self.at_kind(TokenKind::BinarySelector)
-                    && self.text(self.current()) == "?"
-                    && super::is_name(self.peek2());
-                wildcard
-                    || binding
-                    || matches!(
-                        self.peek(),
-                        TokenKind::LessThan
-                            | TokenKind::Number
-                            | TokenKind::String
-                            | TokenKind::Symbol
-                    )
-                    || self.peek() == self.dialect.brackets().tuple.open
+                self.at_kind(TokenKind::LessThan)
+                    || self.at_binding()
+                    || self.at_wildcard()
+                    || self.at_pattern_literal()
             }
         }
+    }
+
+    /// Whether `"?" name` begins at the cursor, which whitespace may
+    /// separate and which may be any word that names (`docs/spec/`, the
+    /// rules `syntax.whitespace-free` and `syntax.unreserved-word`).
+    fn at_binding(&self) -> bool {
+        self.at_kind(TokenKind::BinarySelector)
+            && self.text(self.current()) == "?"
+            && super::is_name(self.peek2())
+    }
+
+    /// Whether `"_"` stands at the cursor.
+    fn at_wildcard(&self) -> bool {
+        self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_"
+    }
+
+    /// Whether a `patternLiteral` begins at the cursor: a number, a string,
+    /// a symbol or a tuple's opening bracket.
+    fn at_pattern_literal(&self) -> bool {
+        matches!(
+            self.peek(),
+            TokenKind::Number | TokenKind::String | TokenKind::Symbol
+        ) || self.peek() == self.dialect.brackets().tuple.open
     }
 
     /// `patternValue`, or `None` after refusing what stands there.
@@ -388,13 +408,7 @@ impl<'a> Parser<'a> {
                 .parse_guarded_pattern()
                 .map(|nested| PatternValue::Nested(Box::new(nested)));
         }
-        // `"?" name`, which whitespace may separate and which may be any
-        // word that names (`docs/spec/`, the rules
-        // `syntax.whitespace-free` and `syntax.unreserved-word`).
-        if self.at_kind(TokenKind::BinarySelector)
-            && self.text(self.current()) == "?"
-            && super::is_name(self.peek2())
-        {
+        if self.at_binding() {
             self.bump();
             return Some(PatternValue::Binding(self.identifier()));
         }
@@ -417,7 +431,7 @@ impl<'a> Parser<'a> {
 
     /// `"_"`, consumed, at its span.
     fn take_wildcard(&mut self) -> Option<crate::span::Span> {
-        if self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_" {
+        if self.at_wildcard() {
             Some(self.bump().span)
         } else {
             None
@@ -426,6 +440,9 @@ impl<'a> Parser<'a> {
 
     /// `patternLiteral`, consumed, or `None` with nothing consumed.
     fn parse_pattern_literal_value(&mut self) -> Option<PatternLiteral> {
+        if !self.at_pattern_literal() {
+            return None;
+        }
         match self.peek() {
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
                 Some(match self.parse_literal() {
@@ -440,10 +457,7 @@ impl<'a> Parser<'a> {
                     other => unreachable!("a number, a string or a symbol reads as {other:?}"),
                 })
             }
-            kind if kind == self.dialect.brackets().tuple.open => {
-                Some(PatternLiteral::Tuple(Box::new(self.parse_dynamic_array())))
-            }
-            _ => None,
+            _ => Some(PatternLiteral::Tuple(Box::new(self.parse_dynamic_array()))),
         }
     }
 

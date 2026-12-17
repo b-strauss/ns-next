@@ -191,7 +191,8 @@ impl Writer {
             TokenKind::LeftBracket => "[",
             TokenKind::RightBracket => "]",
             TokenKind::LeftBrace => "{",
-            _ => "}",
+            TokenKind::RightBrace => "}",
+            other => unreachable!("a block or tuple type's bracket is no {other:?}"),
         };
         self.items.push(Item::Token {
             kind: bracket,

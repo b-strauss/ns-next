@@ -45,13 +45,16 @@ impl<'a> Parser<'a> {
             Some(close) => Some(close),
             None => {
                 let token = self.current();
-                self.push_refusal(
-                    token.span,
-                    &format!(
+                let message = self.unclosed_angle_message("type", || {
+                    format!(
                         "expected `>` to close the type, found {}: a type holds one type \
                          expression",
                         self.found(token)
-                    ),
+                    )
+                });
+                self.push_refusal(
+                    token.span,
+                    &message,
                     self.dialect.rule_of(TYPE, NEXT_CLOSING_ANGLE),
                 );
                 self.skip_rest_of_type()
@@ -385,6 +388,32 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The refusal's message where `>` must close `what` and none stands
+    /// at the cursor: in NewspeakNext a binary selector that begins with
+    /// `>` -- `>>`, `>=`, `>|` -- is named as written, with the closing
+    /// `>` written apart (`r[syntax.next.closing-angle]`); `otherwise`
+    /// anywhere else.
+    pub(super) fn unclosed_angle_message(
+        &self,
+        what: &str,
+        otherwise: impl FnOnce() -> String,
+    ) -> String {
+        let token = self.current();
+        let text = self.text(token);
+        match text.strip_prefix('>') {
+            Some(rest)
+                if self.dialect == Dialect::NewspeakNext
+                    && token.kind == TokenKind::BinarySelector =>
+            {
+                format!(
+                    "`{text}` closes no {what} in NewspeakNext, whose closing `>` stands \
+                     apart: write `> {rest}`"
+                )
+            }
+            _ => otherwise(),
+        }
+    }
+
     /// Whether a type expression begins at token `position`: a name, a
     /// block type's or a tuple type's opening bracket or a parenthesis.
     fn type_begins_at(&self, position: usize) -> bool {
@@ -609,12 +638,15 @@ impl<'a> Parser<'a> {
             Some(close) => close,
             None => {
                 let token = self.current();
-                self.push_refusal(
-                    token.span,
-                    &format!(
+                let message = self.unclosed_angle_message("type parameters", || {
+                    format!(
                         "expected `>` to close the type parameters, found {}",
                         self.found(token)
-                    ),
+                    )
+                });
+                self.push_refusal(
+                    token.span,
+                    &message,
                     self.dialect.rule_of(TYPE_PARAMETERS, NEXT_CLOSING_ANGLE),
                 );
                 self.previous_span()
