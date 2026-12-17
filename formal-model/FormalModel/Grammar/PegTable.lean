@@ -56,15 +56,19 @@ def headerExpressionBegins : Dialect → PegExpression
   | .newspeakNext =>
     .notFollowedBy (.choice [.token .rightBrace, .token .dot, .token .endOfInput])
 
-/-- `!("]" | ")" | "." | end)`, `!("}" | "." | end)` in NewspeakNext:
-where a statement can begin, before what closes a method's body or a
-block's, as `headerExpressionBegins` places a header's expression. -/
+/-- `!("]" | ")" | "." | end)`, `!("}" | ")" | "." | end)` in
+NewspeakNext: where a statement can begin, before what closes a method's
+body or a block's, or a parenthesis, which closes no body but before
+which no statement begins either, as `headerExpressionBegins` places a
+header's expression. A tuple's closer is no such place: a statement is
+read up to it, and refused there. -/
 def statementBegins : Dialect → PegExpression
   | .newspeak3 =>
     .notFollowedBy (.choice [.token .rightBracket, .token .rightParenthesis, .token .dot,
       .token .endOfInput])
   | .newspeakNext =>
-    .notFollowedBy (.choice [.token .rightBrace, .token .dot, .token .endOfInput])
+    .notFollowedBy (.choice [.token .rightBrace, .token .rightParenthesis, .token .dot,
+      .token .endOfInput])
 
 /-- `!("}" | "]" | ")" | end)`: where a tuple's element can begin, as
 `headerExpressionBegins` places a header's expression. -/

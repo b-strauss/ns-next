@@ -50,6 +50,8 @@ def refusedUnder (result : ParseResult) (rule : RefusalRule) : Bool :=
 -- `| public |`: the closing bar stands where the slot's name does.
 #guard refusedUnder (parse .newspeak3 .codeBody barPublicBarTokens) .slotDefinition
 #guard refusedUnder (parse .newspeakNext .codeBody nextTupleWithoutDotTokens) .nextTuple
+#guard refusedUnder (parse .newspeakNext .codeBody nextClosureWithoutBarTokens) .nextBlock
+#guard refusedUnder (parse .newspeakNext .codeBody nextTupleAfterNameTokens) .type
 -- `class A = Object new foo () ()`: `foo` stands where the body begins.
 #guard refusedUnder (parse .newspeak3 .compilationUnit classTwoMessagesTokens)
   .inheritanceClause

@@ -10,6 +10,7 @@
 
 use super::comments::{OwnTokens, after, before};
 use super::document::{Document, concat, text};
+use crate::ast::Dialect;
 use crate::ast::{
     InferenceExpression, Selector, TypeAnnotation, TypeArguments, TypeExpression,
     TypeExpressionKind, TypeOperator, TypeParameterForm, TypeParameters, TypePrimary, WhereClause,
@@ -19,11 +20,15 @@ use crate::token::TokenKind;
 /// A type annotation `<…>` after `separator`, its `<` and `>` own tokens
 /// of the node `tokens` counts, the type expression inside a child.
 pub(super) fn annotation(
+    dialect: Dialect,
     annotation: &TypeAnnotation,
     tokens: &mut OwnTokens,
     separator: &str,
 ) -> Document {
-    let mut writer = Writer::default();
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     writer.token(tokens.next_opener(), TokenKind::LessThan, "<");
     writer.child(&annotation.expression);
     tokens.child();
@@ -33,16 +38,30 @@ pub(super) fn annotation(
 
 /// Type arguments, `[A, B]`, right after the name they follow, their
 /// brackets and commas own tokens of the node `tokens` counts.
-pub(super) fn type_arguments(arguments: &TypeArguments, tokens: &mut OwnTokens) -> Document {
-    let mut writer = Writer::default();
+pub(super) fn type_arguments(
+    dialect: Dialect,
+    arguments: &TypeArguments,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     writer.arguments(arguments, tokens);
     writer.finish("")
 }
 
 /// A class's or a selector's type parameters: §6's ` <[K, V]>` after a
 /// space, the bracketed `[E <: Bound]` right after the name.
-pub(super) fn type_parameters(parameters: &TypeParameters, tokens: &mut OwnTokens) -> Document {
-    let mut writer = Writer::default();
+pub(super) fn type_parameters(
+    dialect: Dialect,
+    parameters: &TypeParameters,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     let angled = parameters.form == TypeParameterForm::Angled;
     if angled {
         writer.token(tokens.next_opener(), TokenKind::LessThan, "<");
@@ -71,8 +90,15 @@ pub(super) fn type_parameters(parameters: &TypeParameters, tokens: &mut OwnToken
 /// A where clause after a space, `where { E <: Bound :: arg 1 }`, its
 /// words, punctuation and inference expressions own tokens of the node
 /// `tokens` counts, its bounds children.
-pub(super) fn where_clause(clause: &WhereClause, tokens: &mut OwnTokens) -> Document {
-    let mut writer = Writer::default();
+pub(super) fn where_clause(
+    dialect: Dialect,
+    clause: &WhereClause,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     writer.token(tokens.next(), TokenKind::Identifier, "where");
     writer.token(tokens.next_opener(), TokenKind::LeftBrace, "{");
     for (index, entry) in clause.entries.iter().enumerate() {
@@ -125,8 +151,10 @@ struct Written {
     text: String,
 }
 
-#[derive(Default)]
 struct Writer {
+    /// The dialect of the module being printed, in which a token written
+    /// touching the next is lexed back.
+    dialect: Dialect,
     items: Vec<Item>,
 }
 
@@ -325,7 +353,11 @@ impl Writer {
                     let space = match &previous {
                         None => separator,
                         Some(_) if after_glued => " ",
-                        Some(written) if spaced(before_previous.as_ref(), written, &next) => " ",
+                        Some(written)
+                            if spaced(self.dialect, before_previous.as_ref(), written, &next) =>
+                        {
+                            " "
+                        }
                         Some(_) => "",
                     };
                     parts.append(&mut comments);
@@ -382,7 +414,12 @@ fn operator_kind(operator: &str) -> TokenKind {
 /// something else, so a reprinted type always reads back the same. The
 /// token before `previous` tells the second `:` of `::` from a block
 /// type's `:`.
-fn spaced(before_previous: Option<&Written>, previous: &Written, next: &Written) -> bool {
+fn spaced(
+    dialect: Dialect,
+    before_previous: Option<&Written>,
+    previous: &Written,
+    next: &Written,
+) -> bool {
     use TokenKind::{
         Bar, BinarySelector, Colon, DoubleBar, Identifier, Keyword, LeftBrace, LeftBracket,
         LeftParenthesis, LessThan, MixinOperator, RightBrace, RightBracket,
@@ -405,14 +442,14 @@ fn spaced(before_previous: Option<&Written>, previous: &Written, next: &Written)
             _ => false,
         }
     };
-    wanted || !joins_cleanly(previous, next)
+    wanted || !joins_cleanly(dialect, previous, next)
 }
 
 /// Whether `previous` and `next` written without a space lex back as the
 /// same two tokens, read in the dialect of the module being printed.
-fn joins_cleanly(previous: &Written, next: &Written) -> bool {
+fn joins_cleanly(dialect: Dialect, previous: &Written, next: &Written) -> bool {
     let joined = format!("{}{}", previous.text, next.text);
-    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined, super::dialect()).run();
+    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined, dialect).run();
     if !diagnostics.is_empty() {
         return false;
     }

@@ -28,8 +28,10 @@ pub struct Module {
 
 /// The dialect a module is written in, which its language id selects
 /// (`r[syntax.language-id]`, `r[syntax.dialect]`). Both derive the same
-/// trees until a production says otherwise; the parser carries the dialect
-/// to where such a production will branch.
+/// trees but where a production of NewspeakNext's own says otherwise: so
+/// far its brackets (`Dialect::brackets`) -- class bodies and method
+/// bodies in braces without `=`, closures in braces, tuples in brackets
+/// and a `[` after a name opening type arguments (the `syntax.next` rules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
     /// Bracha's Newspeak3, selected by `Newspeak3` and by a module without

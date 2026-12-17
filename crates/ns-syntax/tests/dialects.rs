@@ -1,6 +1,7 @@
 //! The language id selects the dialect a module is written in
 //! (`docs/spec/language/grammar.md`, "Modules"): Newspeak3 or NewspeakNext,
-//! which derive the same trees until a production says otherwise. The
+//! which derive the same trees but where a production of NewspeakNext's
+//! own says otherwise -- so far its brackets (`syntax.next.*`). The
 //! lexer decides the dialect before the first token (`lex.next.dialect`,
 //! `docs/spec/language/lexical-structure.md`, "NewspeakNext"), as the
 //! parser does from the language id.

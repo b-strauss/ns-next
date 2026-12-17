@@ -2,6 +2,7 @@
 //! slots, members and methods, message patterns and type annotations, each
 //! with the comments attached to it.
 
+use crate::ast::Dialect;
 use std::rc::Rc;
 
 use super::comments::{
@@ -23,7 +24,7 @@ const LEVEL: u32 = 2;
 const CONTINUATION: u32 = 4;
 
 /// The prologue as written, each part on its own line, then the root class.
-pub(super) fn module(module: &Module) -> Document {
+pub(super) fn module(dialect: Dialect, module: &Module) -> Document {
     let mut tokens = OwnTokens::new(&module.comments);
     let mut parts = Vec::new();
     let mut prologue = false;
@@ -46,16 +47,16 @@ pub(super) fn module(module: &Module) -> Document {
     parts.push(on_its_line(
         &class.comments,
         line_break,
-        class_declaration(class),
+        class_declaration(dialect, class),
     ));
     concat(parts)
 }
 
 /// A class without the comments leading and trailing it, which the side or
 /// module it stands in writes around its line.
-fn class_declaration(class: &ClassDeclaration) -> Document {
+fn class_declaration(dialect: Dialect, class: &ClassDeclaration) -> Document {
     let mut tokens = OwnTokens::new(&class.comments);
-    let mut parts = vec![class_header(class, &mut tokens)];
+    let mut parts = vec![class_header(dialect, class, &mut tokens)];
     let instance_side = &class.instance_side;
     if instance_side.delimiters.is_none() {
         // A mixin application ended by `.` has no body at all.
@@ -64,7 +65,7 @@ fn class_declaration(class: &ClassDeclaration) -> Document {
     }
     parts.push(text(" "));
     parts.push(before(&instance_side.comments));
-    parts.push(instance_side_body(instance_side));
+    parts.push(instance_side_body(dialect, instance_side));
     parts.push(after(&instance_side.comments));
     tokens.child();
     // An empty class side carries nothing and is dropped.
@@ -79,7 +80,7 @@ fn class_declaration(class: &ClassDeclaration) -> Document {
         let mut side_tokens = OwnTokens::new(&class_side.comments);
         // The side's `(`.
         side_tokens.next();
-        parts.push(members(&class_side.members, &mut side_tokens));
+        parts.push(members(dialect, &class_side.members, &mut side_tokens));
         parts.push(after(&class_side.comments));
         tokens.child();
     }
@@ -92,7 +93,7 @@ fn class_declaration(class: &ClassDeclaration) -> Document {
 /// -- all on one line; broken before `=`; every factory keyword on its own
 /// line as well -- and, once broken before `=`, the `<:` chain on the `=`
 /// line while that fits, else before each `<:`.
-fn class_header(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
+fn class_header(dialect: Dialect, class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
     let mut lead = Vec::new();
     if let Some(access) = class.access {
         lead.push(tokens.next());
@@ -107,11 +108,11 @@ fn class_header(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
     lead.push(tokens.next());
     lead.push(text(format!(" {}", class.name.name)));
     if let Some(type_parameters) = &class.type_parameters {
-        lead.push(types::type_parameters(type_parameters, tokens));
+        lead.push(types::type_parameters(dialect, type_parameters, tokens));
     }
     let factory = match &class.factory {
         Some(pattern) => {
-            let (before_first, parts) = pattern_parts(pattern, tokens, true);
+            let (before_first, parts) = pattern_parts(dialect, pattern, tokens, true);
             lead.push(before_first);
             parts
         }
@@ -121,16 +122,16 @@ fn class_header(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
     if let Some(return_type) = &class.factory_return_type {
         tail.push(tokens.next());
         tail.push(text(" ^"));
-        tail.push(types::annotation(return_type, tokens, ""));
+        tail.push(types::annotation(dialect, return_type, tokens, ""));
     }
     if let Some(where_clause) = &class.factory_where_clause {
-        tail.push(types::where_clause(where_clause, tokens));
+        tail.push(types::where_clause(dialect, where_clause, tokens));
     }
     tail.push(tokens.next());
     let lead = Rc::new(concat(lead));
     let factory: Vec<Rc<Document>> = factory.into_iter().map(Rc::new).collect();
     let tail = Rc::new(concat(tail));
-    let equals_superclass = Rc::new(equals_superclass(class, tokens));
+    let equals_superclass = Rc::new(equals_superclass(dialect, class, tokens));
     let shared = |document: &Rc<Document>| Document::Shared(Rc::clone(document));
 
     let mut pattern_line = vec![shared(&lead)];
@@ -175,11 +176,15 @@ fn class_header(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
 /// the outer level: it stays on the `=` line when all of it fits there, else
 /// every `<:` starts a line of its own, and only then is a clause's message
 /// that is still too long for its line broken.
-fn equals_superclass(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Document {
+fn equals_superclass(
+    dialect: Dialect,
+    class: &ClassDeclaration,
+    tokens: &mut OwnTokens,
+) -> Document {
     let mut parts = vec![text("=")];
     if let Some(superclass) = &class.superclass {
         parts.push(text(" "));
-        parts.push(clause(superclass));
+        parts.push(clause(dialect, superclass));
         tokens.child();
     }
     if class.mixin_applications.is_empty() {
@@ -188,7 +193,7 @@ fn equals_superclass(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Docume
     let mut links = Vec::new();
     for mixin in &class.mixin_applications {
         let comments = tokens.next();
-        let written = Rc::new(concat(vec![text("<: "), clause(mixin)]));
+        let written = Rc::new(concat(vec![text("<: "), clause(dialect, mixin)]));
         links.push((Rc::new(comments), written));
         tokens.child();
     }
@@ -210,16 +215,16 @@ fn equals_superclass(class: &ClassDeclaration, tokens: &mut OwnTokens) -> Docume
 }
 
 /// A superclass or mixin clause with its comments.
-fn clause(clause: &SuperclassClause) -> Document {
+fn clause(dialect: Dialect, clause: &SuperclassClause) -> Document {
     concat(vec![
         before(&clause.comments),
-        superclass_clause(clause),
+        superclass_clause(dialect, clause),
         after(&clause.comments),
     ])
 }
 
 /// `[self | super | outer Name] Receiver [message]`.
-fn superclass_clause(clause: &SuperclassClause) -> Document {
+fn superclass_clause(dialect: Dialect, clause: &SuperclassClause) -> Document {
     let mut tokens = OwnTokens::new(&clause.comments);
     let mut parts = Vec::new();
     let mut separator = "";
@@ -246,11 +251,11 @@ fn superclass_clause(clause: &SuperclassClause) -> Document {
     parts.push(tokens.next());
     parts.push(text(format!("{separator}{}", clause.receiver.name)));
     if let Some(type_arguments) = &clause.receiver_type_arguments {
-        parts.push(types::type_arguments(type_arguments, &mut tokens));
+        parts.push(types::type_arguments(dialect, type_arguments, &mut tokens));
     }
     for sent in &clause.messages {
         parts.push(text(" "));
-        parts.push(message(sent));
+        parts.push(message(dialect, sent));
         tokens.child();
     }
     parts.push(tokens.end());
@@ -260,7 +265,7 @@ fn superclass_clause(clause: &SuperclassClause) -> Document {
 /// The header's `( … )` and the members' `( … )` of an instance side: the
 /// slots, then the initializer expressions, one per line; `()` when it has
 /// neither.
-fn instance_side_body(side: &ClassBody) -> Document {
+fn instance_side_body(dialect: Dialect, side: &ClassBody) -> Document {
     let mut tokens = OwnTokens::new(&side.comments);
     tokens.on_own_lines(true);
     let mut inner = Vec::new();
@@ -279,7 +284,7 @@ fn instance_side_body(side: &ClassBody) -> Document {
             slots.push(on_its_line(
                 &each.comments,
                 hard_line(),
-                concat(vec![slot(each), text(".")]),
+                concat(vec![slot(dialect, each), text(".")]),
             ));
             tokens.child();
         }
@@ -295,12 +300,12 @@ fn instance_side_body(side: &ClassBody) -> Document {
         inner.push(on_its_line(
             &each.comments,
             hard_line(),
-            concat(vec![statement(each), text(".")]),
+            concat(vec![statement(dialect, each), text(".")]),
         ));
         tokens.child();
     }
     inner.push(tokens.next());
-    let header = opened_up(inner);
+    let header = opened_up(dialect, inner);
     tokens.on_own_lines(false);
     // Between the header's `)` and the members' `(`.
     let between = tokens.next();
@@ -308,13 +313,13 @@ fn instance_side_body(side: &ClassBody) -> Document {
         header,
         between,
         text(" "),
-        members(&side.members, &mut tokens),
+        members(dialect, &side.members, &mut tokens),
     ])
 }
 
 /// One side's members in `( … )`, a blank line between each two; `()` when
 /// it has none. `tokens` have counted the side's `(`.
-fn members(members: &[Member], tokens: &mut OwnTokens) -> Document {
+fn members(dialect: Dialect, members: &[Member], tokens: &mut OwnTokens) -> Document {
     tokens.on_own_lines(true);
     let mut inner = Vec::new();
     for (index, each) in members.iter().enumerate() {
@@ -323,18 +328,22 @@ fn members(members: &[Member], tokens: &mut OwnTokens) -> Document {
         } else {
             hard_line()
         };
-        inner.push(on_its_line(member_comments(each), line_break, member(each)));
+        inner.push(on_its_line(
+            member_comments(each),
+            line_break,
+            member(dialect, each),
+        ));
         tokens.child();
     }
     inner.push(tokens.next());
     tokens.on_own_lines(false);
-    opened_up(inner)
+    opened_up(dialect, inner)
 }
 
 /// `inner` between `(` and `)`, one level in, or `()` when it is empty;
 /// between `{` and `}` in NewspeakNext.
-fn opened_up(inner: Vec<Document>) -> Document {
-    let body = super::brackets().body;
+fn opened_up(dialect: Dialect, inner: Vec<Document>) -> Document {
+    let body = dialect.brackets().body;
     if inner.iter().all(is_empty) {
         return text(format!("{}{}", body.open_text, body.close_text));
     }
@@ -368,18 +377,18 @@ fn member_comments(member: &Member) -> &[AttachedComment] {
 }
 
 /// A member without the comments leading and trailing it.
-fn member(member: &Member) -> Document {
+fn member(dialect: Dialect, member: &Member) -> Document {
     match member {
-        Member::Class(class) => class_declaration(class),
-        Member::LazySlot(lazy_slot) => concat(vec![slot(lazy_slot), text(".")]),
-        Member::Method(method) => method_declaration(method),
+        Member::Class(class) => class_declaration(dialect, class),
+        Member::LazySlot(lazy_slot) => concat(vec![slot(dialect, lazy_slot), text(".")]),
+        Member::Method(method) => method_declaration(dialect, method),
     }
 }
 
 /// `[access] pattern [^<Type>] = (` on one line when it fits, `{` without
 /// the `=` in NewspeakNext; otherwise every keyword after the first on its
 /// own continuation line.
-fn method_declaration(method: &MethodDeclaration) -> Document {
+fn method_declaration(dialect: Dialect, method: &MethodDeclaration) -> Document {
     let mut tokens = OwnTokens::new(&method.comments);
     let mut first = Vec::new();
     if let Some(access) = method.access {
@@ -387,7 +396,7 @@ fn method_declaration(method: &MethodDeclaration) -> Document {
         first.push(text(access_word(access)));
         first.push(text(" "));
     }
-    let (before_first, parts) = pattern_parts(&method.pattern, &mut tokens, false);
+    let (before_first, parts) = pattern_parts(dialect, &method.pattern, &mut tokens, false);
     // The comments before the pattern follow the access modifier, before
     // the space.
     if method.access.is_some() {
@@ -408,12 +417,12 @@ fn method_declaration(method: &MethodDeclaration) -> Document {
     if let Some(return_type) = &method.return_type {
         tail.push(tokens.next());
         tail.push(text(" ^"));
-        tail.push(types::annotation(return_type, &mut tokens, ""));
+        tail.push(types::annotation(dialect, return_type, &mut tokens, ""));
     }
     if let Some(where_clause) = &method.where_clause {
-        tail.push(types::where_clause(where_clause, &mut tokens));
+        tail.push(types::where_clause(dialect, where_clause, &mut tokens));
     }
-    if super::brackets().equals_before_body {
+    if dialect.brackets().equals_before_body {
         tail.push(tokens.next());
         tail.push(text(" ="));
     }
@@ -425,15 +434,15 @@ fn method_declaration(method: &MethodDeclaration) -> Document {
             indent(CONTINUATION, concat(rest)),
             concat(tail),
         ])),
-        method_body(&method.body, &mut tokens),
+        method_body(dialect, &method.body, &mut tokens),
     ])
 }
 
 /// A method's `( … )`, always opened up: the temporaries between their
 /// bars, then one statement per line, each with its period; `()` when it
 /// holds nothing. `tokens` are the method's, its `(` counted.
-fn method_body(body: &CodeBody, tokens: &mut OwnTokens) -> Document {
-    let lines = code_body(body, false);
+fn method_body(dialect: Dialect, body: &CodeBody, tokens: &mut OwnTokens) -> Document {
+    let lines = code_body(dialect, body, false);
     let mut inner = vec![lines.ending_the_line_before, lines.lines];
     if !lines.empty {
         tokens.child();
@@ -441,7 +450,7 @@ fn method_body(body: &CodeBody, tokens: &mut OwnTokens) -> Document {
     tokens.on_own_lines(true);
     inner.push(tokens.next());
     tokens.on_own_lines(false);
-    opened_up(inner)
+    opened_up(dialect, inner)
 }
 
 /// A code body laid out one line per element.
@@ -458,7 +467,7 @@ pub(super) struct BodyLines {
 /// `body`'s lines: in a method, each statement after a line break and with
 /// its period; in a block, the first written where the block puts it and
 /// the last with a period only when the block breaks (rule 6).
-pub(super) fn code_body(body: &CodeBody, in_block: bool) -> BodyLines {
+pub(super) fn code_body(dialect: Dialect, body: &CodeBody, in_block: bool) -> BodyLines {
     let mut tokens = OwnTokens::new(&body.comments);
     tokens.on_own_lines(true);
     let bars_kept = !body.temporaries.is_empty()
@@ -477,7 +486,11 @@ pub(super) fn code_body(body: &CodeBody, in_block: bool) -> BodyLines {
         lines.push(slot_delimiter(bars, &mut tokens));
         let mut temporaries = Vec::new();
         for each in &body.temporaries {
-            temporaries.push(on_its_line(&each.comments, hard_line(), temporary(each)));
+            temporaries.push(on_its_line(
+                &each.comments,
+                hard_line(),
+                temporary(dialect, each),
+            ));
             tokens.child();
         }
         temporaries.push(tokens.next());
@@ -501,7 +514,7 @@ pub(super) fn code_body(body: &CodeBody, in_block: bool) -> BodyLines {
         lines.push(on_its_line(
             &each.comments,
             line_break,
-            concat(vec![statement(each), period]),
+            concat(vec![statement(dialect, each), period]),
         ));
         tokens.child();
         written = true;
@@ -522,6 +535,7 @@ pub(super) fn code_body(body: &CodeBody, in_block: bool) -> BodyLines {
 /// `first_part_indented`: the layout puts the first part at the
 /// continuation indent too (a factory broken at every keyword).
 fn pattern_parts(
+    dialect: Dialect,
     pattern: &MessagePattern,
     tokens: &mut OwnTokens,
     first_part_indented: bool,
@@ -534,7 +548,7 @@ fn pattern_parts(
         } => {
             let mut part = vec![text(&selector.name)];
             if let Some(type_parameters) = type_parameters {
-                part.push(types::type_parameters(type_parameters, tokens));
+                part.push(types::type_parameters(dialect, type_parameters, tokens));
             }
             vec![concat(part)]
         }
@@ -543,7 +557,7 @@ fn pattern_parts(
             parameter: argument,
         } => {
             let mut part = vec![text(&selector.name)];
-            part.push(parameter(argument, tokens, " "));
+            part.push(parameter(dialect, argument, tokens, " "));
             vec![concat(part)]
         }
         MessagePattern::Keyword {
@@ -568,13 +582,16 @@ fn pattern_parts(
                     // its `:`, each an own token.
                     (0, Some(arguments)) => concat(vec![
                         text(&part.keyword.name),
-                        types::type_arguments(arguments, tokens),
+                        types::type_arguments(dialect, arguments, tokens),
                         tokens.next(),
                         text(":"),
                     ]),
                     _ => text(format!("{}:", part.keyword.name)),
                 };
-                written.push(vec![keyword, parameter(&part.parameter, tokens, " ")]);
+                written.push(vec![
+                    keyword,
+                    parameter(dialect, &part.parameter, tokens, " "),
+                ]);
             }
             written.into_iter().map(concat).collect()
         }
@@ -585,6 +602,7 @@ fn pattern_parts(
 /// A parameter after `separator`, its name and its type counted in
 /// `tokens`.
 pub(super) fn parameter(
+    dialect: Dialect,
     parameter: &Parameter,
     tokens: &mut OwnTokens,
     separator: &str,
@@ -594,13 +612,13 @@ pub(super) fn parameter(
         text(format!("{separator}{}", parameter.name.name)),
     ];
     if let Some(type_annotation) = &parameter.type_annotation {
-        parts.push(types::annotation(type_annotation, tokens, " "));
+        parts.push(types::annotation(dialect, type_annotation, tokens, " "));
     }
     concat(parts)
 }
 
 /// A slot without its period: `[lazy] [access] name [<Type>] [= value]`.
-pub(super) fn slot(slot: &SlotDeclaration) -> Document {
+pub(super) fn slot(dialect: Dialect, slot: &SlotDeclaration) -> Document {
     let mut tokens = OwnTokens::new(&slot.comments);
     let mut words = Vec::new();
     match (slot.lazy, slot.access_before_lazy) {
@@ -625,7 +643,12 @@ pub(super) fn slot(slot: &SlotDeclaration) -> Document {
         }));
     }
     if let Some(type_annotation) = &slot.type_annotation {
-        parts.push(types::annotation(type_annotation, &mut tokens, " "));
+        parts.push(types::annotation(
+            dialect,
+            type_annotation,
+            &mut tokens,
+            " ",
+        ));
     }
     let assignment = match slot.mutability {
         SlotMutability::Immutable => Some(" ="),
@@ -635,7 +658,7 @@ pub(super) fn slot(slot: &SlotDeclaration) -> Document {
     if let (Some(assignment), Some(initializer)) = (assignment, &slot.initializer) {
         parts.push(tokens.next());
         parts.push(text(format!("{assignment} ")));
-        parts.push(expression(initializer));
+        parts.push(expression(dialect, initializer));
         tokens.child();
     }
     parts.push(tokens.end());
@@ -643,11 +666,11 @@ pub(super) fn slot(slot: &SlotDeclaration) -> Document {
 }
 
 /// A temporary: a bare one has no period, an initialized one needs it.
-pub(super) fn temporary(temporary: &SlotDeclaration) -> Document {
+pub(super) fn temporary(dialect: Dialect, temporary: &SlotDeclaration) -> Document {
     if temporary.initializer.is_some() {
-        concat(vec![slot(temporary), text(".")])
+        concat(vec![slot(dialect, temporary), text(".")])
     } else {
-        slot(temporary)
+        slot(dialect, temporary)
     }
 }
 

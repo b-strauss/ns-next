@@ -3,6 +3,7 @@
 //! cascades, blocks, tuples, parentheses and literals, each with the
 //! comments attached to it.
 
+use crate::ast::Dialect;
 use std::rc::Rc;
 
 use super::comments::{OwnTokens, after, before, on_its_line};
@@ -21,15 +22,15 @@ const CONTINUATION: u32 = 4;
 
 /// A statement without the comments leading and trailing it, which the
 /// sequence it stands in writes around its line.
-pub(super) fn statement(statement: &Statement) -> Document {
+pub(super) fn statement(dialect: Dialect, statement: &Statement) -> Document {
     let mut tokens = OwnTokens::new(&statement.comments);
     let mut parts = Vec::new();
     match &statement.kind {
-        StatementKind::Expression(value) => parts.push(expression(value)),
+        StatementKind::Expression(value) => parts.push(expression(dialect, value)),
         StatementKind::Return(value) => {
             parts.push(tokens.next());
             parts.push(text("^"));
-            parts.push(expression(value));
+            parts.push(expression(dialect, value));
         }
     }
     tokens.child();
@@ -42,8 +43,8 @@ pub(super) fn statement(statement: &Statement) -> Document {
 /// expression on the next line: it continues the line it follows (after a
 /// keyword, an operator, `::`, `=` or `^`), so it goes at +4, not at the
 /// column a new statement would take.
-pub(super) fn expression(expression: &Expression) -> Document {
-    let (written, trailing) = expression_and_trailing(expression);
+pub(super) fn expression(dialect: Dialect, expression: &Expression) -> Document {
+    let (written, trailing) = expression_and_trailing(dialect, expression);
     match trailing {
         Some(trailing) => concat(vec![written, trailing]),
         None => written,
@@ -54,18 +55,21 @@ pub(super) fn expression(expression: &Expression) -> Document {
 /// trailing it, for a caller that writes them at an indentation of its
 /// own; `None` when they belong inside the continuation indentation of a
 /// leading comment that ends its line, with the expression.
-fn expression_and_trailing(expression: &Expression) -> (Document, Option<Document>) {
+fn expression_and_trailing(
+    dialect: Dialect,
+    expression: &Expression,
+) -> (Document, Option<Document>) {
     if leads_on_a_line_of_its_own(&expression.comments) {
         let written = concat(vec![
             before(&expression.comments),
-            expression_alone(expression),
+            expression_alone(dialect, expression),
             after(&expression.comments),
         ]);
         return (indent(CONTINUATION, written), None);
     }
     let written = concat(vec![
         before(&expression.comments),
-        expression_alone(expression),
+        expression_alone(dialect, expression),
     ]);
     (written, Some(after(&expression.comments)))
 }
@@ -79,36 +83,36 @@ fn leads_on_a_line_of_its_own(comments: &[AttachedComment]) -> bool {
 }
 
 /// An expression without the comments leading and trailing it.
-pub(super) fn expression_alone(expression: &Expression) -> Document {
+pub(super) fn expression_alone(dialect: Dialect, expression: &Expression) -> Document {
     if expression.synthesized {
         return text("");
     }
-    enveloped(expression, |tokens| match &expression.kind {
+    enveloped(dialect, expression, |tokens| match &expression.kind {
         ExpressionKind::Identifier(identifier) => {
             concat(vec![tokens.next(), text(&identifier.name)])
         }
         ExpressionKind::Literal(Literal::Pattern(pattern)) => {
             let written = concat(vec![
                 before(&pattern.comments),
-                patterns::pattern(pattern),
+                patterns::pattern(dialect, pattern),
                 after(&pattern.comments),
             ]);
             tokens.child();
             written
         }
-        ExpressionKind::Literal(value) => concat(vec![tokens.next(), literal(value)]),
+        ExpressionKind::Literal(value) => concat(vec![tokens.next(), literal(dialect, value)]),
         ExpressionKind::Send(send) => {
-            let chain = send_chain(send);
+            let chain = send_chain(dialect, send);
             tokens.child();
             chain
         }
-        ExpressionKind::Cascade(cascade) => cascaded(cascade, tokens),
+        ExpressionKind::Cascade(cascade) => cascaded(dialect, cascade, tokens),
         // Never broken after `::`: a long value breaks inside itself.
         ExpressionKind::Assign { target, value, .. } => {
             let assigned = concat(vec![
                 tokens.next(),
                 text(format!("{}:: ", target.name)),
-                self::expression(value),
+                self::expression(dialect, value),
             ]);
             tokens.child();
             assigned
@@ -116,13 +120,13 @@ pub(super) fn expression_alone(expression: &Expression) -> Document {
         ExpressionKind::Block(block) => {
             let written = concat(vec![
                 before(&block.comments),
-                block_alone(block),
+                block_alone(dialect, block),
                 after(&block.comments),
             ]);
             tokens.child();
             written
         }
-        ExpressionKind::DynamicArray { elements, .. } => tuple(elements, tokens),
+        ExpressionKind::DynamicArray { elements, .. } => tuple(dialect, elements, tokens),
     })
 }
 
@@ -130,7 +134,11 @@ pub(super) fn expression_alone(expression: &Expression) -> Document {
 /// parenthesis's `(`, outermost first; the shape; its type arguments; then
 /// each `)`, innermost first, with its own type arguments -- the own tokens
 /// in the order `attach.rs` counts them, the comments between them.
-fn enveloped(expression: &Expression, write: impl FnOnce(&mut OwnTokens) -> Document) -> Document {
+fn enveloped(
+    dialect: Dialect,
+    expression: &Expression,
+    write: impl FnOnce(&mut OwnTokens) -> Document,
+) -> Document {
     let mut tokens = OwnTokens::new(&expression.comments);
     let mut parts = Vec::new();
     for _ in &expression.parentheses {
@@ -139,7 +147,7 @@ fn enveloped(expression: &Expression, write: impl FnOnce(&mut OwnTokens) -> Docu
     }
     parts.push(write(&mut tokens));
     if let Some(arguments) = &expression.type_arguments {
-        parts.push(types::type_arguments(arguments, &mut tokens));
+        parts.push(types::type_arguments(dialect, arguments, &mut tokens));
     }
     for _ in &expression.parentheses {
         parts.push(tokens.next_closer());
@@ -173,10 +181,10 @@ struct Run {
 /// each receiver. Consecutive unary or binary links form one run, grouped
 /// so the outer level (the run around it, the keyword message sent to it)
 /// breaks first.
-fn send_chain(send: &Send) -> Document {
+fn send_chain(dialect: Dialect, send: &Send) -> Document {
     let (links, start) = send.receiver_chain();
     let mut receiver = (!start.synthesized).then(|| {
-        let written = expression(start);
+        let written = expression(dialect, start);
         // A receiver block breaks when it does not fit, whatever follows
         // it: its messages are decided on its `]` line (rule 15).
         if matches!(start.kind, ExpressionKind::Block(_)) {
@@ -198,7 +206,7 @@ fn send_chain(send: &Send) -> Document {
                 if run.as_ref().is_some_and(|current| current.level != level) {
                     receiver = finish_run(receiver, run.take());
                 }
-                let sent = self::message(message);
+                let sent = self::message(dialect, message);
                 match (&mut run, &receiver) {
                     (Some(current), _) => current.links.push(sent),
                     // An implicit receiver prints nothing: the first
@@ -220,7 +228,7 @@ fn send_chain(send: &Send) -> Document {
             }
             Selector::Keyword(_) => {
                 receiver = finish_run(receiver, run.take());
-                receiver = Some(keyword_message(receiver, message));
+                receiver = Some(keyword_message(dialect, receiver, message));
             }
         }
         // The link outside this one holds this link's envelope as its
@@ -233,7 +241,7 @@ fn send_chain(send: &Send) -> Document {
                 .all(|comment| comment.anchor == Anchor::After);
             if has_envelope(envelope) || !only_trailing {
                 let completed = finish_run(receiver, run.take()).unwrap_or_else(|| text(""));
-                let wrapped = enveloped(envelope, |tokens| {
+                let wrapped = enveloped(dialect, envelope, |tokens| {
                     tokens.child();
                     completed
                 });
@@ -340,7 +348,7 @@ fn receiver_head(receiver: Document) -> Document {
 /// message followed by a `;` are written after the `;`, which the
 /// attachment counts as the message's (`attach.rs`): before it, one that
 /// ends its line would leave the `;` alone on the next.
-fn cascaded(cascade: &Cascade, tokens: &mut OwnTokens) -> Document {
+fn cascaded(dialect: Dialect, cascade: &Cascade, tokens: &mut OwnTokens) -> Document {
     let mut parts = Vec::new();
     let mut continued = Vec::new();
     let implicit = cascade.receiver.synthesized;
@@ -349,14 +357,14 @@ fn cascaded(cascade: &Cascade, tokens: &mut OwnTokens) -> Document {
         .collect();
     let last = messages.len() - 1;
     for (index, each) in messages.into_iter().enumerate() {
-        let written = sent_message(each, index == last);
+        let written = sent_message(dialect, each, index == last);
         // An implicit receiver prints nothing: the first message takes the
         // first line.
         if index == 0 && implicit {
             parts.push(written);
         } else {
             if index == 0 {
-                parts.push(expression(&cascade.receiver));
+                parts.push(expression(dialect, &cascade.receiver));
             }
             continued.push(hard_line());
             continued.push(written);
@@ -373,14 +381,14 @@ fn cascaded(cascade: &Cascade, tokens: &mut OwnTokens) -> Document {
 }
 
 /// A message without the receiver it is sent to, with its comments.
-pub(super) fn message(message: &MessageSend) -> Document {
-    sent_message(message, true)
+pub(super) fn message(dialect: Dialect, message: &MessageSend) -> Document {
+    sent_message(dialect, message, true)
 }
 
 /// A message without the receiver it is sent to, with the comments leading
 /// it, and with those trailing it when `with_trailing` (else the caller
 /// writes them).
-fn sent_message(message: &MessageSend, with_trailing: bool) -> Document {
+fn sent_message(dialect: Dialect, message: &MessageSend, with_trailing: bool) -> Document {
     let mut tokens = OwnTokens::new(&message.comments);
     let mut parts = vec![before(&message.comments)];
     parts.extend(eventual_prefix(message, &mut tokens));
@@ -390,17 +398,22 @@ fn sent_message(message: &MessageSend, with_trailing: bool) -> Document {
             parts.push(tokens.next());
             parts.push(text(format!("{space}{selector}")));
             if let Some(arguments) = &message.type_arguments {
-                parts.push(types::type_arguments(arguments, &mut tokens));
+                parts.push(types::type_arguments(dialect, arguments, &mut tokens));
             }
         }
         Selector::Binary(selector) => {
             parts.push(tokens.next());
             parts.push(text(format!("{space}{selector} ")));
-            parts.extend(message.arguments.iter().map(expression));
+            parts.extend(
+                message
+                    .arguments
+                    .iter()
+                    .map(|argument| expression(dialect, argument)),
+            );
             tokens.child();
         }
         Selector::Keyword(selector) => {
-            return keyword_message_sent(None, message, selector, with_trailing);
+            return keyword_message_sent(dialect, None, message, selector, with_trailing);
         }
     }
     parts.push(tokens.end());
@@ -486,7 +499,12 @@ struct KeywordParts {
 impl KeywordParts {
     /// `with_trailing`: the comments trailing the message are written
     /// after its last argument, else by the caller.
-    fn new(message: &MessageSend, selector: &str, with_trailing: bool) -> KeywordParts {
+    fn new(
+        dialect: Dialect,
+        message: &MessageSend,
+        selector: &str,
+        with_trailing: bool,
+    ) -> KeywordParts {
         let mut tokens = OwnTokens::new(&message.comments);
         let mut lead = vec![before(&message.comments)];
         lead.extend(eventual_prefix(message, &mut tokens));
@@ -501,7 +519,7 @@ impl KeywordParts {
                 // `:`, each an own token.
                 (0, Some(arguments)) => Rc::new(concat(vec![
                     text(keyword),
-                    types::type_arguments(arguments, &mut tokens),
+                    types::type_arguments(dialect, arguments, &mut tokens),
                     tokens.next(),
                     text(": "),
                 ])),
@@ -563,29 +581,34 @@ impl KeywordParts {
 /// end, the blocks of one message breaking together; the group broken,
 /// each block on one line where it fits. A receiver that breaks by itself
 /// comes first, and the message is decided on its last line.
-fn keyword_message(receiver: Option<Document>, message: &MessageSend) -> Document {
+fn keyword_message(
+    dialect: Dialect,
+    receiver: Option<Document>,
+    message: &MessageSend,
+) -> Document {
     let Selector::Keyword(selector) = &message.selector else {
-        return self::message(message);
+        return self::message(dialect, message);
     };
-    keyword_message_sent(receiver, message, selector, true)
+    keyword_message_sent(dialect, receiver, message, selector, true)
 }
 
 /// `keyword_message`, the comments trailing the message written only when
 /// `with_trailing`.
 fn keyword_message_sent(
+    dialect: Dialect,
     receiver: Option<Document>,
     message: &MessageSend,
     selector: &str,
     with_trailing: bool,
 ) -> Document {
-    let parts = KeywordParts::new(message, selector, with_trailing);
+    let parts = KeywordParts::new(dialect, message, selector, with_trailing);
     let arguments: Vec<Argument> = message
         .arguments
         .iter()
-        .map(|argument| match huggable_block(argument) {
+        .map(|argument| match huggable_block(dialect, argument) {
             Some(parts) => Argument::Block(parts),
             None => {
-                let (document, trailing) = expression_and_trailing(argument);
+                let (document, trailing) = expression_and_trailing(dialect, argument);
                 let trailing = trailing.unwrap_or_else(|| text(""));
                 Argument::Other {
                     breaks: forces_break(&document) || forces_break(&trailing),
@@ -605,7 +628,13 @@ fn keyword_message_sent(
         Some(receiver) if may_end_on_a_line_of_its_own(&receiver) => {
             return Document::Follow {
                 receiver: Box::new(receiver),
-                rest: Box::new(standard(&Head::AfterReceiver, &parts, &arguments, false)),
+                rest: Box::new(standard(
+                    dialect,
+                    &Head::AfterReceiver,
+                    &parts,
+                    &arguments,
+                    false,
+                )),
             };
         }
         Some(receiver) => (None, Head::Receiver(Rc::new(receiver))),
@@ -613,15 +642,15 @@ fn keyword_message_sent(
     };
     let sent = if hugs {
         let mut alternatives = Vec::new();
-        let one_line = standard(&head, &parts, &arguments, false);
+        let one_line = standard(dialect, &head, &parts, &arguments, false);
         if !forces_break(&one_line) {
             alternatives.push(one_line);
         }
-        alternatives.push(hugged(&head, &parts, &arguments));
-        alternatives.push(standard(&head, &parts, &arguments, true));
+        alternatives.push(hugged(dialect, &head, &parts, &arguments));
+        alternatives.push(standard(dialect, &head, &parts, &arguments, true));
         Document::Choice(alternatives)
     } else {
-        standard(&head, &parts, &arguments, false)
+        standard(dialect, &head, &parts, &arguments, false)
     };
     match written_first {
         Some(receiver) => concat(vec![receiver, sent]),
@@ -637,7 +666,13 @@ fn after_a_comment_ending_the_line(content: Document) -> Document {
 
 /// The keyword parts after the first on continuation lines: a group that
 /// breaks only when it does not fit, or, `broken`, the form already broken.
-fn standard(head: &Head, parts: &KeywordParts, arguments: &[Argument], broken: bool) -> Document {
+fn standard(
+    dialect: Dialect,
+    head: &Head,
+    parts: &KeywordParts,
+    arguments: &[Argument],
+    broken: bool,
+) -> Document {
     let mut message = Vec::new();
     head.lead(&mut message);
     let mut first = vec![Document::Shared(Rc::clone(&parts.lead))];
@@ -645,7 +680,7 @@ fn standard(head: &Head, parts: &KeywordParts, arguments: &[Argument], broken: b
     let last = parts.keywords.len().saturating_sub(1);
     for (index, (keyword, argument)) in parts.keywords.iter().zip(arguments).enumerate() {
         let (argument, trailing) = match argument {
-            Argument::Block(block) => (block_frame(block, false), text("")),
+            Argument::Block(block) => (block_frame(dialect, block, false), text("")),
             Argument::Other {
                 document, trailing, ..
             } => (
@@ -684,7 +719,7 @@ fn standard(head: &Head, parts: &KeywordParts, arguments: &[Argument], broken: b
 /// one that breaks by itself anyway, is left bare, since a group around it
 /// would use up the measuring again that something breakable after it
 /// needs.
-fn hugged(head: &Head, parts: &KeywordParts, arguments: &[Argument]) -> Document {
+fn hugged(dialect: Dialect, head: &Head, parts: &KeywordParts, arguments: &[Argument]) -> Document {
     let mut message = Vec::new();
     head.lead(&mut message);
     let mut written = vec![Document::Shared(Rc::clone(&parts.lead))];
@@ -695,7 +730,7 @@ fn hugged(head: &Head, parts: &KeywordParts, arguments: &[Argument]) -> Document
         }
         part.push(Document::Shared(Rc::clone(keyword)));
         match argument {
-            Argument::Block(block) => part.push(block_frame(block, true)),
+            Argument::Block(block) => part.push(block_frame(dialect, block, true)),
             Argument::Other {
                 document,
                 trailing,
@@ -741,7 +776,7 @@ struct BlockParts {
 /// `argument`'s parts when it is a block written as a bare argument, with
 /// a body to open at the line end; a parenthesised or commented block
 /// stays whole.
-fn huggable_block(argument: &Expression) -> Option<BlockParts> {
+fn huggable_block(dialect: Dialect, argument: &Expression) -> Option<BlockParts> {
     match &argument.kind {
         ExpressionKind::Block(block)
             if !has_envelope(argument)
@@ -751,40 +786,40 @@ fn huggable_block(argument: &Expression) -> Option<BlockParts> {
                     .iter()
                     .all(|comment| !matches!(comment.anchor, Anchor::Before | Anchor::After)) =>
         {
-            block_parts(block)
+            block_parts(dialect, block)
         }
         _ => None,
     }
 }
 
 /// A block without the comments leading and trailing it.
-fn block_alone(block: &BlockExpression) -> Document {
-    match block_parts(block) {
-        Some(parts) => block_frame(&parts, false),
-        None => empty_block(block),
+fn block_alone(dialect: Dialect, block: &BlockExpression) -> Document {
+    match block_parts(dialect, block) {
+        Some(parts) => block_frame(dialect, &parts, false),
+        None => empty_block(dialect, block),
     }
 }
 
 /// `[]`, `[:each |]`, or such a block holding only comments.
-fn empty_block(block: &BlockExpression) -> Document {
+fn empty_block(dialect: Dialect, block: &BlockExpression) -> Document {
     let mut tokens = OwnTokens::new(&block.comments);
-    let mut parts = opening(block, &mut tokens);
+    let mut parts = opening(dialect, block, &mut tokens);
     let closing = tokens.next_closer();
     parts.push(indent(LEVEL, closing));
-    parts.push(text(super::brackets().block.close_text));
+    parts.push(text(dialect.brackets().block.close_text));
     concat(parts)
 }
 
 /// `[` and the parameters with their `|`, the comments among them.
-fn opening(block: &BlockExpression, tokens: &mut OwnTokens) -> Vec<Document> {
+fn opening(dialect: Dialect, block: &BlockExpression, tokens: &mut OwnTokens) -> Vec<Document> {
     let mut parts = vec![
         tokens.next_opener(),
-        text(super::brackets().block.open_text),
+        text(dialect.brackets().block.open_text),
     ];
     for (index, each) in block.parameters.iter().enumerate() {
         parts.push(tokens.next());
         parts.push(text(if index == 0 { ":" } else { " :" }));
-        parts.push(parameter(each, tokens, ""));
+        parts.push(parameter(dialect, each, tokens, ""));
     }
     if !block.parameters.is_empty() {
         parts.push(tokens.next());
@@ -795,13 +830,13 @@ fn opening(block: &BlockExpression, tokens: &mut OwnTokens) -> Vec<Document> {
 
 /// The parts of a block with a body; `None` for one whose body has no
 /// token.
-fn block_parts(block: &BlockExpression) -> Option<BlockParts> {
-    let lines = code_body(&block.body, true);
+fn block_parts(dialect: Dialect, block: &BlockExpression) -> Option<BlockParts> {
+    let lines = code_body(dialect, &block.body, true);
     if lines.empty {
         return None;
     }
     let mut tokens = OwnTokens::new(&block.comments);
-    let mut opening = opening(block, &mut tokens);
+    let mut opening = opening(dialect, block, &mut tokens);
     opening.push(lines.ending_the_line_before);
     tokens.child();
     let closing = tokens.next_closer();
@@ -821,7 +856,7 @@ fn block_parts(block: &BlockExpression) -> Option<BlockParts> {
 /// the width, as a hugged block does. A statement that breaks by itself
 /// behind a `Choice` (a message hugging its own blocks) does not break the
 /// group around it, so the frame is told.
-fn block_frame(parts: &BlockParts, forced: bool) -> Document {
+fn block_frame(dialect: Dialect, parts: &BlockParts, forced: bool) -> Document {
     let mut frame = vec![Document::Shared(Rc::clone(&parts.opening))];
     if forced || parts.multi_line {
         frame.push(Document::BreakParent);
@@ -841,7 +876,7 @@ fn block_frame(parts: &BlockParts, forced: bool) -> Document {
         ]),
     ));
     frame.push(soft_line());
-    frame.push(text(super::brackets().block.close_text));
+    frame.push(text(dialect.brackets().block.close_text));
     frame.push(Document::BlockEnd);
     group(concat(frame))
 }
@@ -849,8 +884,8 @@ fn block_frame(parts: &BlockParts, forced: bool) -> Document {
 /// `{a. b. c}` on one line when it fits, else `{` at the line end, one
 /// element per line one level in, `}` back at the line's indentation; in
 /// brackets in NewspeakNext. `tokens` are the tuple expression's.
-fn tuple(elements: &[Expression], tokens: &mut OwnTokens) -> Document {
-    let brackets = super::brackets().tuple;
+fn tuple(dialect: Dialect, elements: &[Expression], tokens: &mut OwnTokens) -> Document {
+    let brackets = dialect.brackets().tuple;
     let mut frame = vec![tokens.next_opener(), text(brackets.open_text)];
     if elements.is_empty() {
         frame.push(indent(LEVEL, tokens.next_closer()));
@@ -872,7 +907,7 @@ fn tuple(elements: &[Expression], tokens: &mut OwnTokens) -> Document {
         inner.push(on_its_line(
             &element.comments,
             line_break,
-            concat(vec![expression_alone(element), period]),
+            concat(vec![expression_alone(dialect, element), period]),
         ));
         tokens.child();
     }
@@ -967,7 +1002,7 @@ fn forces_break(document: &Document) -> bool {
     false
 }
 
-fn literal(literal: &Literal) -> Document {
+fn literal(dialect: Dialect, literal: &Literal) -> Document {
     match literal {
         Literal::Integer { text: written, .. } | Literal::Float { text: written, .. } => {
             text(written)
@@ -975,7 +1010,7 @@ fn literal(literal: &Literal) -> Document {
         Literal::String { text: written, .. } | Literal::Symbol { text: written, .. } => {
             as_written(written)
         }
-        Literal::Pattern(pattern) => patterns::pattern(pattern),
+        Literal::Pattern(pattern) => patterns::pattern(dialect, pattern),
         Literal::Boolean { value, .. } => text(if *value { "true" } else { "false" }),
         Literal::Nil { .. } => text("nil"),
     }

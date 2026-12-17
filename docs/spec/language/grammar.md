@@ -197,7 +197,9 @@ recursion never recurses more than 128 levels. A level is entered where
 its reading is committed: a primary's wherever an expression is read --
 as a statement, which begins at no `]`, `)`, `.` or end of input, as a
 class header's initializer, which begins at no `)`, `.` or end of input
--- in NewspeakNext both begin at no `}`, `.` or end of input --
+-- in NewspeakNext a statement begins at no `}`, `)`, `.` or end of
+input and a class header's initializer at no `}`, `.` or end of input
+--
 as a tuple's element, which begins at no `}`, `]`, `)` or end of input,
 and after a `(`, a keyword, a binary operator, a setter keyword, a `^`,
 an initializer's `=` or `::=` -- before its first token is looked at; a
@@ -1037,7 +1039,7 @@ statements (Newspeak3) ← "^" expression^syntax.statements ["."]
                        | !("]" | ")" | "." | end) expression ["." statements]
                        | !"."^syntax.statements
 statements (NewspeakNext) ← "^" expression^syntax.statements ["."]
-                          | !("}" | "." | end) expression ["." statements]
+                          | !("}" | ")" | "." | end) expression ["." statements]
                           | !"."^syntax.statements
 ```
 <!-- end generated -->
@@ -1520,7 +1522,10 @@ A closure is `{`, optional parameters as a block's
 closure. Braces holding expressions are a closure whatever they hold:
 `{1. 2}` is a closure of two statements, never a tuple. A closure whose
 parameters' bar is missing, or that is not closed by its `}`, is refused
-under this rule: `{:x x}`, `{:x | x ]`.
+under this rule: `{:x x}`, `{:x | x ]`. No statement begins at a `)`,
+which ends a closure's or a method's statements as their `}` does, so
+that `{^(x: {) }` is refused under this rule where the inner closure's
+`}` is expected.
 
 r[syntax.next.tuple]
 A tuple is `[`, expressions separated by single dots, a dot after the
@@ -1534,7 +1539,13 @@ A `[` right after a name or a selector opens type arguments
 tuple: `List[E] new` and `x [E]` send to a type-applied name, so that
 `x [1. 2]` is refused as type arguments, never read as a tuple; after a
 binary operator or a keyword, at a statement's start and inside a
-group, `[` begins a tuple, `3 + [1. 2]`, `x at: [1. 2]`.
+group, `[` begins a tuple, `3 + [1. 2]`, `x at: [1. 2]`. What decides
+it is the `[typeArguments]` after the name of a primary or a unary
+message ([`syntax.primary`](#r-syntax.primary),
+[`syntax.precedence`](#r-syntax.precedence)), tried before
+anything after it is read and committed at its `[`: `typeArguments ←
+&"[" level("[" typeExpr^syntax.type …)` throws its label where no type
+follows, so a primary's tuple is never tried there.
 Parentheses group an expression alone in both dialects: `(3 + 4) * 2`.
 
 ## Gaps

@@ -11,12 +11,16 @@
 use super::comments::{OwnTokens, after, before};
 use super::document::{Document, concat, text};
 use super::expressions::{as_written, expression_alone};
+use crate::ast::Dialect;
 use crate::ast::{Pattern, PatternBody, PatternLiteral, PatternValue};
 use crate::token::TokenKind;
 
 /// A pattern literal without the comments leading and trailing it.
-pub(super) fn pattern(pattern: &Pattern) -> Document {
-    let mut writer = Writer::default();
+pub(super) fn pattern(dialect: Dialect, pattern: &Pattern) -> Document {
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     writer.pattern(pattern, Space::None);
     writer.finish()
 }
@@ -48,8 +52,10 @@ enum Item {
     },
 }
 
-#[derive(Default)]
 struct Writer {
+    /// The dialect of the module being printed, in which a token written
+    /// touching the next is lexed back.
+    dialect: Dialect,
     items: Vec<Item>,
 }
 
@@ -109,9 +115,9 @@ impl Writer {
             PatternLiteral::Tuple(tuple) => {
                 self.items.push(Item::Leading(before(&tuple.comments)));
                 self.items.push(Item::Token {
-                    written: expression_alone(tuple),
+                    written: expression_alone(self.dialect, tuple),
                     // What a `>` after it touches.
-                    text: super::brackets().tuple.close_text.to_string(),
+                    text: self.dialect.brackets().tuple.close_text.to_string(),
                     space,
                 });
                 self.items.push(Item::Comments(after(&tuple.comments)));
@@ -143,9 +149,9 @@ impl Writer {
                     let spaced = match space {
                         Space::None => false,
                         Space::One => true,
-                        Space::Closing => previous
-                            .as_deref()
-                            .is_some_and(|previous| previous != ">" && swallows(previous)),
+                        Space::Closing => previous.as_deref().is_some_and(|previous| {
+                            previous != ">" && swallows(self.dialect, previous)
+                        }),
                     };
                     parts.append(&mut comments);
                     if spaced {
@@ -166,9 +172,9 @@ impl Writer {
 /// Whether `previous` written right before a `>` lexes as another token
 /// than itself: `#+>` is one symbol. Read in the dialect of the module
 /// being printed.
-fn swallows(previous: &str) -> bool {
+fn swallows(dialect: Dialect, previous: &str) -> bool {
     let joined = format!("{previous}>");
-    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined, super::dialect()).run();
+    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined, dialect).run();
     !diagnostics.is_empty()
         || tokens.first().is_none_or(|first| {
             first.span.text(&joined) != previous || first.kind == TokenKind::EndOfInput

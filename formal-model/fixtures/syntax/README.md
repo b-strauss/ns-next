@@ -350,6 +350,17 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-116.ns`, `NewspeakNext class A = {} { m { ^(x: {) } }`:
   a closure's body met by a `)`, where no statement begins, refused
   where its `}` is expected (`syntax.next.block`).
+- `modules/text-117.ns`, `NewspeakNext class A = {} { foo { ^` and 128
+  `{` and `) } }`: closures nested as deep as the limit allows, the
+  innermost met by a `)`, where no statement begins, refused where its
+  `}` is expected (`syntax.next.block`, `syntax.nesting-limit`).
+- `modules/text-118.ns`, the same with 129 `{`, refused at the level
+  past the limit (`syntax.nesting-limit`).
+- `modules/text-119.ns`, `NewspeakNext class A = { ` and 128 `{` and `)
+  } {}`: the same in a class header's initializer, refused where the
+  innermost closure's `}` is expected (`syntax.next.block`,
+  `syntax.nesting-limit`).
+- `modules/text-120.ns`, the same with 129 `{` (`syntax.nesting-limit`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -413,3 +424,9 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-015.ns`, `^1 }`: a `}` after a return,
   which closes nothing in a code body standing alone, refused
   (`syntax.code-body`).
+- `code-bodies/NewspeakNext/body-016.ns`, `^[` and 127 `{` and `)`: a
+  tuple holding closures nested as deep as the limit allows, the
+  innermost met by a `)`, refused where its `}` is expected
+  (`syntax.next.block`, `syntax.nesting-limit`).
+- `code-bodies/NewspeakNext/body-017.ns`, the same with 128 `{`, refused
+  at the level past the limit (`syntax.nesting-limit`).

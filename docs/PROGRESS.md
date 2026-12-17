@@ -9996,7 +9996,8 @@ which closed with it ([formal-model.md](design/formal-model.md)).
   expected split, the only splits; vertical bars read as Bracha's, a
   simultaneous section's bars allowed apart; the language id selects
   the dialect, `Newspeak3` or none, `NewspeakNext`, whose grammar is
-  Newspeak3's for now, any other id refused; a refusal names the label
+  its own where a `syntax.next.*` rule says and Newspeak3's elsewhere,
+  any other id refused; a refusal names the label
   the grammar throws, a failure to derive reported before a condition
   on the tree; `super` takes a message by its first tokens; a
   superclass clause's or mixin application's message carries no `<-:`

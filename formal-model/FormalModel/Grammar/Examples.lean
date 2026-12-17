@@ -1551,4 +1551,65 @@ theorem next_tuple_without_dot_refused (tree : DerivationTree) :
   unfold nextTupleWithoutDotTokens at derivation
   refute_derivation
 
+/-- The terminals of `class A = {}`. -/
+def nextClassWithoutSideTokens : List GrammarToken :=
+  [⟨.classWord, "class", 0, 5, false⟩,
+    ⟨.identifier, "A", 6, 7, false⟩,
+    ⟨.equals, "=", 8, 9, false⟩,
+    ⟨.leftBrace, "{", 10, 11, false⟩,
+    ⟨.rightBrace, "}", 11, 12, true⟩,
+    ⟨.endOfInput, "", 12, 12, true⟩]
+
+/-- A NewspeakNext class body is its header's braces, then its
+instance side's (`r[syntax.next.class-body]`): `class A = {}`, a header
+alone, derives no class declaration, the instance side's `{` expected at
+the end of input. -/
+-- spec: syntax.next.class-body
+theorem next_class_without_instance_side (rest : List GrammarToken) (tree : DerivationTree)
+    (derivation : Derives .newspeakNext .classDeclaration nextClassWithoutSideTokens rest tree) :
+    False := by
+  unfold nextClassWithoutSideTokens at derivation
+  refute_derivation
+
+/-- The terminals of `{:x x}`. -/
+def nextClosureWithoutBarTokens : List GrammarToken :=
+  [⟨.leftBrace, "{", 0, 1, false⟩,
+    ⟨.colon, ":", 1, 2, true⟩,
+    ⟨.identifier, "x", 2, 3, true⟩,
+    ⟨.identifier, "x", 4, 5, false⟩,
+    ⟨.rightBrace, "}", 5, 6, true⟩,
+    ⟨.endOfInput, "", 6, 6, true⟩]
+
+/-- A NewspeakNext closure's parameters end at a bar
+(`r[syntax.next.block]`): `{:x x}` is no code body, the bar expected
+where the second `x` stands. -/
+-- spec: syntax.next.block
+theorem next_closure_without_bar_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody nextClosureWithoutBarTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextClosureWithoutBarTokens at derivation
+  refute_derivation
+
+/-- The terminals of `x [1. 2]`. -/
+def nextTupleAfterNameTokens : List GrammarToken :=
+  [⟨.identifier, "x", 0, 1, false⟩,
+    ⟨.leftBracket, "[", 2, 3, false⟩,
+    ⟨.decimalNumber, "1", 3, 4, true⟩,
+    ⟨.dot, ".", 4, 5, true⟩,
+    ⟨.decimalNumber, "2", 6, 7, false⟩,
+    ⟨.rightBracket, "]", 7, 8, true⟩,
+    ⟨.endOfInput, "", 8, 8, true⟩]
+
+/-- A `[` after a name opens no tuple in NewspeakNext
+(`r[syntax.next.type-arguments]`): `x [1. 2]` is no code body, since no
+message or operator stands between the name and the tuple; the PEG
+commits to the name's `[typeArguments]` at the `[` and refuses `1` as a
+type. -/
+-- spec: syntax.next.type-arguments
+theorem next_tuple_after_name_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody nextTupleAfterNameTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextTupleAfterNameTokens at derivation
+  refute_derivation
+
 end FormalModel.Grammar.Examples

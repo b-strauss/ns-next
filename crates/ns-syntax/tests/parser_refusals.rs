@@ -1379,12 +1379,26 @@ fn a_newspeaknext_body_ends_at_a_parenthesis() {
     }
 }
 
-/// `{1. 2}` is a closure in NewspeakNext, never a tuple: as a tuple's
-/// place it is read as a closure, and a tuple's brackets that do not
-/// close are refused under the tuple's rule.
+/// `{1. 2}` is a closure in NewspeakNext, never a tuple, and a tuple's
+/// brackets that do not close, or elements without a dot between them,
+/// are refused under the tuple's rule.
 // spec: syntax.next.tuple
 #[test]
 fn a_newspeaknext_tuple_is_refused_unclosed() {
+    let Ok(body) = ns_syntax::parse_code_body("^{1. 2}", ns_syntax::ast::Dialect::NewspeakNext)
+    else {
+        panic!("`{{1. 2}}` is read");
+    };
+    let [statement] = &body.statements[..] else {
+        panic!("one statement");
+    };
+    let ns_syntax::ast::StatementKind::Return(answered) = &statement.kind else {
+        panic!("a return");
+    };
+    assert!(
+        matches!(answered.kind, ns_syntax::ast::ExpressionKind::Block(_)),
+        "`{{1. 2}}` is a closure"
+    );
     assert_refused(
         &in_next_class("foo { ^[1. 2 }"),
         "expected `.` between a tuple's elements, found RightBrace",
@@ -1398,15 +1412,14 @@ fn a_newspeaknext_tuple_is_refused_unclosed() {
 }
 
 /// `[` after a name opens type arguments in NewspeakNext too, so a tuple
-/// there is refused as type arguments are.
+/// there is refused as type arguments are: `1` stands where a type
+/// must.
 // spec: syntax.next.type-arguments
 #[test]
 fn a_newspeaknext_bracket_after_a_name_is_read_as_type_arguments() {
-    let Err(diagnostics) = ns_syntax::parse(&in_next_class("foo { ^x [1. 2] }")) else {
-        panic!("a tuple after a name is refused");
-    };
-    assert!(
-        !["syntax.tuple", "syntax.next.tuple"].contains(&diagnostics[0].rule),
-        "{diagnostics:?}"
+    assert_refused(
+        &in_next_class("foo { ^x [1. 2] }"),
+        "expected a type -- a name, a block type, a tuple type or a type in parentheses -- found Number",
+        "syntax.type",
     );
 }
