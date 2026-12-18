@@ -532,45 +532,40 @@ impl<'a> Parser<'a> {
     fn clean_member_end(&mut self) -> Option<u32> {
         let diagnostics = self.diagnostics.len();
         if self.at_nested_class() {
+            let class_start = self.position;
             let class = self.parse_class_declaration();
-            if self.clean_since(diagnostics) {
-                return self
-                    .member_scope_goes_on()
-                    .then(|| self.previous_span().end);
+            let class_end = self.previous_span().end;
+            let clean = self.clean_since(diagnostics);
+            if self.keeps_dropped_failure {
+                return (clean && self.member_scope_goes_on()).then_some(class_end);
             }
-            // For the editor a Newspeak3 nested class whose header closed
-            // clean and whose instance side opened is a member however its
-            // members are damaged, but where a statement reads it too:
+            // For the editor a nested class whose header closed clean and
+            // whose instance side opened is a member however its members
+            // are damaged, but a statement may read its text as well:
             // `class` is an unreserved word, a name or a unary selector, so
-            // `class name = (self other)` after `^`, a keyword or an
-            // operand is an expression, and the group after it the next
-            // statement's when the `.` between them was lost. Its header
-            // decides with the group after it: a header that is no
-            // expression -- empty, or holding a slot section -- or an
-            // instance side whose first token begins a member,
-            // `( bad = ( … ) …`, which no statement holds, makes it the
-            // class; `(x foo: 1) printString` after an expression header
-            // is a statement.
-            let header = &class.instance_side;
-            let header_is_expression =
-                header.slot_delimiters.is_none() && !header.initializer_expressions.is_empty();
-            let body_open = class
-                .instance_side
-                .members_delimiters
-                .map(|delimiters| delimiters.open.start);
+            // `class name = (self other)` is an expression, and each group
+            // after it the next statement's where the `.` before it was
+            // lost. The text's structure decides between the two readings
+            // (`Parser::class_stands_in_statement`).
             let first_failure = self.diagnostics[diagnostics..]
                 .iter()
                 .filter(|diagnostic| diagnostic.rule != super::OBJECT_LITERAL_GAP)
                 .map(|diagnostic| diagnostic.span.start)
                 .min();
-            return (self.dialect == Dialect::Newspeak3
-                && !self.keeps_dropped_failure
-                && (!header_is_expression
-                    || body_open.is_some_and(|open| self.group_begins_with_member_head(open)))
-                && body_open
+            let opened = clean
+                || class
+                    .instance_side
+                    .members_delimiters
+                    .map(|delimiters| delimiters.open.start)
                     .zip(first_failure)
-                    .is_some_and(|(open, failure)| open < failure))
-            .then(|| self.previous_span().end);
+                    .is_some_and(|(open, failure)| open < failure);
+            if !opened || (clean && !self.member_scope_goes_on()) {
+                return None;
+            }
+            let failure = first_failure.unwrap_or(class_end).min(class_end);
+            return self
+                .class_stands_in_statement(class_start, failure, class_end)
+                .then_some(class_end);
         }
         if self.at_lazy_slot() {
             let _ = self.parse_lazy_slot_declaration();
@@ -620,6 +615,84 @@ impl<'a> Parser<'a> {
             || self.at_kind(TokenKind::RightBrace)
             || self.at_kind(TokenKind::EndOfInput)
             || self.at_member_start()
+    }
+
+    /// Whether a nested class a statement's recovery found at the token
+    /// `start`, whose parse reached the offset `end` and first failed at
+    /// `failure` (`end` where it did not), is the class rather than the
+    /// statement's text. Where a statement reads the text too, the brace
+    /// count of the whole text decides: the class where the side being
+    /// read holds it (`Parser::in_member_scope`), the body around it then
+    /// missing its closer as the class reading says, the statement where
+    /// the body's own closer follows it -- `x:: self class name = (self
+    /// other)` above `(count = (items size)) ifTrue: [ ^1 ].`, one `.`
+    /// lost, never a class `name`. Where no statement reads the text, the
+    /// class stands wherever it is (`Parser::statements_read`). A
+    /// NewspeakNext member stands only in the side being read, so there
+    /// the count alone decides.
+    fn class_stands_in_statement(&mut self, start: usize, failure: u32, end: u32) -> bool {
+        if self.in_member_scope(start) {
+            return true;
+        }
+        self.dialect == Dialect::Newspeak3 && !self.statements_read(start, failure, end)
+    }
+
+    /// Whether statements read the text from the token `start` up to the
+    /// offset `end` -- a nested class's -- each beginning where the one
+    /// before it could not go on, a `.` lost between them, at least as far
+    /// as the class's own parse got without a failure, `failure`: a
+    /// statement reads `class name = (self other)` and then `(a = (1 + ))`
+    /// as far as the class reads its method `a`, but never `( )`, `( bad:
+    /// = …` or `( bad = ( ^1 ) …`, which no expression holds. The parse is
+    /// the expression parser's own, bounded at `end` as a recovering
+    /// re-parse is, so it reads the class's text once, paid from the
+    /// recovery's work, and nothing of it is kept.
+    fn statements_read(&mut self, start: usize, failure: u32, end: u32) -> bool {
+        let cursor = self.position;
+        let checkpoint = self.checkpoint();
+        let bound = (start..self.tokens.len())
+            .find(|index| self.tokens[*index].span.start >= end)
+            .filter(|index| self.tokens[*index].kind != TokenKind::EndOfInput)
+            .map(|index| {
+                let token = self.tokens[index];
+                self.tokens[index].kind = TokenKind::EndOfInput;
+                self.bounds.push(token.span);
+                token
+            });
+        self.position = start;
+        self.recovering += 1;
+        let reads = loop {
+            if self.at_kind(TokenKind::EndOfInput) {
+                break true;
+            }
+            let before = self.position;
+            let diagnostics = self.diagnostics.len();
+            let _ = self.parse_expression();
+            let met = self.diagnostics[diagnostics..]
+                .iter()
+                .filter(|diagnostic| diagnostic.rule != super::OBJECT_LITERAL_GAP)
+                .map(|diagnostic| diagnostic.span.start)
+                .min();
+            let stopped = match met {
+                Some(met) => met,
+                None if self.position == before => self.current().span.start,
+                None => continue,
+            };
+            break stopped >= failure;
+        };
+        self.recovering -= 1;
+        if let Some(bound) = bound {
+            self.bounds.pop();
+            if let Some(index) = (start..self.tokens.len()).find(|index| {
+                self.tokens[*index].span == bound.span
+                    && self.tokens[*index].kind == TokenKind::EndOfInput
+            }) {
+                self.tokens[index] = bound;
+            }
+        }
+        self.restore(checkpoint);
+        self.position = cursor;
+        reads
     }
 
     /// Whether the diagnostics from the index `diagnostics` on refuse
@@ -2977,23 +3050,33 @@ impl<'a> Parser<'a> {
     /// it skipped anything.
     pub(super) fn skip_balanced(&mut self, stops: &[TokenKind]) -> bool {
         let start = self.position;
-        let mut expected_closers: Vec<TokenKind> = Vec::new();
+        // Each group the skip opened: its closer and its opener's position.
+        let mut expected_closers: Vec<(TokenKind, usize)> = Vec::new();
         loop {
             let kind = self.peek();
             if kind == TokenKind::EndOfInput
                 || self.at_class_side_start()
-                || self.recovery_at_member_start()
+                || (self.recovery_at_member_start()
+                    && expected_closers
+                        .last()
+                        .is_none_or(|(_, opener)| self.member_in_skipped_group_stands(*opener)))
             {
                 break;
             }
             match kind {
-                TokenKind::LeftParenthesis => expected_closers.push(TokenKind::RightParenthesis),
-                TokenKind::LeftBracket => expected_closers.push(TokenKind::RightBracket),
-                TokenKind::LeftBrace => expected_closers.push(TokenKind::RightBrace),
+                TokenKind::LeftParenthesis => {
+                    expected_closers.push((TokenKind::RightParenthesis, self.position));
+                }
+                TokenKind::LeftBracket => {
+                    expected_closers.push((TokenKind::RightBracket, self.position));
+                }
+                TokenKind::LeftBrace => {
+                    expected_closers.push((TokenKind::RightBrace, self.position))
+                }
                 TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace => {
                     match expected_closers
                         .iter()
-                        .rposition(|expected| *expected == kind)
+                        .rposition(|(expected, _)| *expected == kind)
                     {
                         Some(index) => expected_closers.truncate(index),
                         None => break,
@@ -3005,6 +3088,158 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         self.position != start
+    }
+
+    /// Whether a member start a skip meets inside a group it opened itself
+    /// at the token `opener` ends the skip. The text has two readings
+    /// there: the member, and the group's content as statements -- `(a =
+    /// (1)) printString` after a statement that lost its `.` is a
+    /// parenthesized comparison, never a method `a`. For the editor a
+    /// Newspeak3 member stands where the side being read holds it by the
+    /// brace count (`Parser::in_member_scope`), and elsewhere where no
+    /// statement read from the group's opener gets as far as the member
+    /// parses cleanly, or a method that does not up to its first failure
+    /// (`Parser::statements_stop`, `Parser::method_failure`) -- `B = ( | x
+    /// = 1. | x foo. ) ( b = ( ^1 ) … )`, its `class` lost, holds a method
+    /// `b`, since a statement fails at its `^` --; a tie goes to the
+    /// statement. A NewspeakNext member was held to the count already
+    /// (`member_may_stand_here`), and `parse` reads Newspeak3 as it did.
+    fn member_in_skipped_group_stands(&mut self, opener: usize) -> bool {
+        if self.dialect == Dialect::NewspeakNext
+            || !self.recovers_lost_closers()
+            || self.in_member_scope(self.position)
+        {
+            return true;
+        }
+        let position = self.position;
+        let member = match self.speculative_member_end(position) {
+            Some(end) => end,
+            None => self.method_failure(position),
+        };
+        self.statements_stop(opener) < member
+    }
+
+    /// Where a method from the token `position` that does not parse
+    /// cleanly first fails, its start where no method's head stands
+    /// there. Nothing of the parse is kept, and the cursor stays; the
+    /// answer is kept (`method_failures`) as `speculative_member_end`'s is.
+    fn method_failure(&mut self, position: usize) -> u32 {
+        let start = self.tokens[position].span.start;
+        let bound = self
+            .bounds
+            .iter()
+            .map(|bound| bound.start)
+            .filter(|bound| *bound > start)
+            .min()
+            .unwrap_or(u32::MAX);
+        if let Some(failure) = self.method_failures.get(&(start, bound)) {
+            return *failure;
+        }
+        let depth_refusals = self.depth_refusals;
+        let cursor = self.position;
+        self.position = position;
+        let checkpoint = self.checkpoint();
+        let diagnostics = self.diagnostics.len();
+        self.recovering += 1;
+        let entered = self.enter();
+        if entered
+            && !self.at_nested_class()
+            && !self.at_lazy_slot()
+            && self.at_derived_method_head()
+        {
+            let _ = self.parse_access_modifier();
+            let _ = self.parse_message_pattern();
+            let brackets = self.dialect.brackets();
+            if brackets.equals_before_body {
+                self.expect(
+                    TokenKind::Equals,
+                    self.dialect.bracket_rule("syntax.method"),
+                );
+            }
+            self.expect(
+                brackets.body.open,
+                self.dialect.bracket_rule("syntax.method"),
+            );
+            let _ = self.parse_code_body();
+            self.expect(
+                brackets.body.close,
+                self.dialect.bracket_rule("syntax.method"),
+            );
+        }
+        self.leave();
+        let failure = self.diagnostics[diagnostics..]
+            .iter()
+            .filter(|diagnostic| diagnostic.rule != super::OBJECT_LITERAL_GAP)
+            .map(|diagnostic| diagnostic.span.start)
+            .min()
+            .unwrap_or(start);
+        self.recovering -= 1;
+        self.restore(checkpoint);
+        self.position = cursor;
+        if entered && self.recovery_work_left > 0 && self.depth_refusals == depth_refusals {
+            self.method_failures.insert((start, bound), failure);
+        }
+        failure
+    }
+
+    /// Where statements read from the token `start` stop: at the first
+    /// failure, at what no statement continues with, or at the end of
+    /// input, each statement beginning where the one before stopped
+    /// without a failure, `.` or not. Nothing of the parse is kept, and
+    /// the cursor stays; the answer is kept (`statement_stops`) for every
+    /// statement start the reading passed, unless the depth guard or a
+    /// spent budget cut it short.
+    fn statements_stop(&mut self, start: usize) -> u32 {
+        let offset = self.tokens[start].span.start;
+        let bound = self
+            .bounds
+            .iter()
+            .map(|bound| bound.start)
+            .filter(|bound| *bound > offset)
+            .min()
+            .unwrap_or(u32::MAX);
+        if let Some(stop) = self.statement_stops.get(&(offset, bound)) {
+            return *stop;
+        }
+        let depth_refusals = self.depth_refusals;
+        let budget_spent = self.recovery_work_left == 0;
+        let cursor = self.position;
+        let checkpoint = self.checkpoint();
+        self.position = start;
+        self.recovering += 1;
+        let mut starts = Vec::new();
+        let stop = loop {
+            starts.push(self.current().span.start);
+            if self.at_kind(TokenKind::EndOfInput) {
+                break self.current().span.start;
+            }
+            if self.at_kind(TokenKind::Dot) {
+                self.bump();
+                continue;
+            }
+            let before = self.position;
+            let diagnostics = self.diagnostics.len();
+            let _ = self.parse_expression();
+            let met = self.diagnostics[diagnostics..]
+                .iter()
+                .filter(|diagnostic| diagnostic.rule != super::OBJECT_LITERAL_GAP)
+                .map(|diagnostic| diagnostic.span.start)
+                .min();
+            match met {
+                Some(met) => break met,
+                None if self.position == before => break self.current().span.start,
+                None => {}
+            }
+        };
+        self.recovering -= 1;
+        self.restore(checkpoint);
+        self.position = cursor;
+        if self.depth_refusals == depth_refusals && (budget_spent || self.recovery_work_left > 0) {
+            for statement in starts {
+                self.statement_stops.insert((statement, bound), stop);
+            }
+        }
+        stop
     }
 
     /// Whether the cursor is at what ends a code body: its `)` or `]`, or

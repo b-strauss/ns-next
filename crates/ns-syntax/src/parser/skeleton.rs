@@ -2,16 +2,21 @@
 //! closer or holds one too many, decided from the brace structure of the
 //! whole text -- its free closers, counted once per parse -- and the
 //! member heads it holds, never from its layout
-//! (`docs/design/frontend.md`, "Recovery"). Four answers are decided at
+//! (`docs/design/frontend.md`, "Recovery"). Five answers are decided at
 //! their first question and kept:
 //!
 //! - where a class header that lost its closer ends (`Parser::header_end`),
 //!   which bounds its initializer expressions: at the first group of the
 //!   side's bracket that begins with a member's head, the scan going on
 //!   inside every bracket the text leaves open (`member_in_group`);
+//! - which groups hold no member's head (`groups_without_member`): each
+//!   group `member_in_group` scanned without finding one, with every
+//!   bracket left open it went on inside, so that no scan reads a group
+//!   twice;
 //! - which groups are types' (`Parser::type_group`): every group inside an
 //!   open `<…>` holding only what a type holds, and a block type
-//!   parameter's, in one pass over the text;
+//!   parameter's, and which closed groups hold what no type holds
+//!   (`Parser::group_holds_no_type`), both in one pass over the text;
 //! - where a class side begins, at each `:` for the side being read
 //!   (`Parser::class_side_starts_at`);
 //! - where a slot an initializer swallowed begins
@@ -24,12 +29,17 @@
 //!   (`Parser::colon_before_group`), the tokens back to the `:`;
 //! - whether a nested class or a lazy slot on a class side is the
 //!   enclosing side's (`Parser::at_member_of_enclosing_side`);
-//! - whether a damaged nested class's instance side begins with a
-//!   member's head (`Parser::group_begins_with_member_head`), which no
-//!   statement's group does;
 //! - whether a refused type's skip ends at the cursor, at a member's head
 //!   after a closer or at a class side's start
-//!   (`Parser::member_bounds_refused_type`).
+//!   (`Parser::member_bounds_refused_type`), or at a body's opening
+//!   bracket (`Parser::body_ends_refused_type`) -- asked only outside
+//!   every group the type owns (`Parser::type_owns_group_at_cursor`).
+//!
+//! Where a member's head and a statement could both read a text -- a
+//! nested class after a statement that lost its `.`, a method inside a
+//! group a skip opened -- the recovery parses the statement reading as
+//! well (`Parser::statements_read`, `Parser::statements_stop`), outside
+//! the skeleton.
 //!
 //! A side's end is its free closer: a member stands in the innermost side
 //! being read where no more closers follow it than that side's groups
@@ -58,6 +68,10 @@ pub(super) struct Skeleton {
     /// For each token of the free closers' table, whether it opens a
     /// type's group (`Parser::type_group`).
     type_groups: Option<Vec<bool>>,
+    /// For each token of the free closers' table, whether it opens a
+    /// group, closed, that holds a token no type holds, decided in the same
+    /// pass (`Parser::group_holds_no_type`).
+    groups_holding_no_type: Vec<bool>,
     /// For each `:` by its offset, and the side being read by its opening
     /// bracket's, whether a class side begins there
     /// (`Parser::class_side_starts_at`).
@@ -426,6 +440,51 @@ impl<'a> Parser<'a> {
             )
     }
 
+    /// Whether a body's opening bracket that ends a refused type stands
+    /// at the cursor, where a method's body follows its pattern's type:
+    /// one after a name or a `>` but before a `:` -- `{ ^f }` and `{ }`
+    /// after `<Integer`, the type's `>` lost, never `{:` --, or after a
+    /// closer, its group no type's (`Parser::type_group`)
+    /// and holding what no type holds. So each of a run of methods whose
+    /// types lost their `>` keeps its body. The editor's alone: `parse`
+    /// refuses the type whole, so its first diagnostic stays where it was.
+    pub(super) fn body_ends_refused_type(&mut self) -> bool {
+        if self.keeps_dropped_failure || !self.at_kind(self.dialect.brackets().body.open) {
+            return false;
+        }
+        match self
+            .position
+            .checked_sub(1)
+            .map(|before| self.tokens[before].kind)
+        {
+            // A body takes no parameters: `{:` is a block type's.
+            Some(TokenKind::Identifier | TokenKind::GreaterThan) => {
+                self.kind_at(self.position + 1) != TokenKind::Colon
+            }
+            Some(TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::RightBracket) => {
+                let offset = self.current().span.start;
+                let group = self.free_closer_table().first_at(offset);
+                !self.type_group(group) && self.group_holds_no_type(group)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the group the bracket at the cursor opens belongs to a
+    /// refused type being skipped, up to its closer: a group the text
+    /// closes that is a type's (`Parser::type_group`) or holds only what
+    /// a type holds, which a closer elsewhere in the text can keep
+    /// `type_group` from naming -- `{:Integer | Integer}` in a type whose
+    /// `<…>` a lost or a surplus closer cut off.
+    pub(super) fn type_owns_group_at_cursor(&mut self) -> bool {
+        let offset = self.current().span.start;
+        let group = self.free_closer_table().first_at(offset);
+        // A group the text never closes runs to its end: the type it
+        // belongs to ends where a member bound says.
+        self.free_closer_table().group_closer(group).is_some()
+            && (self.type_group(group) || !self.group_holds_no_type(group))
+    }
+
     /// Whether a side's closer before a class side's `:` stands at the
     /// cursor (`member_bounds_refused_type`).
     fn at_class_side_after_closer(&mut self) -> bool {
@@ -491,19 +550,38 @@ impl<'a> Parser<'a> {
     /// is a class side. Decided for the whole text in one pass at the
     /// first question.
     pub(super) fn type_group(&mut self, group: usize) -> bool {
-        if self.skeleton.type_groups.is_none() {
-            let groups = self.decide_type_groups();
-            self.skeleton.type_groups = Some(groups);
-        }
+        self.decide_type_groups_once();
         self.skeleton
             .type_groups
             .as_ref()
             .is_some_and(|groups| groups.get(group).copied().unwrap_or(false))
     }
 
+    /// Whether the group the bracket at `group` opens closes and holds,
+    /// at any depth, a token no type holds -- a `^`, a `.`, a literal, a
+    /// keyword --: no type's group, whatever stands around it.
+    pub(super) fn group_holds_no_type(&mut self, group: usize) -> bool {
+        self.decide_type_groups_once();
+        self.skeleton
+            .groups_holding_no_type
+            .get(group)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Runs `decide_type_groups` at the first question.
+    fn decide_type_groups_once(&mut self) {
+        if self.skeleton.type_groups.is_none() {
+            let (groups, holding_no_type) = self.decide_type_groups();
+            self.skeleton.type_groups = Some(groups);
+            self.skeleton.groups_holding_no_type = holding_no_type;
+        }
+    }
+
     /// `type_group`'s pass: for each token of the free closers' table,
-    /// whether it opens a type's group.
-    fn decide_type_groups(&mut self) -> Vec<bool> {
+    /// whether it opens a type's group, and whether it opens a closed
+    /// group that holds a token no type holds.
+    fn decide_type_groups(&mut self) -> (Vec<bool>, Vec<bool>) {
         /// What one level of brackets has seen since its last token no
         /// type holds.
         #[derive(Default)]
@@ -519,15 +597,25 @@ impl<'a> Parser<'a> {
             holds_other: bool,
         }
         let source = self.source;
+        let body_open = self.dialect.brackets().body.open;
         let table = self.free_closer_table();
         let count = table.token_count();
         let mut types = vec![false; count];
+        let mut holding_no_type = vec![false; count];
         let mut enclosing = vec![None; count];
         let mut levels = vec![Level::default()];
         for index in 0..count {
             let kind = table.kind(index);
             let level = levels.last_mut().expect("the top level stays");
             if super::declaration::opens_group(kind) {
+                // A body's opening bracket after a name opens a body,
+                // which no type holds: `x { ^f }`, `other { }`.
+                if kind == body_open && index > 0 && table.kind(index - 1) == TokenKind::Identifier
+                {
+                    level.open_angles = 0;
+                    level.candidates.clear();
+                    level.holds_other = true;
+                }
                 if level.open_angles > 0 {
                     level.candidates.push(index);
                 }
@@ -546,6 +634,11 @@ impl<'a> Parser<'a> {
                         table.opener_of(index).is_some() && table.opener_of(index) == level.opener;
                     if closes_level {
                         let closed = levels.pop().expect("a group's level");
+                        if let Some(opener) = closed.opener
+                            && let Some(slot) = holding_no_type.get_mut(opener)
+                        {
+                            *slot = closed.holds_other;
+                        }
                         if closed.holds_other {
                             let around = levels.last_mut().expect("the top level stays");
                             around.open_angles = 0;
@@ -617,7 +710,7 @@ impl<'a> Parser<'a> {
                         .is_some_and(|opener| types[opener]));
             types[index] = inside_type || parameter;
         }
-        types
+        (types, holding_no_type)
     }
 
     /// Whether the class side of the class whose side opens at `scope`
@@ -738,24 +831,6 @@ impl<'a> Parser<'a> {
         let enclosing = self.member_scopes[self.member_scopes.len() - 2];
         (self.at_nested_class() || self.at_lazy_slot_prefix())
             && self.in_member_scope_of(enclosing, self.position)
-    }
-
-    /// Whether the first token inside the group whose opening bracket
-    /// starts at `open` begins a member by its head alone -- a nested
-    /// class, a lazy slot, or a method's pattern followed by its body's
-    /// opening bracket --, however that member's body is damaged.
-    pub(super) fn group_begins_with_member_head(&mut self, open: u32) -> bool {
-        let Some(position) = self.position_of(open) else {
-            return false;
-        };
-        let cursor = self.position;
-        self.position = position + 1;
-        self.recovering += 1;
-        let head =
-            self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head();
-        self.recovering -= 1;
-        self.position = cursor;
-        head
     }
 
     /// The index of the token that starts at `offset`.

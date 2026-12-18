@@ -1906,6 +1906,29 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
             "},
             "A||[B||[m, >, p, am]:[ak]]",
         ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^1 )
+                  B = ( | x = 1. | x foo. ) (
+                    b = ( ^[:e | e] value: 2 )
+                    c: f = ( ^f )
+                  )
+                  z = ( ^3 )
+                )
+            "},
+            "A||[m, B, b, c:, z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( self x (a = (1)) (b = (2)) printString.
+                    ^1 )
+                  z = ( ^3 )
+                )
+            "},
+            "A||[m, z]",
+        ),
     ];
     let mut failures = Vec::new();
     for (source, expected) in cases {
@@ -2471,7 +2494,375 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
             }
         }
     }
+    damaged.extend(damaged_class_after_method_of(source, tokens, module));
+    damaged.extend(statement_before_group_of(source, module));
+    damaged.extend(types_left_open_of(source, module));
+    damaged.extend(block_types_closed_early_of(source, tokens, module));
     damaged
+}
+
+/// Every side's methods each given a return type left open before its
+/// body, `<{:Integer | Integer` -- `<[:Integer | Integer` before its `=`
+/// in Newspeak3 --, all together: each method's type ends at its body, which holds what
+/// no type holds, so every member keeps its place and its name.
+fn types_left_open_of(source: &str, module: &Module) -> Vec<Damaged> {
+    let newspeak3 = !source.starts_with("NewspeakNext");
+    let type_left_open = if newspeak3 {
+        "<[:Integer | Integer "
+    } else {
+        "<{:Integer | Integer "
+    };
+    let mut sides: std::collections::BTreeMap<String, Vec<DamagedMethod>> =
+        std::collections::BTreeMap::new();
+    for method in methods_of(module) {
+        // A head whose type stands right before its body takes no second.
+        if source[method.span.start as usize..method.open.start as usize]
+            .trim_end()
+            .trim_end_matches('=')
+            .trim_end()
+            .ends_with('>')
+        {
+            continue;
+        }
+        let place = members_by_place(module)
+            .into_iter()
+            .find(|(_, _, span)| *span == method.span)
+            .map(|(place, _, _)| place)
+            .unwrap_or_default();
+        sides.entry(place).or_default().push(method);
+    }
+    let mut damaged = Vec::new();
+    for (place, methods) in sides {
+        if methods.len() < 2 {
+            continue;
+        }
+        let mut text = source.to_string();
+        for method in methods.iter().rev() {
+            // Before the body in NewspeakNext, before its `=` in Newspeak3.
+            let offset = if newspeak3 {
+                source[..method.open.start as usize]
+                    .rfind('=')
+                    .map_or(method.open.start, |equals| {
+                        u32::try_from(equals).expect("a short source")
+                    })
+            } else {
+                method.open.start
+            };
+            text = replaced(&text, offset, offset, type_left_open);
+        }
+        let first = methods[0].span.start;
+        damaged.push(Damaged {
+            damage: format!("every method of {place} with a type left open"),
+            brackets: Brackets::LeftOpen,
+            text,
+            damaged: ns_syntax::Span::new(first, first),
+            damaged_end: first,
+            exempt: Vec::new(),
+            movable: Vec::new(),
+            joined: None,
+        });
+    }
+    damaged
+}
+
+/// Every NewspeakNext method of a nested class whose type holds a block
+/// type parameter, `<{:{:Integer | Integer} …`, given a `}` after the
+/// type's first `{:` -- which closes that group early, so that the
+/// type's own groups after it are followed by its ` :{` -- together with
+/// the class's header's closer taken away: a closer of a group the type
+/// holds is the type's, never a side's before a class side, so every
+/// member but the method keeps its place.
+fn block_types_closed_early_of(
+    source: &str,
+    tokens: &[ns_syntax::Token],
+    module: &Module,
+) -> Vec<Damaged> {
+    fn nested(
+        class: &ns_syntax::ast::ClassDeclaration,
+        tokens: &[ns_syntax::Token],
+        found: &mut Vec<(ns_syntax::Span, ns_syntax::Span)>,
+    ) {
+        let sides = std::iter::once(&class.instance_side).chain(class.class_side.iter());
+        for side in sides {
+            for member in &side.members {
+                if let ns_syntax::ast::Member::Class(inner) = member {
+                    let close = inner
+                        .instance_side
+                        .delimiters
+                        .and_then(|header| group_closer(tokens, header.open));
+                    if let Some(close) = close {
+                        found.push((inner.span, close));
+                    }
+                    nested(inner, tokens, found);
+                }
+            }
+        }
+    }
+    if !source.starts_with("NewspeakNext") {
+        return Vec::new();
+    }
+    let mut classes = Vec::new();
+    nested(&module.root_class, tokens, &mut classes);
+    let mut damaged = Vec::new();
+    for method in methods_of(module) {
+        let text = &source[method.span.start as usize..method.open.start as usize];
+        let Some(type_start) = text.find("<{:{") else {
+            continue;
+        };
+        let inserted = method.span.start + u32::try_from(type_start + 3).expect("a short head");
+
+        let Some(header) = classes
+            .iter()
+            .filter(|(span, _)| span.start < method.span.start && method.span.end <= span.end)
+            .max_by_key(|(span, _)| span.start)
+            .map(|(_, header)| *header)
+        else {
+            continue;
+        };
+        let text = replaced(
+            &replaced(source, inserted, inserted, "} "),
+            header.start,
+            header.end,
+            " ",
+        );
+        damaged.push(Damaged {
+            damage: format!(
+                "the header's closer at {} taken away and a `}}` put into the type at {}",
+                header.start, inserted
+            ),
+            brackets: Brackets::LeftOpen,
+            text,
+            damaged: method.span,
+            damaged_end: method.span.end + 2,
+            exempt: Vec::new(),
+            movable: Vec::new(),
+            joined: None,
+        });
+    }
+    damaged
+}
+
+/// A damage to a class: what it does, its replacements -- each a range
+/// and its new text -- and the members it leaves free.
+type ClassDamage = (String, Vec<(u32, u32, String)>, Vec<ns_syntax::Span>);
+
+/// Every nested class right after a method of its side, damaged together
+/// with that method: the method's body left open -- its closer taken away,
+/// or replaced by an unended statement, `x at:` or `x +` -- and the class's
+/// instance side damaged as well -- its first member's head (the `=` taken
+/// away in Newspeak3, an `=` put before the body in NewspeakNext) or body
+/// (`x +` put first), or the instance side emptied --, each with the
+/// class's header empty as it is and holding an expression, `self init`,
+/// where it is empty. A statement reads none of these classes' text as
+/// far as the class does, so the class stands, and every member but the
+/// two damaged ones, and an emptied side's, keeps its place.
+fn damaged_class_after_method_of(
+    source: &str,
+    tokens: &[ns_syntax::Token],
+    module: &Module,
+) -> Vec<Damaged> {
+    use ns_syntax::ast::Member;
+    fn walk<'module>(
+        class: &'module ns_syntax::ast::ClassDeclaration,
+        found: &mut Vec<(
+            &'module ns_syntax::ast::MethodDeclaration,
+            &'module ns_syntax::ast::ClassDeclaration,
+        )>,
+    ) {
+        let sides = std::iter::once(&class.instance_side).chain(class.class_side.iter());
+        for side in sides {
+            for pair in side.members.windows(2) {
+                if let [Member::Method(method), Member::Class(nested)] = pair {
+                    found.push((method, nested));
+                }
+            }
+            for member in &side.members {
+                if let Member::Class(nested) = member {
+                    walk(nested, found);
+                }
+            }
+        }
+    }
+    let newspeak3 = !source.starts_with("NewspeakNext");
+    let mut pairs = Vec::new();
+    walk(&module.root_class, &mut pairs);
+    let mut damaged = Vec::new();
+    for (method, class) in pairs {
+        let Some(close) = method
+            .body_delimiters
+            .and_then(|delimiters| delimiters.close)
+        else {
+            continue;
+        };
+        let side = &class.instance_side;
+        // The class's own damages, each a list of replacements and the
+        // members they leave free.
+        let mut class_damages: Vec<ClassDamage> = Vec::new();
+        if let Some(Member::Method(first)) = side.members.first()
+            && let Some(body) = first.body_delimiters
+        {
+            let head = if newspeak3 {
+                tokens
+                    .iter()
+                    .rev()
+                    .find(|token| token.span.end <= body.open.start)
+                    .filter(|token| token.kind == ns_syntax::TokenKind::Equals)
+                    .map(|token| (token.span.start, token.span.end, " ".to_string()))
+            } else {
+                Some((body.open.start, body.open.start, "= ".to_string()))
+            };
+            if let Some(head) = head {
+                class_damages.push((
+                    "its first head damaged".to_string(),
+                    vec![head],
+                    vec![first.span],
+                ));
+            }
+            class_damages.push((
+                "its first body damaged".to_string(),
+                vec![(body.open.end, body.open.end, " x + ".to_string())],
+                vec![first.span],
+            ));
+        }
+        if let (Some(first), Some(last)) = (side.members.first(), side.members.last()) {
+            let span_of = |member: &Member| match member {
+                Member::Method(method) => method.span,
+                Member::Class(nested) => nested.span,
+                Member::LazySlot(slot) => slot.span,
+            };
+            let (start, end) = (span_of(first).start, span_of(last).end);
+            class_damages.push((
+                "its instance side emptied".to_string(),
+                vec![(start, end, " ".to_string())],
+                members_by_place(module)
+                    .into_iter()
+                    .map(|(_, _, span)| span)
+                    .filter(|span| start <= span.start && span.end <= end)
+                    .collect(),
+            ));
+        }
+        // An empty header, given an expression as well.
+        let header_expression = side
+            .delimiters
+            .filter(|header| {
+                tokens
+                    .iter()
+                    .position(|token| token.span == header.open)
+                    .is_some_and(|index| {
+                        Some(tokens[index + 1].span) == group_closer(tokens, header.open)
+                    })
+            })
+            .map(|header| (header.open.end, header.open.end, " self init ".to_string()));
+        let method_damages = [
+            ("without its closer", " "),
+            ("ending in `x at:`", " x at: "),
+            ("ending in `x +`", " x + "),
+        ];
+        for (method_damage, replacement) in method_damages {
+            for (class_damage, replacements, free) in &class_damages {
+                for header in [None, header_expression.clone()] {
+                    let mut edits = replacements.clone();
+                    edits.push((close.start, close.end, replacement.to_string()));
+                    edits.extend(header.clone());
+                    edits.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+                    let mut text = source.to_string();
+                    for (start, end, with) in &edits {
+                        text = replaced(&text, *start, *end, with);
+                    }
+                    damaged.push(Damaged {
+                        damage: format!(
+                            "the method at {} {method_damage} before the class at {}, {class_damage}{}",
+                            method.span.start,
+                            class.span.start,
+                            if header.is_some() { ", its header an expression" } else { "" }
+                        ),
+                        brackets: Brackets::LeftOpen,
+                        text,
+                        damaged: method.span,
+                        damaged_end: method.span.end
+                            + u32::try_from(replacement.len()).expect("a short replacement")
+                            - (close.end - close.start),
+                        exempt: free.clone(),
+                        movable: Vec::new(),
+                        joined: None,
+                    });
+                }
+            }
+        }
+    }
+    damaged
+}
+
+/// Every method whose body begins with a statement, given a statement
+/// before it that lost its `.` before a parenthesized group a class's
+/// instance side could be: `self class name = (self other) (a = (1))
+/// printString.` -- in NewspeakNext with closures, `self class name {
+/// self other } { a { 1 } } printString.`. The brace count closes the
+/// method after it, so the statement stands and no class `name` is
+/// invented; the method itself is free.
+fn statement_before_group_of(source: &str, module: &Module) -> Vec<Damaged> {
+    let newspeak3 = !source.starts_with("NewspeakNext");
+    let statements: &[&str] = if newspeak3 {
+        &[
+            " self class name = (self other) (a = (1)) printString. ",
+            " self class name = (self other) (count = (items size)) ifTrue: [ ^1 ]. ",
+            " self class name = (self other) (a = (1 + )) printString. ",
+        ]
+    } else {
+        &[
+            " self class name { self other } { a { 1 } } printString. ",
+            " self class name { self other } (count = (items size)) printString. ",
+        ]
+    };
+    let mut damaged = Vec::new();
+    for method in methods_of(module) {
+        let first = &source[method.open.end as usize..method.close.start as usize];
+        if first.trim_start().starts_with('|') || first.trim().is_empty() {
+            continue;
+        }
+        for statement in statements {
+            damaged.push(Damaged {
+                damage: format!(
+                    "a statement that lost its `.` put first in the method at {}: `{}`",
+                    method.span.start,
+                    statement.trim()
+                ),
+                brackets: Brackets::Balanced,
+                text: replaced(source, method.open.end, method.open.end, statement),
+                damaged: method.span,
+                // No member may begin in what the damage adds.
+                damaged_end: method.span.start,
+                exempt: Vec::new(),
+                movable: Vec::new(),
+                joined: None,
+            });
+        }
+    }
+    damaged
+}
+
+/// The closer of the group whose opening bracket is at `open`, by the
+/// brackets' count. A class's `delimiters` span its header's opening
+/// bracket and its instance side's closer.
+fn group_closer(tokens: &[ns_syntax::Token], open: ns_syntax::Span) -> Option<ns_syntax::Span> {
+    let first = tokens.iter().position(|token| token.span == open)?;
+    let mut depth = 0_usize;
+    tokens[first..].iter().find_map(|token| {
+        if closer_of(token.kind).is_some() {
+            depth += 1;
+        } else if matches!(
+            token.kind,
+            ns_syntax::TokenKind::RightBrace
+                | ns_syntax::TokenKind::RightParenthesis
+                | ns_syntax::TokenKind::RightBracket
+        ) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(token.span);
+            }
+        }
+        None
+    })
 }
 
 /// The bracket that closes a group `kind` opens, if it opens one.
@@ -3187,6 +3578,28 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
               an { ^8 }
             } : {
               ak { ^9 }
+            }
+        "},
+        indoc! {"
+            NewspeakNext
+            class Types {} {
+              m { ^1 }
+              class Inner { | x = 1. | x foo. } {
+                b { ^{:e | e} value: 2 }
+                c: f <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^f }
+              } : {
+                bc { ^[ 1. 2 ] }
+                bd: g <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^g }
+              }
+              lazy l = 3.
+              n: f <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^f }
+              class Other {} {
+                p { ^2 }
+              }
+              o { ^{ 1 } }
+            } : {
+              k { ^3 }
+              j: h <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^h }
             }
         "},
     ];

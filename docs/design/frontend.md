@@ -1256,7 +1256,19 @@ them, since an editor shows each where it stands.
    which a type holds, and a keyword pattern ends with it: `n: f
    <{:Integer | Integer x { ^f }` above `p { ^5 }` and `} : { k }` is
    the method `n:`, then `p` and the class side `k` where the text
-   places them, not a type over the rest of the file. Whether a head
+   places them, not a type over the rest of the file. For the editor it
+   ends as well at a body's opening bracket after a name or a `>` --
+   but before a `:`, which begins a block type, since a body takes no
+   parameters --, or after a closer of a group no type holds
+   (`Parser::body_ends_refused_type`), so each of a run of methods whose
+   types lost their `>` keeps its body; `parse` refuses the type whole.
+   These bounds are asked only outside every group the type owns -- a
+   group the text closes that is a type's or holds only what a type
+   holds (`Parser::type_owns_group_at_cursor`) --, and a closer of such
+   a group is the type's: `c: f <{:} {:Integer | Integer} :{:Integer |
+   Integer} | Integer}> { ^f }` in a class whose header lost its closer
+   keeps the class side after it. A group the text never closes runs to
+   its end, so there the bounds decide. Whether a head
    derives there is asked with the head's own refused types ending at
    the first name or keyword after a closer
    (`Parser::type_ended_before_cursor`), so the question reads one
@@ -1281,15 +1293,15 @@ them, since an editor shows each where it stands.
    (`parser/skeleton.rs`): where a class's groups begin and end is
    decided from §6's shape of a class, the free closers of the whole
    text and the member heads it holds, by its tokens and never by its
-   layout. Four questions are answered once and kept -- a header's end,
-   a class side's start at each `:` for the side being read, whether a
-   group is a type's, and where a slot an initializer swallowed begins
-   --, the rest read afresh where they are asked from a few tokens and
-   the member heads they name -- whether closers before a side's
-   opening bracket are surplus, whether a class side's nested class or
-   lazy slot is the enclosing side's, whether a damaged nested class's
-   instance side begins with a member's head, whether a refused type
-   ends at the cursor --,
+   layout. Five questions are answered once and kept -- a header's end,
+   which groups hold no member's head, a class side's start at each `:`
+   for the side being read, whether a group is a type's or holds what no
+   type holds, and where a slot an initializer swallowed begins --, the
+   rest read afresh where they are asked from a few tokens and the
+   member heads they name -- whether closers before a side's opening
+   bracket are surplus, whether a class side's nested class or lazy slot
+   is the enclosing side's, whether a refused type ends at the cursor
+   --,
    and every reader asks the skeleton: the header's reader, both side
    loops, a skip, the enclosing side's check, the members after the
    top-level class and the slot readers. A side's end is its free
@@ -1341,20 +1353,39 @@ them, since an editor shows each where it stands.
    A class side holds methods only, so a class side whose last method
    took its closer ends at a nested class or a lazy slot the side around
    the class may hold, which holds it and what follows
-   (`Parser::at_member_of_enclosing_side`). For the editor a Newspeak3
-   nested class whose header closes clean and whose instance side opens
-   is a member however damaged its members are, but where a statement
-   reads it too: `class` is an unreserved word, so `class name = (self
-   other)` after `^`, a keyword or an operand is an expression, and the
-   group after it the next statement's where the `.` between them was
-   lost. The header and that group decide: a header that is no
-   expression -- empty or holding a slot section -- or an instance side
-   whose first token begins a member's head, `( bad = ( ^1 + ) …`, which
-   no statement holds (`Parser::group_begins_with_member_head`), make it
-   the class, after `^`, `:=`, a keyword or an operand alike; `x:: self
-   class name = (self other)` above `(x foo: 1) printString.` is a
-   statement that lost its `.`, not a class `name`. The method above such a class, left open, ends there
-   (`clean_member_end`). On the top-level class's
+   (`Parser::at_member_of_enclosing_side`). For the editor a nested class
+   whose header closes clean and whose instance side opens is a member
+   however damaged its members are, but a statement may read its text
+   too: `class` is an unreserved word, so `class name = (self other)`
+   after `^`, a keyword or an operand is an expression, and the group
+   after it the next statement's where the `.` between them was lost.
+   The two readings are parsed, in both dialects, and one rule decides
+   between them (`Parser::class_stands_in_statement`): where the side
+   being read holds the class by the brace count
+   (`Parser::in_member_scope`), the body around it missing its closer as
+   the class reading says, the class stands; elsewhere it stands only
+   where no statement reads its text -- statements read from the class's
+   first token, bounded at its end, each beginning where the one before
+   stopped, stop before the class's own parse first fails
+   (`Parser::statements_read`) --, a tie going to the statement; and in
+   NewspeakNext, whose member stands only in the side being read, the
+   count alone decides. So `x:: self class name = (self other)` above
+   `(x foo: 1) printString.` is a statement that lost its `.`, not a
+   class `name`, and `class Foo = ( | a = . | ) ( bad = ( ^1 + ) … )`
+   after a method left open is the class `Foo`. The method above such a
+   class, left open, ends there (`clean_member_end`). The same two
+   readings meet where a recovery skip opened a group and finds a
+   member's head inside it: in Newspeak3, for the editor, the member
+   ends the skip where the side being read holds it by the count, and
+   elsewhere where statements read from the group's opening bracket
+   (`Parser::statements_stop`, kept per statement start, so a run of
+   groups is read once) stop before the member parses cleanly to its end,
+   or, a method that does not, before its first failure
+   (`Parser::method_failure`), a tie again going to the statement: `(a =
+   (1)) printString` after a statement that lost its `.` is a
+   comparison, never a method `a`, and `B = ( | x = 1. | x foo. ) ( b =
+   ( ^1 ) … )`, its `class` lost, holds the method `b`, since a
+   statement fails at its `^`. On the top-level class's
    class side, which no side surrounds, such a member is the class's
    instance side's. Nothing stands after the top-level class, so the
    members after a closer that ended one of its sides early -- a block's
@@ -1486,8 +1517,11 @@ them, since an editor shows each where it stands.
    level, each passing through the method's statement and its
    speculative member parse as well: on x86-64 about 6.7 KiB of the
    stack in a debug build and 6.2 KiB in a release build, in either
-   dialect, so that 128 such levels need under 900 KiB and fit a 1 MiB
-   thread (measured as the levels that fit 256 KiB and 512 KiB). The
+   dialect (measured as the levels that fit 256 KiB and 512 KiB), so
+   that 128 such levels fit a 1 MiB thread: they take 897 KiB in a debug
+   build and 833 KiB in a release build (bisected). The recovery's
+   readings of a text as statements run at the depth of the skip that
+   asks, under the same guard, and add no frame to a level. The
    frames the recursion passes through -- the class's head, its
    inheritance, its body, its sides, the side's members -- keep what
    they do before and after it in frames of their own, marked

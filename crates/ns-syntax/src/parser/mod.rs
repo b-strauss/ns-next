@@ -82,6 +82,15 @@ pub struct Parser<'a> {
     /// wrong. Each statement of a run of half-typed members asks again for
     /// the members after it.
     member_ends: std::collections::HashMap<(u32, u32), Option<u32>>,
+    /// Where statements read from an offset stop (`Parser::statements_stop`),
+    /// keyed by that offset and the bound the parse ran under, every
+    /// statement start the reading passed answered by the same stop: the
+    /// recovery asks at each member start inside a skipped group, and a
+    /// run of groups read as one chain of statements is parsed once.
+    statement_stops: std::collections::HashMap<(u32, u32), u32>,
+    /// Where a method that does not parse cleanly first fails
+    /// (`Parser::method_failure`), keyed as `member_ends` is.
+    method_failures: std::collections::HashMap<(u32, u32), u32>,
     /// The sides being read, innermost last: the offset of each side's
     /// opening bracket, `None` where it is missing. A member the
     /// NewspeakNext recovery finds is the innermost side's
@@ -211,6 +220,8 @@ impl<'a> Parser<'a> {
             recovering: 0,
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
+            statement_stops: std::collections::HashMap::new(),
+            method_failures: std::collections::HashMap::new(),
             member_scopes: Vec::new(),
             skeleton: skeleton::Skeleton::default(),
             class_readings: std::collections::HashMap::new(),
