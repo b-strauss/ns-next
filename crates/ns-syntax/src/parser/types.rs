@@ -78,12 +78,17 @@ impl<'a> Parser<'a> {
     /// input, so that a malformed type leaves the declaration around it to
     /// its owner. The skeleton's bounds are asked only outside every group
     /// the type owns (`Parser::type_owns_group_at_cursor`), whose closer
-    /// is the type's.
+    /// is the type's. Where the recovery reads lost closers, a `>` inside
+    /// type arguments' brackets the skip opened, no `<` open inside them,
+    /// closes the type whose `]` was lost -- `<List[Integer> | ^{ :e
+    /// <List[Integer> | e }` holds two types, never one up to the
+    /// closure's `}`.
     fn skip_rest_of_type(&mut self) -> Option<Span> {
         let mut angles: u32 = 0;
-        // Each group the skip opened, by its closer, and whether it is a
-        // type's (`Parser::type_group`).
-        let mut expected_closers: Vec<(TokenKind, bool)> = Vec::new();
+        // Each group the skip opened, by its closer, whether it is a
+        // type's (`Parser::type_group`), and how many `<` are open inside
+        // it.
+        let mut expected_closers: Vec<(TokenKind, bool, u32)> = Vec::new();
         // How many of them are a type's, counted rather than searched: a
         // skip that runs on through a text of groups opened and never
         // closed would search them all at every token.
@@ -97,6 +102,20 @@ impl<'a> Parser<'a> {
                 angles -= 1;
                 continue;
             }
+            if self.at_closing_angle() && self.recovers_lost_closers() {
+                match expected_closers.last_mut() {
+                    Some((_, _, inner)) if *inner > 0 => *inner -= 1,
+                    Some((TokenKind::RightBracket, type_group, _)) => {
+                        // The type arguments' `]` was lost.
+                        if *type_group {
+                            type_groups_open -= 1;
+                        }
+                        expected_closers.pop();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             let kind = self.peek();
             // A closer of a type's group the skip opened is the type's,
             // never a side's before a class side's `:`, and nothing inside
@@ -104,7 +123,7 @@ impl<'a> Parser<'a> {
             // outside every group of the type's.
             let closes_type_group = expected_closers
                 .last()
-                .is_some_and(|(closer, type_group)| *closer == kind && *type_group);
+                .is_some_and(|(closer, type_group, _)| *closer == kind && *type_group);
             if !closes_type_group
                 && type_groups_open == 0
                 && (self.member_bounds_refused_type()
@@ -117,7 +136,12 @@ impl<'a> Parser<'a> {
                 TokenKind::EndOfInput | TokenKind::Equals | TokenKind::ColonColonEquals => {
                     return None;
                 }
-                TokenKind::LessThan => angles += 1,
+                TokenKind::LessThan => {
+                    angles += 1;
+                    if let Some((_, _, inner)) = expected_closers.last_mut() {
+                        *inner += 1;
+                    }
+                }
                 TokenKind::LeftBracket | TokenKind::LeftBrace | TokenKind::LeftParenthesis => {
                     let closer = match kind {
                         TokenKind::LeftBracket => TokenKind::RightBracket,
@@ -127,13 +151,13 @@ impl<'a> Parser<'a> {
                     let type_group =
                         self.recovers_lost_closers() && self.type_owns_group_at_cursor();
                     type_groups_open += usize::from(type_group);
-                    expected_closers.push((closer, type_group));
+                    expected_closers.push((closer, type_group, 0));
                 }
                 TokenKind::RightBracket | TokenKind::RightBrace | TokenKind::RightParenthesis => {
-                    if expected_closers.last().map(|(closer, _)| *closer) != Some(kind) {
+                    if expected_closers.last().map(|(closer, _, _)| *closer) != Some(kind) {
                         return None;
                     }
-                    if let Some((_, true)) = expected_closers.pop() {
+                    if let Some((_, true, _)) = expected_closers.pop() {
                         type_groups_open -= 1;
                     }
                 }

@@ -305,7 +305,7 @@ impl<'a> Parser<'a> {
         self.bounds.push(bound.span);
         self.recovering += 1;
         let expression = self.parse_expression();
-        self.recovering -= 1;
+        self.stop_recovering();
         self.bounds.pop();
         // A negative literal split in two before the bound moves it on.
         let index = (member_start..self.tokens.len()).find(|index| {
@@ -371,7 +371,9 @@ impl<'a> Parser<'a> {
     /// `size = (limit + 1)` reads as a member too, so one that ends before
     /// the error, or fails itself, is no member the statement swallowed;
     /// in NewspeakNext neither is one the innermost side being read cannot
-    /// hold where it stands (`Parser::in_member_scope`). `None` too once
+    /// hold where it stands (`Parser::in_member_scope`), but for the editor
+    /// a nested class, which its own parse decided stands
+    /// (`Parser::class_stands_in_statement`). `None` too once
     /// the recovery's work is spent (`RECOVERY_WORK_PER_TOKEN`): the
     /// statement then stays as it was parsed.
     fn member_holding_error(&mut self, first: usize, errors: &[u32]) -> Option<usize> {
@@ -396,7 +398,10 @@ impl<'a> Parser<'a> {
                     held < end
                         && match self.dialect {
                             Dialect::Newspeak3 => !self.inside_block_or_tuple(&opened, end),
-                            Dialect::NewspeakNext => self.in_member_scope(position),
+                            Dialect::NewspeakNext => {
+                                self.in_member_scope(position)
+                                    || (!self.keeps_dropped_failure && self.nested_class_at(start))
+                            }
                         }
                 })
             {
@@ -517,12 +522,19 @@ impl<'a> Parser<'a> {
             None
         };
         self.leave();
-        self.recovering -= 1;
+        self.stop_recovering();
         self.restore(checkpoint);
         self.position = cursor;
         // An answer the depth guard or a spent budget cut short is not the
-        // member's: asked again elsewhere, it could be another.
-        if self.recovery_work_left > 0 && self.depth_refusals == depth_refusals {
+        // member's: asked again elsewhere, it could be another. The editor
+        // keeps it all the same, the refusal standing for the position
+        // wherever it is asked again: its speculation nests -- a class's
+        // statement reading parses the classes inside it, which read their
+        // own -- and past the guard each refusal asked afresh would parse
+        // everything below it again, exponentially in the levels.
+        if !self.keeps_dropped_failure
+            || (self.recovery_work_left > 0 && self.depth_refusals == depth_refusals)
+        {
             self.member_ends.insert((start, bound), end);
         }
         end
@@ -627,14 +639,12 @@ impl<'a> Parser<'a> {
     /// the body's own closer follows it -- `x:: self class name = (self
     /// other)` above `(count = (items size)) ifTrue: [ ^1 ].`, one `.`
     /// lost, never a class `name`. Where no statement reads the text, the
-    /// class stands wherever it is (`Parser::statements_read`). A
-    /// NewspeakNext member stands only in the side being read, so there
-    /// the count alone decides.
+    /// class stands wherever it is (`Parser::statements_read`), in either
+    /// dialect: `class Foo {} { … }` after `x foo: ( y` or `x foo.` in a
+    /// closed NewspeakNext body is read by no statement, since no
+    /// expression goes on at a `{` after a name.
     fn class_stands_in_statement(&mut self, start: usize, failure: u32, end: u32) -> bool {
-        if self.in_member_scope(start) {
-            return true;
-        }
-        self.dialect == Dialect::Newspeak3 && !self.statements_read(start, failure, end)
+        self.in_member_scope(start) || !self.statements_read(start, failure, end)
     }
 
     /// Whether statements read the text from the token `start` up to the
@@ -645,9 +655,34 @@ impl<'a> Parser<'a> {
     /// as far as the class reads its method `a`, but never `( )`, `( bad:
     /// = …` or `( bad = ( ^1 ) …`, which no expression holds. The parse is
     /// the expression parser's own, bounded at `end` as a recovering
-    /// re-parse is, so it reads the class's text once, paid from the
-    /// recovery's work, and nothing of it is kept.
+    /// re-parse is, and nothing of it is kept but the answer
+    /// (`statement_readings`), the depth guard's refusal included, so that
+    /// each class is read so once wherever it is asked about.
     fn statements_read(&mut self, start: usize, failure: u32, end: u32) -> bool {
+        let offset = self.tokens[start].span.start;
+        let outer = self.innermost_bound_after(offset);
+        let key = (offset, failure, end, outer);
+        if let Some(reads) = self.statement_readings.get(&key) {
+            return *reads;
+        }
+        let reads = self.statements_read_afresh(start, failure, end);
+        self.statement_readings.insert(key, reads);
+        reads
+    }
+
+    /// The innermost bound a speculative parse from the offset `offset`
+    /// runs under, part of the key of every answer kept for it.
+    fn innermost_bound_after(&self, offset: u32) -> u32 {
+        self.bounds
+            .iter()
+            .map(|bound| bound.start)
+            .filter(|bound| *bound > offset)
+            .min()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// `statements_read`'s parse.
+    fn statements_read_afresh(&mut self, start: usize, failure: u32, end: u32) -> bool {
         let cursor = self.position;
         let checkpoint = self.checkpoint();
         let bound = (start..self.tokens.len())
@@ -680,7 +715,7 @@ impl<'a> Parser<'a> {
             };
             break stopped >= failure;
         };
-        self.recovering -= 1;
+        self.stop_recovering();
         if let Some(bound) = bound {
             self.bounds.pop();
             if let Some(index) = (start..self.tokens.len()).find(|index| {
@@ -721,6 +756,28 @@ impl<'a> Parser<'a> {
     /// checks along one are quadratic in its length. Once the budget is
     /// spent only the members whose start takes a fixed look are found: a
     /// nested class and a lazy slot.
+    /// `recovery_at_member_start` for a skip, `statements` telling whether
+    /// it skips a code body's statements. Between the members of a side no
+    /// statement stands, so there, for NewspeakNext's editor, a member's
+    /// head ends the skip as Newspeak3's does, whatever the count says: `{
+    /// a { ^1 } b { ^2 } }` between two members, or the instance side of a
+    /// class that lost its `class`, holds the members `a` and `b`.
+    fn recovery_at_skipped_member_start(&mut self, statements: bool) -> bool {
+        if statements || self.dialect == Dialect::Newspeak3 || self.keeps_dropped_failure {
+            return self.recovery_at_member_start();
+        }
+        self.count_step();
+        if self.recovery_work_left == 0 {
+            return self.at_nested_class() || self.at_lazy_slot_prefix();
+        }
+        self.recovery_work_left -= 1;
+        self.recovering += 1;
+        let starts =
+            self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head();
+        self.stop_recovering();
+        starts
+    }
+
     fn recovery_at_member_start(&mut self) -> bool {
         self.count_step();
         if self.recovery_work_left == 0 {
@@ -730,7 +787,7 @@ impl<'a> Parser<'a> {
         self.recovery_work_left -= 1;
         self.recovering += 1;
         let starts = self.at_member_start();
-        self.recovering -= 1;
+        self.stop_recovering();
         starts
     }
 
@@ -739,7 +796,7 @@ impl<'a> Parser<'a> {
     /// -- is skipped as well, so the body always moves on.
     fn skip_rest_of_statement(&mut self) {
         let stray = self.dialect.brackets().tuple.close;
-        if !self.skip_balanced(&[TokenKind::Dot]) && self.at_kind(stray) {
+        if !self.skip_balanced_in_body(&[TokenKind::Dot]) && self.at_kind(stray) {
             self.bump();
         }
         self.eat(TokenKind::Dot);
@@ -750,7 +807,7 @@ impl<'a> Parser<'a> {
     fn skip_rest_of_body(&mut self) {
         let stray = self.dialect.brackets().tuple.close;
         loop {
-            self.skip_balanced(&[]);
+            self.skip_balanced_in_body(&[]);
             if !self.at_kind(stray) {
                 break;
             }
@@ -1338,7 +1395,7 @@ impl<'a> Parser<'a> {
             .unwrap_or(checkpoint.position);
         self.recovering += 1;
         let initializer = self.bounded_at(restart, Self::parse_slot_initializer);
-        self.recovering -= 1;
+        self.stop_recovering();
         initializer
     }
 
@@ -3034,10 +3091,18 @@ impl<'a> Parser<'a> {
             && self.member_may_stand_here()
     }
 
-    /// `in_member_scope` at the cursor in NewspeakNext; always in
-    /// Newspeak3, whose recovery decides by `inside_block_or_tuple`.
+    /// `in_member_scope` at the cursor in NewspeakNext, and for the editor
+    /// also a nested class the side does not hold by the count that stands
+    /// all the same, no statement reading its text
+    /// (`Parser::class_stands_in_statement`, through
+    /// `speculative_member_end`); always in Newspeak3, whose recovery
+    /// decides by `inside_block_or_tuple` and the class's own parse.
     fn member_may_stand_here(&mut self) -> bool {
-        self.dialect == Dialect::Newspeak3 || self.in_member_scope(self.position)
+        self.dialect == Dialect::Newspeak3
+            || self.in_member_scope(self.position)
+            || (!self.keeps_dropped_failure
+                && self.at_nested_class()
+                && self.speculative_member_end(self.position).is_some())
     }
 
     /// Skips what is left of a construct after an error, each bracketed
@@ -3047,8 +3112,26 @@ impl<'a> Parser<'a> {
     /// closing bracket no skipped group opened, at a member start
     /// (`recovery_at_member_start`) or a NewspeakNext class side's `: {`,
     /// or at the end of input. Answers whether
-    /// it skipped anything.
+    /// it skipped anything. This skip runs between the members of a side,
+    /// where no statement stands: a member's head ends it wherever it
+    /// stands, inside a group the skip opened too
+    /// (`recovery_at_skipped_member_start`).
     pub(super) fn skip_balanced(&mut self, stops: &[TokenKind]) -> bool {
+        self.skip_balanced_reading(stops, false)
+    }
+
+    /// `skip_balanced` over a code body's statements -- a method's, an
+    /// initializer's, a closure's or a block's --, where a member's head
+    /// inside a group the skip opened may be the group's content read as
+    /// statements (`member_in_skipped_group_stands`). Between the members
+    /// of a side no statement stands, so there the head always ends the
+    /// skip.
+    pub(super) fn skip_balanced_in_body(&mut self, stops: &[TokenKind]) -> bool {
+        self.skip_balanced_reading(stops, true)
+    }
+
+    /// The skip of `skip_balanced` and `skip_balanced_in_body`.
+    fn skip_balanced_reading(&mut self, stops: &[TokenKind], statements: bool) -> bool {
         let start = self.position;
         // Each group the skip opened: its closer and its opener's position.
         let mut expected_closers: Vec<(TokenKind, usize)> = Vec::new();
@@ -3056,10 +3139,10 @@ impl<'a> Parser<'a> {
             let kind = self.peek();
             if kind == TokenKind::EndOfInput
                 || self.at_class_side_start()
-                || (self.recovery_at_member_start()
-                    && expected_closers
-                        .last()
-                        .is_none_or(|(_, opener)| self.member_in_skipped_group_stands(*opener)))
+                || (self.recovery_at_skipped_member_start(statements)
+                    && expected_closers.last().is_none_or(|(_, opener)| {
+                        !statements || self.member_in_skipped_group_stands(*opener)
+                    }))
             {
                 break;
             }
@@ -3102,13 +3185,10 @@ impl<'a> Parser<'a> {
     /// (`Parser::statements_stop`, `Parser::method_failure`) -- `B = ( | x
     /// = 1. | x foo. ) ( b = ( ^1 ) … )`, its `class` lost, holds a method
     /// `b`, since a statement fails at its `^` --; a tie goes to the
-    /// statement. A NewspeakNext member was held to the count already
-    /// (`member_may_stand_here`), and `parse` reads Newspeak3 as it did.
+    /// statement. NewspeakNext's editor reads the same way; `parse` reads
+    /// both dialects as it did.
     fn member_in_skipped_group_stands(&mut self, opener: usize) -> bool {
-        if self.dialect == Dialect::NewspeakNext
-            || !self.recovers_lost_closers()
-            || self.in_member_scope(self.position)
-        {
+        if self.keeps_dropped_failure || self.in_member_scope(self.position) {
             return true;
         }
         let position = self.position;
@@ -3135,7 +3215,6 @@ impl<'a> Parser<'a> {
         if let Some(failure) = self.method_failures.get(&(start, bound)) {
             return *failure;
         }
-        let depth_refusals = self.depth_refusals;
         let cursor = self.position;
         self.position = position;
         let checkpoint = self.checkpoint();
@@ -3173,12 +3252,12 @@ impl<'a> Parser<'a> {
             .map(|diagnostic| diagnostic.span.start)
             .min()
             .unwrap_or(start);
-        self.recovering -= 1;
+        self.stop_recovering();
         self.restore(checkpoint);
         self.position = cursor;
-        if entered && self.recovery_work_left > 0 && self.depth_refusals == depth_refusals {
-            self.method_failures.insert((start, bound), failure);
-        }
+        // Kept however the guard or the budget cut it, as
+        // `speculative_member_end` keeps the editor's answers.
+        self.method_failures.insert((start, bound), failure);
         failure
     }
 
@@ -3201,8 +3280,6 @@ impl<'a> Parser<'a> {
         if let Some(stop) = self.statement_stops.get(&(offset, bound)) {
             return *stop;
         }
-        let depth_refusals = self.depth_refusals;
-        let budget_spent = self.recovery_work_left == 0;
         let cursor = self.position;
         let checkpoint = self.checkpoint();
         self.position = start;
@@ -3231,13 +3308,13 @@ impl<'a> Parser<'a> {
                 None => {}
             }
         };
-        self.recovering -= 1;
+        self.stop_recovering();
         self.restore(checkpoint);
         self.position = cursor;
-        if self.depth_refusals == depth_refusals && (budget_spent || self.recovery_work_left > 0) {
-            for statement in starts {
-                self.statement_stops.insert((statement, bound), stop);
-            }
+        // Kept however the guard or the budget cut it, as
+        // `speculative_member_end` keeps the editor's answers.
+        for statement in starts {
+            self.statement_stops.insert((statement, bound), stop);
         }
         stop
     }

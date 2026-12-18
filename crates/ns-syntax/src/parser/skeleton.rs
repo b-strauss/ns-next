@@ -37,9 +37,10 @@
 //!
 //! Where a member's head and a statement could both read a text -- a
 //! nested class after a statement that lost its `.`, a method inside a
-//! group a skip opened -- the recovery parses the statement reading as
-//! well (`Parser::statements_read`, `Parser::statements_stop`), outside
-//! the skeleton.
+//! group a skip over a code body opened -- the recovery parses the
+//! statement reading as well (`Parser::statements_read`,
+//! `Parser::statements_stop`), outside the skeleton, in both dialects;
+//! between the members of a side no statement stands.
 //!
 //! A side's end is its free closer: a member stands in the innermost side
 //! being read where no more closers follow it than that side's groups
@@ -390,7 +391,7 @@ impl<'a> Parser<'a> {
             || (self.at_derived_method_head()
                 && (self.dialect == Dialect::NewspeakNext
                     || self.speculative_member_end(position).is_some()));
-        self.recovering -= 1;
+        self.stop_recovering();
         self.position = cursor;
         head
     }
@@ -514,7 +515,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether a nested class begins at the token starting at `offset`.
-    fn nested_class_at(&mut self, offset: u32) -> bool {
+    pub(super) fn nested_class_at(&mut self, offset: u32) -> bool {
         let Some(position) = self.position_of(offset) else {
             return false;
         };
@@ -806,7 +807,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.recovering -= 1;
+        self.stop_recovering();
         self.position = cursor;
         if self.recovery_work_left > 0 {
             self.skeleton.slot_restarts.insert((start, reached), found);

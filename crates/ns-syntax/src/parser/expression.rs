@@ -79,7 +79,7 @@ impl<'a> Parser<'a> {
                     // A parenthesis holds one expression and no `.`: a `.`
                     // means it was never closed, so the skip stops there and
                     // leaves an enclosing body's `)` alone.
-                    self.skip_balanced(&[TokenKind::Dot]);
+                    self.skip_balanced_in_body(&[TokenKind::Dot]);
                     close = self.eat_token(TokenKind::RightParenthesis);
                 }
                 let close = close.map(|token| token.span);
@@ -675,7 +675,7 @@ impl<'a> Parser<'a> {
             // The skip stops at the tuple's own closer, which closes no group it
             // skipped, and at an enclosing body's close: the tuple keeps the
             // elements after the junk and never takes its owner's bracket.
-            if !self.skip_balanced(&[TokenKind::Dot]) || !self.eat(TokenKind::Dot) {
+            if !self.skip_balanced_in_body(&[TokenKind::Dot]) || !self.eat(TokenKind::Dot) {
                 break;
             }
         }

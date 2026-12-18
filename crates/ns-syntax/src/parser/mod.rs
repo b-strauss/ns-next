@@ -91,6 +91,14 @@ pub struct Parser<'a> {
     /// Where a method that does not parse cleanly first fails
     /// (`Parser::method_failure`), keyed as `member_ends` is.
     method_failures: std::collections::HashMap<(u32, u32), u32>,
+    /// Whether statements read a nested class's text
+    /// (`Parser::statements_read`), keyed by the offset they start at, the
+    /// class's first failure and end and the bound the parse ran under.
+    statement_readings: std::collections::HashMap<(u32, u32, u32, u32), bool>,
+    /// The tokens the editor's speculation turned into the end of input
+    /// where the depth guard refused it, each with the token it was, until
+    /// the outermost speculation ends (`Parser::stop_recovering`).
+    cuts: Vec<(usize, Token)>,
     /// The sides being read, innermost last: the offset of each side's
     /// opening bracket, `None` where it is missing. A member the
     /// NewspeakNext recovery finds is the innermost side's
@@ -222,6 +230,8 @@ impl<'a> Parser<'a> {
             member_ends: std::collections::HashMap::new(),
             statement_stops: std::collections::HashMap::new(),
             method_failures: std::collections::HashMap::new(),
+            statement_readings: std::collections::HashMap::new(),
+            cuts: Vec::new(),
             member_scopes: Vec::new(),
             skeleton: skeleton::Skeleton::default(),
             class_readings: std::collections::HashMap::new(),
@@ -267,8 +277,43 @@ impl<'a> Parser<'a> {
         let allowed = self.depth <= MAX_DEPTH;
         if !allowed {
             self.depth_refusals += 1;
+            self.cut_speculation();
         }
         allowed
+    }
+
+    /// Where the depth guard refuses the editor's speculation, the
+    /// speculation ends there: the text from the cursor on reads as the
+    /// end of input until the outermost speculation ends. Its answers --
+    /// each speculation nested in it included -- are the guard's refusal,
+    /// kept as such, so that the text past the guard is read once by the
+    /// parse itself and at most to the guard's depth by each speculation,
+    /// never again by every speculation above it, each with a skip to its
+    /// own bound, which costs time quadratic in the nesting.
+    fn cut_speculation(&mut self) {
+        if self.recovering == 0 || self.keeps_dropped_failure {
+            return;
+        }
+        // The skeleton's table of the text's closers is the whole text's,
+        // never the cut one's: built first where nothing built it yet.
+        let _ = self.free_closer_table();
+        let index = self.position.min(self.tokens.len() - 1);
+        let token = self.tokens[index];
+        if token.kind != TokenKind::EndOfInput {
+            self.tokens[index].kind = TokenKind::EndOfInput;
+            self.cuts.push((index, token));
+        }
+    }
+
+    /// Ends a speculation `recovering` counts; the outermost restores the
+    /// tokens its speculations cut (`Parser::cut_speculation`).
+    fn stop_recovering(&mut self) {
+        self.recovering -= 1;
+        if self.recovering == 0 {
+            while let Some((index, token)) = self.cuts.pop() {
+                self.tokens[index] = token;
+            }
+        }
     }
 
     fn leave(&mut self) {

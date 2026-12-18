@@ -1978,6 +1978,183 @@ fn damage_to_one_newspeak3_method_keeps_every_other_member() {
     damage_keeps_every_other_member(well_formed_modules(false));
 }
 
+/// A nested class written into a method behind an unended statement --
+/// a parenthesis, a block or closure, or a tuple left open, a statement
+/// without its end, or one ended with `.` -- in every method of the
+/// well-formed NewspeakNext modules. No statement reads `class Foo {} {`,
+/// so the editor keeps the class with its methods, and every member of
+/// the module besides, wherever the bracket left open places them.
+// spec: syntax.next.class-body
+// spec: syntax.next.method
+#[test]
+fn a_newspeak_next_class_behind_an_open_bracket_or_an_unended_statement_is_kept() {
+    class_behind_an_unended_statement_is_kept(well_formed_modules(true));
+}
+
+/// A nested class written into a method behind an unended statement, as
+/// `a_newspeak_next_class_behind_an_open_bracket_or_an_unended_statement_is_kept`
+/// writes it, in every method of the well-formed Newspeak3 modules.
+// spec: syntax.class-body
+// spec: syntax.method
+#[test]
+fn a_newspeak3_class_behind_an_open_bracket_or_an_unended_statement_is_kept() {
+    class_behind_an_unended_statement_is_kept(well_formed_modules(false));
+}
+
+/// `class Foo` with its methods `a` and `b` written before the closer of
+/// each instance-side method of `modules` behind each unended statement,
+/// held to: the editor keeps `Foo` with `a` and `b`, and every member of
+/// the module.
+fn class_behind_an_unended_statement_is_kept(modules: Vec<(String, String)>) {
+    let mut cases = 0;
+    let mut failures = Vec::new();
+    for (name, source) in modules {
+        let newspeak3 = !source.starts_with("NewspeakNext");
+        let (statements, class): (&[&str], &str) = if newspeak3 {
+            (
+                &["x foo: ( y ", "x do: [ ", "^{ 1. ", "x foo. ", "x foo "],
+                "class Foo = () ( a = ( ^1 ) b = ( ^2 ) ) ",
+            )
+        } else {
+            (
+                &[
+                    "x foo: ( y ",
+                    "x do: { ",
+                    "x do: {:each | ",
+                    "^[ 1. ",
+                    "x foo. ",
+                    "x foo ",
+                ],
+                "class Foo {} { a { ^1 } b { ^2 } } ",
+            )
+        };
+        let module = ns_syntax::parse_for_editor(&source).module;
+        let mut expected: Vec<String> = members_by_place(&module)
+            .into_iter()
+            .map(|(_, member, _)| member)
+            .collect();
+        expected.sort();
+        // A class side holds methods only, so no class stands in its
+        // methods' text.
+        for method in methods_of(&module)
+            .into_iter()
+            .filter(|method| matches!(method.side, Side::Instance { .. }))
+        {
+            for statement in statements {
+                cases += 1;
+                let inserted = format!("{statement}{class}");
+                let text = replaced(&source, method.close.start, method.close.start, &inserted);
+                let found = members_by_place(&ns_syntax::parse_for_editor(&text).module);
+                let class_members: Vec<&str> = found
+                    .iter()
+                    .filter(|(place, _, _)| place.ends_with("/Foo instance"))
+                    .map(|(_, member, _)| member.as_str())
+                    .collect();
+                let mut kept: Vec<String> =
+                    found.iter().map(|(_, member, _)| member.clone()).collect();
+                kept.sort();
+                let mut missing = expected.clone();
+                missing.retain(|member| {
+                    let Some(index) = kept.iter().position(|other| other == member) else {
+                        return true;
+                    };
+                    kept.remove(index);
+                    false
+                });
+                if class_members != ["method a", "method b"] || !missing.is_empty() {
+                    failures.push(format!(
+                        "{name}, `{}` before the closer of the method at {}: Foo holds {class_members:?}, \
+                         lost {missing:?}",
+                        statement.trim_end(),
+                        method.span.start
+                    ));
+                }
+            }
+        }
+    }
+    assert!(cases > 400, "only {cases} texts");
+    assert!(
+        failures.is_empty(),
+        "{} of {cases} texts fail:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Nested classes, each in a method of the one around it behind an
+/// unended statement, as deep as the depth guard and past it: the
+/// editor's speculative readings below the guard are kept and asked once
+/// each, so twice the nesting takes about twice the time, never a power
+/// of it. Timed against itself in the build it runs in, a debug build
+/// included.
+// spec: syntax.nesting-limit
+#[test]
+fn nested_classes_behind_unended_statements_past_the_depth_guard_parse_in_linear_time() {
+    fn nest(newspeak3: bool, shape: usize, depth: usize) -> String {
+        let (open, close) = if newspeak3 {
+            (
+                [
+                    "m = ( x foo. class C = ( self init ) (\n",
+                    "m = ( x do: [ y at: ( x foo. class C = ( self init ) (\n",
+                    "x:: self class C = (self other) (a = (\n",
+                ][shape],
+                ") ) ",
+            )
+        } else {
+            (
+                [
+                    "m { x foo. class C { self init } {\n",
+                    "m { x do: { y at: ( x foo. class C { self init } {\n",
+                    "x:: self class C { self other } { a {\n",
+                ][shape],
+                "} } ",
+            )
+        };
+        let header = if newspeak3 {
+            "class A = () (\n"
+        } else {
+            "NewspeakNext\nclass A {} {\n"
+        };
+        let mut text = String::from(header);
+        for _ in 0..depth {
+            text.push_str(open);
+        }
+        for _ in 0..depth {
+            text.push_str(close);
+        }
+        text.push_str(if newspeak3 { ")\n" } else { "}\n" });
+        text
+    }
+    fn timed(text: String) -> std::time::Duration {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let start = std::time::Instant::now();
+                drop(ns_syntax::parse_for_editor(&text));
+                sender.send(start.elapsed()).ok();
+            })
+            .expect("a thread");
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the editor's parse ends within a minute")
+    }
+    for newspeak3 in [true, false] {
+        for shape in 0..3 {
+            // The faster of two runs, so that a pause of the machine's
+            // does not decide.
+            let shallow =
+                timed(nest(newspeak3, shape, 150)).min(timed(nest(newspeak3, shape, 150)));
+            let deep = timed(nest(newspeak3, shape, 300)).min(timed(nest(newspeak3, shape, 300)));
+            let floor = std::time::Duration::from_millis(20);
+            assert!(
+                deep <= shallow.max(floor) * 4,
+                "newspeak3 {newspeak3}, shape {shape}: 150 deep {shallow:?}, 300 deep {deep:?}"
+            );
+        }
+    }
+}
+
 /// Every damage `damage_of` makes to every method of `modules`, held to
 /// decision 16's properties and to the members it leaves alone.
 fn damage_keeps_every_other_member(modules: Vec<(String, String)>) {
@@ -2497,6 +2674,8 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
     damaged.extend(damaged_class_after_method_of(source, tokens, module));
     damaged.extend(statement_before_group_of(source, module));
     damaged.extend(types_left_open_of(source, module));
+    damaged.extend(type_arguments_left_open_of(source, module));
+    damaged.extend(side_level_damage_of(source, tokens, module));
     damaged.extend(block_types_closed_early_of(source, tokens, module));
     damaged
 }
@@ -2505,6 +2684,44 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
 /// body, `<{:Integer | Integer` -- `<[:Integer | Integer` before its `=`
 /// in Newspeak3 --, all together: each method's type ends at its body, which holds what
 /// no type holds, so every member keeps its place and its name.
+/// Two types in one code body, each without its type arguments' `]`, put
+/// first in each method's body: a temporary's and a block or closure
+/// parameter's. Each type ends at its own `>`, so the method and every
+/// member after it stand where they did.
+fn type_arguments_left_open_of(source: &str, module: &Module) -> Vec<Damaged> {
+    let newspeak3 = !source.starts_with("NewspeakNext");
+    let statement = if newspeak3 {
+        " | u <List[Integer> | [:e <List[Integer> | e ]. "
+    } else {
+        " | u <List[Integer> | {:e <List[Integer> | e }. "
+    };
+    let mut damaged = Vec::new();
+    for method in methods_of(module) {
+        if source[method.open.end as usize..method.close.start as usize]
+            .trim_start()
+            .starts_with('|')
+        {
+            continue;
+        }
+        let offset = method.open.end;
+        damaged.push(Damaged {
+            damage: format!(
+                "two types without their `]` put first in the method at {}",
+                method.span.start
+            ),
+            brackets: Brackets::Balanced,
+            text: replaced(source, offset, offset, statement),
+            damaged: ns_syntax::Span::new(offset, offset),
+            // No member may begin in what the damage adds.
+            damaged_end: offset,
+            exempt: Vec::new(),
+            movable: Vec::new(),
+            joined: None,
+        });
+    }
+    damaged
+}
+
 fn types_left_open_of(source: &str, module: &Module) -> Vec<Damaged> {
     let newspeak3 = !source.starts_with("NewspeakNext");
     let type_left_open = if newspeak3 {
@@ -2638,6 +2855,189 @@ fn block_types_closed_early_of(
             movable: Vec::new(),
             joined: None,
         });
+    }
+    damaged
+}
+
+/// Every nested class with its `class` word taken away, and with its name
+/// taken away, and every member of every side with a group holding a
+/// method put before it -- `( zz = ( 1 ) )`, in each bracket -- each
+/// damage alone. Between the members of a side no statement
+/// stands: the class's members are kept, one class out where its word or
+/// name is lost, its header free, and a stray group's member is a member
+/// of the side, its closer surplus, so the members after it are kept, in
+/// their place or one class out. A class is left out whose class side would be read as
+/// the side around it's, whose clauses read as a method's head without
+/// its word, or whose name is a word the grammar reads otherwise, and a
+/// module nesting classes past the depth a small text needs.
+fn side_level_damage_of(
+    source: &str,
+    tokens: &[ns_syntax::Token],
+    module: &Module,
+) -> Vec<Damaged> {
+    fn nested(
+        class: &ns_syntax::ast::ClassDeclaration,
+        found: &mut Vec<ns_syntax::ast::ClassDeclaration>,
+    ) {
+        let sides = std::iter::once(&class.instance_side).chain(class.class_side.iter());
+        for side in sides {
+            for member in &side.members {
+                if let ns_syntax::ast::Member::Class(inner) = member {
+                    found.push((**inner).clone());
+                    nested(inner, found);
+                }
+            }
+        }
+    }
+    let newspeak3 = !source.starts_with("NewspeakNext");
+    let members = members_by_place(module);
+    // A nest past the depth a small text needs moves past the depth guard.
+    if members
+        .iter()
+        .any(|(place, _, _)| place.matches('/').count() > 8)
+    {
+        return Vec::new();
+    }
+    let mut classes = Vec::new();
+    nested(&module.root_class, &mut classes);
+    let mut damaged = Vec::new();
+    let contextual = [
+        "public",
+        "protected",
+        "private",
+        "lazy",
+        "class",
+        "object",
+        "extends",
+        "with",
+        "satisfies",
+    ];
+    for class in &classes {
+        if class.class_side.is_some()
+            || class.superclass.is_some()
+            || !class.mixin_applications.is_empty()
+            || contextual.contains(&class.name.name.as_str())
+        {
+            continue;
+        }
+        let Some(instance_open) = class
+            .instance_side
+            .members_delimiters
+            .map(|delimiters| delimiters.open)
+        else {
+            continue;
+        };
+        let Some(word) = tokens
+            .iter()
+            .find(|token| {
+                class.span.start <= token.span.start
+                    && &source[token.span.start as usize..token.span.end as usize] == "class"
+            })
+            .map(|token| token.span)
+        else {
+            continue;
+        };
+        let instance_close = class
+            .instance_side
+            .members_delimiters
+            .and_then(|delimiters| delimiters.close)
+            .map_or(class.span.end, |close| close.end);
+        // The members of its instance side move out with it; its header's
+        // slots and its class side are text the damage reads otherwise.
+        let movable: Vec<ns_syntax::Span> = members
+            .iter()
+            .filter(|(_, _, span)| instance_open.end <= span.start && span.end <= instance_close)
+            .map(|(_, _, span)| *span)
+            .collect();
+        let exempt: Vec<ns_syntax::Span> = members
+            .iter()
+            .filter(|(_, _, span)| {
+                (class.span.start <= span.start && span.end <= class.span.end)
+                    && !movable.contains(span)
+            })
+            .map(|(_, _, span)| *span)
+            .collect();
+        // Without its name, a class beside a method `class` reads as a
+        // second one.
+        let beside_class_method = members
+            .iter()
+            .any(|(_, member, _)| member == "method class");
+        for (what, cut) in [("word", word), ("name", class.name.span)] {
+            // Without its name, a class whose next word is contextual
+            // takes that word for its name.
+            let next_word = source[class.name.span.end as usize..]
+                .split_whitespace()
+                .next()
+                .unwrap_or_default();
+            if what == "name" && (beside_class_method || contextual.contains(&next_word)) {
+                continue;
+            }
+            let text = replaced(source, cut.start, cut.end, "");
+            damaged.push(Damaged {
+                damage: format!("the class at {} without its {what}", class.span.start),
+                brackets: Brackets::SurplusCloser,
+                text,
+                damaged: ns_syntax::Span::new(word.start, cut.end),
+                damaged_end: instance_open.start - (cut.end - cut.start),
+                exempt: exempt.clone(),
+                movable: movable.clone(),
+                joined: None,
+            });
+        }
+    }
+    let groups: &[&str] = if newspeak3 {
+        &["( zz = ( 1 ) ) ", "[ zz = ( 1 ) ] ", "{ zz = ( 1 ) } "]
+    } else {
+        &["( zz { 1 } ) ", "[ zz { 1 } ] ", "{ zz { 1 } } "]
+    };
+    for (place, member, span) in &members {
+        if place.ends_with(" header") || member.starts_with("slot ") {
+            continue;
+        }
+        // Before the member's access modifier, which its span leaves out.
+        let head = source[..span.start as usize].trim_end();
+        let start = ["public", "protected", "private"]
+            .iter()
+            .find(|word| head.ends_with(*word))
+            .map_or(span.start, |word| {
+                u32::try_from(head.len() - word.len()).expect("a short source")
+            });
+        // The group's member stands, a side's member, and its closer is
+        // then surplus: every member after it in a nested class is read
+        // one class out, as after any surplus closer, and the top-level
+        // class's may stand on its class side, which the members after its
+        // class side join. A class side's member read one class out stands
+        // on the side around its class, the instance side: free.
+        let (after_class_side, after): (Vec<_>, Vec<_>) = members
+            .iter()
+            .filter(|(_, _, other)| start <= other.start)
+            .partition(|(other_place, _, _)| {
+                other_place.ends_with(" class") || other_place.matches('/').count() < 2
+            });
+        let after: Vec<ns_syntax::Span> = after.iter().map(|(_, _, other)| *other).collect();
+        let after_class_side: Vec<ns_syntax::Span> = after_class_side
+            .iter()
+            .map(|(_, _, other)| *other)
+            .collect();
+        // The damage stands just before the member, outside it.
+        let before = start.saturating_sub(1);
+        for group in groups {
+            let text = replaced(source, start, start, group);
+            let length = u32::try_from(group.len()).expect("a short group");
+            damaged.push(Damaged {
+                damage: format!(
+                    "the group `{}` put before the member at {start}",
+                    group.trim_end()
+                ),
+                brackets: Brackets::SurplusCloser,
+                text,
+                damaged: ns_syntax::Span::new(before, before),
+                damaged_end: start + length,
+                exempt: after_class_side.clone(),
+                movable: after.clone(),
+                joined: None,
+            });
+        }
     }
     damaged
 }
@@ -3064,6 +3464,17 @@ fn may_move(original: &str, found: &str, damaged: &str, brackets: Brackets) -> b
         return false;
     }
     let damaged: Vec<String> = damaged.split('/').map(str::to_string).collect();
+    // The top-level class's member after a surplus closer, which ends its
+    // instance side early: its class side, which the members after that
+    // side join (`Parser::read_members_after_root`).
+    if brackets == Brackets::SurplusCloser
+        && path.len() == 2
+        && found_path == path
+        && side == "instance"
+        && found_side == "class"
+    {
+        return true;
+    }
     // One class in: `damaged`'s class side, from the side `damaged`
     // stands on.
     if brackets == Brackets::LeftOpen
@@ -3087,7 +3498,9 @@ fn may_move(original: &str, found: &str, damaged: &str, brackets: Brackets) -> b
     }
     let mut without = path.clone();
     without.remove(common - 1);
-    without == found_path && found_side == side
+    // A class side's member stands, one class out, on the side around
+    // its class, an instance side.
+    without == found_path && (found_side == side || found_side == "instance")
 }
 
 /// Every member of every class in `module` by the path of the class and

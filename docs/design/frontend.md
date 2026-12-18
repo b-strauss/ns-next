@@ -1218,7 +1218,11 @@ them, since an editor shows each where it stands.
    closure, and it is computed once per parse with the free closers
    (`FreeClosers::closers_to_end`, `FreeClosers::depth_inside`). A member
    start a statement or a body ends at, a skip stops at and the member
-   search finds all ask it (`Parser::at_member_start`). A member the
+   search finds all ask it (`Parser::at_member_start`). For the editor a
+   nested class the count does not place in the side stands all the same
+   where no statement reads its text, as in Newspeak3 (below): `class Foo
+   {} { … }` after `x foo: ( y` or `x foo.` is read by no statement,
+   since no expression goes on at a `{` after a name. A member the
    search finds is also followed by what may follow a member there -- the
    next member, a `}` or the end of input (`member_scope_goes_on`): `each
    foo` above `{ 1 } value.` reads `foo { 1 }` as a member's head and
@@ -1268,7 +1272,13 @@ them, since an editor shows each where it stands.
    a group is the type's: `c: f <{:} {:Integer | Integer} :{:Integer |
    Integer} | Integer}> { ^f }` in a class whose header lost its closer
    keeps the class side after it. A group the text never closes runs to
-   its end, so there the bounds decide. Whether a head
+   its end, so there the bounds decide. Where the recovery reads lost
+   closers -- in NewspeakNext, and for Newspeak3's editor
+   (`Parser::recovers_lost_closers`) --, a `>` inside type arguments'
+   brackets the skip opened, no `<` open inside them, closes
+   the type whose `]` was lost: `| u <List[Integer> | ^{ :e
+   <List[Integer> | e }` holds two types, each ending at its own `>`,
+   never one up to the closure's `}`. Whether a head
    derives there is asked with the head's own refused types ending at
    the first name or keyword after a closer
    (`Parser::type_ended_before_cursor`), so the question reads one
@@ -1367,15 +1377,16 @@ them, since an editor shows each where it stands.
    where no statement reads its text -- statements read from the class's
    first token, bounded at its end, each beginning where the one before
    stopped, stop before the class's own parse first fails
-   (`Parser::statements_read`) --, a tie going to the statement; and in
-   NewspeakNext, whose member stands only in the side being read, the
-   count alone decides. So `x:: self class name = (self other)` above
+   (`Parser::statements_read`) --, a tie going to the statement. So `x::
+   self class name = (self other)` above
    `(x foo: 1) printString.` is a statement that lost its `.`, not a
    class `name`, and `class Foo = ( | a = . | ) ( bad = ( ^1 + ) … )`
    after a method left open is the class `Foo`. The method above such a
    class, left open, ends there (`clean_member_end`). The same two
-   readings meet where a recovery skip opened a group and finds a
-   member's head inside it: in Newspeak3, for the editor, the member
+   readings meet where a recovery skip over a code body's statements --
+   a method's, an initializer's, a block's or a closure's
+   (`Parser::skip_balanced_in_body`) -- opened a group and finds a
+   member's head inside it: for the editor, in both dialects, the member
    ends the skip where the side being read holds it by the count, and
    elsewhere where statements read from the group's opening bracket
    (`Parser::statements_stop`, kept per statement start, so a run of
@@ -1383,9 +1394,11 @@ them, since an editor shows each where it stands.
    or, a method that does not, before its first failure
    (`Parser::method_failure`), a tie again going to the statement: `(a =
    (1)) printString` after a statement that lost its `.` is a
-   comparison, never a method `a`, and `B = ( | x = 1. | x foo. ) ( b =
-   ( ^1 ) … )`, its `class` lost, holds the method `b`, since a
-   statement fails at its `^`. On the top-level class's
+   comparison, never a method `a`. Between the members of a side no
+   statement stands, so a skip there (`Parser::skip_balanced`) stops at
+   every member's head, whatever the count: `B = () ( a = ( x foo ) b =
+   ( 1 ) )`, its `class` lost, holds the methods `a` and `b`, read as a
+   group of the side's that holds members. On the top-level class's
    class side, which no side surrounds, such a member is the class's
    instance side's. Nothing stands after the top-level class, so the
    members after a closer that ended one of its sides early -- a block's
@@ -1451,7 +1464,21 @@ them, since an editor shows each where it stands.
    the file folds worse, never wrongly. The parse's work stays linear in the
    source: the budget's, one pass besides, and the speculative parses in
    flight when it ran out, which finish as plain passes over their part of
-   the source, no more of them than the depth guard lets nest.
+   the source, no more of them than the depth guard lets nest. Every
+   speculative answer is kept -- where a member parses cleanly to
+   (`member_ends`), where a method first fails (`method_failures`), where
+   statements stop (`statement_stops`) and whether they read a class's
+   text (`statement_readings`) -- keyed by its position and the bound it
+   ran under, so each is parsed once wherever it is asked; the editor
+   keeps an answer the depth guard or the budget cut short as well, the
+   refusal standing for the position. Where the guard refuses the
+   editor's speculation, the speculation ends there: the text from the
+   refusal on reads as the end of input until the outermost speculation
+   ends (`Parser::cut_speculation`). So a text nesting candidate classes
+   or members past the guard is read once by the parse and at most to the
+   guard's depth by each speculation, never again by each speculation
+   above it -- which, each skipping to its own bound, cost time quadratic
+   and, its answers asked afresh, exponential in the nesting.
 2. **Statements.** After an error in a statement the rest of it is
    skipped, balanced, to its `.`, a stray `}` with it, and the body goes on
    with the next statement rather than ending. What
