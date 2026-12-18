@@ -13,6 +13,12 @@
 //! at one gap an insertion over a deletion, and an earlier token of Σ over
 //! a later one.
 //!
+//! An edit is a token edit: a candidate counts only where its text lexes
+//! as exactly the edited token stream, in the dialect of the text edited
+//! (`repairs`). The members of an accepted text come from
+//! `parse`'s own tree (`ns_syntax::parse_but_for_object_literal_gaps`),
+//! never from `parse_for_editor`, whose recovery the reference checks.
+//!
 //! The search is slow on purpose -- exponential in the cost -- and lives
 //! in the tests only: it is the oracle the editor's linear recovery is
 //! held to, and it computes the definition, never a reading tuned to an
@@ -72,17 +78,20 @@ impl Inserted {
         }
     }
 
-    /// The token kind the spelling lexes as, where it is a bracket the
-    /// free suffix's stack reads.
-    fn kind(self) -> Option<TokenKind> {
+    /// The token kind the spelling lexes as, in either dialect.
+    pub fn kind(self) -> TokenKind {
         match self {
-            Inserted::CloseParenthesis => Some(TokenKind::RightParenthesis),
-            Inserted::CloseBracket => Some(TokenKind::RightBracket),
-            Inserted::CloseBrace => Some(TokenKind::RightBrace),
-            Inserted::OpenParenthesis => Some(TokenKind::LeftParenthesis),
-            Inserted::OpenBracket => Some(TokenKind::LeftBracket),
-            Inserted::OpenBrace => Some(TokenKind::LeftBrace),
-            _ => None,
+            Inserted::CloseParenthesis => TokenKind::RightParenthesis,
+            Inserted::CloseBracket => TokenKind::RightBracket,
+            Inserted::CloseBrace => TokenKind::RightBrace,
+            Inserted::OpenParenthesis => TokenKind::LeftParenthesis,
+            Inserted::OpenBracket => TokenKind::LeftBracket,
+            Inserted::OpenBrace => TokenKind::LeftBrace,
+            Inserted::Dot => TokenKind::Dot,
+            Inserted::Bar => TokenKind::Bar,
+            Inserted::ClosingAngle => TokenKind::GreaterThan,
+            Inserted::Equals => TokenKind::Equals,
+            Inserted::Expression => TokenKind::Identifier,
         }
     }
 }
@@ -144,7 +153,10 @@ pub enum Reference {
         edits: Vec<Edit>,
         members: Vec<MemberByPlace>,
     },
-    /// No repair costs `maximum_cost` or less.
+    /// No repair costs `maximum_cost` or less. That includes a text no
+    /// repair mends at any cost -- an empty text, `class` alone, a lone
+    /// `)` -- since Σ holds no name and so no edit can declare a class:
+    /// such a text lies above every bound.
     AboveBound,
 }
 
@@ -162,13 +174,16 @@ pub fn minimal_repair(source: &str, maximum_cost: usize) -> Reference {
         let mut search = Search {
             source,
             tokens: &tokens,
+            dialect: ns_syntax::lexer::dialect_of(source),
             edits: Vec::new(),
         };
         if search.latest_of_cost(cost) {
             let text = repaired(source, &tokens, &search.edits);
+            let module = ns_syntax::parse_but_for_object_literal_gaps(&text)
+                .expect("the search accepted the repaired text");
             return Reference::Repaired {
                 cost,
-                members: members_of_accepted(&text),
+                members: members_by_place(&module),
                 edits: search.edits,
             };
         }
@@ -189,6 +204,8 @@ fn real_tokens(tokens: &[Token]) -> Vec<Token> {
 struct Search<'source> {
     source: &'source str,
     tokens: &'source [Token],
+    /// The dialect `source` is written in, which no edit may change.
+    dialect: ns_syntax::ast::Dialect,
     /// The edits chosen so far, in the canonical order: gaps
     /// non-decreasing, at one gap the insertions, in either order, before
     /// the deletion.
@@ -203,7 +220,7 @@ impl Search<'_> {
     /// so the first that repairs is the latest, compared edit by edit.
     fn latest_of_cost(&mut self, cost: usize) -> bool {
         if cost == 0 {
-            return well_formed(&repaired(self.source, self.tokens, &self.edits));
+            return self.repairs();
         }
         // After an insertion the next edit may stand at its gap too; after
         // a deletion only past it, the gap's insertions coming first.
@@ -240,6 +257,142 @@ impl Search<'_> {
         }
         false
     }
+
+    /// Whether the edits chosen are a repair (`repairs`).
+    fn repairs(&self) -> bool {
+        repairs(self.source, self.tokens, self.dialect, &self.edits)
+    }
+}
+
+/// Whether `edits` repair `source`, which lexes (`repairs`).
+pub fn is_repair(source: &str, edits: &[Edit]) -> bool {
+    let tokens = real_tokens(&ns_syntax::lex(source).expect("the text lexes"));
+    repairs(source, &tokens, ns_syntax::lexer::dialect_of(source), edits)
+}
+
+/// Whether `edits` repair `source`, whose tokens are `tokens` and whose
+/// dialect is `dialect`: `parse` accepts the edited token stream with its
+/// free closers, but for object literals' gaps.
+///
+/// The edits are token edits, so the text they write must lex as exactly
+/// the edited stream, kind by kind and spelling by spelling: a `)` written
+/// inside an interpolation would end it and turn the tokens after it into
+/// string text, and a deleted string piece would turn the rest of the
+/// string into other tokens -- several edits for the price of one. A text
+/// that lexes otherwise is no repair by these edits, and a text in another
+/// dialect -- a token before NewspeakNext's language id, or the id deleted
+/// -- is not the module edited.
+///
+/// First, `balanced` rejects the stream before anything is written; it is
+/// exact, rejecting no stream `parse` would accept (its doc comment proves
+/// it).
+fn repairs(
+    source: &str,
+    tokens: &[Token],
+    dialect: ns_syntax::ast::Dialect,
+    edits: &[Edit],
+) -> bool {
+    let edited = edited_stream(source, tokens, edits);
+    if !balanced(&edited) {
+        return false;
+    }
+    let text = repaired(source, tokens, edits);
+    if ns_syntax::lexer::dialect_of(&text) != dialect {
+        return false;
+    }
+    lexes_as_edited(&text, &edited) && well_formed(&text)
+}
+
+/// Whether the text `edits` write of `source` lexes as exactly the edited
+/// token stream with its free closers, kind by kind and spelling by
+/// spelling (`repairs`).
+pub fn lexes_as_written(source: &str, tokens: &[Token], edits: &[Edit]) -> bool {
+    let edited = edited_stream(source, tokens, edits);
+    lexes_as_edited(&repaired(source, tokens, edits), &edited)
+}
+
+/// Whether `text` lexes as exactly `edited` followed by its free closers.
+fn lexes_as_edited(text: &str, edited: &[(TokenKind, &str)]) -> bool {
+    let Ok(lexed) = ns_syntax::lex(text) else {
+        return false;
+    };
+    let expected = edited.iter().copied().chain(
+        free_suffix(edited)
+            .into_iter()
+            .map(|closer| (closer, spelling_of_closer(closer))),
+    );
+    let mut lexed = real_tokens(&lexed).into_iter();
+    for (kind, spelling) in expected {
+        match lexed.next() {
+            Some(token) if token.kind == kind && token.span.text(text) == spelling => {}
+            _ => return false,
+        }
+    }
+    lexed.next().is_none()
+}
+
+/// The token stream `edits` make of `tokens`, each token by its kind and
+/// its spelling: the deleted ones left out, the inserted ones added where
+/// they stand.
+pub fn edited_stream<'text>(
+    source: &'text str,
+    tokens: &[Token],
+    edits: &[Edit],
+) -> Vec<(TokenKind, &'text str)> {
+    let tokens = real_tokens(tokens);
+    let mut stream = Vec::with_capacity(tokens.len() + edits.len());
+    let mut edits = edits.iter().peekable();
+    for gap in 0..=tokens.len() {
+        let mut deleted = false;
+        while let Some(edit) = edits.next_if(|edit| edit.gap == gap) {
+            match edit.kind {
+                EditKind::Insert(inserted) => stream.push((inserted.kind(), inserted.spelling())),
+                EditKind::Delete => deleted = true,
+            }
+        }
+        if let Some(token) = tokens.get(gap)
+            && !deleted
+        {
+            stream.push((token.kind, token.span.text(source)));
+        }
+    }
+    stream
+}
+
+/// Whether the brackets of `stream` nest: every `)`, `]` and `}` closes
+/// the innermost open `(`, `[` or `{`, which must be its own; groups left
+/// open at the end are allowed, since the free suffix closes them.
+///
+/// Exact: `parse` accepts no stream this rejects. Every production of
+/// either dialect's grammar that takes one of these six tokens takes the
+/// opener and its own closer as one pair, with balanced tokens between
+/// them -- a group, a body, a block, a closure, a tuple, a block type or
+/// type arguments -- and no production takes a lone opener or closer; an
+/// interpolation's delimiters are no such tokens, the lexer making them
+/// parts of a `StringHead`, `StringMiddle` or `StringTail`, and a bracket
+/// inside a string, symbol or comment is no token at all. So the bracket
+/// tokens of an accepted stream nest. The repaired stream is the edited
+/// stream followed by closers only, and a closer appended at the end
+/// cannot mend a mismatch before it: a stream whose closer meets another
+/// kind's opener on top is refused with any suffix.
+pub fn balanced(stream: &[(TokenKind, &str)]) -> bool {
+    let mut stack = Vec::new();
+    for (kind, _) in stream {
+        match kind {
+            TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                stack.push(*kind)
+            }
+            // The guard pops the opener either way: a closer of its own
+            // kind closes it, any other refuses the stream.
+            TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace
+                if stack.pop().and_then(closer_of) != Some(*kind) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The text `edits` make of `source`, whose tokens are `tokens`: an
@@ -284,61 +437,42 @@ pub fn applied(source: &str, tokens: &[Token], edits: &[Edit]) -> String {
     text
 }
 
-/// `applied`'s text with the free suffix appended: the closers of the
-/// groups the edited tokens leave open, innermost first, by a stack in
-/// which an opener pushes and a closer pops only its own opener at the
-/// top.
+/// `applied`'s text with the free suffix appended (`free_suffix`).
 pub fn repaired(source: &str, tokens: &[Token], edits: &[Edit]) -> String {
-    let tokens = real_tokens(tokens);
-    let mut text = applied(source, &tokens, edits);
-    let mut stack = Vec::new();
-    let mut read = |kind: TokenKind| match kind {
-        TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
-            stack.push(kind)
-        }
-        // A closer pops only its own opener at the top; any other closer
-        // leaves the stack as it is.
-        TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace
-            if stack.last().copied().and_then(closer_of) == Some(kind) =>
-        {
-            stack.pop();
-        }
-        _ => {}
-    };
-    let mut edits = edits.iter().peekable();
-    for gap in 0..=tokens.len() {
-        let mut deleted = false;
-        while let Some(edit) = edits.next_if(|edit| edit.gap == gap) {
-            match edit.kind {
-                EditKind::Insert(inserted) => {
-                    if let Some(kind) = inserted.kind() {
-                        read(kind);
-                    }
-                }
-                EditKind::Delete => deleted = true,
-            }
-        }
-        if let Some(token) = tokens.get(gap)
-            && !deleted
-        {
-            read(token.kind);
-        }
-    }
-    if !stack.is_empty() {
+    let mut text = applied(source, tokens, edits);
+    let suffix = free_suffix(&edited_stream(source, tokens, edits));
+    if !suffix.is_empty() {
         // On a line of its own, so that no line comment at the end of the
         // text takes the closers.
         text.push('\n');
-        for opener in stack.into_iter().rev() {
+        for closer in suffix {
             text.push(' ');
-            text.push_str(match opener {
-                TokenKind::LeftParenthesis => ")",
-                TokenKind::LeftBracket => "]",
-                _ => "}",
-            });
+            text.push_str(spelling_of_closer(closer));
         }
         text.push('\n');
     }
     text
+}
+
+/// The closers of the groups `stream` leaves open, innermost first, by a
+/// stack in which an opener pushes and a closer pops only its own opener
+/// at the top, any other closer leaving the stack as it is.
+pub fn free_suffix(stream: &[(TokenKind, &str)]) -> Vec<TokenKind> {
+    let mut stack = Vec::new();
+    for (kind, _) in stream {
+        match kind {
+            TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                stack.push(*kind)
+            }
+            TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace
+                if stack.last().copied().and_then(closer_of) == Some(*kind) =>
+            {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    stack.into_iter().rev().filter_map(closer_of).collect()
 }
 
 fn closer_of(opener: TokenKind) -> Option<TokenKind> {
@@ -350,25 +484,18 @@ fn closer_of(opener: TokenKind) -> Option<TokenKind> {
     }
 }
 
-/// The members by place of a text `well_formed` accepts: `parse`'s, or,
-/// where an object literal's gap refuses it, `parse_for_editor`'s, which
-/// reads the literal whole.
-fn members_of_accepted(text: &str) -> Vec<MemberByPlace> {
-    match ns_syntax::parse(text) {
-        Ok(module) => members_by_place(&module),
-        Err(_) => members_by_place(&ns_syntax::parse_for_editor(text).module),
+fn spelling_of_closer(closer: TokenKind) -> &'static str {
+    match closer {
+        TokenKind::RightParenthesis => ")",
+        TokenKind::RightBracket => "]",
+        _ => "}",
     }
 }
 
 /// Whether `parse` accepts `source` but for object literals, each refused
 /// as the gap it is and read whole.
 pub fn well_formed(source: &str) -> bool {
-    match ns_syntax::parse(source) {
-        Ok(_) => true,
-        Err(diagnostics) => diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.rule == "syntax.gap.object-literal"),
-    }
+    ns_syntax::parse_but_for_object_literal_gaps(source).is_some()
 }
 
 /// A message pattern's selector, a keyword pattern's parts joined.

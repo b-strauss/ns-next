@@ -51,6 +51,55 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
 /// without the conditions on a tree, and where the module derives, the
 /// conditions it breaks by position.
 pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
+    let mut parsed = parse_unattached(source)?;
+    if has_error(&parsed.diagnostics) {
+        return Err(parser::derivation_failures_first(parsed.diagnostics));
+    }
+    attach::attach_clean_comments(
+        &mut parsed.module,
+        &parsed.tokens,
+        &parsed.comments,
+        source,
+        &parsed.exclusions,
+    );
+    Ok(parsed.module)
+}
+
+/// The module [`parse`] builds for `source` where its only refusals are
+/// object literals' gaps (`r[syntax.gap.object-literal]`), each read whole,
+/// its comments not attached; `None` where anything else refuses it.
+///
+/// The editor recovery's exact reference in the tests reads the members of
+/// a repaired text through it: such a text counts as accepted, and its
+/// members have to come from `parse`'s own tree, never from
+/// [`parse_for_editor`], whose recovery is what the reference checks.
+/// Nothing compiles the module.
+#[doc(hidden)]
+pub fn parse_but_for_object_literal_gaps(source: &str) -> Option<Module> {
+    let parsed = parse_unattached(source).ok()?;
+    parsed
+        .diagnostics
+        .iter()
+        .all(|diagnostic| {
+            diagnostic.severity != Severity::Error || diagnostic.rule == "syntax.gap.object-literal"
+        })
+        .then_some(parsed.module)
+}
+
+/// What [`parse`] reads before it decides: the module, the parser's tokens
+/// and diagnostics, the lexer's comments and the parser's exclusions from
+/// the clean attachment.
+struct Unattached {
+    module: Module,
+    tokens: Vec<Token>,
+    comments: Vec<Comment>,
+    exclusions: attach::Exclusions,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// [`parse`]'s parse before its decision: `Err` for a source too long or
+/// one the lexer refuses.
+fn parse_unattached(source: &str) -> Result<Unattached, Vec<Diagnostic>> {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return Err(vec![diagnostic]);
     }
@@ -63,14 +112,16 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
     }
     let mut parser =
         parser::Parser::in_dialect(source, lexed.tokens, dialect).keeping_dropped_failures();
-    let mut module = parser.parse_module();
+    let module = parser.parse_module();
     let exclusions = parser.take_exclusions();
     let (tokens, diagnostics) = parser.into_parts();
-    if has_error(&diagnostics) {
-        return Err(parser::derivation_failures_first(diagnostics));
-    }
-    attach::attach_clean_comments(&mut module, &tokens, &lexed.comments, source, &exclusions);
-    Ok(module)
+    Ok(Unattached {
+        module,
+        tokens,
+        comments: lexed.comments,
+        exclusions,
+        diagnostics,
+    })
 }
 
 /// Parse `source` as a code body standing alone -- temporaries, then

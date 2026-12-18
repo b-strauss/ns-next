@@ -6,10 +6,11 @@
 mod common;
 
 use common::reference_repair::{
-    Edit, EditKind, Inserted, MemberByPlace, Reference, applied, members_by_place, minimal_repair,
-    repaired, well_formed,
+    Edit, EditKind, Inserted, MemberByPlace, Reference, applied, edited_stream, free_suffix,
+    is_repair, lexes_as_written, members_by_place, minimal_repair, repaired, well_formed,
 };
 use indoc::{formatdoc, indoc};
+use ns_syntax::TokenKind;
 
 /// The bound every case is searched to: one edit and, on these small
 /// modules, two.
@@ -485,4 +486,266 @@ fn a_text_beyond_the_bound_is_above_it() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// An edit is a token edit: a `)` written inside an interpolation would
+/// end it and turn ` . y` into string text, and a deleted `StringHead`
+/// would turn the rest of the string into other tokens, several edits for
+/// the price of one; neither text lexes as its edited stream, so neither
+/// is a repair, and the least is deleting the `.`, which does.
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.interpolation
+// spec: lex.next.string.interpolation
+#[test]
+fn an_edit_inside_an_interpolation_stays_a_token_edit() {
+    let source = indoc! {"
+        NewspeakNext
+        class A {} {
+          m { ^'a \\(x . y) b' }
+        }
+    "};
+    let tokens = ns_syntax::lex(source).expect("the text lexes");
+    let dot = tokens
+        .iter()
+        .position(|token| token.kind == TokenKind::Dot)
+        .expect("a dot");
+    let head = tokens
+        .iter()
+        .position(|token| token.kind == TokenKind::StringHead)
+        .expect("a string head");
+    let close_inside = [Edit {
+        gap: dot,
+        kind: EditKind::Insert(Inserted::CloseParenthesis),
+    }];
+    let delete = |gap| {
+        [Edit {
+            gap,
+            kind: EditKind::Delete,
+        }]
+    };
+    assert!(!lexes_as_written(source, &tokens, &close_inside));
+    assert!(!lexes_as_written(source, &tokens, &delete(head)));
+    assert!(lexes_as_written(source, &tokens, &delete(dot)));
+    assert!(!is_repair(source, &close_inside));
+    assert_eq!(
+        minimal_repair(source, MAXIMUM_COST),
+        Reference::Repaired {
+            cost: 2,
+            edits: vec![Edit {
+                gap: dot,
+                kind: EditKind::Delete,
+            }],
+            members: members(&[("/A instance", "method m")]),
+        }
+    );
+}
+
+/// Each token of Σ lexes, written between two spaces, as the kind the
+/// edited stream gives it, in both dialects: otherwise no insertion of it
+/// could ever be a token edit.
+// spec: lex.punctuation
+// spec: lex.identifier
+#[test]
+fn each_inserted_token_lexes_as_its_kind() {
+    for prefix in ["class A = () ( m = ( x", "NewspeakNext class A {} { m { x"] {
+        for inserted in Inserted::ALL {
+            let source = format!("{prefix} {} y", inserted.spelling());
+            let tokens = ns_syntax::lex(&source).expect("the text lexes");
+            let token = tokens[tokens.len() - 3];
+            assert_eq!(token.kind, inserted.kind(), "{source}");
+            assert_eq!(token.span.text(&source), inserted.spelling(), "{source}");
+        }
+    }
+}
+
+/// At one gap an earlier token of Σ wins over a later one: before `2`, a
+/// `.`, a `|`, a `>` and a `=` each repair `x 2`, and the `.` wins; in
+/// NewspeakNext a tuple's `[` and a closure's `{` each take `1. 2`, and
+/// the `[` wins.
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.tuple
+// spec: syntax.next.block
+#[test]
+fn at_one_gap_the_earlier_token_of_sigma_wins() {
+    for (source, before, winner, others) in [
+        (
+            "class A = () ( m = ( x 2 ) )",
+            "2",
+            Inserted::Dot,
+            &[Inserted::Bar, Inserted::ClosingAngle, Inserted::Equals][..],
+        ),
+        (
+            "NewspeakNext class A {} { m { ^x foo: 1. 2",
+            "1",
+            Inserted::OpenBracket,
+            &[Inserted::OpenBrace][..],
+        ),
+    ] {
+        let tokens = ns_syntax::lex(source).expect("the text lexes");
+        let gap = tokens
+            .iter()
+            .position(|token| token.span.text(source) == before)
+            .expect("the token is there");
+        let insert = |inserted| {
+            vec![Edit {
+                gap,
+                kind: EditKind::Insert(inserted),
+            }]
+        };
+        for other in others {
+            assert!(is_repair(source, &insert(*other)), "{source}: {other:?}");
+        }
+        match minimal_repair(source, MAXIMUM_COST) {
+            Reference::Repaired { cost, edits, .. } => {
+                assert_eq!(cost, 1, "{source}");
+                assert_eq!(edits, insert(winner), "{source}");
+            }
+            other => panic!("{source}: {other:?}"),
+        }
+    }
+}
+
+/// At one gap an insertion wins over a deletion: deleting the `;` and
+/// writing `| nil` before it both cost 2, and the insertion wins.
+// spec: syntax.method
+// spec: syntax.cascade
+#[test]
+fn at_one_gap_an_insertion_wins_over_a_deletion() {
+    let source = "class A = () ( m = ( ^1 ; foo ) )";
+    let tokens = ns_syntax::lex(source).expect("the text lexes");
+    let gap = tokens
+        .iter()
+        .position(|token| token.kind == TokenKind::Semicolon)
+        .expect("a semicolon");
+    assert!(is_repair(
+        source,
+        &[Edit {
+            gap,
+            kind: EditKind::Delete,
+        }]
+    ));
+    match minimal_repair(source, MAXIMUM_COST) {
+        Reference::Repaired { cost, edits, .. } => {
+            assert_eq!(cost, 2);
+            assert_eq!(
+                edits,
+                [Inserted::Bar, Inserted::Expression].map(|inserted| Edit {
+                    gap,
+                    kind: EditKind::Insert(inserted),
+                })
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Two insertions at one gap are tried in both orders: the only repair at
+/// the latest gap writes `nil ]` before `foo:`, the later token of Σ
+/// first, and `] nil` there repairs nothing.
+// spec: syntax.method
+// spec: syntax.block
+#[test]
+fn two_insertions_at_one_gap_are_tried_in_both_orders() {
+    let source = "class A = () ( n = ( ^x [ foo: 2 ) )";
+    let tokens = ns_syntax::lex(source).expect("the text lexes");
+    let gap = tokens
+        .iter()
+        .position(|token| token.span.text(source) == "foo:")
+        .expect("the keyword");
+    let insert = |first, second| {
+        [first, second].map(|inserted| Edit {
+            gap,
+            kind: EditKind::Insert(inserted),
+        })
+    };
+    assert!(!is_repair(
+        source,
+        &insert(Inserted::CloseBracket, Inserted::Expression)
+    ));
+    match minimal_repair(source, MAXIMUM_COST) {
+        Reference::Repaired { cost, edits, .. } => {
+            assert_eq!(cost, 2);
+            assert_eq!(edits, insert(Inserted::Expression, Inserted::CloseBracket));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// No edit changes the dialect: deleting NewspeakNext's language id would
+/// leave a valid Newspeak3 module, but the module edited is a
+/// NewspeakNext one, which no repair of cost 2 mends.
+// spec: syntax.dialect
+// spec: lex.next.dialect
+#[test]
+fn no_edit_changes_the_dialect() {
+    let source = "NewspeakNext class A = () ( m = ( ^1 ) )";
+    assert!(well_formed("class A = () ( m = ( ^1 ) )"));
+    assert!(!is_repair(
+        source,
+        &[Edit {
+            gap: 0,
+            kind: EditKind::Delete,
+        }]
+    ));
+    assert!(!is_repair(
+        source,
+        &[Edit {
+            gap: 0,
+            kind: EditKind::Insert(Inserted::Dot),
+        }]
+    ));
+    assert_eq!(minimal_repair(source, MAXIMUM_COST), Reference::AboveBound);
+}
+
+/// The free suffix's stack pops only a closer's own opener at the top: in
+/// `( ( [ 1 )` the `)` meets the `[` and leaves it, so the suffix closes
+/// all three groups.
+// spec: syntax.method
+// spec: syntax.class-body
+#[test]
+fn the_free_suffix_pops_only_its_own_opener_at_the_top() {
+    let source = "( ( [ 1 )";
+    let tokens = ns_syntax::lex(source).expect("the text lexes");
+    assert_eq!(
+        free_suffix(&edited_stream(source, &tokens, &[])),
+        [
+            TokenKind::RightBracket,
+            TokenKind::RightParenthesis,
+            TokenKind::RightParenthesis
+        ]
+    );
+    assert!(repaired(source, &tokens, &[]).ends_with("\n ] ) )\n"));
+}
+
+/// An object literal's gap counts as accepted, and the members of a text
+/// holding one come from `parse`'s own tree, never from
+/// `parse_for_editor`'s recovery, which the reference checks: the closer
+/// the class lacks at the end costs nothing, and the literal's `k` is no
+/// member of the class.
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.gap.object-literal
+// spec: syntax.next.object-literal
+#[test]
+fn an_object_literals_gap_counts_as_accepted() {
+    let complete = indoc! {"
+        NewspeakNext
+        class A {} {
+          m { ^object {} { k { ^1 } } }
+          n { ^2 }
+        }
+    "};
+    assert!(ns_syntax::parse(complete).is_err());
+    assert_eq!(minimal_repair(complete, MAXIMUM_COST), Reference::Valid);
+    let open = complete.trim_end().trim_end_matches('}');
+    assert_eq!(
+        minimal_repair(open, MAXIMUM_COST),
+        Reference::Repaired {
+            cost: 0,
+            edits: Vec::new(),
+            members: members(&[("/A instance", "method m"), ("/A instance", "method n")]),
+        }
+    );
 }
