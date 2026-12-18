@@ -1238,9 +1238,11 @@ them, since an editor shows each where it stands.
    | Integer}`, holds one, the `}` before it closing a type's group
    (`Parser::type_group`): every group inside an open `<…>`, the type
    grammar's only brackets -- a `<` whose `>` at its level follows
-   before anything no type holds, a name, a `:`, a bar, a `,` and
-   groups being what one holds, so that a comparison's `<` opens none
-   -- and every group inside a type's group, as each of
+   before anything no type holds, a name, a `:`, a bar, a `;`, a `/`, a
+   `,` and groups holding only those being what one holds, so that a
+   comparison's `<` opens none and a group holding a statement, `{ ^f
+   }`, ends every type around it -- and every group inside a type's
+   group, as each of
    `<{:Integer :{:Integer} :{:Integer} | Integer}>`'s, `List[Integer]`'s
    and `<[:Integer :(Integer | String) | Integer]>`'s; and a block type
    parameter's, whose opening bracket follows a `:` right after a
@@ -1248,7 +1250,17 @@ them, since an editor shows each where it stands.
    type's where a stray closer cut it off from its `<`. A class side's
    `:` follows a side's `}`, so
    `} : {` after a nested class's class side is the class side of the
-   class around it. Closers between a class side's `:` and its opening
+   class around it. A refused type's skip ends, beside its own `>`, at a
+   member's head after a closer or a `.` and at a side's closer before a
+   class side's `:` (`Parser::member_bounds_refused_type`), neither of
+   which a type holds, and a keyword pattern ends with it: `n: f
+   <{:Integer | Integer x { ^f }` above `p { ^5 }` and `} : { k }` is
+   the method `n:`, then `p` and the class side `k` where the text
+   places them, not a type over the rest of the file. Whether a head
+   derives there is asked with the head's own refused types ending at
+   the first name or keyword after a closer
+   (`Parser::type_ended_before_cursor`), so the question reads one
+   head and the skip stays linear. Closers between a class side's `:` and its opening
    bracket, `} : } {`, are surplus: refused, passed over, and the group
    is the class side (`Parser::colon_before_group`).
    A `)` that ends a NewspeakNext method's body closes nothing, and is
@@ -1269,10 +1281,15 @@ them, since an editor shows each where it stands.
    (`parser/skeleton.rs`): where a class's groups begin and end is
    decided from §6's shape of a class, the free closers of the whole
    text and the member heads it holds, by its tokens and never by its
-   layout, each question answered once and kept -- a header's end, a
-   class side's start at each `:` for the side being read, whether a
-   group is a type's, where a slot an initializer swallowed begins,
-   whether a statement may begin at a token --
+   layout. Four questions are answered once and kept -- a header's end,
+   a class side's start at each `:` for the side being read, whether a
+   group is a type's, and where a slot an initializer swallowed begins
+   --, the rest read afresh where they are asked from a few tokens and
+   the member heads they name -- whether closers before a side's
+   opening bracket are surplus, whether a class side's nested class or
+   lazy slot is the enclosing side's, whether a damaged nested class's
+   instance side begins with a member's head, whether a refused type
+   ends at the cursor --,
    and every reader asks the skeleton: the header's reader, both side
    loops, a skip, the enclosing side's check, the members after the
    top-level class and the slot readers. A side's end is its free
@@ -1292,7 +1309,15 @@ them, since an editor shows each where it stands.
    closure with parameters, `x do: { :a | a`, and a bracket the text
    leaves open with no closer of its kind hold nothing past the header's
    end: the walk goes on inside them, where the instance side ends the
-   header. The level is the header's from where its
+   header. A group's own scan for a member's head goes on inside a
+   bracket the text leaves open as well, up to the group's end, and a
+   group of the side's bracket behind such a bracket that begins with a
+   member's head counts as a member: `(x do: [ :a | a` and `x do: { y
+   at: [1` above the instance side keep it the instance side. A bracket
+   left open is asked about its first token only where the walk meets
+   it, and a group found to hold no member is kept so, with every open
+   bracket its scan went on inside, so a run of open brackets is read
+   once. The level is the header's from where its
    initializer expressions begin -- the level around the class where
    the text lost the header's opening bracket -- and ends at the next
    nested class, whose groups are its own, so a run of damaged headers
@@ -1318,14 +1343,17 @@ them, since an editor shows each where it stands.
    the class may hold, which holds it and what follows
    (`Parser::at_member_of_enclosing_side`). For the editor a Newspeak3
    nested class whose header closes clean and whose instance side opens
-   is a member however damaged its members are where no statement reads
-   it: where a statement may begin -- after a group's opening bracket, a
-   `.` or a bar (`Parser::statement_may_begin_at`) -- or where its header
-   is no expression, empty or holding a slot section. After an operand,
-   `class` is a unary message's selector where the header can be an
-   expression: `x:: self class name = (self other)` above
-   `(x foo: 1) printString.` is a statement that lost its `.`, not a
-   class `name`. The method above such a class, left open, ends there
+   is a member however damaged its members are, but where a statement
+   reads it too: `class` is an unreserved word, so `class name = (self
+   other)` after `^`, a keyword or an operand is an expression, and the
+   group after it the next statement's where the `.` between them was
+   lost. The header and that group decide: a header that is no
+   expression -- empty or holding a slot section -- or an instance side
+   whose first token begins a member's head, `( bad = ( ^1 + ) …`, which
+   no statement holds (`Parser::group_begins_with_member_head`), make it
+   the class, after `^`, `:=`, a keyword or an operand alike; `x:: self
+   class name = (self other)` above `(x foo: 1) printString.` is a
+   statement that lost its `.`, not a class `name`. The method above such a class, left open, ends there
    (`clean_member_end`). On the top-level class's
    class side, which no side surrounds, such a member is the class's
    instance side's. Nothing stands after the top-level class, so the
@@ -1454,13 +1482,19 @@ them, since an editor shows each where it stands.
    nested pattern literals, and the speculative member parses of rule 1.
    Past it the parser reports one diagnostic and skips to a structural
    token, so hostile input answers diagnostics, never a stack overflow.
-   A nested class is the costliest level: in a debug build on x86-64
-   about 6.7 KiB of the stack in NewspeakNext, whose 128 levels fit a
-   1 MiB thread, and about 8.2 KiB in Newspeak3, read both ways, whose
-   128 levels fit a test's 2 MiB. The frames the recursion passes
-   through -- the side's members, the class's sides, the class's body --
-   keep what they do before and after it in frames of their own, and a
-   declaration is built boxed after its sides are read.
+   A nested class inside a method the text left open is the costliest
+   level, each passing through the method's statement and its
+   speculative member parse as well: on x86-64 about 6.7 KiB of the
+   stack in a debug build and 6.2 KiB in a release build, in either
+   dialect, so that 128 such levels need under 900 KiB and fit a 1 MiB
+   thread (measured as the levels that fit 256 KiB and 512 KiB). The
+   frames the recursion passes through -- the class's head, its
+   inheritance, its body, its sides, the side's members -- keep what
+   they do before and after it in frames of their own, marked
+   `#[inline(never)]` so that the compiler does not fold them back, the
+   head, the inheritance and the header's group are boxed, only a method
+   is read in the side member's frame, and a declaration is built boxed
+   after its sides are read.
 
    A chain of messages, `a b c + d …`, is not guarded: it is built in a
    loop, but each send holds the one before it as its receiver, so the
@@ -1491,8 +1525,12 @@ each class side's closer, the header closers of each two nested classes
 of one side together and the `.` after each header slot's initializer,
 replace each header's closer with an unfinished expression, `x +` and
 `x at:`, and with one that leaves a bracket open as well, `(x +`, a block
-or a closure with a parameter and a tuple, and put a stray closer before each class side's opening
-bracket,
+or a closure with a parameter and a tuple, and a group of the side's
+bracket holding a bracket left open before anything else, `(x do: [ :a |
+a` and `(x at: {1. 2`, `x do: { (a` and `x do: { y at: [1`, put a stray
+closer before each class side's opening bracket, and leave a return
+type open before each method's body, `<[:Integer | Integer` and
+`<{:Integer | Integer`,
 over the goldens of the syntax and the fixtures `parse` accepts,
 NewspeakNext's but for object literals, and modules written for them,
 one of nested classes whose class sides methods and the enclosing class's
@@ -1505,11 +1543,14 @@ test (`damage_of`, `class_damage_of`, `check_damage`): an opening
 bracket taken away in a nested class, whose closer then closes the
 method early, so that the members after it may stand in the side or the
 enclosing side but must stand in one, and a member left free stands in
-its place or where the damage's other reading puts it (`may_move`): a
-closer the damage makes surplus reads every member after it one class
-out, without the innermost class around both the damage and the
-member, on the same side, and a closer the damage takes away reads the
-member right after the damaged class on that class's class side; a body left open in the last
+its place or where the damage's other reading puts it, by what the
+damage did to the brackets (`may_move`): a closer the damage makes
+surplus -- an opening bracket taken away, a stray closer added -- reads
+every member after it one class out, without the innermost class around
+both the damage and the member, on the same side, and a group the
+damage leaves open -- a closer taken away, the text cut off, a type
+left open -- reads the member right after the damaged class on that
+class's class side, neither reading allowed for the other damage; a body left open in the last
 member of a nested class's instance side with no class side after it,
 which takes the side's closer, its missing closer anywhere up to the end
 of the text; in the last method of a nested class's class side, the

@@ -1,22 +1,35 @@
 //! The class skeleton the editor's recovery reads where the text lost a
 //! closer or holds one too many, decided from the brace structure of the
 //! whole text -- its free closers, counted once per parse -- and the
-//! member heads it holds, never from its layout, each answer kept at its
-//! first question (`docs/design/frontend.md`, "Recovery"):
+//! member heads it holds, never from its layout
+//! (`docs/design/frontend.md`, "Recovery"). Four answers are decided at
+//! their first question and kept:
 //!
 //! - where a class header that lost its closer ends (`Parser::header_end`),
-//!   which bounds its initializer expressions;
+//!   which bounds its initializer expressions: at the first group of the
+//!   side's bracket that begins with a member's head, the scan going on
+//!   inside every bracket the text leaves open (`member_in_group`);
 //! - which groups are types' (`Parser::type_group`): every group inside an
-//!   open `<…>`, and a block type parameter's;
+//!   open `<…>` holding only what a type holds, and a block type
+//!   parameter's, in one pass over the text;
 //! - where a class side begins, at each `:` for the side being read
-//!   (`Parser::class_side_starts_at`), and whether closers before its
-//!   opening bracket are surplus (`Parser::colon_before_group`);
+//!   (`Parser::class_side_starts_at`);
+//! - where a slot an initializer swallowed begins
+//!   (`Parser::slot_inside_initializer`), while the budget lasts.
+//!
+//! The others are read afresh where they are asked, each from a few
+//! tokens and the member heads they name:
+//!
+//! - whether closers before a side's opening bracket are surplus
+//!   (`Parser::colon_before_group`), the tokens back to the `:`;
 //! - whether a nested class or a lazy slot on a class side is the
 //!   enclosing side's (`Parser::at_member_of_enclosing_side`);
-//! - where a slot an initializer swallowed begins
-//!   (`Parser::slot_inside_initializer`);
-//! - whether a statement, and so a member it swallowed, may begin at a
-//!   token (`Parser::statement_may_begin_at`).
+//! - whether a damaged nested class's instance side begins with a
+//!   member's head (`Parser::group_begins_with_member_head`), which no
+//!   statement's group does;
+//! - whether a refused type's skip ends at the cursor, at a member's head
+//!   after a closer or at a class side's start
+//!   (`Parser::member_bounds_refused_type`).
 //!
 //! A side's end is its free closer: a member stands in the innermost side
 //! being read where no more closers follow it than that side's groups
@@ -27,7 +40,7 @@ use super::declaration::FreeClosers;
 use crate::ast::Dialect;
 use crate::token::TokenKind;
 
-/// The skeleton's answers, each decided at its first question and kept.
+/// The skeleton's kept answers, each decided at its first question.
 #[derive(Default)]
 pub(super) struct Skeleton {
     /// For each class header's opening bracket, by its offset, the
@@ -53,6 +66,13 @@ pub(super) struct Skeleton {
     /// token's and its end's offsets, where the slot it swallowed begins
     /// (`Parser::slot_inside_initializer`).
     slot_restarts: std::collections::HashMap<(u32, u32), Option<u32>>,
+    /// The groups `member_in_group` found no member in, with every bracket
+    /// left open that a scan went on inside and found none after.
+    groups_without_member: std::collections::HashSet<usize>,
+    /// Whether `member_bounds_refused_type` is asking whether a member's
+    /// head derives: a refused type inside that head skips by the count
+    /// alone, so that the question never nests.
+    bounding_type: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -154,7 +174,16 @@ impl<'a> Parser<'a> {
             let mut step_in = closure;
             if kind == body.open && !closure {
                 let open = self.free_closer_table().group_closer(index).is_none();
-                let member = self.member_in_group(index);
+                // The walk goes on inside a group the text leaves open, so
+                // only its first token is asked about here: a scan of its
+                // whole content at each of a run of open brackets would
+                // read the run once a bracket.
+                let member = if open {
+                    self.open_group_begins_with_member(index, limit)
+                        .then_some(true)
+                } else {
+                    self.member_in_group(index)
+                };
                 step_in = member == Some(false);
                 if member == Some(true) {
                     if !open {
@@ -185,13 +214,10 @@ impl<'a> Parser<'a> {
             // the instance side after `(x +` or `x at: [1. 2` ends it.
             token = {
                 let table = self.free_closer_table();
-                if step_in
-                    || (super::declaration::opens_group(kind)
-                        && table.group_closer(index).is_none())
-                {
+                if step_in {
                     Some(index + 1).filter(|next| *next < limit)
                 } else {
-                    next_on_level(table, index, limit)
+                    next_or_inside_open(table, index, limit)
                 }
             };
         }
@@ -225,25 +251,82 @@ impl<'a> Parser<'a> {
         if self.dialect == Dialect::NewspeakNext && self.opens_object_literal_side(group) {
             return None;
         }
+        if self.skeleton.groups_without_member.contains(&group) {
+            return None;
+        }
         let (first, limit) = {
             let table = self.free_closer_table();
             (group + 1, table.group_limit(group))
         };
+        let body = self.dialect.brackets().body.open;
         let mut token = Some(first).filter(|token| *token < limit);
+        let mut inside_open = false;
+        let mut open_brackets = Vec::new();
         while let Some(index) = token {
             if self.recovery_work_left == 0 {
                 return None;
             }
-            let (offset, head) = {
+            let (offset, head, kind) = {
                 let table = self.free_closer_table();
-                (table.start(index), may_begin_member(table, first, index))
+                (
+                    table.start(index),
+                    may_begin_member(table, first, index),
+                    table.kind(index),
+                )
             };
             if head && self.member_head_at(offset) {
                 return Some(index == first);
             }
-            token = next_on_level(self.free_closer_table(), index, limit);
+            // A side's group behind a bracket left open, `x do: { y at: [1`
+            // above `{ class D … }`, is the side the open brackets'
+            // closers would have ended before.
+            if inside_open && kind == body && index + 1 < limit {
+                let inner = self.free_closer_table().start(index + 1);
+                if !(self.dialect == Dialect::NewspeakNext && self.opens_object_literal_side(index))
+                    && self.member_head_at(inner)
+                {
+                    return Some(false);
+                }
+            }
+            // A bracket the text leaves open holds nothing past the
+            // group's end: the scan goes on inside it, `(x do: [ :a | a`
+            // above `( m = ( ^1 ) )`.
+            let table = self.free_closer_table();
+            if super::declaration::opens_group(kind) && table.group_closer(index).is_none() {
+                inside_open = true;
+                open_brackets.push(index);
+            }
+            if let Some(next) = next_or_inside_open(table, index, limit)
+                && self
+                    .skeleton
+                    .groups_without_member
+                    .contains(&next.wrapping_sub(1))
+                && open_brackets.last() == Some(&(next - 1))
+            {
+                // The rest was read from that open bracket before and
+                // held no member.
+                token = None;
+                continue;
+            }
+            token = next_or_inside_open(self.free_closer_table(), index, limit);
         }
+        // An open bracket the scan went on inside holds no member either:
+        // its scan reads a part of this one's and asks no more of it.
+        self.skeleton.groups_without_member.insert(group);
+        self.skeleton.groups_without_member.extend(open_brackets);
         None
+    }
+
+    /// Whether the first token inside the open bracket at `group` begins a
+    /// member: a side the text left open (`decide_header_end`).
+    fn open_group_begins_with_member(&mut self, group: usize, limit: usize) -> bool {
+        if group + 1 >= limit
+            || (self.dialect == Dialect::NewspeakNext && self.opens_object_literal_side(group))
+        {
+            return false;
+        }
+        let offset = self.free_closer_table().start(group + 1);
+        self.member_head_at(offset)
     }
 
     /// Whether the group the bracket at the cursor opens holds a member's
@@ -298,6 +381,79 @@ impl<'a> Parser<'a> {
         head
     }
 
+    /// Whether a refused type's skip ends at the cursor: a member's head
+    /// after a closer or a `.`, or a side's closer before a class side's
+    /// `:` (`Parser::at_class_side_start`), neither of which a type holds,
+    /// so that the bracket the type left open, `<{:Integer | Integer x {
+    /// ^f }` above `p { ^5 }` or `} : {`, ends before the members and the
+    /// class side after it rather than at the closer its count reaches.
+    pub(super) fn member_bounds_refused_type(&mut self) -> bool {
+        if !self.recovers_lost_closers() || self.skeleton.bounding_type {
+            return false;
+        }
+        self.skeleton.bounding_type = true;
+        let bounded = self.at_class_side_after_closer() || self.at_member_head_after_closer();
+        self.skeleton.bounding_type = false;
+        bounded
+    }
+
+    /// Whether, while `member_bounds_refused_type` asks whether a member's
+    /// head derives, a refused type inside that head ended before the
+    /// cursor: after a closer a type goes on only with a closer, a `:`, a
+    /// bar, a `;`, a `>` or a binary selector, never with a name or a
+    /// keyword, which begins the next member. So the question reads the
+    /// head's own line, never the text after it.
+    pub(super) fn type_ended_before_cursor(&self) -> bool {
+        self.skeleton.bounding_type
+            && self.position.checked_sub(1).is_some_and(|before| {
+                matches!(
+                    self.tokens[before].kind,
+                    TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::RightBracket
+                )
+            })
+            && !matches!(
+                self.peek(),
+                TokenKind::RightBrace
+                    | TokenKind::RightParenthesis
+                    | TokenKind::RightBracket
+                    | TokenKind::Colon
+                    | TokenKind::Bar
+                    | TokenKind::DoubleBar
+                    | TokenKind::Semicolon
+                    | TokenKind::GreaterThan
+                    | TokenKind::BinarySelector
+                    | TokenKind::EndOfInput
+            )
+    }
+
+    /// Whether a side's closer before a class side's `:` stands at the
+    /// cursor (`member_bounds_refused_type`).
+    fn at_class_side_after_closer(&mut self) -> bool {
+        if !self.at_kind(self.dialect.brackets().body.close)
+            || self.kind_at(self.position + 1) != TokenKind::Colon
+        {
+            return false;
+        }
+        self.position += 1;
+        let side = self.at_class_side_start();
+        self.position -= 1;
+        side
+    }
+
+    /// Whether a member's head stands at the cursor after a closer or a
+    /// `.` (`member_bounds_refused_type`).
+    fn at_member_head_after_closer(&mut self) -> bool {
+        self.position.checked_sub(1).is_some_and(|before| {
+            matches!(
+                self.tokens[before].kind,
+                TokenKind::RightBrace
+                    | TokenKind::RightParenthesis
+                    | TokenKind::RightBracket
+                    | TokenKind::Dot
+            )
+        }) && self.member_head_at(self.current().span.start)
+    }
+
     /// Whether a nested class begins at the token starting at `offset`.
     fn nested_class_at(&mut self, offset: u32) -> bool {
         let Some(position) = self.position_of(offset) else {
@@ -325,8 +481,9 @@ impl<'a> Parser<'a> {
     /// closers' table -- opens is a type's: one inside an open `<…>`, the
     /// type grammar's only brackets. A `<` opens a type where a `>` at its
     /// level closes it before anything no type holds -- a name, a `:`, a
-    /// bar, a `,` and groups are what one holds --, so a group between
-    /// them is a type's, and every group inside a type's group is one:
+    /// bar, a `;`, a `/`, a `,` and groups holding only those are what one
+    /// holds --, so a group between them is a type's, and every group
+    /// inside a type's group is one:
     /// each of `<{:Integer :{:Integer} :{:Integer} | Integer}>`'s, and
     /// `List[Integer]`'s. A comparison's `<` meets a `.`, a keyword or
     /// another operator first. A class side's `{` follows a side's `}`
@@ -357,6 +514,9 @@ impl<'a> Parser<'a> {
             open_angles: usize,
             /// The groups opened at this level since the first open `<`.
             candidates: Vec<usize>,
+            /// Whether it held a token no type holds: no group around it
+            /// is a type's either.
+            holds_other: bool,
         }
         let source = self.source;
         let table = self.free_closer_table();
@@ -385,26 +545,38 @@ impl<'a> Parser<'a> {
                     let closes_level =
                         table.opener_of(index).is_some() && table.opener_of(index) == level.opener;
                     if closes_level {
-                        levels.pop();
+                        let closed = levels.pop().expect("a group's level");
+                        if closed.holds_other {
+                            let around = levels.last_mut().expect("the top level stays");
+                            around.open_angles = 0;
+                            around.candidates.clear();
+                            around.holds_other = true;
+                        }
                     } else {
                         // A closer of no group of this level: nothing
                         // after it continues a type begun before it.
                         level.open_angles = 0;
                         level.candidates.clear();
+                        level.holds_other = true;
                     }
                 }
                 TokenKind::LessThan => level.open_angles += 1,
                 TokenKind::GreaterThan | TokenKind::BinarySelector => {
                     let start = table.start(index) as usize;
-                    let comma = source[start..].starts_with(',')
-                        && !source[start + 1..]
-                            .starts_with(|character: char| "+-*/\\~<>=@%|&?,!".contains(character));
+                    let alone = |operator: char| {
+                        source[start..].starts_with(operator)
+                            && !source[start + 1..].starts_with(|character: char| {
+                                "+-*/\\~<>=@%|&?,!".contains(character)
+                            })
+                    };
+                    let (comma, slash) = (alone(','), alone('/'));
                     let angles = closing_angles(source, table.start(index), kind);
-                    if comma {
-                        // Type arguments' separator.
+                    if comma || slash {
+                        // Type arguments' separator, a type's operator.
                     } else if angles == 0 || level.open_angles == 0 {
                         level.open_angles = 0;
                         level.candidates.clear();
+                        level.holds_other = true;
                     } else {
                         level.open_angles = level.open_angles.saturating_sub(angles);
                         if level.open_angles == 0 {
@@ -416,11 +588,13 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Identifier
                 | TokenKind::Colon
+                | TokenKind::Semicolon
                 | TokenKind::Bar
                 | TokenKind::DoubleBar => {}
                 _ => {
                     level.open_angles = 0;
                     level.candidates.clear();
+                    level.holds_other = true;
                 }
             }
         }
@@ -566,22 +740,22 @@ impl<'a> Parser<'a> {
             && self.in_member_scope_of(enclosing, self.position)
     }
 
-    /// Whether a statement, and so a member a statement swallowed, may
-    /// begin at `position` by what stands before it: the text's start, a
-    /// group's opening bracket, a `.` or a bar. After anything else --
-    /// a name, a literal, a group's closer -- the token continues an
-    /// operand, and a `class` there is a unary message's selector.
-    pub(super) fn statement_may_begin_at(&self, position: usize) -> bool {
-        position == 0
-            || matches!(
-                self.kind_at(position - 1),
-                TokenKind::LeftParenthesis
-                    | TokenKind::LeftBracket
-                    | TokenKind::LeftBrace
-                    | TokenKind::Dot
-                    | TokenKind::Bar
-                    | TokenKind::DoubleBar
-            )
+    /// Whether the first token inside the group whose opening bracket
+    /// starts at `open` begins a member by its head alone -- a nested
+    /// class, a lazy slot, or a method's pattern followed by its body's
+    /// opening bracket --, however that member's body is damaged.
+    pub(super) fn group_begins_with_member_head(&mut self, open: u32) -> bool {
+        let Some(position) = self.position_of(open) else {
+            return false;
+        };
+        let cursor = self.position;
+        self.position = position + 1;
+        self.recovering += 1;
+        let head =
+            self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head();
+        self.recovering -= 1;
+        self.position = cursor;
+        head
     }
 
     /// The index of the token that starts at `offset`.
@@ -610,6 +784,16 @@ fn next_on_level(table: &FreeClosers, token: usize, limit: usize) -> Option<usiz
         token + 1
     };
     (next < limit).then_some(next)
+}
+
+/// `next_on_level`, but into a bracket the text leaves open, whose
+/// content stays on the level.
+fn next_or_inside_open(table: &FreeClosers, token: usize, limit: usize) -> Option<usize> {
+    if super::declaration::opens_group(table.kind(token)) && table.group_closer(token).is_none() {
+        Some(token + 1).filter(|next| *next < limit)
+    } else {
+        next_on_level(table, token, limit)
+    }
 }
 
 /// How many `<` the token at `start` closes: a `>`, or a binary selector

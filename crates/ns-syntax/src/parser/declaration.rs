@@ -39,6 +39,23 @@ struct ClassHead {
     type_parameters: Option<TypeParameters>,
 }
 
+/// Which member of an instance side begins at the cursor, nested
+/// classes aside (`Parser::side_member_kind`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideMember {
+    /// A `.`, which no member is.
+    Dot,
+    /// A slot section, which belongs in the class header.
+    SlotSection,
+    LazySlot,
+    /// A lazy slot's modifiers and name, which a method's head may also
+    /// begin with.
+    LazySlotOrMethod,
+    Method,
+    /// A token no member begins with.
+    Refused,
+}
+
 /// What a class header reads after its name and type parameters: the
 /// factory, the superclass clause and the mixin applications, and the
 /// label met where neither the body nor a mixin application's `.`
@@ -514,7 +531,6 @@ impl<'a> Parser<'a> {
     /// `speculative_member_end`'s parse, at the member start.
     fn clean_member_end(&mut self) -> Option<u32> {
         let diagnostics = self.diagnostics.len();
-        let start_position = self.position;
         if self.at_nested_class() {
             let class = self.parse_class_declaration();
             if self.clean_since(diagnostics) {
@@ -524,13 +540,17 @@ impl<'a> Parser<'a> {
             }
             // For the editor a Newspeak3 nested class whose header closed
             // clean and whose instance side opened is a member however its
-            // members are damaged, where no statement reads it: where a
-            // statement may begin, or where its header is no expression,
-            // empty or holding a slot section, so that `class Foo = () (`
-            // after an operand continues no statement. After an operand a
-            // header that is an expression makes `class` a unary message:
-            // `self class name = (self other)` above `(x foo: 1)` is a
-            // statement that lost its `.`.
+            // members are damaged, but where a statement reads it too:
+            // `class` is an unreserved word, a name or a unary selector, so
+            // `class name = (self other)` after `^`, a keyword or an
+            // operand is an expression, and the group after it the next
+            // statement's when the `.` between them was lost. Its header
+            // decides with the group after it: a header that is no
+            // expression -- empty, or holding a slot section -- or an
+            // instance side whose first token begins a member,
+            // `( bad = ( … ) …`, which no statement holds, makes it the
+            // class; `(x foo: 1) printString` after an expression header
+            // is a statement.
             let header = &class.instance_side;
             let header_is_expression =
                 header.slot_delimiters.is_none() && !header.initializer_expressions.is_empty();
@@ -545,7 +565,8 @@ impl<'a> Parser<'a> {
                 .min();
             return (self.dialect == Dialect::Newspeak3
                 && !self.keeps_dropped_failure
-                && (self.statement_may_begin_at(start_position) || !header_is_expression)
+                && (!header_is_expression
+                    || body_open.is_some_and(|open| self.group_begins_with_member_head(open)))
                 && body_open
                     .zip(first_failure)
                     .is_some_and(|(open, failure)| open < failure))
@@ -789,7 +810,9 @@ impl<'a> Parser<'a> {
                     break;
                 };
                 let name = self.declared_identifier("name a parameter", "syntax.message-pattern");
+                let refused_type = self.at_kind(TokenKind::LessThan);
                 let type_annotation = self.take_type();
+                let refused_type = refused_type && type_annotation.is_none();
                 match name {
                     Some(name) => parts.push(KeywordPart {
                         keyword,
@@ -799,6 +822,16 @@ impl<'a> Parser<'a> {
                         },
                     }),
                     None => missing = true,
+                }
+                // A refused type the next member's head ended
+                // (`Parser::member_bounds_refused_type`) ends the pattern
+                // too: the keyword there begins that member's. Asked
+                // inside that question, the pattern ends at its refused
+                // type, so that the question reads one head.
+                if refused_type
+                    && (self.type_ended_before_cursor() || self.member_bounds_refused_type())
+                {
+                    break;
                 }
             }
             (!missing).then_some(MessagePattern::Keyword {
@@ -1493,6 +1526,32 @@ impl<'a> Parser<'a> {
     /// `initializer_expressions`, and G2's members, in source order, in
     /// `members`. `class_side` is G3.
     pub(crate) fn parse_class_declaration(&mut self) -> Box<ClassDeclaration> {
+        let head = self.parse_class_head();
+        if self.dialect == Dialect::NewspeakNext {
+            return self.parse_next_class_declaration_rest(head);
+        }
+        // §6's two alternatives, `messagePattern equalSign ...` before
+        // `empty equalSign ...`. Only an `=` and a name after the class's
+        // name begin both; any other token begins one of them at most.
+        if self.at_kind(TokenKind::Equals) && self.at_binary_selector_pattern() {
+            self.parse_class_read_both_ways(head)
+        } else if self.at_kind(TokenKind::Equals) {
+            // `class A = 3 ...`: the first alternative's binary pattern has
+            // no parameter, a failure without a label, so the second
+            // alternative decides.
+            self.parse_class_declaration_rest(head, false)
+        } else {
+            self.parse_class_with_written_factory(head)
+        }
+    }
+
+    /// A class declaration's access modifier, `class`, name and type
+    /// parameters. Read in a frame of its own, as every part of a
+    /// declaration but the recursion's path is: every level of nested
+    /// classes recurses through `parse_class_declaration`, whose frame the
+    /// depth guard's stack pays for once a level (`MAX_DEPTH`).
+    #[inline(never)]
+    fn parse_class_head(&mut self) -> Box<ClassHead> {
         let start = self.current().span;
         let access = self.parse_access_modifier();
         // A nested declaration is entered only at `class` and a name
@@ -1516,28 +1575,12 @@ impl<'a> Parser<'a> {
         // or the canonical grammar's `class List[E <: Object] ...`
         // (`r[syntax.type-parameters]`).
         let type_parameters = self.take_class_type_parameters();
-        let head = ClassHead {
+        Box::new(ClassHead {
             start,
             access,
             name,
             type_parameters,
-        };
-        if self.dialect == Dialect::NewspeakNext {
-            return self.parse_next_class_declaration_rest(head);
-        }
-        // §6's two alternatives, `messagePattern equalSign ...` before
-        // `empty equalSign ...`. Only an `=` and a name after the class's
-        // name begin both; any other token begins one of them at most.
-        if self.at_kind(TokenKind::Equals) && self.at_binary_selector_pattern() {
-            self.parse_class_read_both_ways(head)
-        } else if self.at_kind(TokenKind::Equals) {
-            // `class A = 3 ...`: the first alternative's binary pattern has
-            // no parameter, a failure without a label, so the second
-            // alternative decides.
-            self.parse_class_declaration_rest(head, false)
-        } else {
-            self.parse_class_with_written_factory(head)
-        }
+        })
     }
 
     /// A class declaration whose name is not followed by `=`: only the
@@ -1548,7 +1591,8 @@ impl<'a> Parser<'a> {
     /// met at the token after the class's name (`r[syntax.class-declaration]`).
     /// Where the pattern throws a label -- a type's -- that label is the
     /// refusal, the labeled choice's p1 (`r[syntax.peg]`).
-    fn parse_class_with_written_factory(&mut self, head: ClassHead) -> Box<ClassDeclaration> {
+    #[inline(never)]
+    fn parse_class_with_written_factory(&mut self, head: Box<ClassHead>) -> Box<ClassDeclaration> {
         let first = self.current();
         let checkpoint = self.checkpoint();
         let (pattern, _) = self.parse_message_pattern();
@@ -1594,7 +1638,8 @@ impl<'a> Parser<'a> {
     /// included. The reading chosen is kept
     /// (`Parser::class_readings`), so that a nest of such declarations is
     /// not parsed again at each level of it.
-    fn parse_class_read_both_ways(&mut self, head: ClassHead) -> Box<ClassDeclaration> {
+    #[inline(never)]
+    fn parse_class_read_both_ways(&mut self, head: Box<ClassHead>) -> Box<ClassDeclaration> {
         let start = self.current().span.start;
         let bound = self
             .bounds
@@ -1678,15 +1723,18 @@ impl<'a> Parser<'a> {
     /// superclass clause, the mixin applications and the class body.
     fn parse_class_declaration_rest(
         &mut self,
-        head: ClassHead,
+        head: Box<ClassHead>,
         with_factory: bool,
     ) -> Box<ClassDeclaration> {
-        let ClassHead {
-            start,
-            access,
-            name,
-            type_parameters,
-        } = head;
+        let inheritance = self.parse_class_inheritance(with_factory);
+        self.parse_class_declaration_body(head, inheritance)
+    }
+
+    /// `parse_class_declaration_rest`'s factory, `=`, superclass clause
+    /// and mixin applications, in a frame of its own
+    /// (`Parser::parse_class_head`).
+    #[inline(never)]
+    fn parse_class_inheritance(&mut self, with_factory: bool) -> Box<ClassInheritance> {
         let (factory, factory_types) = if with_factory {
             self.parse_message_pattern()
         } else {
@@ -1735,22 +1783,14 @@ impl<'a> Parser<'a> {
         } else {
             "syntax.class-declaration"
         };
-        self.parse_class_declaration_body(
-            ClassHead {
-                start,
-                access,
-                name,
-                type_parameters,
-            },
-            ClassInheritance {
-                factory,
-                factory_types,
-                superclass,
-                mixin_applications,
-                applies_mixin,
-                body_rule,
-            },
-        )
+        Box::new(ClassInheritance {
+            factory,
+            factory_types,
+            superclass,
+            mixin_applications,
+            applies_mixin,
+            body_rule,
+        })
     }
 
     /// A NewspeakNext class declaration after its name and type
@@ -1764,7 +1804,16 @@ impl<'a> Parser<'a> {
     /// `extends` is the unary `extends` before the body's `{`
     /// (`r[syntax.next.unreserved-word]`), and nothing after the name but
     /// a pattern, `extends` and the body's `{` begins the rest.
-    fn parse_next_class_declaration_rest(&mut self, head: ClassHead) -> Box<ClassDeclaration> {
+    fn parse_next_class_declaration_rest(&mut self, head: Box<ClassHead>) -> Box<ClassDeclaration> {
+        let inheritance = self.parse_next_class_inheritance();
+        self.parse_class_declaration_body(head, inheritance)
+    }
+
+    /// `parse_next_class_declaration_rest`'s factory, superclass clause
+    /// and mixin applications, in a frame of its own
+    /// (`Parser::parse_class_head`).
+    #[inline(never)]
+    fn parse_next_class_inheritance(&mut self) -> Box<ClassInheritance> {
         // `[classFactory]`: a pattern that fails without a label is no
         // factory, and what follows the name decides; one that throws is
         // the refusal. `extends` begins the superclass clause, but before a
@@ -1814,17 +1863,14 @@ impl<'a> Parser<'a> {
         } else {
             "syntax.next.class-declaration"
         };
-        self.parse_class_declaration_body(
-            head,
-            ClassInheritance {
-                factory,
-                factory_types,
-                superclass,
-                mixin_applications,
-                applies_mixin,
-                body_rule,
-            },
-        )
+        Box::new(ClassInheritance {
+            factory,
+            factory_types,
+            superclass,
+            mixin_applications,
+            applies_mixin,
+            body_rule,
+        })
     }
 
     /// The `.` that ends a mixin application, or the class body, after the
@@ -1832,8 +1878,8 @@ impl<'a> Parser<'a> {
     /// neither stands.
     fn parse_class_declaration_body(
         &mut self,
-        head: ClassHead,
-        inheritance: ClassInheritance,
+        head: Box<ClassHead>,
+        inheritance: Box<ClassInheritance>,
     ) -> Box<ClassDeclaration> {
         // `(dot | classBody)`: a mixin application may end at a `.` instead of
         // carrying a body. It then declares no slots, no methods, no nested
@@ -1851,24 +1897,29 @@ impl<'a> Parser<'a> {
     /// no class comment. Built apart from `parse_class_declaration_body`,
     /// which every level of nested classes recurses through, so that its
     /// declaration costs that frame nothing (`MAX_DEPTH`).
+    #[inline(never)]
+    #[allow(
+        clippy::boxed_local,
+        reason = "the box comes from the recursion's frame, which holds only its pointer"
+    )]
     fn mixin_application_without_body(
         &mut self,
-        head: ClassHead,
-        inheritance: ClassInheritance,
+        head: Box<ClassHead>,
+        inheritance: Box<ClassInheritance>,
     ) -> Box<ClassDeclaration> {
         let ClassHead {
             start,
             access,
             name,
             type_parameters,
-        } = head;
+        } = *head;
         let ClassInheritance {
             factory,
             factory_types,
             superclass,
             mixin_applications,
             ..
-        } = inheritance;
+        } = *inheritance;
         let dot = self.bump();
         let span = start.merge(dot.span);
         Box::new(ClassDeclaration {
@@ -1925,7 +1976,8 @@ impl<'a> Parser<'a> {
     /// -- in NewspeakNext in braces (`r[syntax.next.class-body]`) -- up to
     /// the instance side. `body_rule` is the label met where its opening
     /// bracket is missing.
-    fn parse_class_header(&mut self, body_rule: &'static str) -> ClassHeaderGroup {
+    #[inline(never)]
+    fn parse_class_header(&mut self, body_rule: &'static str) -> Box<ClassHeaderGroup> {
         let body = self.dialect.brackets().body;
         let open = self.expect(body.open, body_rule);
         let (slots, slot_delimiters, initializer_expressions, span) =
@@ -1943,20 +1995,21 @@ impl<'a> Parser<'a> {
             self.diagnostics.truncate(diagnostics);
             self.plain_failures.retain(|index| *index < diagnostics);
         }
-        ClassHeaderGroup {
+        Box::new(ClassHeaderGroup {
             open,
             slots,
             slot_delimiters,
             initializer_expressions,
             span,
             end,
-        }
+        })
     }
 
     /// `parse_class_sides` where the instance side's group is missing.
+    #[inline(never)]
     fn class_sides_without_instance_side(
         &mut self,
-        header: ClassHeaderGroup,
+        header: Box<ClassHeaderGroup>,
     ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
         let body = self.dialect.brackets().body;
         self.push_refusal(
@@ -1973,9 +2026,10 @@ impl<'a> Parser<'a> {
 
     /// `parse_class_sides` after the members of the instance side opened
     /// at `open`: its close and the class side.
+    #[inline(never)]
     fn finish_class_sides(
         &mut self,
-        header: ClassHeaderGroup,
+        header: Box<ClassHeaderGroup>,
         open: Token,
         members: Vec<Member>,
     ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
@@ -1993,9 +2047,13 @@ impl<'a> Parser<'a> {
 
     /// The instance side of `header` and `members`, the instance side's
     /// group ending at `members_end`, then the class side.
+    #[allow(
+        clippy::boxed_local,
+        reason = "the box comes from the recursion's frame, which holds only its pointer"
+    )]
     fn class_sides_after_members(
         &mut self,
-        header: ClassHeaderGroup,
+        header: Box<ClassHeaderGroup>,
         members: Vec<Member>,
         members_end: crate::span::Span,
         members_delimiters: Option<Delimiters>,
@@ -2503,6 +2561,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The refusal of a token no member of an instance side begins with.
+    #[inline(never)]
     fn refuse_side_member(&mut self) {
         let token = self.current();
         self.push_refusal(
@@ -2514,6 +2573,7 @@ impl<'a> Parser<'a> {
 
     /// The refusal of a nested class past the depth guard's limit, and the
     /// skip to the nearest structural token after it.
+    #[inline(never)]
     fn refuse_nesting_too_deep(&mut self) {
         let token = self.current();
         self.push_refusal(
@@ -2525,13 +2585,48 @@ impl<'a> Parser<'a> {
     }
 
     /// One member of an instance side that is no nested class, or the
-    /// recovery from a token no member begins with, onto `members`.
+    /// recovery from a token no member begins with, onto `members`. Only
+    /// a method is read in this frame, which every level of nested classes
+    /// inside methods recurses through (`MAX_DEPTH`); every other member
+    /// in `parse_other_side_member`'s.
+    #[inline(never)]
     fn parse_side_member(&mut self, members: &mut Vec<Member>) {
-        let close = self.dialect.brackets().body.close;
+        match self.side_member_kind() {
+            SideMember::Method => {
+                members.extend(self.parse_method_declaration().map(Member::Method));
+            }
+            other => self.parse_other_side_member(other, members),
+        }
+    }
+
+    /// Which of `sideDecl`'s alternatives, in their PEG order, begins at
+    /// the cursor: a nested class (`parse_side_body`), then a lazy slot,
+    /// then a method. Each is tried in full before the next, so `private
+    /// lazy = ( ^1 )`, which is no lazy slot, is a method named `lazy`.
+    #[inline(never)]
+    fn side_member_kind(&mut self) -> SideMember {
         match self.peek() {
             // `sideDecl → lparen (nestedClassDecl | lazySlotDecl |
             // methodDecl)* rparen` has no separator.
-            TokenKind::Dot => {
+            TokenKind::Dot => SideMember::Dot,
+            // A `| parameter ... = (...)` binary-operator method named `|`
+            // is valid here; only a genuine `|...|` slot section is not.
+            TokenKind::Bar | TokenKind::DoubleBar if !self.looks_like_method() => {
+                SideMember::SlotSection
+            }
+            _ if self.at_lazy_slot() => SideMember::LazySlot,
+            _ if self.at_lazy_slot_prefix() => SideMember::LazySlotOrMethod,
+            _ if self.looks_like_method() => SideMember::Method,
+            _ => SideMember::Refused,
+        }
+    }
+
+    /// The member `kind` names, no method, onto `members`.
+    #[inline(never)]
+    fn parse_other_side_member(&mut self, kind: SideMember, members: &mut Vec<Member>) {
+        let close = self.dialect.brackets().body.close;
+        match kind {
+            SideMember::Dot => {
                 let dot = self.bump();
                 self.push_refusal(
                     dot.span,
@@ -2539,9 +2634,7 @@ impl<'a> Parser<'a> {
                     self.dialect.bracket_rule("syntax.instance-side"),
                 );
             }
-            // A `| parameter ... = (...)` binary-operator method named `|`
-            // is valid here; only a genuine `|...|` slot section is not.
-            TokenKind::Bar | TokenKind::DoubleBar if !self.looks_like_method() => {
+            SideMember::SlotSection => {
                 let token = self.bump();
                 self.push_refusal(
                     token.span,
@@ -2550,11 +2643,7 @@ impl<'a> Parser<'a> {
                     self.dialect.bracket_rule("syntax.instance-side"),
                 );
             }
-            // `sideDecl`'s alternatives in their PEG order: a nested class
-            // (`parse_side_body`), then a lazy slot, then a method. Each is
-            // tried in full before the next, so `private lazy = ( ^1 )`,
-            // which is no lazy slot, is a method named `lazy`.
-            _ if self.at_lazy_slot() => {
+            SideMember::LazySlot => {
                 members.extend(self.parse_lazy_slot_declaration().map(Member::LazySlot));
             }
             // `lazySlot /{L} method`: past a lazy slot's modifiers and
@@ -2564,7 +2653,7 @@ impl<'a> Parser<'a> {
             // threw: `lazy where { )` is refused under
             // `syntax.lazy-slot`, not under the where clause its
             // method reading throws in.
-            _ if self.at_lazy_slot_prefix() => {
+            SideMember::LazySlotOrMethod => {
                 let checkpoint = self.checkpoint();
                 let method = self.parse_method_declaration();
                 if self.first_derivation_failure_since(checkpoint).is_none() {
@@ -2574,10 +2663,10 @@ impl<'a> Parser<'a> {
                     members.extend(self.parse_lazy_slot_declaration().map(Member::LazySlot));
                 }
             }
-            _ if self.looks_like_method() => {
+            SideMember::Method => {
                 members.extend(self.parse_method_declaration().map(Member::Method));
             }
-            _ => {
+            SideMember::Refused => {
                 self.refuse_side_member();
                 // One error for the whole run, up to the next member.
                 if !self.skip_balanced(&[]) && !self.at_kind(close) {
@@ -3097,9 +3186,14 @@ fn closes_an_opened_block_or_tuple(
 /// declaration is large, and every level of nested classes recurses
 /// through `Parser::parse_class_declaration_body`, whose frame the depth
 /// guard's stack pays for once a level (`MAX_DEPTH`).
+#[inline(never)]
+#[allow(
+    clippy::boxed_local,
+    reason = "the box comes from the recursion's frame, which holds only its pointer"
+)]
 fn class_declaration(
-    head: ClassHead,
-    inheritance: ClassInheritance,
+    head: Box<ClassHead>,
+    inheritance: Box<ClassInheritance>,
     instance_side: ClassBody,
     class_side: Option<ClassBody>,
     end: crate::span::Span,
@@ -3110,7 +3204,7 @@ fn class_declaration(
         superclass,
         mixin_applications,
         ..
-    } = inheritance;
+    } = *inheritance;
     Box::new(ClassDeclaration {
         access: head.access,
         name: head.name,

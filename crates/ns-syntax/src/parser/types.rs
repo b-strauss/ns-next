@@ -71,9 +71,10 @@ impl<'a> Parser<'a> {
     /// After a refusal inside a type, what is left of it up to the `>`
     /// that closes it, each nested `<…>` and bracketed group whole; the
     /// `>` is consumed and its span answered. The skip never runs past a
-    /// declaration boundary (`=`, `::=`), a closer the type did not open or
-    /// the end of input, so that a malformed type leaves the declaration
-    /// around it to its owner.
+    /// declaration boundary (`=`, `::=`), a closer the type did not open,
+    /// a member's head where the recovery reads one
+    /// (`Parser::member_bounds_refused_type`) or the end of input, so that
+    /// a malformed type leaves the declaration around it to its owner.
     fn skip_rest_of_type(&mut self) -> Option<Span> {
         let mut angles: u32 = 0;
         let mut expected_closers: Vec<TokenKind> = Vec::new();
@@ -85,6 +86,9 @@ impl<'a> Parser<'a> {
                 }
                 angles -= 1;
                 continue;
+            }
+            if self.member_bounds_refused_type() || self.type_ended_before_cursor() {
+                return None;
             }
             match self.peek() {
                 TokenKind::EndOfInput | TokenKind::Equals | TokenKind::ColonColonEquals => {

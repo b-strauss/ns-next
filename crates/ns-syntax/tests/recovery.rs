@@ -1664,14 +1664,18 @@ fn parse_names_an_object_literals_gap_once() {
 }
 
 /// The skeleton decides by the text's structure, never by a token's
-/// shape. `class` after an operand is a unary message's selector where
-/// the header after it can be an expression, so a statement that lost its
-/// `.` stays one, its first diagnostic the missing `.`; where the header
-/// is empty no statement reads it, and the class stands. A bracket a
-/// damaged header leaves open holds nothing past the header's end, and a
-/// group whose content begins with no member is no side. A type's group
-/// is any group inside an open `<…>`, so no class side begins inside a
-/// block type whose parameters' types are names.
+/// shape. A damaged nested class whose header is an expression is a
+/// statement's `class` message where the group after the header holds no
+/// member's head first, so a statement that lost its `.` stays one, its
+/// first diagnostic the missing `.`; where the group begins with a
+/// member's head, after `^`, a keyword or an operand alike, or the header
+/// is empty, the class stands. A bracket a damaged header leaves open
+/// holds nothing past the header's end, even where the side's group
+/// stands behind it, and a group whose content begins with no member is
+/// no side. A type's group is any group inside an open `<…>` holding
+/// only what a type holds, so no class side begins inside a block type
+/// whose parameters' types are names, and a refused type ends at the
+/// next member's head or at a class side's start.
 // spec: syntax.class-header
 // spec: syntax.class-side
 // spec: syntax.method
@@ -1711,6 +1715,87 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                 )
             "},
             "A||[m, Foo||[bad, good], z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( x at:
+                  class Foo = ( self init ) ( bad = ( ^1 + ) good = ( ^2 ) )
+                  z = ( ^3 )
+                )
+            "},
+            "A||[m, Foo||[bad, good], z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^x
+                  class Foo = ( self init ) ( bad = ( ^1 + ) good = ( ^2 ) )
+                  z = ( ^3 )
+                )
+            "},
+            "A||[m, Foo||[bad, good], z]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class G {
+                    | x = 1. |
+                    x do: { y at: [1
+                  {
+                    class D {} {}
+                  }
+                  z { ^2 }
+                }
+            "},
+            "A||[G|x|[D||[]], z]",
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | x = 1. |
+                    (x do: [ :a | a
+                  (
+                    m = ( ^1 )
+                  )
+                  z = ( ^2 )
+                  w = ( ^3 )
+                )
+            "},
+            "A||[G|x|[m], z, w]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class B {} {
+                    m { ^1 }
+                    n: f <{:Integer | Integer x { ^f }
+                    p { ^5 }
+                  } : {
+                    k { ^3 }
+                  }
+                  other { ^true }
+                  z { ^4 }
+                }
+            "},
+            "A||[B||[m, n:, p]:[k], other, z]",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class B {} {
+                    n: f <{:Integer | Integer x { ^f }
+                  } : {
+                    k { ^3 }
+                  }
+                  > other { ^true }
+                }
+            "},
+            "A||[B||[n:]:[k], >]",
         ),
         (
             indoc! {"
@@ -2003,17 +2088,19 @@ fn damage_of(source: &str, tokens: &[ns_syntax::Token], method: &DamagedMethod) 
     for (index, token) in inside.iter().enumerate() {
         let before = index.checked_sub(1).map(|before| inside[before]);
         let taken_away = if opening(token.kind) {
-            Some((Vec::new(), method.after.clone()))
+            Some((Vec::new(), method.after.clone(), Brackets::SurplusCloser))
         } else if closing(token.kind) {
             if left_open_in_literal(token.span.start) {
                 None
             } else {
-                left_open.clone().map(|exempt| (exempt, Vec::new()))
+                left_open
+                    .clone()
+                    .map(|exempt| (exempt, Vec::new(), Brackets::LeftOpen))
             }
         } else {
-            Some((Vec::new(), Vec::new()))
+            Some((Vec::new(), Vec::new(), Brackets::Balanced))
         };
-        if let Some((exempt, movable)) = taken_away {
+        if let Some((exempt, movable, brackets)) = taken_away {
             let ends_on = if index + 1 == inside.len() {
                 before
             } else {
@@ -2026,6 +2113,7 @@ fn damage_of(source: &str, tokens: &[ns_syntax::Token], method: &DamagedMethod) 
                 exempt,
                 movable,
                 ends_on,
+                brackets,
             ));
         }
         if let Some(exempt) = left_open.clone()
@@ -2038,8 +2126,27 @@ fn damage_of(source: &str, tokens: &[ns_syntax::Token], method: &DamagedMethod) 
                 exempt,
                 Vec::new(),
                 before,
+                Brackets::LeftOpen,
             ));
         }
+    }
+    // A return type left open, its bracket a body's in NewspeakNext:
+    // the group it opens holds what follows by the brackets' count.
+    if let Some(exempt) = left_open.clone() {
+        let type_left_open = if method.newspeak3 {
+            "<[:Integer | Integer "
+        } else {
+            "<{:Integer | Integer "
+        };
+        damaged.push((
+            format!("with a type left open at {}", open.start),
+            replaced(source, open.start, open.start, type_left_open),
+            method.span.end + u32::try_from(type_left_open.len()).expect("a short type"),
+            exempt,
+            Vec::new(),
+            None,
+            Brackets::LeftOpen,
+        ));
     }
     if let Some(exempt) = left_open {
         damaged.push((
@@ -2049,12 +2156,13 @@ fn damage_of(source: &str, tokens: &[ns_syntax::Token], method: &DamagedMethod) 
             exempt,
             Vec::new(),
             inside.last().copied(),
+            Brackets::LeftOpen,
         ));
     }
     damaged
         .into_iter()
         .map(
-            |(damage, text, damaged_end, mut exempt, movable, ends_on)| {
+            |(damage, text, damaged_end, mut exempt, movable, ends_on, brackets)| {
                 let last = ends_on.map(|token| text_of(source, *token));
                 let mut joined = None;
                 if let Some(next) = &method.next
@@ -2065,6 +2173,7 @@ fn damage_of(source: &str, tokens: &[ns_syntax::Token], method: &DamagedMethod) 
                 }
                 Damaged {
                     damage,
+                    brackets,
                     text,
                     damaged: method.span,
                     damaged_end,
@@ -2077,10 +2186,25 @@ fn damage_of(source: &str, tokens: &[ns_syntax::Token], method: &DamagedMethod) 
         .collect()
 }
 
+/// What a damage does to the text's brackets, which decides where its
+/// other reading puts a member (`may_move`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Brackets {
+    /// A closer made surplus -- an opening bracket taken away or a stray
+    /// closer added.
+    SurplusCloser,
+    /// A group left open -- a closer taken away or the text cut off.
+    LeftOpen,
+    /// Neither.
+    Balanced,
+}
+
 /// A damaged text and what `check_damage` holds it to.
 struct Damaged {
     /// What the damage did.
     damage: String,
+    /// What it did to the brackets.
+    brackets: Brackets,
     text: String,
     /// What the damage touched in the original: a member inside it is
     /// none the text must keep.
@@ -2206,13 +2330,17 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
     };
     let mut classes = Vec::new();
     walk(&module.root_class, None, None, &mut 0, tokens, &mut classes);
-    let damaged_at = |damage: String, spans: &[ns_syntax::Span], exempt: Vec<ns_syntax::Span>| {
+    let damaged_at = |damage: String,
+                      brackets: Brackets,
+                      spans: &[ns_syntax::Span],
+                      exempt: Vec<ns_syntax::Span>| {
         let mut text = source.to_string();
         for span in spans {
             text = replaced(&text, span.start, span.end, " ");
         }
         Damaged {
             damage,
+            brackets,
             text,
             damaged: spans[0],
             damaged_end: spans[0].end,
@@ -2223,15 +2351,18 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
     };
     // The text with `replacement` in the place of `span`: what the damage
     // adds is no member.
-    let damaged_with = |damage: String, span: ns_syntax::Span, replacement: &str| Damaged {
-        damage,
-        text: replaced(source, span.start, span.end, replacement),
-        damaged: span,
-        damaged_end: span.start + u32::try_from(replacement.len()).expect("a short replacement"),
-        exempt: Vec::new(),
-        movable: Vec::new(),
-        joined: None,
-    };
+    let damaged_with =
+        |damage: String, brackets: Brackets, span: ns_syntax::Span, replacement: &str| Damaged {
+            damage,
+            brackets,
+            text: replaced(source, span.start, span.end, replacement),
+            damaged: span,
+            damaged_end: span.start
+                + u32::try_from(replacement.len()).expect("a short replacement"),
+            exempt: Vec::new(),
+            movable: Vec::new(),
+            joined: None,
+        };
     let newspeak3 = !source.starts_with("NewspeakNext");
     let mut damaged = Vec::new();
     let headers: Vec<_> = classes
@@ -2242,15 +2373,30 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
         if let Some(header) = header {
             damaged.push(damaged_at(
                 format!("without the header's closer at {}", header.start),
+                Brackets::LeftOpen,
                 &[*header],
                 Vec::new(),
             ));
             // An unfinished last expression, and one that leaves a
             // bracket open as well.
+            // The last two each a group of the side's bracket that holds
+            // a bracket left open before anything else.
             let open_brackets = if newspeak3 {
-                [" (x + ", " x do: [ :a | a ", " x at: {1. 2 "]
+                [
+                    " (x + ",
+                    " x do: [ :a | a ",
+                    " x at: {1. 2 ",
+                    " (x do: [ :a | a ",
+                    " (x at: {1. 2 ",
+                ]
             } else {
-                [" (x + ", " x at: [1. 2 ", " x do: { :a | a "]
+                [
+                    " (x + ",
+                    " x at: [1. 2 ",
+                    " x do: { :a | a ",
+                    " x do: { (a ",
+                    " x do: { y at: [1 ",
+                ]
             };
             for unfinished in [" x + ", " x at: "].into_iter().chain(open_brackets) {
                 damaged.push(damaged_with(
@@ -2259,6 +2405,7 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
                         header.start,
                         unfinished.trim()
                     ),
+                    Brackets::LeftOpen,
                     *header,
                     unfinished,
                 ));
@@ -2271,6 +2418,7 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
                     "a stray closer before the class side's opener at {}",
                     open.start
                 ),
+                Brackets::SurplusCloser,
                 ns_syntax::Span::new(open.start, open.start),
                 stray,
             ));
@@ -2290,6 +2438,7 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
             if let Some(exempt) = exempt {
                 damaged.push(damaged_at(
                     format!("without the class side's closer at {}", close.start),
+                    Brackets::LeftOpen,
                     &[close],
                     exempt,
                 ));
@@ -2298,6 +2447,7 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
         for dot in &class.slot_dots {
             damaged.push(damaged_at(
                 format!("without the slot's `.` at {}", dot.start),
+                Brackets::Balanced,
                 &[*dot],
                 Vec::new(),
             ));
@@ -2314,6 +2464,7 @@ fn class_damage_of(source: &str, tokens: &[ns_syntax::Token], module: &Module) -
                         "without the header's closers at {} and {}",
                         one.start, other.start
                     ),
+                    Brackets::LeftOpen,
                     &[*one, *other],
                     Vec::new(),
                 ));
@@ -2461,7 +2612,8 @@ fn check_damage(
         })
         .filter(|(found_place, member, _)| {
             match movable.iter().position(|(other, _, place)| {
-                *other == member.as_str() && may_move(place, found_place, &damaged_class)
+                *other == member.as_str()
+                    && may_move(place, found_place, &damaged_class, damaged.brackets)
             }) {
                 Some(index) => {
                     movable.remove(index);
@@ -2492,15 +2644,17 @@ fn check_damage(
 
 /// Whether a member a damage leaves free to move, at `original`, may be
 /// found at `found`: in its place, or where the other reading of the
-/// damage in the class `damaged` puts it. A closer the damage makes surplus
-/// -- an opening bracket taken away -- closes every group after it one
-/// level early, so a member after it is read one class out: the innermost
-/// class around both the damage and the member, but the top-level class,
-/// gone from its path, on the same side -- `C`'s instance members on the
-/// side around `C`, its class side's on that class's class side. A closer
-/// the damage takes away leaves `damaged`'s class side open, so a member
-/// right after `damaged` is read one class in: on `damaged`'s class side.
-fn may_move(original: &str, found: &str, damaged: &str) -> bool {
+/// damage in the class `damaged`, by what it did to the brackets, puts it.
+/// A closer the damage makes surplus -- an opening bracket taken away, a
+/// stray closer added -- closes every group after it one level early, so
+/// a member after it is read one class out: the innermost class around
+/// both the damage and the member, but the top-level class, gone from its
+/// path, on the same side -- `C`'s instance members on the side around
+/// `C`, its class side's on that class's class side. A group the damage
+/// leaves open -- a closer taken away, the text cut off -- leaves
+/// `damaged`'s class side open, so a member right after `damaged` is read
+/// one class in: on `damaged`'s class side.
+fn may_move(original: &str, found: &str, damaged: &str, brackets: Brackets) -> bool {
     if original == found {
         return true;
     }
@@ -2521,7 +2675,8 @@ fn may_move(original: &str, found: &str, damaged: &str) -> bool {
     let damaged: Vec<String> = damaged.split('/').map(str::to_string).collect();
     // One class in: `damaged`'s class side, from the side `damaged`
     // stands on.
-    if damaged.len() == path.len() + 1
+    if brackets == Brackets::LeftOpen
+        && damaged.len() == path.len() + 1
         && damaged[..path.len()] == path[..]
         && side == "instance"
         && found_path == damaged
@@ -2536,7 +2691,7 @@ fn may_move(original: &str, found: &str, damaged: &str) -> bool {
         .zip(&damaged)
         .take_while(|(one, other)| one == other)
         .count();
-    if common < 3 {
+    if brackets != Brackets::SurplusCloser || common < 3 {
         return false;
     }
     let mut without = path.clone();
