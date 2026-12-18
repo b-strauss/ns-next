@@ -255,7 +255,7 @@ pub(crate) struct Repaired {
     pub(crate) diagnostics: Vec<Diagnostic>,    // in the order of the tokens they stand at
     #[cfg(test)] pub(crate) steps: usize,
 }
-pub(crate) fn repair(tokens: &[Token], dialect: Dialect, start: RepairStart) -> Repaired;
+pub(crate) fn repair(source: &str, tokens: &[Token], dialect: Dialect, start: RepairStart) -> Repaired;
 ```
 
 This task builds rules 1, 3 and 4 and the free-closer count; rule 2's evidence is a hook that finds nothing yet (Task 17.4).
@@ -375,7 +375,7 @@ pub fn accepted_for_editor(source: &str) -> Option<EditorParse>;
 pub fn parse_for_editor(source: &str) -> EditorParse; // unchanged signature
 ```
 
-`parse_for_editor`: a source too long as now; `accepted_for_editor` if it answers; otherwise `repair(lexer tokens, dialect, RepairStart::Module)`, the parser `reading_repaired_stream` over its tokens, comments attached by the walk (`attach::attach_comments`) over those tokens; `tokens` the lexer's; `diagnostics` the lexer's, then R's and the parser's merged by start offset, R's first at one offset.
+`parse_for_editor`: a source too long as now; `accepted_for_editor` if it answers; otherwise `repair(source, lexer tokens, dialect, RepairStart::Module)`, the parser `reading_repaired_stream` over its tokens, comments attached by the walk (`attach::attach_comments`) over those tokens; `tokens` the lexer's; `diagnostics` the lexer's, then R's and the parser's merged by start offset, R's first at one offset.
 
 - [ ] **Step 1: Write the failing tests** (`recovery.rs`)
 
