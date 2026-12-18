@@ -722,7 +722,9 @@ impl Pass<'_> {
     /// factory, `class A = p = ( ) ( )`, and a binary operator of the
     /// superclass clause otherwise, `class A = p = (S) foo ( ) ( )`: the
     /// group is the header where the instance side's opener follows its
-    /// closer, or where the text never closes it.
+    /// closer and no third group follows that one's, or where the text
+    /// never closes it: `class A = p = ( 1 ) ( x ) ( )` reads the clause
+    /// `p = ( 1 )` and the header `( x )`.
     fn header_opener(&self, index: usize, equals: u8, head: ClassHead) -> bool {
         let Some(kind) = self.previous_kind() else {
             return false;
@@ -740,11 +742,23 @@ impl Pass<'_> {
             None => true,
         };
         if self.dialect() == Dialect::Newspeak3 && kind == TokenKind::Equals && class_equals {
-            return equals <= 1
-                || self
-                    .free_closers
-                    .partner(index)
-                    .is_none_or(|closer| self.kind(closer + 1) == self.body);
+            if equals <= 1 {
+                return true;
+            }
+            // Both of §6's readings: the factory's ends at its instance
+            // side, the group after this one, and nothing may follow that
+            // but a class side's `:`, so a third group in a row makes the
+            // clause `p = ( … )` and the next group the header.
+            let Some(closer) = self.free_closers.partner(index) else {
+                return true;
+            };
+            if self.kind(closer + 1) != self.body {
+                return false;
+            }
+            return self
+                .free_closers
+                .partner(closer + 1)
+                .is_none_or(|second| self.kind(second + 1) != self.body);
         }
         if head.clause.is_some_and(|clause| index > clause) {
             return self.clause_operand_ended();

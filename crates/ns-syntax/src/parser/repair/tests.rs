@@ -926,6 +926,19 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
         "class A = () ( class B = S foo: x ||< e > (y) bar ( ) ( ) m = ( ) )",
         "class B = S foo: <_>= x > (y) bar ( ) ( )",
         "class A = () ( class B = S foo: <_>= x > (y) bar ( ) ( ) m = ( ) )",
+        // Three groups after a factory reading's `=`: the factory reading
+        // ends at its second group, and no third may follow it, so an
+        // accepted text reads the clause `p = ( … )` and the second group
+        // is the header.
+        "class A = p = ( self ) ( x ) ( )",
+        "class A <[T]> = p = ( 1 ) ( x ) ( )",
+        "class A = p = ( 1 ) ( | x | ) ( )",
+        "class A = p = ( 1 ) ( 2 ) ( m = ( ) ) : ( k = ( ) )",
+        "class A = p = ( a ) ( b ) ( c = ( ) )",
+        "class O = () ( class A = p = ( 1 ) ( x ) ( ) m = ( ) )",
+        "class O = () ( class A = p = ( a ) ( b ) ( c = ( ) ) m = ( ) )",
+        "class A = p = ( 1 ) ( ) : ( )",
+        "class O = () ( class A = p = ( 1 ) ( ) : ( ) m = ( ) )",
         // A binary method's `<` after its access modifier opens no type.
         "class A = () ( public < other = ( ^1 ) m = ( ) )",
         "NewspeakNext class A {} { public < other { ^1 } m { } }",
@@ -951,102 +964,6 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(checked > 200, "the nested modules are checked");
-}
-
-/// Whether `source` declares a class whose header no token decides: a
-/// Newspeak3 class read both of §6's ways, `class A = p = ( … ) ( … ) ( … )`
-/// -- its type parameters, if any, before the first `=` -- with three body
-/// groups in a row after the second `=`. Read with the factory `= p`, the
-/// first group is the header and the second the instance side; read
-/// without it, the superclass `p` is sent `=` with the first group, and
-/// the second is the header. `parse` keeps the factory where that reading
-/// derives the whole declaration, which only the grammar of the header
-/// and the instance side decides -- `class A = p = ( self ) ( x ) ( )`
-/// derives no header `( self )`, so its header is `( x )` -- and the pass
-/// reads brackets, never a header's or a side's content. On such a class
-/// the placement check is no proxy of `parse`'s placements; Task 17.5's
-/// promise test judges what the editor answers for it.
-fn reads_header_by_content(source: &str) -> bool {
-    let (tokens, _) = run(source);
-    let kind = |index: usize| {
-        tokens
-            .get(index)
-            .map_or(TokenKind::EndOfInput, |token| token.kind)
-    };
-    // Each opener's partner, by a stack over the brackets.
-    let mut partners = vec![None; tokens.len()];
-    let mut open = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        match token.kind {
-            TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
-                open.push(index);
-            }
-            TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace => {
-                if let Some(opener) = open.pop() {
-                    partners[opener] = Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    let partner = |index: usize| partners.get(index).copied().flatten();
-    if dialect_of(source) != crate::ast::Dialect::Newspeak3 {
-        return false;
-    }
-    (0..tokens.len()).any(|index| {
-        if kind(index) != TokenKind::Class || !crate::parser::is_name(kind(index + 1)) {
-            return false;
-        }
-        let mut position = index + 2;
-        if kind(position) == TokenKind::LessThan && kind(position + 1) == TokenKind::LeftBracket {
-            let Some(closer) = partner(position + 1) else {
-                return false;
-            };
-            if kind(closer + 1) != TokenKind::GreaterThan {
-                return false;
-            }
-            position = closer + 2;
-        } else if kind(position) == TokenKind::LeftBracket {
-            let Some(closer) = partner(position) else {
-                return false;
-            };
-            position = closer + 1;
-        }
-        if kind(position) != TokenKind::Equals
-            || !crate::parser::is_name(kind(position + 1))
-            || kind(position + 2) != TokenKind::Equals
-        {
-            return false;
-        }
-        let mut group = position + 3;
-        for _ in 0..3 {
-            if kind(group) != TokenKind::LeftParenthesis {
-                return false;
-            }
-            let Some(closer) = partner(group) else {
-                return false;
-            };
-            group = closer + 1;
-        }
-        true
-    })
-}
-
-/// The class whose header no token decides is recognised as such.
-// spec: syntax.class-declaration
-#[test]
-fn a_class_read_both_ways_with_three_groups_is_read_by_content() {
-    assert!(reads_header_by_content(
-        "class rFF = e = ( self ) ( returnType ) ( )"
-    ));
-    assert!(reads_header_by_content(
-        "class A = () ( class B <[T]> = p = ( ) ( ) ( ) )"
-    ));
-    assert!(!reads_header_by_content("class A = p = (S) foo ( ) ( )"));
-    assert!(!reads_header_by_content("class A = p = (S) ( ) : ( )"));
-    assert!(!reads_header_by_content(
-        "NewspeakNext class A {} { class B extends S {} {} }"
-    ));
 }
 
 /// The generated programs `parse` accepts under `directory`, sorted.
@@ -1077,8 +994,7 @@ fn accepted_programs(directory: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// The placements of the generated programs `parse` accepts, each also
-/// nested, held to `parse`'s as above, but for a class whose header no
-/// token decides (`reads_header_by_content`). Run where
+/// nested, held to `parse`'s as above. Run where
 /// `NS_NEXT_REPAIR_PLACEMENTS` is `all` or a sample's size, over
 /// `random/` and `exhaustive/` of `NS_NEXT_REPAIR_PROGRAMS` or else
 /// `target/formal-model/generated-programs`, which the `lean` gate
@@ -1129,13 +1045,8 @@ fn on_generated_programs_the_placements_are_parses_members() {
         }
         programs.truncate(sample);
         let mut nested_count = 0;
-        let mut by_content = 0;
         let before = failures.len();
         for (path, source) in &programs {
-            if reads_header_by_content(source) {
-                by_content += 1;
-                continue;
-            }
             let label = path.display().to_string();
             failures.extend(placement_failures(&label, source));
             if let Some(wrapped) = nested(source) {
@@ -1144,14 +1055,51 @@ fn on_generated_programs_the_placements_are_parses_members() {
             }
         }
         summary.push(format!(
-            "{part}: accepted {accepted}, checked {}, nested {nested_count}, read by content \
-             {by_content}, failures {}",
-            programs.len() - by_content,
+            "{part}: accepted {accepted}, checked {}, nested {nested_count}, failures {}",
+            programs.len(),
             failures.len() - before
         ));
     }
     println!("{}", summary.join("; "));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A skeleton group's closer dropped because a code group stands open
+/// above it is named for the skeleton group it would end too early, and
+/// stands under that group's rule.
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn a_closer_dropped_for_ending_a_skeleton_group_early_names_that_group() {
+    for (source, rule) in [
+        ("class A = () ( m = ( x [ 1 ) ] ) )", "syntax.method"),
+        (
+            "NewspeakNext class A {} { m { x ( 1 } ) } }",
+            "syntax.next.method",
+        ),
+    ] {
+        let (_, repaired) = run(source);
+        let dropped: Vec<_> = repaired
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic
+                    .message
+                    .ends_with("the method's body cannot end here")
+            })
+            .collect();
+        assert_eq!(
+            dropped.len(),
+            1,
+            "{source}: {:?}",
+            repaired
+                .diagnostics
+                .iter()
+                .map(|diagnostic| &diagnostic.message)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(dropped[0].rule, rule, "{source}");
+    }
 }
 
 /// A member's reach runs from its first token to the next member's first
