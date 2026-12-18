@@ -2,7 +2,6 @@
 
 mod declaration;
 mod expression;
-mod skeleton;
 mod tokens;
 mod types;
 
@@ -15,16 +14,9 @@ use tokens::Tokens;
 /// [`Parser::enter`] / [`Parser::leave`] (`parse_primary`,
 /// `parse_class_declaration`, a chain of setter keywords in `parse_expression`,
 /// `parse_pattern_literal`). The deepest real corpus
-/// program nests in the single digits; 128 is far past any genuine program.
-/// A nested class is the costliest level: in a debug build on x86-64 a
-/// NewspeakNext one takes about 6.7 KiB of the stack, its 128 levels about
-/// 900 KiB, within a 1 MiB thread, and a Newspeak3 one, read both ways
-/// (`parse_class_read_both_ways`), about 8.2 KiB, its 128 levels about
-/// 1.1 MiB, within the 2 MiB of a test's thread. Past the limit the
-/// overflow is uncatchable, so a frame on the nested class's path --
-/// `parse_side_body`, `parse_class_sides`, `parse_class_declaration_body`
-/// -- keeps what it does before and after the recursion in frames of
-/// its own.
+/// program nests in the single digits; 128 is far past any genuine program
+/// and well short of the (uncatchable) debug-build stack-overflow point at
+/// roughly 250 frames.
 const MAX_DEPTH: u32 = 128;
 
 /// How many steps the recovery (`docs/design/frontend.md`, "Recovery") may
@@ -82,33 +74,6 @@ pub struct Parser<'a> {
     /// wrong. Each statement of a run of half-typed members asks again for
     /// the members after it.
     member_ends: std::collections::HashMap<(u32, u32), Option<u32>>,
-    /// Where statements read from an offset stop (`Parser::statements_stop`),
-    /// keyed by that offset and the bound the parse ran under, every
-    /// statement start the reading passed answered by the same stop: the
-    /// recovery asks at each member start inside a skipped group, and a
-    /// run of groups read as one chain of statements is parsed once.
-    statement_stops: std::collections::HashMap<(u32, u32), u32>,
-    /// Where a method that does not parse cleanly first fails
-    /// (`Parser::method_failure`), keyed as `member_ends` is.
-    method_failures: std::collections::HashMap<(u32, u32), u32>,
-    /// Whether statements read a nested class's text
-    /// (`Parser::statements_read`), keyed by the offset they start at, the
-    /// class's first failure and end and the bound the parse ran under.
-    statement_readings: std::collections::HashMap<(u32, u32, u32, u32), bool>,
-    /// The tokens the editor's speculation turned into the end of input
-    /// where the depth guard refused it, each with the token it was, until
-    /// the outermost speculation ends (`Parser::stop_recovering`).
-    cuts: Vec<(usize, Token)>,
-    /// The sides being read, innermost last: the offset of each side's
-    /// opening bracket, `None` where it is missing. A member the
-    /// NewspeakNext recovery finds is the innermost side's
-    /// (`Parser::in_member_scope`); a member after a class side whose
-    /// closer its last method took is the side's around it
-    /// (`Parser::at_member_of_enclosing_side`).
-    member_scopes: Vec<Option<u32>>,
-    /// The class skeleton's answers (`skeleton::Skeleton`), decided at
-    /// their first question.
-    skeleton: skeleton::Skeleton,
     /// Whether a class declaration whose name an `=` and a name follow
     /// was read with a message pattern (`parse_class_declaration`), keyed
     /// by the offset of that `=`, the innermost bound after it and the
@@ -228,12 +193,6 @@ impl<'a> Parser<'a> {
             recovering: 0,
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
-            statement_stops: std::collections::HashMap::new(),
-            method_failures: std::collections::HashMap::new(),
-            statement_readings: std::collections::HashMap::new(),
-            cuts: Vec::new(),
-            member_scopes: Vec::new(),
-            skeleton: skeleton::Skeleton::default(),
             class_readings: std::collections::HashMap::new(),
             mixin_word_depth: None,
             slot_section_readings: std::collections::HashMap::new(),
@@ -277,43 +236,8 @@ impl<'a> Parser<'a> {
         let allowed = self.depth <= MAX_DEPTH;
         if !allowed {
             self.depth_refusals += 1;
-            self.cut_speculation();
         }
         allowed
-    }
-
-    /// Where the depth guard refuses the editor's speculation, the
-    /// speculation ends there: the text from the cursor on reads as the
-    /// end of input until the outermost speculation ends. Its answers --
-    /// each speculation nested in it included -- are the guard's refusal,
-    /// kept as such, so that the text past the guard is read once by the
-    /// parse itself and at most to the guard's depth by each speculation,
-    /// never again by every speculation above it, each with a skip to its
-    /// own bound, which costs time quadratic in the nesting.
-    fn cut_speculation(&mut self) {
-        if self.recovering == 0 || self.keeps_dropped_failure {
-            return;
-        }
-        // The skeleton's table of the text's closers is the whole text's,
-        // never the cut one's: built first where nothing built it yet.
-        let _ = self.free_closer_table();
-        let index = self.position.min(self.tokens.len() - 1);
-        let token = self.tokens[index];
-        if token.kind != TokenKind::EndOfInput {
-            self.tokens[index].kind = TokenKind::EndOfInput;
-            self.cuts.push((index, token));
-        }
-    }
-
-    /// Ends a speculation `recovering` counts; the outermost restores the
-    /// tokens its speculations cut (`Parser::cut_speculation`).
-    fn stop_recovering(&mut self) {
-        self.recovering -= 1;
-        if self.recovering == 0 {
-            while let Some((index, token)) = self.cuts.pop() {
-                self.tokens[index] = token;
-            }
-        }
     }
 
     fn leave(&mut self) {
@@ -486,23 +410,6 @@ impl<'a> Parser<'a> {
                     && diagnostic.rule != OBJECT_LITERAL_GAP
             })
             .map(|diagnostic| diagnostic.span.start)
-    }
-
-    /// Where every error since `checkpoint` that
-    /// [`Parser::first_broken_place_since`] would count stands, in the
-    /// order of the text.
-    pub(super) fn broken_places_since(&self, checkpoint: Checkpoint) -> Vec<u32> {
-        let mut places: Vec<u32> = self.diagnostics[checkpoint.diagnostics..]
-            .iter()
-            .filter(|diagnostic| {
-                diagnostic.severity == crate::diagnostic::Severity::Error
-                    && !is_condition(diagnostic)
-                    && diagnostic.rule != OBJECT_LITERAL_GAP
-            })
-            .map(|diagnostic| diagnostic.span.start)
-            .collect();
-        places.sort_unstable();
-        places
     }
 
     /// The index in `diagnostics` of the first diagnostic since

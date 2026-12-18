@@ -1143,8 +1143,7 @@ them, since an editor shows each where it stands.
   first closing bracket of any kind. A skip stops at a token it was asked to
   stop at outside every group, at a closer no skipped group opened -- an
   owner's -- at a member start (once rule 1's budget is spent, only a
-  nested class or a lazy slot), at a class side's start (rule 1), or at
-  the end of input.
+  nested class or a lazy slot), or at the end of input.
 - *A member start* (`Parser::at_member_start`): what opens a member of a
   class side, an access modifier before it included -- a nested class,
   `class` and a name (`at_nested_class`); a lazy slot's modifiers and name
@@ -1156,8 +1155,8 @@ them, since an editor shows each where it stands.
 **The rules.**
 
 1. **Method body.** A body ends at its `)`, at a `]` or the end of input --
-   in NewspeakNext at its `}`, a `)` or the end of input -- and at a class
-   side's start (below) (`Parser::at_body_close`) -- and at a member start after a statement. A missing `)` is reported once;
+   in NewspeakNext at its `}`, a `)` or the end of input
+   (`Parser::at_body_close`) -- and at a member start after a statement. A missing `)` is reported once;
    what is left is skipped, balanced, up to a member start or the method's
    `)`, which the method then takes. So the method being typed, `foo = (`
    with its body unfinished, keeps every member after it and the class side.
@@ -1196,248 +1195,17 @@ them, since an editor shows each where it stands.
    error inside it, the refusal the body reports there kept as the one
    the recovery drops. So a NewspeakNext method being typed keeps every
    member after it and the class side too, whether it holds a return, a
-   statement or nothing yet. A Newspeak3 statement is so looked at for
-   the editor alone, where it stops without an error inside it -- a
-   cascade's last message above `second = ( ^2 )` reads `; second` and
-   stops at the `=`; elsewhere its member's `= (` continues the
-   expression, which meets the error inside the member.
-
-   Where a NewspeakNext member can stand is decided by the brace
-   structure of the whole text (`Parser::in_member_scope`). A member is
-   one of the innermost side being read where it is asked -- the class's,
-   or an object literal's, whose class body is a member scope of its own
-   (`Parser::member_scopes`) -- only if the closers after it close no
-   group opened between that side's `{` and the member: at most as many
-   as are open just inside the side, the groups between left unclosed
-   above it. So a member's head inside a closure or a tuple the text
-   closes again, `^{ second { ^2 } }`, is that group's content, one below
-   a closure the text leaves open is the class's, and `j` below a
-   half-typed method of an object literal is the literal's, never the
-   class's. The count is the text's, so every statement that asks about
-   one member answers alike, the closure's own and the one around the
-   closure, and it is computed once per parse with the free closers
-   (`FreeClosers::closers_to_end`, `FreeClosers::depth_inside`). A member
-   start a statement or a body ends at, a skip stops at and the member
-   search finds all ask it (`Parser::at_member_start`). For the editor a
-   nested class the count does not place in the side stands all the same
-   where no statement reads its text, as in Newspeak3 (below): `class Foo
-   {} { … }` after `x foo: ( y` or `x foo.` is read by no statement,
-   since no expression goes on at a `{` after a name. A member the
-   search finds is also followed by what may follow a member there -- the
-   next member, a `}` or the end of input (`member_scope_goes_on`): `each
-   foo` above `{ 1 } value.` reads `foo { 1 }` as a member's head and
-   body, but `value.` stands in no side, and the method keeps its
-   statements. The search looks at every error of a NewspeakNext
-   statement, and the place it stops unended, for a member that holds the
-   first of them at or after its start: an error inside a closure the
-   statement closed again can stand before the member it swallowed,
-   `^{ class {} }` above `second { ^2 }`. A class side begins at a `: {`
-   that stands after a `}` where a member of the side being read may
-   stand, as the class skeleton decides (below;
-   `Parser::class_side_starts_at`): a body, a balanced skip and an
-   instance side's members end there, refused as any token no member
-   begins with, so a method that took its side's `}` leaves the class
-   side the class's. A `: {` is no class side by its tokens alone: a
-   block type whose parameter is a block type, `{:{:Integer} :{:Integer}
-   | Integer}`, holds one, the `}` before it closing a type's group
-   (`Parser::type_group`): every group inside an open `<…>`, the type
-   grammar's only brackets -- a `<` whose `>` at its level follows
-   before anything no type holds, a name, a `:`, a bar, a `;`, a `/`, a
-   `,` and groups holding only those being what one holds, so that a
-   comparison's `<` opens none and a group holding a statement, `{ ^f
-   }`, ends every type around it -- and every group inside a type's
-   group, as each of
-   `<{:Integer :{:Integer} :{:Integer} | Integer}>`'s, `List[Integer]`'s
-   and `<[:Integer :(Integer | String) | Integer]>`'s; and a block type
-   parameter's, whose opening bracket follows a `:` right after a
-   group's opening bracket or a type group's closer, which keeps it a
-   type's where a stray closer cut it off from its `<`. A class side's
-   `:` follows a side's `}`, so
-   `} : {` after a nested class's class side is the class side of the
-   class around it. A refused type's skip ends, beside its own `>`, at a
-   member's head after a closer or a `.` and at a side's closer before a
-   class side's `:` (`Parser::member_bounds_refused_type`), neither of
-   which a type holds, and a keyword pattern ends with it: `n: f
-   <{:Integer | Integer x { ^f }` above `p { ^5 }` and `} : { k }` is
-   the method `n:`, then `p` and the class side `k` where the text
-   places them, not a type over the rest of the file. For the editor it
-   ends as well at a body's opening bracket after a name or a `>` --
-   but before a `:`, which begins a block type, since a body takes no
-   parameters --, or after a closer of a group no type holds
-   (`Parser::body_ends_refused_type`), so each of a run of methods whose
-   types lost their `>` keeps its body; `parse` refuses the type whole.
-   These bounds are asked only outside every group the type owns -- a
-   group the text closes that is a type's or holds only what a type
-   holds (`Parser::type_owns_group_at_cursor`) --, and a closer of such
-   a group is the type's: `c: f <{:} {:Integer | Integer} :{:Integer |
-   Integer} | Integer}> { ^f }` in a class whose header lost its closer
-   keeps the class side after it. A group the text never closes runs to
-   its end, so there the bounds decide. Where the recovery reads lost
-   closers -- in NewspeakNext, and for Newspeak3's editor
-   (`Parser::recovers_lost_closers`) --, a `>` inside type arguments'
-   brackets the skip opened, no `<` open inside them, closes
-   the type whose `]` was lost: `| u <List[Integer> | ^{ :e
-   <List[Integer> | e }` holds two types, each ending at its own `>`,
-   never one up to the closure's `}`. Whether a head
-   derives there is asked with the head's own refused types ending at
-   the first name or keyword after a closer
-   (`Parser::type_ended_before_cursor`), so the question reads one
-   head and the skip stays linear. Closers between a class side's `:` and its opening
-   bracket, `} : } {`, are surplus: refused, passed over, and the group
-   is the class side (`Parser::colon_before_group`).
-   A `)` that ends a NewspeakNext method's body closes nothing, and is
-   skipped with the rest of it. A slot section the text leaves open ends
-   at a member start. An
-   object literal's gap is no error the member search starts from
-   (`Parser::first_broken_place_since`, `Parser::broken_places_since`),
-   nor one that makes a member found unclean (`clean_since`): the parser
-   reads the literal on whole after refusing it, so a complete one, whose
-   `object {` reads as a method's head, keeps the members after it, and
-   `parse` names its gap once. A literal without its class body,
-   `object extends`, ends where its clause does, so the `}`, `)` or `.`
-   after it stays the enclosing construct's.
-
-   A lost closer leaves members the text's structure still places, and
-   the recovery reads them there (`Parser::recovers_lost_closers`). The
-   rule it follows, by the user's decision, is one class skeleton
-   (`parser/skeleton.rs`): where a class's groups begin and end is
-   decided from §6's shape of a class, the free closers of the whole
-   text and the member heads it holds, by its tokens and never by its
-   layout. Five questions are answered once and kept -- a header's end,
-   which groups hold no member's head, a class side's start at each `:`
-   for the side being read, whether a group is a type's or holds what no
-   type holds, and where a slot an initializer swallowed begins --, the
-   rest read afresh where they are asked from a few tokens and the
-   member heads they name -- whether closers before a side's opening
-   bracket are surplus, whether a class side's nested class or lazy slot
-   is the enclosing side's, whether a refused type ends at the cursor
-   --,
-   and every reader asks the skeleton: the header's reader, both side
-   loops, a skip, the enclosing side's check, the members after the
-   top-level class and the slot readers. A side's end is its free
-   closer, counted once per parse (`FreeClosers`), a member standing in
-   the innermost side being read where no more closers follow it than
-   that side's groups hold (`Parser::in_member_scope_of`). A header
-   keeps its closer when the group it opens closes and the instance
-   side's opening bracket follows. Otherwise the closer it takes is a
-   later group's, and the header ends before the first group at its top
-   level that holds a member's head at its own top level -- the instance
-   side, the heads before it the header's initializer expressions -- or
-   else before the first member's head at its top level, or the empty
-   group right before that head, an empty instance side
-   (`Parser::header_end`). A side's first token begins its first member,
-   so only a group whose content begins with a member's head is a side;
-   a group whose content begins otherwise, `(x + ( m = ( ^1 ) ) …`, or a
-   closure with parameters, `x do: { :a | a`, and a bracket the text
-   leaves open with no closer of its kind hold nothing past the header's
-   end: the walk goes on inside them, where the instance side ends the
-   header. A group's own scan for a member's head goes on inside a
-   bracket the text leaves open as well, up to the group's end, and a
-   group of the side's bracket behind such a bracket that begins with a
-   member's head counts as a member: `(x do: [ :a | a` and `x do: { y
-   at: [1` above the instance side keep it the instance side. A bracket
-   left open is asked about its first token only where the walk meets
-   it, and a group found to hold no member is kept so, with every open
-   bracket its scan went on inside, so a run of open brackets is read
-   once. The level is the header's from where its
-   initializer expressions begin -- the level around the class where
-   the text lost the header's opening bracket -- and ends at the next
-   nested class, whose groups are its own, so a run of damaged headers
-   walks each token once. No initializer expression holds a member's
-   head: in NewspeakNext no expression goes on at a `{` after a name or
-   a selector, and in Newspeak3 a head, `m = ( … )`, is a member's only
-   where it parses as one through its closer
-   (`Parser::speculative_member_end`). An object literal's class body is
-   a side of its own, never the instance side of the class around it. So
-   `class G { | x | m { ^1 } } class H {} { … }` is the class `G` with
-   the method `m`, and the class `H` and every member after it stand in
-   the side around `G`, where the text places them; two headers that
-   lost their closers each end at their own members. The header's end
-   bounds its initializer expressions, read as if the text ended there,
-   so an unfinished last one, `x +` or `x at:`, never takes the
-   instance side as its operand. `parse` keeps the
-   refusal the header read without the skeleton meets first in front of
-   the recovery's (`keep_plain_header_failure`), so that its first
-   diagnostic is the book's label.
-
-   A class side holds methods only, so a class side whose last method
-   took its closer ends at a nested class or a lazy slot the side around
-   the class may hold, which holds it and what follows
-   (`Parser::at_member_of_enclosing_side`). For the editor a nested class
-   whose header closes clean and whose instance side opens is a member
-   however damaged its members are, but a statement may read its text
-   too: `class` is an unreserved word, so `class name = (self other)`
-   after `^`, a keyword or an operand is an expression, and the group
-   after it the next statement's where the `.` between them was lost.
-   The two readings are parsed, in both dialects, and one rule decides
-   between them (`Parser::class_stands_in_statement`): where the side
-   being read holds the class by the brace count
-   (`Parser::in_member_scope`), the body around it missing its closer as
-   the class reading says, the class stands; elsewhere it stands only
-   where no statement reads its text -- statements read from the class's
-   first token, bounded at its end, each beginning where the one before
-   stopped, stop before the class's own parse first fails
-   (`Parser::statements_read`) --, a tie going to the statement. So `x::
-   self class name = (self other)` above
-   `(x foo: 1) printString.` is a statement that lost its `.`, not a
-   class `name`, and `class Foo = ( | a = . | ) ( bad = ( ^1 + ) … )`
-   after a method left open is the class `Foo`. The method above such a
-   class, left open, ends there (`clean_member_end`). The same two
-   readings meet where a recovery skip over a code body's statements --
-   a method's, an initializer's, a block's or a closure's
-   (`Parser::skip_balanced_in_body`) -- opened a group and finds a
-   member's head inside it: for the editor, in both dialects, the member
-   ends the skip where the side being read holds it by the count, and
-   elsewhere where statements read from the group's opening bracket
-   (`Parser::statements_stop`, kept per statement start, so a run of
-   groups is read once) stop before the member parses cleanly to its end,
-   or, a method that does not, before its first failure
-   (`Parser::method_failure`), a tie again going to the statement: `(a =
-   (1)) printString` after a statement that lost its `.` is a
-   comparison, never a method `a`. Between the members of a side no
-   statement stands, so a skip there (`Parser::skip_balanced`) stops at
-   every member's head, whatever the count: `B = () ( a = ( x foo ) b =
-   ( 1 ) )`, its `class` lost, holds the methods `a` and `b`, read as a
-   group of the side's that holds members. On the top-level class's
-   class side, which no side surrounds, such a member is the class's
-   instance side's. Nothing stands after the top-level class, so the
-   members after a closer that ended one of its sides early -- a block's
-   or a closure's opening bracket taken away above it -- are its own
-   (`Parser::read_members_after_root`): a `: {` after a closer begins its
-   class side where it has none, the methods right after its class side
-   are the class side's, and a nested class or a lazy slot, with every
-   member after it, the instance side's; a group that holds members is
-   read as a side's, the class side's after a `:` and any surplus
-   closers; what no member begins
-   with between them is passed over. `parse` names the tokens after the class
-   where the reference parser does. A temporaries' or a nested side's
-   slot section the text leaves open ends at a member start, in
-   Newspeak3 at one no slot definition derives as, since a method's
-   `= (` is also a slot's initializer in parentheses; a slot that ends at
-   the section's bar with only its `.` missing is a slot there, one that
-   ends at a closer the method `public chain = ( … ) )` after a section
-   the text left open (`Parser::slot_fails_here`). For the editor a slot's
-   initializer that ends at neither its `.` nor the section's end lost
-   its `.` where a slot definition derives from a word inside it at its
-   own level, one with an access modifier, a type or an initializer:
-   `'a' public protected ::= 'b'.` is the initializer `'a'` and the slot
-   `public protected`, and `| a ::= 1 b ::= 2 c ::= 3. |` three slots
-   (`Parser::parse_section_slot_initializer`). A text that
-   derives as one initializer, `x = 3 y = 4.`, is valid Newspeak and
-   stays one, as `parse` reads it. A simultaneous section that fails
-   only by a slot's `.` missing before its closing bars is the section
-   the text holds, `|| header = 1 ||` never an empty section before an
-   initializer expression (`Parser::only_slot_dots_missing_since`). A
-   NewspeakNext body whose first token is a bar that begins a binary
-   method of the side, `|| other {`, holds no temporaries: no section
-   holds a `{` after its first name, so the body lost its closer before
-   the method (`Parser::parse_temporaries`). In NewspeakNext these hold
-   for `parse_for_editor` and for `parse`, whose tree and first
-   diagnostic they leave as they are, the slots' and the bar's for the
-   editor alone; in Newspeak3, by the user's decision, for
-   `parse_for_editor` alone, with the class side's start and the
-   statement that stops unended (`Parser::unended_statement`), so that
-   `parse`'s Newspeak3 tree and diagnostics stay as they are.
+   statement or nothing yet. A Newspeak3 statement is never so looked at:
+   its member's `= (` continues the expression, which meets the error
+   inside the member. For the same reason a NewspeakNext member stands
+   inside no closure or tuple: none holds a member's head, so a member
+   found there is the class's, the group left unclosed above it, as the
+   recovery inside the group ends it there (`inside_block_or_tuple`), and
+   the one `}` that closes a closure and a class's group decides nothing.
+   And an object literal's gap is no error the member search starts from
+   (`Parser::first_broken_place_since`): the parser reads the literal on
+   whole after refusing it, so a complete one, whose `object {` reads as a
+   method's head, keeps the members after it.
 
    Whether the member stands inside a block or a tuple is answered without
    walking the tokens after it: the first closer after a token that closes
@@ -1464,21 +1232,7 @@ them, since an editor shows each where it stands.
    the file folds worse, never wrongly. The parse's work stays linear in the
    source: the budget's, one pass besides, and the speculative parses in
    flight when it ran out, which finish as plain passes over their part of
-   the source, no more of them than the depth guard lets nest. Every
-   speculative answer is kept -- where a member parses cleanly to
-   (`member_ends`), where a method first fails (`method_failures`), where
-   statements stop (`statement_stops`) and whether they read a class's
-   text (`statement_readings`) -- keyed by its position and the bound it
-   ran under, so each is parsed once wherever it is asked; the editor
-   keeps an answer the depth guard or the budget cut short as well, the
-   refusal standing for the position. Where the guard refuses the
-   editor's speculation, the speculation ends there: the text from the
-   refusal on reads as the end of input until the outermost speculation
-   ends (`Parser::cut_speculation`). So a text nesting candidate classes
-   or members past the guard is read once by the parse and at most to the
-   guard's depth by each speculation, never again by each speculation
-   above it -- which, each skipping to its own bound, cost time quadratic
-   and, its answers asked afresh, exponential in the nesting.
+   the source, no more of them than the depth guard lets nest.
 2. **Statements.** After an error in a statement the rest of it is
    skipped, balanced, to its `.`, a stray `}` with it, and the body goes on
    with the next statement rather than ending. What
@@ -1501,10 +1255,8 @@ them, since an editor shows each where it stands.
      elements after it, and stops at its own `}` -- a NewspeakNext
      tuple's `]` -- and at an enclosing body's close;
    - a slot section ends at its bar or at a closing bracket, which no slot
-     holds at its top level, and in NewspeakNext at a member start -- in
-     Newspeak3, for the editor, at a member start inside a side that no
-     slot definition derives as (rule 1); a slot without its name is
-     skipped to its `.` or the bar;
+     holds at its top level; a slot without its name is skipped to its `.`
+     or the bar;
    - a type that does not follow the type grammar is refused with one
      diagnostic and skipped, its nested groups each closed by their own
      closer: a closer the type did not open, `=`, `::=` or the end of input
@@ -1542,20 +1294,19 @@ them, since an editor shows each where it stands.
    token, so hostile input answers diagnostics, never a stack overflow.
    A nested class inside a method the text left open is the costliest
    level, each passing through the method's statement and its
-   speculative member parse as well: on x86-64 about 6.7 KiB of the
-   stack in a debug build and 6.2 KiB in a release build, in either
-   dialect (measured as the levels that fit 256 KiB and 512 KiB), so
-   that 128 such levels fit a 1 MiB thread: they take 897 KiB in a debug
-   build and 833 KiB in a release build (bisected). The recovery's
-   readings of a text as statements run at the depth of the skip that
-   asks, under the same guard, and add no frame to a level. The
-   frames the recursion passes through -- the class's head, its
-   inheritance, its body, its sides, the side's members -- keep what
-   they do before and after it in frames of their own, marked
-   `#[inline(never)]` so that the compiler does not fold them back, the
-   head, the inheritance and the header's group are boxed, only a method
-   is read in the side member's frame, and a declaration is built boxed
-   after its sides are read.
+   speculative member parse as well: on x86-64 in a debug build from 7.0
+   to 7.9 KiB of the stack a level, in either dialect and for `parse` and
+   `parse_for_editor` alike, so that 128 such levels fit a 1 MiB thread,
+   taking at most 954 KiB; nested classes, parentheses,
+   blocks, closures, tuples and class headers left open take 3 to 4.2
+   KiB a level (each the smallest thread stack the text parses on,
+   bisected at 128 and 64 levels, in Windows' 64 KiB steps). The frames
+   the recursion passes through -- the class's head, its inheritance,
+   its body, its sides -- keep what they do before and after it in
+   frames of their own, marked `#[inline(never)]` so that the compiler
+   does not fold them back, the head, the inheritance and the header's
+   group are boxed, and a declaration is built boxed after its sides are
+   read.
 
    A chain of messages, `a b c + d …`, is not guarded: it is built in a
    loop, but each send holds the one before it as its receiver, so the
@@ -1573,61 +1324,6 @@ them, since an editor shows each where it stands.
    `Module::without_positions` ([formatting.md](formatting.md)).
    The compiler still recurses along a chain
    ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
-
-Damage to one method of a well-formed module keeps decision 16's two
-properties and every member of every class the method does not overlap,
-in its class, its side and its kind, and invents none:
-`crates/ns-syntax/tests/recovery.rs`'s
-`damage_to_one_newspeak_next_method_keeps_every_other_member` and
-`damage_to_one_newspeak3_method_keeps_every_other_member` take each token
-of each method's body away, cut each body off after each token and take
-each method's closer away, and take away each class header's closer,
-each class side's closer, the header closers of each two nested classes
-of one side together and the `.` after each header slot's initializer,
-replace each header's closer with an unfinished expression, `x +` and
-`x at:`, and with one that leaves a bracket open as well, `(x +`, a block
-or a closure with a parameter and a tuple, and a group of the side's
-bracket holding a bracket left open before anything else, `(x do: [ :a |
-a` and `(x at: {1. 2`, `x do: { (a` and `x do: { y at: [1`, put a stray
-closer before each class side's opening bracket, and leave a return
-type open before each method's body, `<[:Integer | Integer` and
-`<{:Integer | Integer`,
-over the goldens of the syntax and the fixtures `parse` accepts,
-NewspeakNext's but for object literals, and modules written for them,
-one of nested classes whose class sides methods and the enclosing class's
-class side follow.
-`a_lost_closer_leaves_every_member_where_the_text_places_it` holds the
-shapes the reviews named to the structure each must keep. The property
-tests leave a member free only where the text holds both readings and
-only the layout tells them apart, each named with its reason in the
-test (`damage_of`, `class_damage_of`, `check_damage`): an opening
-bracket taken away in a nested class, whose closer then closes the
-method early, so that the members after it may stand in the side or the
-enclosing side but must stand in one, and a member left free stands in
-its place or where the damage's other reading puts it, by what the
-damage did to the brackets (`may_move`): a closer the damage makes
-surplus -- an opening bracket taken away, a stray closer added -- reads
-every member after it one class out, without the innermost class around
-both the damage and the member, on the same side, and a group the
-damage leaves open -- a closer taken away, the text cut off, a type
-left open -- reads the member right after the damaged class on that
-class's class side, neither reading allowed for the other damage; a body left open in the last
-member of a nested class's instance side with no class side after it,
-which takes the side's closer, its missing closer anywhere up to the end
-of the text; in the last method of a nested class's class side, the
-methods right after the class, which the class side could hold, the
-nested class or lazy slot after them being the enclosing side's --
-unless none follows and the enclosing side is itself nested; in an
-object literal, a cut, after which the literal and the method's side
-could both hold what follows, and a closer taken away in its header, in
-the last member of a side or of an instance side's own with no class
-side after it, which leaves the literal's side open over what follows;
-the member after the method where its head joins the unended text -- a
-lazy slot, `lazy x = e` being messages to it, and a unary head after a
-keyword or a binary selector, which together are a keyword or a binary
-method's head; and a slot whose initializer the slot before it, its `.`
-taken away, derives over, `x = 3 y = 4.`, a valid initializer `parse`
-reads so.
 
 A half-written NewspeakNext module keeps decision 16's two properties
 ([formal-model.md](formal-model.md)), and its class:
@@ -1652,9 +1348,9 @@ selector reads, with the member after it, as a member is that member: `^1 +`
 or `^dict at:` above `second = ( ^2 )` makes the method `+ second` or
 `at: second` -- the source is ambiguous, and
 `a_half_typed_send_before_a_member_starts_the_member_with_its_selector`
-pins the reading. A nested class missing its `)` -- the last member's
-body left open -- takes the members after it as its own, since nothing but
-indentation could say otherwise; they survive, with their spans. An editor folds such a file worse, never
+pins the reading. A nested class missing its `)` takes the members after it
+as its own, since nothing but indentation could say otherwise; they
+survive, with their spans. An editor folds such a file worse, never
 wrongly. The recovery's known limits are
 [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md), [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
 [issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) and [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md).
