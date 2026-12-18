@@ -10,4 +10,5 @@
     reason = "a test binary that uses only some of the helpers would otherwise warn about the rest"
 )]
 
+pub mod domain;
 pub mod reference_repair;

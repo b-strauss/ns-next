@@ -1,4 +1,4 @@
-use super::{RepairStart, Repaired, repair};
+use super::{PlacedKind, RepairStart, Repaired, repair};
 use crate::ast::SidePlace;
 use crate::lexer::{Lexer, dialect_of};
 use crate::token::{Token, TokenKind};
@@ -132,31 +132,86 @@ fn single_damages(source: &str) -> Vec<String> {
     damages
 }
 
-/// Whether every closer of `tokens` closes the group on top, an
-/// interpolation's pieces included, and nothing is open at the end.
-fn balanced(tokens: &[Token]) -> bool {
-    let mut stack = Vec::new();
-    for token in tokens {
-        match token.kind {
-            TokenKind::LeftParenthesis => stack.push(TokenKind::RightParenthesis),
-            TokenKind::LeftBracket => stack.push(TokenKind::RightBracket),
-            TokenKind::LeftBrace => stack.push(TokenKind::RightBrace),
-            TokenKind::StringHead => stack.push(TokenKind::StringTail),
-            TokenKind::StringMiddle => {
-                if stack.pop() != Some(TokenKind::StringTail) {
-                    return false;
-                }
-                stack.push(TokenKind::StringTail);
+/// Whether the placements of `repaired` nest: sorted by start, each
+/// group's end a closer of its opener's kind, each placement inside the
+/// one enclosing it -- a group from its opener to its closer, a member
+/// from its first token to the token before its end -- and each member
+/// ending at its side's closer at the latest.
+fn placements_nest(repaired: &Repaired) -> Result<(), String> {
+    let tokens = &repaired.tokens;
+    let placed = &repaired.placed;
+    if !placed.windows(2).all(|pair| pair[0].start < pair[1].start) {
+        return Err("the placements are not sorted by start".to_string());
+    }
+    // Each open placement's last token and kind.
+    let mut enclosing: Vec<(usize, PlacedKind)> = Vec::new();
+    for placement in placed {
+        let last = if placement.kind == PlacedKind::Member {
+            if placement.end <= placement.start {
+                return Err(format!("{placement:?} ends before it starts"));
             }
-            TokenKind::RightParenthesis
-            | TokenKind::RightBracket
-            | TokenKind::RightBrace
-            | TokenKind::StringTail
-                if stack.pop() != Some(token.kind) =>
+            placement.end - 1
+        } else {
+            let opener = tokens[placement.start].kind;
+            let closer = tokens[placement.end].kind;
+            let pairs = matches!(
+                (opener, closer),
+                (TokenKind::LeftParenthesis, TokenKind::RightParenthesis)
+                    | (TokenKind::LeftBracket, TokenKind::RightBracket)
+                    | (TokenKind::LeftBrace, TokenKind::RightBrace)
+            );
+            if !pairs {
+                return Err(format!("{placement:?} pairs {opener:?} with {closer:?}"));
+            }
+            placement.end
+        };
+        while enclosing
+            .last()
+            .is_some_and(|(enclosing_last, _)| *enclosing_last < placement.start)
+        {
+            enclosing.pop();
+        }
+        if let Some((enclosing_last, enclosing_kind)) = enclosing.last() {
+            if last > *enclosing_last {
+                return Err(format!(
+                    "{placement:?} reaches out of its enclosing placement"
+                ));
+            }
+            if placement.kind == PlacedKind::Member
+                && matches!(
+                    enclosing_kind,
+                    PlacedKind::InstanceSide | PlacedKind::ClassSide
+                )
+                && placement.end > *enclosing_last
             {
-                return false;
+                return Err(format!("{placement:?} ends past its side's closer"));
             }
-            _ => {}
+        }
+        enclosing.push((last, placement.kind));
+    }
+    if tokens.last().map(|token| token.kind) != Some(TokenKind::EndOfInput) {
+        return Err("the tokens do not end with the end of input".to_string());
+    }
+    Ok(())
+}
+
+/// Whether the placed groups' openers and closers, read alone in token
+/// order, pair by a plain stack.
+fn placed_groups_pair(repaired: &Repaired) -> bool {
+    let mut events: Vec<(usize, bool, usize)> = Vec::new();
+    for (number, placement) in repaired.placed.iter().enumerate() {
+        if placement.kind != PlacedKind::Member {
+            events.push((placement.start, true, number));
+            events.push((placement.end, false, number));
+        }
+    }
+    events.sort_by_key(|(index, opens, _)| (*index, !*opens));
+    let mut stack = Vec::new();
+    for (_, opens, number) in events {
+        if opens {
+            stack.push(number);
+        } else if stack.pop() != Some(number) {
+            return false;
         }
     }
     stack.is_empty()
@@ -208,15 +263,38 @@ fn a_closer_that_closes_nothing_is_dropped() {
     assert_eq!(repaired.diagnostics[0].rule, "syntax.compilation-unit");
 }
 
+/// A closer inside a member closes its group, the code groups above it
+/// left open, and a closer of no open group inside a member is kept: both
+/// are the parser's to repair, and the method's body ends at its own
+/// closer.
 // spec: syntax.method
 // spec: syntax.block
+// spec: syntax.next.method
 #[test]
-fn a_closer_of_a_deeper_group_closes_the_groups_above_it() {
-    let (tokens, diagnostics) = repaired("class A = () ( m = ( [ 1 ) )");
-    assert_eq!(tokens, "class A = ( ) ( m = ( [ 1 ⟨]⟩ ) )");
-    assert_eq!(diagnostics, ["expected `]` to close the block before `)`"]);
-    let (_, repaired) = run("class A = () ( m = ( [ 1 ) )");
-    assert_eq!(repaired.diagnostics[0].rule, "syntax.block");
+fn a_closer_inside_a_member_closes_its_group_and_leaves_the_rest_to_the_parser() {
+    for (source, closer) in [
+        ("class A = () ( m = ( [ 1 ) )", ")"),
+        ("class A = () ( m = ( ^x ] ) )", ")"),
+        ("NewspeakNext class A {} { m { ^(1 } }", "}"),
+    ] {
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(tokens, lexed(source), "{source}");
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        let (_, repaired) = run(source);
+        let body = repaired
+            .placed
+            .iter()
+            .find(|placement| placement.kind == PlacedKind::Body)
+            .expect("the body of m is placed");
+        let closers: Vec<usize> = repaired
+            .tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| token.span.text(source) == closer)
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(body.end, closers[1], "{source}");
+    }
 }
 
 // spec: syntax.method
@@ -411,19 +489,19 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
     }
 }
 
-/// A group a type annotation opens closes before the type's last `>`.
+/// A group a type annotation leaves open stays open past the type's
+/// `>`: the pass closes nothing at a type's end, and the end of the input
+/// closes what is left (Task 17.4's lift adds a closer before `n`).
 // spec: syntax.next.type
 #[test]
-fn a_group_left_open_in_a_type_closes_before_its_closing_angle() {
+fn a_group_left_open_in_a_type_is_left_to_the_parser() {
     let source = "NewspeakNext class A {} { m: f <{:Integer | Integer> { ^f } n { ^2 } }";
     let (tokens, diagnostics) = repaired(source);
-    assert_eq!(tokens, lexed(source).replace("Integer >", "Integer ⟨}⟩ >"));
+    assert_eq!(tokens, format!("{} ⟨}}⟩", lexed(source)));
     assert_eq!(
         diagnostics,
-        ["expected `}` to close the block type before `>`"]
+        ["expected `}` to close the instance side before the end of the text"]
     );
-    let (_, repaired) = run(source);
-    assert_eq!(repaired.diagnostics[0].rule, "syntax.next.type");
 }
 
 // spec: syntax.class-side
@@ -609,16 +687,185 @@ fn a_pass_started_in_a_side_reads_its_members() {
 
 // spec: syntax.method
 // spec: syntax.class-body
+// spec: syntax.next.class-body
 #[test]
-fn every_repaired_stream_is_balanced() {
+fn every_placement_nests_in_order() {
     damaged_runs(|damage, _, repaired| {
-        assert!(balanced(&repaired.tokens), "{damage}");
-        assert_eq!(
-            repaired.tokens.last().map(|token| token.kind),
-            Some(TokenKind::EndOfInput),
-            "{damage}"
-        );
+        if let Err(error) = placements_nest(repaired) {
+            panic!("{damage}: {error}");
+        }
     });
+}
+
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.class-body
+#[test]
+fn the_placed_groups_pair_as_a_stack() {
+    damaged_runs(|damage, _, repaired| {
+        assert!(placed_groups_pair(repaired), "{damage}");
+    });
+}
+
+/// The first tokens of `class`'s members at every depth, and each of its
+/// groups and its methods' bodies by kind, opener and closer, as `parse`
+/// recorded them.
+fn parsed_placements(
+    class: &crate::ast::ClassDeclaration,
+    members: &mut Vec<u32>,
+    groups: &mut Vec<(PlacedKind, u32, u32)>,
+) {
+    use crate::ast::Member;
+    let side = &class.instance_side;
+    if let (Some(all), Some(own)) = (&side.delimiters, &side.members_delimiters) {
+        groups.push((PlacedKind::Header, all.open.start, u32::MAX));
+        groups.push((
+            PlacedKind::InstanceSide,
+            own.open.start,
+            own.close.map_or(u32::MAX, |close| close.start),
+        ));
+    }
+    if let Some(class_side) = &class.class_side
+        && let Some(delimiters) = &class_side.delimiters
+    {
+        groups.push((
+            PlacedKind::ClassSide,
+            delimiters.open.start,
+            delimiters.close.map_or(u32::MAX, |close| close.start),
+        ));
+    }
+    let sides = std::iter::once(side).chain(class.class_side.iter());
+    for body in sides {
+        for member in &body.members {
+            match member {
+                Member::Method(method) => {
+                    members.push(method.span.start);
+                    if let Some(delimiters) = &method.body_delimiters {
+                        groups.push((
+                            PlacedKind::Body,
+                            delimiters.open.start,
+                            delimiters.close.map_or(u32::MAX, |close| close.start),
+                        ));
+                    }
+                }
+                Member::LazySlot(slot) => members.push(slot.span.start),
+                Member::Class(nested) => {
+                    members.push(nested.span.start);
+                    parsed_placements(nested, members, groups);
+                }
+            }
+        }
+    }
+}
+
+/// On a module `parse` accepts, the pass places exactly `parse`'s members
+/// and groups: a header from its opener to the token before the instance
+/// side's opener, the sides and the methods' bodies at the delimiters
+/// `parse` recorded.
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.class-body
+#[test]
+fn on_a_well_formed_module_the_placements_are_parses_members() {
+    let mut failures = Vec::new();
+    for (path, source) in well_formed_modules() {
+        let module = crate::parse_but_for_object_literal_gaps(&source).expect("well formed");
+        let mut members = Vec::new();
+        let mut groups = Vec::new();
+        parsed_placements(&module.root_class, &mut members, &mut groups);
+        let (_, repaired) = run(&source);
+        let start_of = |index: usize| repaired.tokens[index].span.start;
+        let placed_members: Vec<u32> = repaired
+            .placed
+            .iter()
+            .filter(|placement| placement.kind == PlacedKind::Member)
+            .map(|placement| start_of(placement.start))
+            .collect();
+        members.sort_unstable();
+        if placed_members != members {
+            failures.push(format!(
+                "{}: members at {placed_members:?}, parse's at {members:?}",
+                path.display()
+            ));
+            continue;
+        }
+        let mut placed_groups: Vec<(PlacedKind, u32, u32)> = Vec::new();
+        for placement in &repaired.placed {
+            if placement.kind == PlacedKind::Member {
+                continue;
+            }
+            let end = if placement.kind == PlacedKind::Header {
+                u32::MAX
+            } else {
+                start_of(placement.end)
+            };
+            placed_groups.push((placement.kind, start_of(placement.start), end));
+            // The header's closer stands right before the instance side's
+            // opener.
+            if placement.kind == PlacedKind::Header
+                && repaired.tokens[placement.end + 1].kind != repaired.tokens[placement.start].kind
+            {
+                failures.push(format!("{}: {placement:?} ends early", path.display()));
+            }
+        }
+        let key = |group: &(PlacedKind, u32, u32)| (group.1, group.0 as u8);
+        placed_groups.sort_by_key(key);
+        groups.sort_by_key(key);
+        if placed_groups != groups {
+            failures.push(format!(
+                "{}: groups {placed_groups:?}, parse's {groups:?}",
+                path.display()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A member's reach runs from its first token to the next member's first
+/// token at its level, or to its side's closer: a stray token between
+/// two members lies in the reach of the member before it.
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn a_member_reaches_to_the_next_member_or_its_sides_closer() {
+    for source in [
+        "class A = () ( m = ( ^1 ) . n = ( ^2 ) )",
+        "NewspeakNext class A {} { m { ^1 } . n { ^2 } }",
+    ] {
+        let (_, repaired) = run(source);
+        let members: Vec<(&str, &str)> = repaired
+            .placed
+            .iter()
+            .filter(|placement| placement.kind == PlacedKind::Member)
+            .map(|placement| {
+                (
+                    repaired.tokens[placement.start].span.text(source),
+                    repaired.tokens[placement.end].span.text(source),
+                )
+            })
+            .collect();
+        let closer = if source.starts_with("NewspeakNext") {
+            "}"
+        } else {
+            ")"
+        };
+        assert_eq!(members, [("m", "n"), ("n", closer)], "{source}");
+        let side_closer = repaired
+            .placed
+            .iter()
+            .find(|placement| placement.kind == PlacedKind::InstanceSide)
+            .expect("the instance side is placed")
+            .end;
+        let last = repaired.placed.last().expect("a placement");
+        assert!(
+            repaired
+                .placed
+                .iter()
+                .rfind(|placement| placement.kind == PlacedKind::Member)
+                .is_some_and(|member| member.end == side_closer),
+            "{source}: {last:?}"
+        );
+    }
 }
 
 // spec: syntax.method
@@ -714,6 +961,6 @@ fn the_pass_is_linear() {
             repaired.steps,
             tokens.len()
         );
-        assert!(balanced(&repaired.tokens));
+        assert!(placed_groups_pair(&repaired));
     }
 }

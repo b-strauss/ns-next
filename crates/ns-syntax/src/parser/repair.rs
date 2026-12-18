@@ -5,24 +5,24 @@
 //! zero-width synthetic closers -- with one diagnostic per dropped or
 //! synthetic token.
 //!
-//! The pass answers the repair the definition of the least-cost repair
-//! picks where one damage stands -- an insertion costing one, a deletion
-//! two, the closers at the end of the input nothing, the latest edit
-//! winning a tie -- by local rules: a closer closes the innermost group
-//! of its kind, closing the groups above it (rule 1); a class's skeleton
-//! of header, instance side and class side decides which closer may end
-//! one of them and where a class side begins or ends (rule 3); and the
-//! end of the input closes every group still open (rule 4).
+//! The pass decides only what it can know from the brackets and the
+//! class skeleton: a class's header, instance side and class side, which
+//! closer may end one of them and where a class side begins (rule 3),
+//! each method body's end, and the end of the input, which closes every
+//! group still open (rule 4). It pairs every bracket so that it can find
+//! those groups, but writes no closer for a code group and drops none on
+//! a code group's account: every other repair inside a member is the
+//! parser's, which reads the pass's tokens within its placements -- where
+//! each header, side, body and member begins and ends.
 //!
-//! The free-closer count (`FreeClosers`) decides between the two kinds of
-//! repair a closer can stand for. Where the text after a closer closes
-//! every group open there, a closer that ends a group too early -- a
+//! The free-closer count (`FreeClosers`) decides what a closer of a
+//! header, a side or a body stands for. Where the text after it closes
+//! every group open there, a closer that ends its group too early -- a
 //! deeper group's, or its own where what follows cannot follow the group
 //! or the group cannot end yet -- is the surplus one, and deleting it is
-//! the repair. Where the text leaves a group open, a closer of a deeper
-//! group closes the groups above it, and a lift closes a group before
-//! what follows it, since closing it there costs nothing more than the
-//! closer the end of the input brings anyway.
+//! the repair. A lift closes a group before what follows it only where
+//! the text never closes it, since closing it there costs nothing more
+//! than the closer the end of the input brings anyway.
 
 mod free_closers;
 mod skeleton;
@@ -48,14 +48,44 @@ pub(crate) enum RepairStart {
     Side(SidePlace),
 }
 
-/// The tokens the parser reads for an editor and the repair's
-/// diagnostics.
+/// What a placement is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacedKind {
+    Header,
+    InstanceSide,
+    ClassSide,
+    Body,
+    Member,
+}
+
+/// A group or a member the pass placed: indices into `Repaired::tokens`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(crate) kind: PlacedKind,
+    /// A group's opener; a member's first token. Never a synthetic token.
+    pub(crate) start: usize,
+    /// A group's closer; for a member, the next member's first token at
+    /// its level or its side's closer.
+    pub(crate) end: usize,
+}
+
+/// The tokens the parser reads for an editor, the repair's diagnostics
+/// and the placements.
 pub(crate) struct Repaired {
     /// The repaired tokens, ending with the input's `EndOfInput`.
     pub(crate) tokens: Vec<Token>,
     /// One per dropped or synthetic token, in the order of the tokens they
     /// stand at.
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// Sorted by `start`, an enclosing placement before those inside it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the parser reads the placements from Task 17.5 on"
+        )
+    )]
+    pub(crate) placed: Vec<Placed>,
     /// The work the pass did: each token read, pushed and popped, each
     /// position the free-closer scan passed and each token a head test
     /// walked.
@@ -100,6 +130,7 @@ pub(crate) fn repair(
         instance_sides: Vec::new(),
         out: Vec::with_capacity(tokens.len()),
         insertions: Vec::new(),
+        placements: Vec::new(),
         diagnostics: Vec::new(),
         position: 0,
         end_span: end_token.span,
@@ -202,6 +233,13 @@ struct Entry {
     /// Whether the group began with `:`, the parameters of a block, a
     /// closure or a block type, and its `|` has not come yet.
     parameters: bool,
+    /// The placement of a header, a side or a body.
+    placed: Option<usize>,
+    /// In a side, the placement of the member whose reach runs on.
+    member: Option<usize>,
+    /// In a side, the position of the last token of the head of the
+    /// member that started last: no member starts within it.
+    head_until: Option<usize>,
 }
 
 impl Entry {
@@ -222,12 +260,15 @@ impl Entry {
             lazy: false,
             fresh: true,
             parameters: false,
+            placed: None,
+            member: None,
+            head_until: None,
         }
     }
 }
 
-/// A type annotation the pass reads: the groups opened inside it close
-/// before its last `>`.
+/// A type annotation the pass reads, so that a diagnostic can name a
+/// group opened inside it.
 struct TypeAnnotation {
     /// The stack's height at its `<`: the groups above are its own.
     height: usize,
@@ -242,11 +283,25 @@ struct Insertion {
     kind: TokenKind,
 }
 
+/// Where a placement ends: at a token of the output, or at a synthetic
+/// closer, by the order it was recorded in.
+#[derive(Clone, Copy)]
+enum End {
+    Out(usize),
+    Synthetic(usize),
+}
+
+/// A placement while the pass runs, by indices of the output.
+struct Placement {
+    kind: PlacedKind,
+    start: usize,
+    end: Option<End>,
+}
+
 /// The diagnostics' places: what each stands before.
 enum Before {
     NextMember,
     ClassSide,
-    Closer(&'static str),
     EndOfText,
 }
 
@@ -267,6 +322,7 @@ struct Pass<'tokens> {
     types: Vec<TypeAnnotation>,
     out: Vec<Token>,
     insertions: Vec<Insertion>,
+    placements: Vec<Placement>,
     /// Each diagnostic with the index in the output it stands at.
     diagnostics: Vec<(usize, Diagnostic)>,
     /// The index of the token being read.
@@ -346,6 +402,7 @@ impl Pass<'_> {
         // nothing, and one it keeps pops its group.
         if !is_bracket_closer(kind) {
             self.advance_pending(index, kind);
+            self.member_starts(index);
         }
         match kind {
             TokenKind::LeftParenthesis
@@ -402,15 +459,18 @@ impl Pass<'_> {
     /// out of an open group yet, so it looks for none.
     fn member_evidence(&mut self, _index: usize) {}
 
-    /// How many `>` Newspeak3's binary selector at `index` is, where it is
-    /// one of `>` alone and a type is open: a `>>` closes two types.
+    /// How many `>` Newspeak3's binary selector at `index` begins with,
+    /// where a type is open: a `>>` closes two types, and a `>=` one, its
+    /// `=` split from it.
     fn closes_angles(&self, index: usize) -> usize {
         if self.types.is_empty() {
             return 0;
         }
         let text = self.token(index).span.text(self.heads.source);
-        if text.bytes().all(|byte| byte == b'>') {
-            text.len()
+        let angles = text.bytes().take_while(|byte| *byte == b'>').count();
+        // A `>` touching what follows, `>=`, is split from it in Newspeak3.
+        if self.dialect() == Dialect::Newspeak3 || angles == text.len() {
+            angles
         } else {
             0
         }
@@ -443,21 +503,56 @@ impl Pass<'_> {
         }
     }
 
-    /// `count` closing `>` of the open type: its last closes the groups
-    /// still open inside it, before the `>`.
+    /// `count` closing `>` of the open type: its last ends it. The groups
+    /// still open inside it stay open, for the parser to repair.
     fn type_closes(&mut self, count: usize) {
         let Some(open) = self.types.last_mut() else {
             return;
         };
         open.angles = open.angles.saturating_sub(count);
-        if open.angles > 0 {
+        if open.angles == 0 {
+            self.types.pop();
+        }
+    }
+
+    /// A member of a side starts at `index` where no member's head is
+    /// being read -- the head of the member before it, a class whose
+    /// skeleton is not done, a lazy slot before its `.` -- and the side
+    /// level's head test holds: its reach begins, and the reach of the
+    /// member before it ends.
+    fn member_starts(&mut self, index: usize) {
+        let top = self.top();
+        if !matches!(top.role, Role::Side(_))
+            || top.class.is_some()
+            || top.lazy
+            || top.head_until.is_some_and(|until| index <= until)
+        {
             return;
         }
-        let height = open.height;
-        while self.stack.len() > height {
-            self.close_top(Before::Closer(">"));
+        let Some(until) = self
+            .heads
+            .member_head_end(index, &self.free_closers, &mut self.steps)
+        else {
+            return;
+        };
+        let start = self.out.len();
+        if let Some(member) = self.top().member {
+            self.placements[member].end = Some(End::Out(start));
         }
-        self.types.pop();
+        let member = self.place(PlacedKind::Member, start);
+        let top = self.top_mut();
+        top.member = Some(member);
+        top.head_until = Some(until);
+    }
+
+    /// Records a placement starting at the output's index `start`.
+    fn place(&mut self, kind: PlacedKind, start: usize) -> usize {
+        self.placements.push(Placement {
+            kind,
+            start,
+            end: None,
+        });
+        self.placements.len() - 1
     }
 
     /// Moves the skeleton of the class read at the member level on: a
@@ -505,7 +600,8 @@ impl Pass<'_> {
             if let Some(pending) = &mut self.top_mut().class {
                 pending.equals = pending.equals.saturating_add(1);
             }
-        } else if self.heads.lazy_prefix_starts(index) {
+        } else if self.top().class.is_none() && self.heads.lazy_prefix_starts(index) {
+            // A class's head is no lazy slot's: `class X = lazy new () ()`.
             let top = self.top_mut();
             top.lazy = true;
             top.class = None;
@@ -548,7 +644,7 @@ impl Pass<'_> {
                     role = Role::Side(SidePlace::Class);
                     top_level = top_level_class;
                 }
-                _ if matches!(top.role, Role::Side(_)) && !top.lazy && self.body_opener() => {
+                _ if matches!(top.role, Role::Side(_)) && !top.lazy && self.body_opener(index) => {
                     role = Role::Body;
                 }
                 _ => {}
@@ -586,10 +682,17 @@ impl Pass<'_> {
         ends_operand(kind)
     }
 
-    /// Whether the body bracket being read, directly in a side, opens a
-    /// method's body: after a method's `=` in Newspeak3, after a pattern's
-    /// last token in NewspeakNext.
-    fn body_opener(&self) -> bool {
+    /// Whether the body bracket at `index`, directly in a side, opens a
+    /// method's body: right after the head of the member that started
+    /// last, never inside it -- a where clause's `{` -- and with no head
+    /// read, after a method's `=` in Newspeak3, after a pattern's last
+    /// token in NewspeakNext.
+    fn body_opener(&self, index: usize) -> bool {
+        if let Some(until) = self.top().head_until
+            && index <= until + 1
+        {
+            return index == until + 1;
+        }
         let Some(kind) = self.previous_kind() else {
             return false;
         };
@@ -610,14 +713,27 @@ impl Pass<'_> {
             self.instance_sides.push(index);
         }
         let in_type = !self.types.is_empty();
-        self.stack
-            .push(Entry::new(Some(group), role, top_level, out_index, in_type));
+        let kind = match role {
+            Role::Header => Some(PlacedKind::Header),
+            Role::Side(SidePlace::Instance) => Some(PlacedKind::InstanceSide),
+            Role::Side(SidePlace::Class) => Some(PlacedKind::ClassSide),
+            Role::Body => Some(PlacedKind::Body),
+            Role::Root | Role::Code => None,
+        };
+        let placed = kind.map(|kind| self.place(kind, out_index));
+        let mut entry = Entry::new(Some(group), role, top_level, out_index, in_type);
+        entry.placed = placed;
+        self.stack.push(entry);
     }
 
-    /// Pops the top entry, and moves the skeleton of its class on.
-    fn pop(&mut self) -> Entry {
+    /// Pops the top entry, ending its placement and its last member's at
+    /// `end`, and moves the skeleton of its class on.
+    fn pop(&mut self, end: End) -> Entry {
         self.steps += 1;
         let entry = self.stack.pop().expect("an open group");
+        for placement in [entry.placed, entry.member].into_iter().flatten() {
+            self.placements[placement].end = Some(end);
+        }
         if let Some(group) = entry.group {
             self.open_of[group.slot()].pop();
         }
@@ -647,14 +763,16 @@ impl Pass<'_> {
         entry
     }
 
-    /// A closer (rule 1). It closes the innermost group of its kind,
-    /// synthetic closers closing every group above it -- unless the text
-    /// after it closes every group open here (`surplus`) and the closer
-    /// would end a group too early: a deeper group's, which would leave
-    /// the groups above it unclosed, or its own group's where that cannot
-    /// end yet or what follows cannot follow it (rule 3 for a header and
-    /// a side). Then it is the surplus one and dropped, as it is where no
-    /// group of its kind is open.
+    /// A closer (rule 1). It closes the innermost group of its kind, the
+    /// code groups above it popped without a closer, for the parser to
+    /// repair -- unless that group is a header, a side or a body, the text
+    /// after the closer closes every group open here (`surplus`) and the
+    /// closer would end the group too early: a deeper group's, which would
+    /// leave the groups above it unclosed, or its own where it cannot end
+    /// yet or what follows cannot follow it (rule 3 for a header and a
+    /// side). Then it is the surplus one and dropped. A closer of no open
+    /// group is dropped at a side's, a header's or the module's level, and
+    /// left to the parser inside a member.
     fn close(&mut self, index: usize) {
         let kind = self.kind(index);
         let group = Group::closed_by(kind).expect("a closer");
@@ -664,16 +782,21 @@ impl Pass<'_> {
             .copied()
             .filter(|target| group == Group::Interpolation || *target > barrier);
         let Some(target) = target else {
-            if group == Group::Interpolation {
-                // The lexer pairs an interpolation's pieces itself, so this
-                // stands only after its own refusal: the piece is kept.
+            if group == Group::Interpolation || matches!(self.top().role, Role::Body | Role::Code) {
+                // An interpolation's piece stands only after the lexer's
+                // own refusal, which pairs them; a closer inside a member
+                // is the parser's to skip.
                 self.emit(index);
             } else {
                 self.drop_closer(index, "it closes no open group");
             }
             return;
         };
-        if group != Group::Interpolation && self.surplus(index) {
+        let skeleton = matches!(
+            self.stack[target].role,
+            Role::Header | Role::Side(_) | Role::Body
+        );
+        if skeleton && self.surplus(index) {
             let top = self.stack.len() - 1;
             let early = target != top || !self.may_end(target, index + 1);
             if early {
@@ -682,11 +805,11 @@ impl Pass<'_> {
                 return;
             }
         }
-        let spelling = group.closer_spelling();
+        let end = End::Out(self.out.len());
         while self.stack.len() - 1 > target {
-            self.close_top(Before::Closer(spelling));
+            self.pop(end);
         }
-        self.pop();
+        self.pop(end);
         self.emit(index);
     }
 
@@ -712,9 +835,8 @@ impl Pass<'_> {
 
     /// Whether the group at stack index `target`, the top, may end where
     /// the pass stands: a side holds no class's head without its header
-    /// and its instance side, a block's or a closure's parameters end with `|`,
-    /// a parenthesis holds an expression, and no group ends after a `^`,
-    /// an operator, a keyword or an assignment that lack what follows.
+    /// and its instance side, and no body ends after a `^`, an operator, a
+    /// keyword or an assignment that lack what follows.
     fn complete(&self, target: usize) -> bool {
         let entry = &self.stack[target];
         if matches!(entry.role, Role::Side(_)) {
@@ -728,32 +850,26 @@ impl Pass<'_> {
                 })
             );
         }
-        if !matches!(entry.role, Role::Body | Role::Code) || entry.in_type {
+        if entry.role != Role::Body {
             return true;
         }
-        if entry.parameters {
-            return false;
+        if self.out.len() - 1 == entry.out_index {
+            return true;
         }
-        let empty = self.out.len() - 1 == entry.out_index;
-        let parenthesis = entry.role == Role::Code && entry.group == Some(Group::Parenthesis);
-        if empty {
-            return !parenthesis;
-        }
-        match self.previous_kind() {
+        !matches!(
+            self.previous_kind(),
             Some(
                 TokenKind::Caret
-                | TokenKind::Keyword
-                | TokenKind::BinarySelector
-                | TokenKind::Colon
-                | TokenKind::ColonColonEquals
-                | TokenKind::SetterKeyword
-                | TokenKind::Equals
-                | TokenKind::LessThan
-                | TokenKind::EventualSendOperator,
-            ) => false,
-            Some(TokenKind::Dot) => !parenthesis,
-            _ => true,
-        }
+                    | TokenKind::Keyword
+                    | TokenKind::BinarySelector
+                    | TokenKind::Colon
+                    | TokenKind::ColonColonEquals
+                    | TokenKind::SetterKeyword
+                    | TokenKind::Equals
+                    | TokenKind::LessThan
+                    | TokenKind::EventualSendOperator,
+            )
+        )
     }
 
     /// Rule 3 and its kin: whether the token at `index` may follow the end
@@ -762,9 +878,7 @@ impl Pass<'_> {
     /// opener (after an instance side), the end of the input, and for a
     /// nested class the enclosing side's closer or a member's head; after
     /// a method's body, a member's head, the side's closer, a class side
-    /// or the end of the input; after any other group, anything that may
-    /// follow an operand -- no `^`, no literal, and no opener inside a
-    /// body.
+    /// or the end of the input.
     fn follows_end(&mut self, target: usize, index: usize) -> bool {
         let kind = self.kind(index);
         let colon_and_body = kind == TokenKind::Colon
@@ -792,21 +906,7 @@ impl Pass<'_> {
                         .heads
                         .member_head_at(index, &self.free_closers, &mut self.steps)
             }
-            Role::Code => {
-                let in_type = entry.in_type;
-                let inside_code = target
-                    .checked_sub(1)
-                    .is_some_and(|below| matches!(self.stack[below].role, Role::Body | Role::Code));
-                !(matches!(
-                    kind,
-                    TokenKind::Caret
-                        | TokenKind::Number
-                        | TokenKind::String
-                        | TokenKind::Symbol
-                        | TokenKind::StringHead
-                ) || (inside_code && !in_type && Group::opened_by(kind).is_some()))
-            }
-            Role::Root => true,
+            Role::Code | Role::Root => true,
         }
     }
 
@@ -866,7 +966,7 @@ impl Pass<'_> {
     fn close_top(&mut self, before: Before) {
         let noun = self.group_noun(self.top());
         let rule = self.rule_of(self.top());
-        let entry = self.pop();
+        let entry = self.pop(End::Synthetic(self.insertions.len()));
         let group = entry.group.expect("the bottom is never closed");
         let index = self.out.len();
         self.insertions.push(Insertion {
@@ -876,7 +976,6 @@ impl Pass<'_> {
         let place = match before {
             Before::NextMember => "the next member".to_string(),
             Before::ClassSide => "the class side".to_string(),
-            Before::Closer(spelling) => format!("`{spelling}`"),
             Before::EndOfText => "the end of the text".to_string(),
         };
         let message = format!(
@@ -920,6 +1019,10 @@ impl Pass<'_> {
         while self.stack.len() > 1 {
             self.close_top(Before::EndOfText);
         }
+        // A pass started in a side: its last member reaches to the end.
+        if let Some(member) = self.top().member {
+            self.placements[member].end = Some(End::Out(self.out.len()));
+        }
     }
 
     /// The output with the synthetic closers merged in, each zero-width at
@@ -927,6 +1030,38 @@ impl Pass<'_> {
     /// the tokens they stand at.
     fn finish(mut self, end_token: Token) -> Repaired {
         self.out.push(end_token);
+        // Each insertion's place among the merged tokens: its index in the
+        // output plus the insertions before it.
+        let mut order: Vec<usize> = (0..self.insertions.len()).collect();
+        order.sort_by_key(|recorded| self.insertions[*recorded].index);
+        let mut merged_insertion = vec![0; self.insertions.len()];
+        for (rank, recorded) in order.iter().enumerate() {
+            merged_insertion[*recorded] = self.insertions[*recorded].index + rank;
+        }
+        // Each output token's place: its index plus the insertions at or
+        // before it.
+        let mut merged_out = Vec::with_capacity(self.out.len());
+        let mut before = 0;
+        for index in 0..self.out.len() {
+            while before < order.len() && self.insertions[order[before]].index <= index {
+                before += 1;
+            }
+            merged_out.push(index + before);
+        }
+        let translate = |end: End| match end {
+            End::Out(index) => merged_out[index.min(merged_out.len() - 1)],
+            End::Synthetic(recorded) => merged_insertion[recorded],
+        };
+        let mut placed: Vec<Placed> = self
+            .placements
+            .iter()
+            .map(|placement| Placed {
+                kind: placement.kind,
+                start: merged_out[placement.start],
+                end: translate(placement.end.unwrap_or(End::Out(self.out.len() - 1))),
+            })
+            .collect();
+        placed.sort_by_key(|placement| placement.start);
         self.insertions.sort_by_key(|insertion| insertion.index);
         let mut tokens = Vec::with_capacity(self.out.len() + self.insertions.len());
         let mut insertions = self.insertions.iter().peekable();
@@ -950,6 +1085,7 @@ impl Pass<'_> {
                 .into_iter()
                 .map(|(_, diagnostic)| diagnostic)
                 .collect(),
+            placed,
             #[cfg(test)]
             steps: self.steps,
         }

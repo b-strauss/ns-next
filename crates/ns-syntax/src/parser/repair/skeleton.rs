@@ -71,9 +71,10 @@ pub(super) struct Heads<'tokens> {
     pub(super) source: &'tokens str,
     pub(super) tokens: &'tokens [Token],
     pub(super) dialect: Dialect,
-    /// Whether a member's head starts at a position; `None` while
-    /// undecided.
-    heads: Vec<Option<bool>>,
+    /// Where the member's head starting at a position ends -- the
+    /// position of its last token, `Some(None)` where no head starts
+    /// there; `None` while undecided.
+    heads: Vec<Option<Option<usize>>>,
     /// The position after the type whose `<` is at a position, `Some(None)`
     /// where none ends it; `None` while undecided.
     type_ends: Vec<Option<Option<usize>>>,
@@ -139,18 +140,25 @@ impl<'tokens> Heads<'tokens> {
     /// `lazy [access] name` or `access lazy name` from `index`, `next`
     /// answering the position of the token after one.
     fn lazy_prefix_at(&self, index: usize, next: impl Fn(usize) -> usize) -> bool {
+        self.lazy_prefix_name(index, next).is_some()
+    }
+
+    /// The position of the slot's name in the lazy slot's prefix at
+    /// `index` (`lazy_prefix_at`).
+    fn lazy_prefix_name(&self, index: usize, next: impl Fn(usize) -> usize) -> Option<usize> {
         if self.is_access(index) {
             let lazy = next(index);
-            return self.is_word(lazy, "lazy") && is_name(self.kind(next(lazy)));
+            let name = next(lazy);
+            return (self.is_word(lazy, "lazy") && is_name(self.kind(name))).then_some(name);
         }
         if !self.is_word(index, "lazy") {
-            return false;
+            return None;
         }
         let mut name = next(index);
         if self.is_access(name) {
             name = next(name);
         }
-        is_name(self.kind(name))
+        is_name(self.kind(name)).then_some(name)
     }
 
     /// Whether a member of a side starts at `index` by the side level's
@@ -164,6 +172,19 @@ impl<'tokens> Heads<'tokens> {
         closers: &FreeClosers,
         steps: &mut usize,
     ) -> bool {
+        self.member_head_end(index, closers, steps).is_some()
+    }
+
+    /// The position of the last token of the member's head starting at
+    /// `index` (`member_head_at`): a class's name, a lazy slot's name, or
+    /// the token before a method's body -- Newspeak3's `=`, the last before
+    /// NewspeakNext's `{`.
+    pub(super) fn member_head_end(
+        &mut self,
+        index: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> Option<usize> {
         if self.heads.is_empty() {
             self.heads = vec![None; self.tokens.len() + 1];
         }
@@ -177,9 +198,17 @@ impl<'tokens> Heads<'tokens> {
             if self.is_access(position) {
                 position = next(position);
             }
-            (self.kind(position) == TokenKind::Class && is_name(self.kind(next(position))))
-                || self.lazy_prefix_at(index, next)
-                || self.method_head_at(position, closers, steps)
+            if self.kind(position) == TokenKind::Class && is_name(self.kind(next(position))) {
+                Some(next(position))
+            } else if let Some(name) = self.lazy_prefix_name(index, next) {
+                Some(name)
+            } else {
+                self.method_head_at(position, closers, steps)
+                    .map(|opener| match self.dialect {
+                        Dialect::Newspeak3 => opener,
+                        Dialect::NewspeakNext => opener.saturating_sub(1),
+                    })
+            }
         };
         if let Some(slot) = self.heads.get_mut(index) {
             *slot = Some(head);
@@ -187,33 +216,45 @@ impl<'tokens> Heads<'tokens> {
         head
     }
 
-    /// `pattern [^<Type>] [where { … }]` from `index` and the body's start.
-    fn method_head_at(&mut self, index: usize, closers: &FreeClosers, steps: &mut usize) -> bool {
+    /// `pattern [^<Type>] [where { … }]` from `index` and the body's start:
+    /// the position of Newspeak3's `=` or NewspeakNext's `{`.
+    fn method_head_at(
+        &mut self,
+        index: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> Option<usize> {
         let next = |position: usize| closers.next_non_closer(position);
-        let Some(end) = self.pattern_end(index, closers, steps) else {
-            return false;
-        };
+        let end = self.pattern_end(index, closers, steps)?;
         let mut position = next(end);
         if self.kind(position) == TokenKind::Caret {
             let angle = next(position + 1);
             if self.kind(angle) != TokenKind::LessThan {
-                return false;
+                return None;
             }
-            match self.type_end(angle, steps) {
-                Some(end) => position = next(end),
-                None => return false,
-            }
+            position = next(self.type_end(angle, steps)?);
         }
         if self.is_word(position, "where") && self.kind(position + 1) == TokenKind::LeftBrace {
-            match closers.partner(position + 1) {
-                Some(closer) => position = next(closer + 1),
-                None => return false,
+            position = next(closers.partner(position + 1)? + 1);
+        }
+        let opens = match self.dialect {
+            // A type's `>` split from the `=` touching it, `^<T>= (`.
+            Dialect::Newspeak3 => {
+                self.kind(position) == TokenKind::Equals
+                    || (self.kind(position) == TokenKind::BinarySelector
+                        && self.tokens[position]
+                            .span
+                            .text(self.source)
+                            .trim_start_matches('>')
+                            == "="
+                        && self.tokens[position]
+                            .span
+                            .text(self.source)
+                            .starts_with('>'))
             }
-        }
-        match self.dialect {
-            Dialect::Newspeak3 => self.kind(position) == TokenKind::Equals,
             Dialect::NewspeakNext => self.kind(position) == TokenKind::LeftBrace,
-        }
+        };
+        opens.then_some(position)
     }
 
     /// The position after the message pattern at `index`: keyword parts
@@ -388,21 +429,29 @@ impl<'tokens> Heads<'tokens> {
                         break false;
                     }
                 }
-                // Newspeak3's `>>` closing two types at once.
+                // Newspeak3's `>>` closing two types at once, and a `>`
+                // touching what follows, `>=`, split from it: a type that
+                // ends inside the token ends at it, the rest following.
                 TokenKind::BinarySelector
-                    if token
-                        .span
-                        .text(self.source)
-                        .bytes()
-                        .all(|byte| byte == b'>') =>
+                    if self.dialect == Dialect::Newspeak3
+                        && token.span.text(self.source).starts_with('>') =>
                 {
                     if brackets != base {
                         break true;
                     }
-                    for _ in 0..token.span.text(self.source).len() {
-                        if let Some((angle, _)) = open.pop() {
-                            self.type_ends[angle] = Some(Some(position + 1));
-                        }
+                    let text = token.span.text(self.source);
+                    let angles = text.bytes().take_while(|byte| *byte == b'>').count();
+                    for closed in 0..angles {
+                        let Some((angle, _)) = open.pop() else {
+                            break;
+                        };
+                        let whole = closed + 1 == angles && angles == text.len();
+                        let end = if whole || closed + 1 < angles {
+                            position + 1
+                        } else {
+                            position
+                        };
+                        self.type_ends[angle] = Some(Some(end));
                     }
                     if open.is_empty() {
                         break false;

@@ -90,8 +90,8 @@ pub fn parse_but_for_object_literal_gaps(source: &str) -> Option<Module> {
 /// refusals left aside: the tokens the editor's parse reads and one
 /// diagnostic per closer the pass dropped or wrote.
 ///
-/// The tests hold the pass to the exact reference of the editor
-/// recovery's definition through it; nothing else calls it.
+/// The measuring run compares the pass with the minimal-cost repair of
+/// the editor recovery's definition through it; nothing else calls it.
 #[doc(hidden)]
 pub fn bracket_repair(source: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     let dialect = lexer::dialect_of(source);
