@@ -11,9 +11,12 @@
 //! each method body's end, and the end of the input, which closes every
 //! group still open (rule 4). It pairs every bracket so that it can find
 //! those groups, but writes no closer for a code group and drops none on
-//! a code group's account: every other repair inside a member is the
-//! parser's, which reads the pass's tokens within its placements -- where
-//! each header, side, body and member begins and ends.
+//! a code group's account, except where one of its own decisions closes
+//! the groups above a skeleton group -- a lift, a header's end, a class
+//! side's `:`, a class head on a class side, the end of the input: every
+//! other repair inside a member is the parser's, which reads the pass's
+//! tokens within its placements -- where each header, side, body and
+//! member begins and ends.
 //!
 //! The free-closer count (`FreeClosers`) decides what a closer of a
 //! header, a side or a body stands for. Where the text after it closes
@@ -34,7 +37,7 @@ use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
 use free_closers::{FreeClosers, is_bracket_closer};
-use skeleton::{ClassState, Heads, Pending, Role};
+use skeleton::{ClassHead, ClassState, Heads, Pending, Role};
 
 /// Where the pass starts: at a module's level, or inside a side whose
 /// members are the tokens.
@@ -65,7 +68,8 @@ pub(crate) struct Placed {
     /// A group's opener; a member's first token. Never a synthetic token.
     pub(crate) start: usize,
     /// A group's closer; for a member, the next member's first token at
-    /// its level or its side's closer.
+    /// its level, its side's closer, or the end of input where the pass
+    /// started in a side.
     pub(crate) end: usize,
 }
 
@@ -240,6 +244,9 @@ struct Entry {
     /// In a side, the position of the last token of the head of the
     /// member that started last: no member starts within it.
     head_until: Option<usize>,
+    /// In a side, the position of the first token of the pattern of the
+    /// member that started last, past its access modifier.
+    pattern_start: Option<usize>,
 }
 
 impl Entry {
@@ -263,6 +270,7 @@ impl Entry {
             placed: None,
             member: None,
             head_until: None,
+            pattern_start: None,
         }
     }
 }
@@ -423,15 +431,22 @@ impl Pass<'_> {
                 self.emit(index);
             }
             TokenKind::LessThan => {
-                self.type_opens();
+                self.clause_angle(index, kind);
+                self.type_opens(index);
                 self.emit(index);
             }
             TokenKind::GreaterThan => {
+                self.clause_angle(index, kind);
                 self.type_closes(1);
                 self.emit(index);
             }
             TokenKind::BinarySelector if self.closes_angles(index) > 0 => {
                 self.type_closes(self.closes_angles(index));
+                self.emit(index);
+            }
+            TokenKind::BinarySelector => {
+                self.clause_angle(index, kind);
+                self.member_level_token(index, kind);
                 self.emit(index);
             }
             _ => {
@@ -478,8 +493,9 @@ impl Pass<'_> {
 
     /// A `<` that begins a type annotation -- a parameter's or a return
     /// type's in a member's head, or a block parameter's, where a `<` is
-    /// no operator -- or one inside an open type.
-    fn type_opens(&mut self) {
+    /// no operator -- or one inside an open type. A binary method's `<`,
+    /// the first token of its pattern, begins none: `public < other`.
+    fn type_opens(&mut self, index: usize) {
         let height = self.stack.len();
         if let Some(open) = self.types.last_mut() {
             open.angles += 1;
@@ -496,6 +512,7 @@ impl Pass<'_> {
                     ..
                 })
             )
+            && top.pattern_start != Some(index)
             && (after_name || self.previous_kind() == Some(TokenKind::Caret));
         let in_parameters = top.parameters && after_name;
         if in_head || in_parameters {
@@ -540,9 +557,18 @@ impl Pass<'_> {
             self.placements[member].end = Some(End::Out(start));
         }
         let member = self.place(PlacedKind::Member, start);
+        let pattern_start = if matches!(
+            self.kind(index),
+            TokenKind::Public | TokenKind::Protected | TokenKind::Private
+        ) {
+            self.free_closers.next_non_closer(index + 1)
+        } else {
+            index
+        };
         let top = self.top_mut();
         top.member = Some(member);
         top.head_until = Some(until);
+        top.pattern_start = Some(pattern_start);
     }
 
     /// Records a placement starting at the output's index `start`.
@@ -589,11 +615,18 @@ impl Pass<'_> {
             && crate::parser::is_name(self.kind(self.free_closers.next_non_closer(index + 1)))
             && role != Role::Side(SidePlace::Class)
         {
+            let name = self.free_closers.next_non_closer(index + 1);
+            let head = self
+                .heads
+                .class_head(name, &self.free_closers, &mut self.steps);
             let top = self.top_mut();
             top.class = Some(Pending {
                 state: ClassState::Head,
                 top_level: role == Role::Root,
                 equals: 0,
+                patterns: 0,
+                pattern_closed: None,
+                head,
             });
             top.lazy = false;
         } else if kind == TokenKind::Equals {
@@ -624,7 +657,9 @@ impl Pass<'_> {
                     state: ClassState::Head,
                     top_level: top_level_class,
                     equals,
-                }) if self.header_opener(index, equals) => {
+                    head,
+                    ..
+                }) if self.header_opener(index, equals, head) => {
                     role = Role::Header;
                     top_level = top_level_class;
                 }
@@ -644,7 +679,12 @@ impl Pass<'_> {
                     role = Role::Side(SidePlace::Class);
                     top_level = top_level_class;
                 }
-                _ if matches!(top.role, Role::Side(_)) && !top.lazy && self.body_opener(index) => {
+                // A class pending in its head opens no body: the group is its
+                // superclass clause's, `class B = p = (S) foo ( ) ( )`.
+                None if matches!(top.role, Role::Side(_))
+                    && !top.lazy
+                    && self.body_opener(index) =>
+                {
                     role = Role::Body;
                 }
                 _ => {}
@@ -660,18 +700,23 @@ impl Pass<'_> {
     }
 
     /// Whether the body bracket at `index` opens the header of the class
-    /// whose head was read, `equals` the `=` read since the head: after
-    /// the class's `=` in Newspeak3, or after what can end a class's name,
-    /// factory or superclass clause -- an identifier, a literal, a closer
-    /// or a type's `>`. Newspeak3's later `=` is the class's after a
-    /// binary factory, `class A = p = ( ) ( )`, and a binary operator of
-    /// the superclass clause otherwise, `class A = p = (S) foo ( ) ( )`:
-    /// the group is the header where the instance side's opener follows
-    /// its closer, or where the text never closes it.
-    fn header_opener(&self, index: usize, equals: u8) -> bool {
+    /// whose head was read, `equals` the `=` read since the head and
+    /// `head` its parts: never inside its factory pattern or where clause,
+    /// after the class's `=` in Newspeak3, or after what can end a class's
+    /// name, factory or superclass clause -- an identifier, a literal, a
+    /// closer, or a type's `>` before the clause, where a `>` is an
+    /// operator. Newspeak3's later `=` is the class's after a binary
+    /// factory, `class A = p = ( ) ( )`, and a binary operator of the
+    /// superclass clause otherwise, `class A = p = (S) foo ( ) ( )`: the
+    /// group is the header where the instance side's opener follows its
+    /// closer, or where the text never closes it.
+    fn header_opener(&self, index: usize, equals: u8, head: ClassHead) -> bool {
         let Some(kind) = self.previous_kind() else {
             return false;
         };
+        if index < head.pattern_end {
+            return false;
+        }
         if self.dialect() == Dialect::Newspeak3 && kind == TokenKind::Equals {
             return equals <= 1
                 || self
@@ -679,7 +724,69 @@ impl Pass<'_> {
                     .partner(index)
                     .is_none_or(|closer| self.kind(closer + 1) == self.body);
         }
+        if head.clause.is_some_and(|clause| index > clause) {
+            return self.clause_operand_ended();
+        }
         ends_operand(kind)
+    }
+
+    /// Whether an operand of the pending class's clause ends with the
+    /// token written last: a `>` only where it closed a pattern literal,
+    /// an operator otherwise.
+    fn clause_operand_ended(&self) -> bool {
+        let closed = self
+            .top()
+            .class
+            .and_then(|pending| pending.pattern_closed)
+            .is_some_and(|after| after == self.out.len());
+        closed
+            || self
+                .previous_kind()
+                .is_some_and(|kind| kind != TokenKind::GreaterThan && ends_operand(kind))
+    }
+
+    /// A `<` or `>` in a clause of a class pending in its head: a `<` where
+    /// an operand is expected -- not after one, nor after the `<-:` that
+    /// begins an asynchronous message -- opens a pattern literal, `<_>`,
+    /// and a `>`, or
+    /// Newspeak3's `>>` whole, closes the ones open, the operand ending
+    /// there; every other is an operator.
+    fn clause_angle(&mut self, index: usize, kind: TokenKind) {
+        let top = self.top();
+        if !top.role.is_member_level() {
+            return;
+        }
+        let Some(pending) = top.class else {
+            return;
+        };
+        if pending.state != ClassState::Head
+            || !pending.head.clause.is_some_and(|clause| index >= clause)
+        {
+            return;
+        }
+        let operand = self.clause_operand_ended()
+            || self.previous_kind() == Some(TokenKind::EventualSendOperator);
+        let angles = match kind {
+            TokenKind::GreaterThan => 1,
+            TokenKind::BinarySelector if self.dialect() == Dialect::Newspeak3 => {
+                let text = self.token(index).span.text(self.heads.source);
+                let angles = text.bytes().take_while(|byte| *byte == b'>').count();
+                if angles == text.len() { angles } else { 0 }
+            }
+            _ => 0,
+        };
+        let after = self.out.len() + 1;
+        let Some(pending) = &mut self.top_mut().class else {
+            return;
+        };
+        if kind == TokenKind::LessThan {
+            if !operand {
+                pending.patterns = pending.patterns.saturating_add(1);
+            }
+        } else if angles > 0 && pending.patterns >= angles {
+            pending.patterns -= angles;
+            pending.pattern_closed = Some(after);
+        }
     }
 
     /// Whether the body bracket at `index`, directly in a side, opens a
@@ -758,6 +865,9 @@ impl Pass<'_> {
                 state,
                 top_level: entry.top_level,
                 equals: 0,
+                patterns: 0,
+                pattern_closed: None,
+                head: ClassHead::default(),
             });
         }
         entry
@@ -800,8 +910,10 @@ impl Pass<'_> {
             let top = self.stack.len() - 1;
             let early = target != top || !self.may_end(target, index + 1);
             if early {
-                let what = self.group_noun(self.top());
-                self.drop_closer(index, &format!("{what} cannot end here"));
+                // Named for the skeleton group it would end too early.
+                let what = self.group_noun(&self.stack[target]);
+                let rule = self.rule_of(&self.stack[target]);
+                self.drop_closer_under(index, &format!("{what} cannot end here"), rule);
                 return;
             }
         }
@@ -906,7 +1018,9 @@ impl Pass<'_> {
                         .heads
                         .member_head_at(index, &self.free_closers, &mut self.steps)
             }
-            Role::Code | Role::Root => true,
+            Role::Code | Role::Root => {
+                unreachable!("only a header, a side or a body is asked what may follow it")
+            }
         }
     }
 
@@ -989,10 +1103,15 @@ impl Pass<'_> {
 
     /// Drops the closer at `index`, under the innermost open group's rule.
     fn drop_closer(&mut self, index: usize, reason: &str) {
+        let rule = self.rule_of(self.top());
+        self.drop_closer_under(index, reason, rule);
+    }
+
+    /// Drops the closer at `index`, under `rule`.
+    fn drop_closer_under(&mut self, index: usize, reason: &str, rule: &'static str) {
         let token = self.token(index);
         let spelling = token.span.text(self.heads.source);
         let message = format!("unexpected `{spelling}`: {reason}");
-        let rule = self.rule_of(self.top());
         self.diagnostics.push((
             self.out.len(),
             Diagnostic::refusal(token.span, message, rule),

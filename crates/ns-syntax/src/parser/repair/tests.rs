@@ -758,67 +758,274 @@ fn parsed_placements(
     }
 }
 
+/// Where `source`, a module `parse` accepts, is placed otherwise than
+/// `parse` reads it: the pass places exactly `parse`'s members and groups
+/// -- a header from its opener to the token before the instance side's
+/// opener, the sides and the methods' bodies at the delimiters `parse`
+/// recorded -- and each member reaches to the next member of its side or
+/// to its side's closer.
+fn placement_failures(label: &str, source: &str) -> Vec<String> {
+    let module = crate::parse_but_for_object_literal_gaps(source).expect("well formed");
+    let mut members = Vec::new();
+    let mut groups = Vec::new();
+    parsed_placements(&module.root_class, &mut members, &mut groups);
+    let (_, repaired) = run(source);
+    let start_of = |index: usize| repaired.tokens[index].span.start;
+    let placed_members: Vec<u32> = repaired
+        .placed
+        .iter()
+        .filter(|placement| placement.kind == PlacedKind::Member)
+        .map(|placement| start_of(placement.start))
+        .collect();
+    members.sort_unstable();
+    if placed_members != members {
+        return vec![format!(
+            "{label}: members at {placed_members:?}, parse's at {members:?}"
+        )];
+    }
+    let mut failures = Vec::new();
+    let mut placed_groups: Vec<(PlacedKind, u32, u32)> = Vec::new();
+    for placement in &repaired.placed {
+        if placement.kind == PlacedKind::Member {
+            continue;
+        }
+        let end = if placement.kind == PlacedKind::Header {
+            u32::MAX
+        } else {
+            start_of(placement.end)
+        };
+        placed_groups.push((placement.kind, start_of(placement.start), end));
+        // The header's closer stands right before the instance side's
+        // opener.
+        if placement.kind == PlacedKind::Header
+            && repaired.tokens[placement.end + 1].kind != repaired.tokens[placement.start].kind
+        {
+            failures.push(format!("{label}: {placement:?} ends early"));
+        }
+    }
+    let key = |group: &(PlacedKind, u32, u32)| (group.1, group.0 as u8);
+    placed_groups.sort_by_key(key);
+    groups.sort_by_key(key);
+    if placed_groups != groups {
+        failures.push(format!(
+            "{label}: groups {placed_groups:?}, parse's {groups:?}"
+        ));
+    }
+    failures.extend(
+        member_end_failures(&repaired)
+            .into_iter()
+            .map(|failure| format!("{label}: {failure}")),
+    );
+    failures
+}
+
+/// The members whose end is neither the next member of their side nor
+/// their side's closer.
+fn member_end_failures(repaired: &Repaired) -> Vec<String> {
+    let sides: Vec<_> = repaired
+        .placed
+        .iter()
+        .filter(|placement| {
+            matches!(
+                placement.kind,
+                PlacedKind::InstanceSide | PlacedKind::ClassSide
+            )
+        })
+        .collect();
+    let members: Vec<_> = repaired
+        .placed
+        .iter()
+        .filter(|placement| placement.kind == PlacedKind::Member)
+        .collect();
+    // A member's side is the innermost side around it; a member of the
+    // module's own level has none.
+    let side_of = |start: usize| {
+        sides
+            .iter()
+            .filter(|side| side.start < start && start < side.end)
+            .max_by_key(|side| side.start)
+            .map(|side| (side.start, side.end))
+    };
+    let mut failures = Vec::new();
+    for (position, member) in members.iter().enumerate() {
+        let side = side_of(member.start);
+        let next = members[position + 1..]
+            .iter()
+            .find(|other| side_of(other.start) == side);
+        let expected = match (next, side) {
+            (Some(next), _) => Some(next.start),
+            (None, Some((_, closer))) => Some(closer),
+            (None, None) => None,
+        };
+        if let Some(expected) = expected
+            && member.end != expected
+        {
+            failures.push(format!(
+                "the member at token {} ends at token {}, not {expected}",
+                member.start, member.end
+            ));
+        }
+    }
+    failures
+}
+
+/// `source`'s class declared again as the one member of an outer class's
+/// instance side, in its dialect, where `parse` accepts the result: every
+/// class head the modules write is placed nested as well as at the top.
+fn nested(source: &str) -> Option<String> {
+    let (tokens, _) = run(source);
+    let class = tokens.iter().find(|token| token.kind == TokenKind::Class)?;
+    let split = class.span.start as usize;
+    let (prefix, declaration) = source.split_at(split);
+    let wrapped = if dialect_of(source) == crate::ast::Dialect::NewspeakNext {
+        format!("{prefix}class Outer {{}} {{ {declaration}\n}}")
+    } else {
+        format!("{prefix}class Outer = () ( {declaration}\n)")
+    };
+    crate::parse_but_for_object_literal_gaps(&wrapped).map(|_| wrapped)
+}
+
 /// On a module `parse` accepts, the pass places exactly `parse`'s members
-/// and groups: a header from its opener to the token before the instance
-/// side's opener, the sides and the methods' bodies at the delimiters
-/// `parse` recorded.
+/// and groups, and each member reaches to the next member of its side or
+/// to its side's closer -- on every well-formed module, its class nested
+/// in an outer class, and the class heads written here, each at the top
+/// and nested.
 // spec: syntax.method
 // spec: syntax.class-body
 // spec: syntax.next.class-body
 #[test]
 fn on_a_well_formed_module_the_placements_are_parses_members() {
+    let heads = [
+        "class A = () ( class B = p = (S) foo ( ) ( ) m = ( ) )",
+        "class A = () ( class B = S <: M <: N ( ) ( ) m = ( ) )",
+        "class A = () ( class B new: x = S new: x ( ) ( ) : ( ) m = ( ) )",
+        "class A = () ( class B = p = S foo bar ( ) ( ) m = ( ) )",
+        "class A = () ( class B[T] = ( ) ( ) m = ( ) )",
+        "NewspeakNext class A {} { class B extends S with M {} {} m { } }",
+        "NewspeakNext class A {} { class B extends (S) foo with M {} {} m { } }",
+        "NewspeakNext class A {} { class B x: a extends S new: a with M1 m: a {} {} m { } }",
+        "NewspeakNext class A {} { class B[T] extends S {} {} : {} m { } }",
+        "NewspeakNext class A {} { class B[T satisfies U] {} {} m { } }",
+        // A `>` of a clause is an operator, but where it closes a pattern
+        // literal; a `<` after `<-:` is an asynchronous binary message's.
+        "class A = () ( class B = S > (x) foo ( ) ( ) m = ( ) )",
+        "class A = () ( class B = S foo: <_> ( ) ( ) m = ( ) )",
+        "class A = () ( class B = S at: x <-: < (y) ( ) ( ) m = ( ) )",
+        "NewspeakNext class A {} { class B extends S > {} with M {} {} m { } }",
+        "NewspeakNext class A {} { class B extends S foo: <_> {} {} m { } }",
+        // A factory's return type and where clause hold no header.
+        "NewspeakNext class A {} { class B x: a ^<T> where { T satisfies U :: receiverType } {} {} m { } }",
+        // A binary method's `<` after its access modifier opens no type.
+        "class A = () ( public < other = ( ^1 ) m = ( ) )",
+        "NewspeakNext class A {} { public < other { ^1 } m { } }",
+    ];
     let mut failures = Vec::new();
+    let mut checked = 0;
+    for head in heads {
+        assert!(
+            crate::parse_but_for_object_literal_gaps(head).is_some(),
+            "{head} is well formed"
+        );
+        failures.extend(placement_failures(head, head));
+        checked += 1;
+    }
     for (path, source) in well_formed_modules() {
-        let module = crate::parse_but_for_object_literal_gaps(&source).expect("well formed");
-        let mut members = Vec::new();
-        let mut groups = Vec::new();
-        parsed_placements(&module.root_class, &mut members, &mut groups);
-        let (_, repaired) = run(&source);
-        let start_of = |index: usize| repaired.tokens[index].span.start;
-        let placed_members: Vec<u32> = repaired
-            .placed
-            .iter()
-            .filter(|placement| placement.kind == PlacedKind::Member)
-            .map(|placement| start_of(placement.start))
-            .collect();
-        members.sort_unstable();
-        if placed_members != members {
-            failures.push(format!(
-                "{}: members at {placed_members:?}, parse's at {members:?}",
-                path.display()
-            ));
-            continue;
+        let label = path.display().to_string();
+        failures.extend(placement_failures(&label, &source));
+        if let Some(wrapped) = nested(&source) {
+            failures.extend(placement_failures(&format!("{label}, nested"), &wrapped));
+            checked += 1;
         }
-        let mut placed_groups: Vec<(PlacedKind, u32, u32)> = Vec::new();
-        for placement in &repaired.placed {
-            if placement.kind == PlacedKind::Member {
-                continue;
-            }
-            let end = if placement.kind == PlacedKind::Header {
-                u32::MAX
-            } else {
-                start_of(placement.end)
-            };
-            placed_groups.push((placement.kind, start_of(placement.start), end));
-            // The header's closer stands right before the instance side's
-            // opener.
-            if placement.kind == PlacedKind::Header
-                && repaired.tokens[placement.end + 1].kind != repaired.tokens[placement.start].kind
-            {
-                failures.push(format!("{}: {placement:?} ends early", path.display()));
-            }
-        }
-        let key = |group: &(PlacedKind, u32, u32)| (group.1, group.0 as u8);
-        placed_groups.sort_by_key(key);
-        groups.sort_by_key(key);
-        if placed_groups != groups {
-            failures.push(format!(
-                "{}: groups {placed_groups:?}, parse's {groups:?}",
-                path.display()
-            ));
-        }
+        checked += 1;
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(checked > 200, "the nested modules are checked");
+}
+
+/// The placements of a seeded sample of the generated programs `parse`
+/// accepts, each also nested, held to `parse`'s as above: run where
+/// `NS_NEXT_REPAIR_PLACEMENTS` names the sample's size, the programs
+/// under `target/formal-model/generated-programs/random`, which the
+/// `lean` gate writes, `NS_NEXT_REPAIR_SEED` the seed (17 otherwise).
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.class-body
+#[test]
+fn on_generated_programs_the_placements_are_parses_members() {
+    let Some(sample) = std::env::var("NS_NEXT_REPAIR_PLACEMENTS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+    else {
+        return;
+    };
+    let seed = std::env::var("NS_NEXT_REPAIR_SEED")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(17);
+    let directory = repository().join("target/formal-model/generated-programs/random");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&directory)
+        .expect("the generated programs are written")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "ns"))
+        .collect();
+    paths.sort();
+    let mut programs: Vec<(PathBuf, String)> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let source = std::fs::read_to_string(&path).ok()?;
+            crate::parse_but_for_object_literal_gaps(&source).map(|_| (path, source))
+        })
+        .collect();
+    let accepted = programs.len();
+    let mut state = seed;
+    // A Fisher-Yates shuffle by SplitMix64, so that a seed names one sample.
+    for index in (1..programs.len()).rev() {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^= mixed >> 31;
+        let bound = u64::try_from(index + 1).expect("an index fits");
+        let other = usize::try_from(mixed % bound).expect("an index");
+        programs.swap(index, other);
+    }
+    programs.truncate(sample);
+    let mut failures = Vec::new();
+    let mut nested_count = 0;
+    for (path, source) in &programs {
+        let label = path.display().to_string();
+        failures.extend(placement_failures(&label, source));
+        if let Some(wrapped) = nested(source) {
+            failures.extend(placement_failures(&format!("{label}, nested"), &wrapped));
+            nested_count += 1;
+        }
+    }
+    println!(
+        "accepted {accepted}, sampled {}, nested {nested_count}, failures {}",
+        programs.len(),
+        failures.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A skeleton group's closer dropped because a code group stands open
+/// above it is named for the skeleton group it would end too early.
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn a_closer_dropped_for_ending_a_skeleton_group_early_names_that_group() {
+    for source in [
+        "class A = () ( m = ( x [ 1 ) ] ) )",
+        "NewspeakNext class A {} { m { x ( 1 } ) } }",
+    ] {
+        let (_, messages) = repaired(source);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.ends_with("the method's body cannot end here")),
+            "{source}: {messages:?}"
+        );
+    }
 }
 
 /// A member's reach runs from its first token to the next member's first
@@ -943,6 +1150,17 @@ fn the_pass_is_linear() {
         "class B = () ( ".repeat(5_000),
         ") ".repeat(12_000)
     );
+    // Every `||` of the run stands at the side's level, where each asks
+    // whether a member's head begins, whose pattern reads the run of
+    // touching special tokens after it.
+    let touching_bars = format!("class A = () ( m = ( ^1 ) {}", "||".repeat(20_000));
+    // Every class's head is read for its parts, and its clause for its
+    // pattern literals.
+    let class_heads = format!(
+        "NewspeakNext\nclass A {{}} {{ {}",
+        "class B x: a ^<T> where { T satisfies U :: receiverType } extends S < <_> > "
+            .repeat(5_000)
+    );
     for source in [
         open_methods,
         nested_groups,
@@ -953,6 +1171,8 @@ fn the_pass_is_linear() {
         nested_classes,
         next_nested_classes,
         deep_classes,
+        touching_bars,
+        class_heads,
     ] {
         let (tokens, repaired) = run(&source);
         assert!(

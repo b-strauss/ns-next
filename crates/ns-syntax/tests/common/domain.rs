@@ -10,8 +10,8 @@ use super::reference_repair::{Edit, EditKind, Inserted, applied, well_formed};
 
 /// The longest module, in tokens, whose single damages the default
 /// domain takes: the reference's search at cost 2 grows with the cube
-/// of a module's length, and every module of the sources below up to 40
-/// tokens runs in the suite's time.
+/// of a module's length, so that the measuring run over every module of
+/// the sources below up to 40 tokens takes minutes in a release build.
 pub const TOKEN_BOUND: usize = 40;
 
 /// Small modules of both dialects, each with the constructs named below: nested classes,
@@ -36,8 +36,6 @@ pub const MODULES: [&str; 15] = [
     "class A = () ( class B = () ( class D = () ( d = ( ^1 ) ) x = ( ^2 ) ) y = ( ^3 ) )",
 ];
 
-/// An edit in a form both sides write: its gap, and the closer inserted
-/// there or `None` for the token deleted.
 /// Modules written for the constructs a bracket closes or delimits, each
 /// beside the others: nested classes and class sides at every depth,
 /// slot sections and their types in headers and code bodies, block and

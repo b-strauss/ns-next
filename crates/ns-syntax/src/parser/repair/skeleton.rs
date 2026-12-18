@@ -56,6 +56,24 @@ pub(super) struct Pending {
     pub(super) top_level: bool,
     /// How many `=` the member level read since the class's head.
     pub(super) equals: u8,
+    /// How many pattern literals, `<_>`, the class's clauses hold open.
+    pub(super) patterns: usize,
+    /// The output's length right after the `>` that closed a pattern
+    /// literal of a clause last: an operand ends there.
+    pub(super) pattern_closed: Option<usize>,
+    /// The parts of the class's head (`ClassHead`) while its state is
+    /// `ClassState::Head`.
+    pub(super) head: ClassHead,
+}
+
+/// Where a class's head reads what: its name, type parameters, factory
+/// pattern and where clause before `pattern_end`, and from `clause` on its
+/// superclass clause and its mixin applications, expressions in which a
+/// `<` or a `>` is an operator and no type's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) struct ClassHead {
+    pub(super) pattern_end: usize,
+    pub(super) clause: Option<usize>,
 }
 
 /// The token tests of the side level, over the lexer's tokens, the end of
@@ -65,8 +83,9 @@ pub(super) struct Pending {
 /// since a closer standing there is a surplus one the pass drops when it
 /// reaches it: `c ) = ( … )` holds the head of `c`. Every answer is
 /// decided once and kept -- a member's head per position, a type's end
-/// per `<` and a run of keyword parts' end per keyword -- so that no token
-/// is walked over twice, however many closers ask.
+/// per `<`, a run of keyword parts' end per keyword and a run of touching
+/// special tokens' end per position -- so that no walk passes a token
+/// another walk passed, however many closers and side-level tokens ask.
 pub(super) struct Heads<'tokens> {
     pub(super) source: &'tokens str,
     pub(super) tokens: &'tokens [Token],
@@ -82,6 +101,10 @@ pub(super) struct Heads<'tokens> {
     /// `Some(None)` where a part lacks its parameter; `None` while
     /// undecided.
     keyword_ends: Vec<Option<Option<usize>>>,
+    /// The position after the run of special tokens touching one another
+    /// that goes on from a position, a `||` split where a `|` is expected
+    /// taking them as its operator; `None` while undecided.
+    touching_ends: Vec<Option<usize>>,
 }
 
 impl<'tokens> Heads<'tokens> {
@@ -93,6 +116,7 @@ impl<'tokens> Heads<'tokens> {
             heads: Vec::new(),
             type_ends: Vec::new(),
             keyword_ends: Vec::new(),
+            touching_ends: Vec::new(),
         }
     }
 
@@ -216,6 +240,82 @@ impl<'tokens> Heads<'tokens> {
         head
     }
 
+    /// The parts of the head of the class whose name is at `name`
+    /// (`ClassHead`): the type parameters, `<[K]>` or `[E]`, then
+    /// Newspeak3's factory pattern and its `=`, read with the factory
+    /// where both of §6's readings begin, or NewspeakNext's factory pattern
+    /// unless `extends` begins the clause, a return type and a where
+    /// clause after either pattern, and NewspeakNext's `extends`.
+    pub(super) fn class_head(
+        &mut self,
+        name: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> ClassHead {
+        *steps += 1;
+        let next = |position: usize| closers.next_non_closer(position);
+        let mut position = next(name + 1);
+        if self.kind(position) == TokenKind::LessThan
+            && self.kind(position + 1) == TokenKind::LeftBracket
+            && let Some(end) = self.type_end(position, steps)
+        {
+            position = next(end);
+        }
+        if self.kind(position) == TokenKind::LeftBracket
+            && let Some(closer) = closers.partner(position)
+        {
+            position = next(closer + 1);
+        }
+        let start = position;
+        let clause_word = |heads: &Self, position: usize| match heads.dialect {
+            Dialect::Newspeak3 => heads.kind(position) == TokenKind::Equals,
+            Dialect::NewspeakNext => {
+                heads.is_word(position, "extends")
+                    && heads.kind(position + 1) != TokenKind::LeftBrace
+            }
+        };
+        if self.dialect == Dialect::NewspeakNext && clause_word(self, start) {
+            return ClassHead {
+                pattern_end: start,
+                clause: Some(start + 1),
+            };
+        }
+        let mut pattern_end = match self.pattern_end(start, closers, steps) {
+            Some(end) => next(end),
+            None => start,
+        };
+        if pattern_end != start
+            && self.kind(pattern_end) == TokenKind::Caret
+            && self.kind(next(pattern_end + 1)) == TokenKind::LessThan
+            && let Some(end) = self.type_end(next(pattern_end + 1), steps)
+        {
+            pattern_end = next(end);
+        }
+        if self.is_word(pattern_end, "where")
+            && self.kind(pattern_end + 1) == TokenKind::LeftBrace
+            && let Some(closer) = closers.partner(pattern_end + 1)
+        {
+            pattern_end = next(closer + 1);
+        }
+        if clause_word(self, pattern_end) {
+            ClassHead {
+                pattern_end,
+                clause: Some(pattern_end + 1),
+            }
+        } else if self.dialect == Dialect::Newspeak3 && self.kind(start) == TokenKind::Equals {
+            // No factory: the first `=` is the class's.
+            ClassHead {
+                pattern_end: start,
+                clause: Some(start + 1),
+            }
+        } else {
+            ClassHead {
+                pattern_end,
+                clause: None,
+            }
+        }
+    }
+
     /// `pattern [^<Type>] [where { … }]` from `index` and the body's start:
     /// the position of Newspeak3's `=` or NewspeakNext's `{`.
     fn method_head_at(
@@ -301,24 +401,47 @@ impl<'tokens> Heads<'tokens> {
             if kind == TokenKind::DoubleBar {
                 // A `||` split where a `|` is expected: the operator goes on
                 // through the special characters touching it.
-                while self.touches_previous(position)
-                    && matches!(
-                        self.kind(position),
-                        TokenKind::Equals
-                            | TokenKind::LessThan
-                            | TokenKind::GreaterThan
-                            | TokenKind::Bar
-                            | TokenKind::DoubleBar
-                            | TokenKind::BinarySelector
-                    )
-                {
-                    *steps += 1;
-                    position += 1;
-                }
+                position = self.touching_end(position, steps);
             }
             return self.parameter_end(next(position), closers, steps);
         }
         None
+    }
+
+    /// The position after the run of special tokens touching one another
+    /// from `index`, its end kept for every position of the run.
+    fn touching_end(&mut self, index: usize, steps: &mut usize) -> usize {
+        if self.touching_ends.is_empty() {
+            self.touching_ends = vec![None; self.tokens.len() + 1];
+        }
+        let mut walked = Vec::new();
+        let mut position = index;
+        let end = loop {
+            if let Some(Some(known)) = self.touching_ends.get(position) {
+                break *known;
+            }
+            let special = matches!(
+                self.kind(position),
+                TokenKind::Equals
+                    | TokenKind::LessThan
+                    | TokenKind::GreaterThan
+                    | TokenKind::Bar
+                    | TokenKind::DoubleBar
+                    | TokenKind::BinarySelector
+            );
+            if !(special && self.touches_previous(position)) {
+                break position;
+            }
+            *steps += 1;
+            walked.push(position);
+            position += 1;
+        };
+        for position in walked {
+            if let Some(slot) = self.touching_ends.get_mut(position) {
+                *slot = Some(end);
+            }
+        }
+        end
     }
 
     /// Whether the token at `index` touches the one before it.
@@ -465,11 +588,12 @@ impl<'tokens> Heads<'tokens> {
                 TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace => {
                     brackets = brackets.saturating_sub(1).max(base);
                 }
+                // A tuple type's elements are separated by `.`; a `;` is a
+                // type operator, as `|` and `/` are.
                 TokenKind::Dot if brackets > base => {}
                 TokenKind::EndOfInput
                 | TokenKind::Equals
                 | TokenKind::Caret
-                | TokenKind::Semicolon
                 | TokenKind::Dot
                 | TokenKind::Class
                 | TokenKind::ColonColonEquals => break true,
