@@ -202,6 +202,32 @@ parameters in one pair of braces look as if they could read them.
   otherwise than it looks (CVE-2021-42574) or that a checkout's line
   endings change.
 
+**Decided with the user on 2026-12-18, the return and the method:**
+
+- **`return` replaces `^`** as the return statement, its meaning
+  unchanged: `return x` ends the method, and in a closure it is the
+  non-local return from the method around it, as `^` is in Newspeak3.
+  `return` is a reserved word of NewspeakNext: as a contextual word,
+  `return foo` at a statement's start would also read as the send `foo`
+  to a variable `return`. The converter refuses or renames a Newspeak3
+  module that uses `return` as a name or a selector.
+- **The return type is written `->`**, after the message pattern:
+  `method at: index <Integer> -> Element { … }`. With it `^` leaves
+  NewspeakNext, each character meaning one thing; `:`, as Kotlin and
+  TypeScript write it, was refused, since a colon already ends a
+  keyword and begins a class side.
+- **Every method begins with `method`**, a contextual word: a keyword
+  at a member's position, where no statement stands, and a name
+  everywhere else, so that a mirror's variable or a selector may still
+  be called `method`, and a method named so is written `method method {
+  … }`. An access modifier stands before it: `private method top -> E {
+  … }`. The reason the user gave is the tools that use the language
+  through the Model Context Protocol: a declaration that begins with a
+  word, as Python's, Ruby's, Kotlin's and Rust's do, is the one a
+  language model writes and searches for reliably, and the editor's
+  recovery resumes at it with certainty. `method` is Newspeak's own
+  word, written out as `class` and `return` are.
+
 ### What decides it
 
 - Every NewspeakNext program stays a program of the same semantics as
