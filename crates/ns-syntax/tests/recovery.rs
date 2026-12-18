@@ -2,8 +2,11 @@
 //! editor shows while a file is typed. Each test asserts that what follows
 //! the error survives, with its name and span.
 
+mod common;
+
+use common::reference_repair::{placed_members, selector, well_formed};
 use indoc::{formatdoc, indoc};
-use ns_syntax::ast::{ClassBody, MessagePattern, Module, SlotDeclaration};
+use ns_syntax::ast::{ClassBody, Module, SlotDeclaration};
 
 fn recovered(source: &str) -> (Module, Vec<String>) {
     let parsed = ns_syntax::parse_for_editor(source);
@@ -13,18 +16,6 @@ fn recovered(source: &str) -> (Module, Vec<String>) {
         .map(|diagnostic| diagnostic.message)
         .collect();
     (parsed.module, messages)
-}
-
-fn selector(pattern: &MessagePattern) -> String {
-    match pattern {
-        MessagePattern::Unary { selector, .. } | MessagePattern::Binary { selector, .. } => {
-            selector.name.clone()
-        }
-        MessagePattern::Keyword { parts, .. } => parts
-            .iter()
-            .map(|part| format!("{}:", part.keyword.name))
-            .collect(),
-    }
 }
 
 fn method_names(body: &ClassBody) -> Vec<String> {
@@ -2037,7 +2028,7 @@ fn class_behind_an_unended_statement_is_kept(modules: Vec<(String, String)>) {
             )
         };
         let module = ns_syntax::parse_for_editor(&source).module;
-        let mut expected: Vec<String> = members_by_place(&module)
+        let mut expected: Vec<String> = placed_members(&module)
             .into_iter()
             .map(|(_, member, _)| member)
             .collect();
@@ -2052,7 +2043,7 @@ fn class_behind_an_unended_statement_is_kept(modules: Vec<(String, String)>) {
                 cases += 1;
                 let inserted = format!("{statement}{class}");
                 let text = replaced(&source, method.close.start, method.close.start, &inserted);
-                let found = members_by_place(&ns_syntax::parse_for_editor(&text).module);
+                let found = placed_members(&ns_syntax::parse_for_editor(&text).module);
                 let class_members: Vec<&str> = found
                     .iter()
                     .filter(|(place, _, _)| place.ends_with("/Foo instance"))
@@ -2171,7 +2162,7 @@ fn damage_keeps_every_other_member(modules: Vec<(String, String)>) {
     for (name, source) in modules {
         assert!(well_formed(&source), "{name} is no well-formed module");
         let module = ns_syntax::parse_for_editor(&source).module;
-        let members = members_by_place(&module);
+        let members = placed_members(&module);
         let tokens = ns_syntax::lex(&source).unwrap_or_else(|_| panic!("{name} lexes"));
         for mut method in methods_of(&module) {
             if !method.in_root {
@@ -2749,7 +2740,7 @@ fn types_left_open_of(source: &str, module: &Module) -> Vec<Damaged> {
         {
             continue;
         }
-        let place = members_by_place(module)
+        let place = placed_members(module)
             .into_iter()
             .find(|(_, _, span)| *span == method.span)
             .map(|(place, _, _)| place)
@@ -2898,7 +2889,7 @@ fn side_level_damage_of(
         }
     }
     let newspeak3 = !source.starts_with("NewspeakNext");
-    let members = members_by_place(module);
+    let members = placed_members(module);
     // A nest past the depth a small text needs moves past the depth guard.
     if members
         .iter()
@@ -3142,7 +3133,7 @@ fn damaged_class_after_method_of(
             class_damages.push((
                 "its instance side emptied".to_string(),
                 vec![(start, end, " ".to_string())],
-                members_by_place(module)
+                placed_members(module)
                     .into_iter()
                     .map(|(_, _, span)| span)
                     .filter(|span| start <= span.start && span.end <= end)
@@ -3294,7 +3285,7 @@ fn replaced(source: &str, start: u32, end: u32, with: &str) -> String {
 /// lost or found in another place -- another class, another side, or as
 /// another kind of member -- or a member the original does not have, for
 /// the damaged text `damaged`. `members` are the original's
-/// (`members_by_place`). A member inside the damaged part is none the text
+/// (`placed_members`). A member inside the damaged part is none the text
 /// must keep; one the text has that starts in the damaged part is that
 /// part's text read as one; and the members `damaged.exempt` names, with
 /// the damaged member itself, may stand anywhere.
@@ -3322,7 +3313,7 @@ fn check_damage(
         damaged.damaged.start <= span.start && span.end <= damaged.damaged.end
     };
     let mut recovered: Vec<Option<(String, String, ns_syntax::Span)>> =
-        members_by_place(&editor.module)
+        placed_members(&editor.module)
             .into_iter()
             .map(Some)
             .collect();
@@ -3368,7 +3359,7 @@ fn check_damage(
     // read is not lost.
     let editor_slots: Vec<(String, ns_syntax::Span)> =
         if damaged.damage.starts_with("without the slot's") {
-            members_by_place(&editor.module)
+            placed_members(&editor.module)
                 .into_iter()
                 .filter(|(_, member, _)| member.starts_with("slot "))
                 .map(|(place, _, span)| (place, span))
@@ -3509,57 +3500,6 @@ fn may_move(original: &str, found: &str, damaged: &str, brackets: Brackets) -> b
     // A class side's member stands, one class out, on the side around
     // its class, an instance side.
     without == found_path && (found_side == side || found_side == "instance")
-}
-
-/// Every member of every class in `module` by the path of the class and
-/// the side holding it, with its kind and name and its span: a method, a
-/// nested class, a lazy slot, and a header's slot, whose place is the
-/// class's header.
-fn members_by_place(module: &Module) -> Vec<(String, String, ns_syntax::Span)> {
-    fn walk(
-        class: &ns_syntax::ast::ClassDeclaration,
-        path: &str,
-        found: &mut Vec<(String, String, ns_syntax::Span)>,
-    ) {
-        let path = format!("{path}/{}", class.name.name);
-        for slot in &class.instance_side.header_slots {
-            found.push((
-                format!("{path} header"),
-                format!("slot {}", slot.name.name),
-                slot.span,
-            ));
-        }
-        let sides = std::iter::once(("instance", &class.instance_side))
-            .chain(class.class_side.iter().map(|side| ("class", side)));
-        for (side, body) in sides {
-            let place = format!("{path} {side}");
-            for member in &body.members {
-                match member {
-                    ns_syntax::ast::Member::Method(method) => {
-                        found.push((
-                            place.clone(),
-                            format!("method {}", selector(&method.pattern)),
-                            method.span,
-                        ));
-                    }
-                    ns_syntax::ast::Member::Class(nested) => {
-                        found.push((
-                            place.clone(),
-                            format!("class {}", nested.name.name),
-                            nested.span,
-                        ));
-                        walk(nested, &path, found);
-                    }
-                    ns_syntax::ast::Member::LazySlot(slot) => {
-                        found.push((place.clone(), format!("lazy {}", slot.name.name), slot.span));
-                    }
-                }
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(&module.root_class, "", &mut found);
-    found
 }
 
 /// A method `methods_of` answers.
@@ -3837,17 +3777,6 @@ fn object_literals(
         });
     }
     literals
-}
-
-/// Whether `parse` accepts `source` but for object literals, each refused
-/// as the gap it is and read whole.
-fn well_formed(source: &str) -> bool {
-    match ns_syntax::parse(source) {
-        Ok(_) => true,
-        Err(diagnostics) => diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.rule == "syntax.gap.object-literal"),
-    }
 }
 
 /// The well-formed modules the damage is made to, NewspeakNext's or
