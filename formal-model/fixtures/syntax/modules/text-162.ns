@@ -1,1 +1,1 @@
-NewspeakNext class A {} { m: p <{:A:: B | R}> { ^p } }
+NewspeakNext class A {} { method m: p <{:A:: B | R}> { ^p } }

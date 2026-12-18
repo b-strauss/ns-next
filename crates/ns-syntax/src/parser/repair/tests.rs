@@ -275,7 +275,7 @@ fn a_closer_inside_a_member_closes_its_group_and_leaves_the_rest_to_the_parser()
     for (source, closer) in [
         ("class A = () ( m = ( [ 1 ) )", ")"),
         ("class A = () ( m = ( ^x ] ) )", ")"),
-        ("NewspeakNext class A {} { m { ^(1 } }", "}"),
+        ("NewspeakNext class A {} { method m { ^(1 } }", "}"),
     ] {
         let (tokens, diagnostics) = repaired(source);
         assert_eq!(tokens, lexed(source), "{source}");
@@ -363,9 +363,9 @@ fn a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus() {
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  m { ^x ifTrue: 1 } }
-                  n { ^2 }
-                  o { ^3 }
+                  method m { ^x ifTrue: 1 } }
+                  method n { ^2 }
+                  method o { ^3 }
                 }
             "},
             "}",
@@ -441,7 +441,7 @@ fn a_stray_closer_after_a_sides_closer_is_the_surplus_one() {
             "the instance side cannot end here",
         ),
         (
-            "NewspeakNext class A {} { class C {} { a { ^1 } } : { b { ^2 } } m ) { ^3 } }",
+            "NewspeakNext class A {} { class C {} { method a { ^1 } } : { method b { ^2 } } m ) { ^3 } }",
             ")",
             0,
             "it closes no open group",
@@ -470,7 +470,7 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
             ")",
         ),
         (
-            "NewspeakNext class A {} { class C {} { : { k { ^3 } } z { ^5 } }",
+            "NewspeakNext class A {} { class C {} { : { method k { ^3 } } method z { ^5 } }",
             "}",
         ),
     ] {
@@ -495,7 +495,7 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
 // spec: syntax.next.type
 #[test]
 fn a_group_left_open_in_a_type_is_left_to_the_parser() {
-    let source = "NewspeakNext class A {} { m: f <{:Integer | Integer> { ^f } n { ^2 } }";
+    let source = "NewspeakNext class A {} { method m: f <{:Integer | Integer> { ^f } n { ^2 } }";
     let (tokens, diagnostics) = repaired(source);
     assert_eq!(tokens, format!("{} ⟨}}⟩", lexed(source)));
     assert_eq!(
@@ -512,13 +512,13 @@ fn a_colon_and_opener_after_a_member_begin_the_class_side() {
     let source = indoc! {"
         NewspeakNext
         class A {} {
-          m { ^1
-        : { make { ^2 } }
+          method m { ^1
+        : { method make { ^2 } }
     "};
     let (tokens, diagnostics) = repaired(source);
     assert_eq!(
         tokens,
-        "NewspeakNext class A { } { m { ^ 1 ⟨}⟩ ⟨}⟩ : { make { ^ 2 } }"
+        "NewspeakNext class A { } { method m { ^ 1 ⟨}⟩ ⟨}⟩ : { method make { ^ 2 } }"
     );
     assert_eq!(
         diagnostics,
@@ -537,14 +537,14 @@ fn a_colon_and_brace_inside_a_block_type_begin_nothing() {
         indoc! {"
             NewspeakNext
             class A {} {
-              m: f <{:{:Integer} | Integer}> { ^f }
-              n { ^2 }
+              method m: f <{:{:Integer} | Integer}> { ^f }
+              method n { ^2 }
             }
         "},
         indoc! {"
             NewspeakNext
             class A {} {
-              m {
+              method m {
                 | g <{:Integer :{:Integer} | Integer}> |
                 ^g
               }
@@ -584,14 +584,14 @@ fn a_class_head_on_a_class_side_closes_the_class_side() {
                 NewspeakNext
                 class A {} {
                   class C {} {
-                    a { ^1 }
+                    method a { ^1 }
                   } : {
-                    b { ^2
+                    method b { ^2
                   }
                   class D {} {
-                    d { ^4 }
+                    method d { ^4 }
                   }
-                  z { ^5 }
+                  method z { ^5 }
                 }
             "},
             "}",
@@ -619,12 +619,12 @@ fn an_interpolation_left_open_closes_at_the_end() {
     let source = indoc! {"
         NewspeakNext
         class A {} {
-          m { ^'a\\(x [ 1
+          method m { ^'a\\(x [ 1
     "};
     let (tokens, diagnostics) = repaired(source);
     assert_eq!(
         tokens,
-        "NewspeakNext class A { } { m { ^ 'a\\( x [ 1 ⟨]⟩ ⟨)'⟩ ⟨}⟩ ⟨}⟩"
+        "NewspeakNext class A { } { method m { ^ 'a\\( x [ 1 ⟨]⟩ ⟨)'⟩ ⟨}⟩ ⟨}⟩"
     );
     assert_eq!(
         diagnostics[1],
@@ -901,20 +901,20 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
         "class A = () ( class B new: x = S new: x ( ) ( ) : ( ) m = ( ) )",
         "class A = () ( class B = p = S foo bar ( ) ( ) m = ( ) )",
         "class A = () ( class B[T] = ( ) ( ) m = ( ) )",
-        "NewspeakNext class A {} { class B extends S with M {} {} m { } }",
-        "NewspeakNext class A {} { class B extends (S) foo with M {} {} m { } }",
-        "NewspeakNext class A {} { class B x: a extends S new: a with M1 m: a {} {} m { } }",
-        "NewspeakNext class A {} { class B[T] extends S {} {} : {} m { } }",
-        "NewspeakNext class A {} { class B[T satisfies U] {} {} m { } }",
+        "NewspeakNext class A {} { class B extends S with M {} {} method m { } }",
+        "NewspeakNext class A {} { class B extends (S) foo with M {} {} method m { } }",
+        "NewspeakNext class A {} { class B x: a extends S new: a with M1 m: a {} {} method m { } }",
+        "NewspeakNext class A {} { class B[T] extends S {} {} : {} method m { } }",
+        "NewspeakNext class A {} { class B[T satisfies U] {} {} method m { } }",
         // A `>` of a clause is an operator, but where it closes a pattern
         // literal; a `<` after `<-:` is an asynchronous binary message's.
         "class A = () ( class B = S > (x) foo ( ) ( ) m = ( ) )",
         "class A = () ( class B = S foo: <_> ( ) ( ) m = ( ) )",
         "class A = () ( class B = S at: x <-: < (y) ( ) ( ) m = ( ) )",
-        "NewspeakNext class A {} { class B extends S > {} with M {} {} m { } }",
-        "NewspeakNext class A {} { class B extends S foo: <_> {} {} m { } }",
+        "NewspeakNext class A {} { class B extends S > {} with M {} {} method m { } }",
+        "NewspeakNext class A {} { class B extends S foo: <_> {} {} method m { } }",
         // A factory's return type and where clause hold no header.
-        "NewspeakNext class A {} { class B x: a ^<T> where { T satisfies U :: receiverType } {} {} m { } }",
+        "NewspeakNext class A {} { class B x: a ^<T> where { T satisfies U :: receiverType } {} {} method m { } }",
         // A later `=` of a clause read without a factory is an operator.
         "class B = self e = (S) ( ) ( )",
         "class A = () ( class B = self e = (S) ( ) ( ) m = ( ) )",
@@ -941,7 +941,7 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
         "class O = () ( class A = p = ( 1 ) ( ) : ( ) m = ( ) )",
         // A binary method's `<` after its access modifier opens no type.
         "class A = () ( public < other = ( ^1 ) m = ( ) )",
-        "NewspeakNext class A {} { public < other { ^1 } m { } }",
+        "NewspeakNext class A {} { public method < other { ^1 } method m { } }",
     ];
     let mut failures = Vec::new();
     let mut checked = 0;
@@ -1074,7 +1074,7 @@ fn a_closer_dropped_for_ending_a_skeleton_group_early_names_that_group() {
     for (source, rule) in [
         ("class A = () ( m = ( x [ 1 ) ] ) )", "syntax.method"),
         (
-            "NewspeakNext class A {} { m { x ( 1 } ) } }",
+            "NewspeakNext class A {} { method m { x ( 1 } ) } }",
             "syntax.next.method",
         ),
     ] {
@@ -1111,19 +1111,24 @@ fn a_closer_dropped_for_ending_a_skeleton_group_early_names_that_group() {
 fn a_member_reaches_to_the_next_member_or_its_sides_closer() {
     for source in [
         "class A = () ( m = ( ^1 ) . n = ( ^2 ) )",
-        "NewspeakNext class A {} { m { ^1 } . n { ^2 } }",
+        "NewspeakNext class A {} { method m { ^1 } . method n { ^2 } }",
     ] {
         let (_, repaired) = run(source);
+        // A NewspeakNext member is named by its pattern after the word
+        // `method` it begins with.
+        let named = |index: usize| {
+            let text = repaired.tokens[index].span.text(source);
+            if source.starts_with("NewspeakNext") && text == "method" {
+                repaired.tokens[index + 1].span.text(source)
+            } else {
+                text
+            }
+        };
         let members: Vec<(&str, &str)> = repaired
             .placed
             .iter()
             .filter(|placement| placement.kind == PlacedKind::Member)
-            .map(|placement| {
-                (
-                    repaired.tokens[placement.start].span.text(source),
-                    repaired.tokens[placement.end].span.text(source),
-                )
-            })
+            .map(|placement| (named(placement.start), named(placement.end)))
             .collect();
         let closer = if source.starts_with("NewspeakNext") {
             "}"
@@ -1197,7 +1202,7 @@ fn the_pass_is_linear() {
     let keyword_message = format!("class A = () ( m = ( ^x {}", "at: 1 ".repeat(8_000));
     let next_open_methods = format!(
         "NewspeakNext\nclass A {{}} {{ {}",
-        "m { ^1 ".repeat(100_000)
+        "method m { ^1 ".repeat(100_000)
     );
     // Each `)` meets the nested side's rule-3 check, whose head test
     // walks into a type no `>` closes.
@@ -1207,7 +1212,7 @@ fn the_pass_is_linear() {
     );
     let next_unclosed_types = format!(
         "NewspeakNext\nclass A {{}} {{ class B {{}} {{ {}",
-        "k: x < ( } ".repeat(4_000)
+        "method k: x < ( } ".repeat(4_000)
     );
     // Every nested class's closers ask what follows it, a member's head
     // with a long keyword pattern among them.
@@ -1257,4 +1262,44 @@ fn the_pass_is_linear() {
         );
         assert!(placed_groups_pair(&repaired));
     }
+}
+
+/// The member placements of `source`, each named by the source's text
+/// from its first token to the token its reach ends at.
+fn member_starts(source: &str) -> Vec<String> {
+    let (_, repaired) = run(source);
+    repaired
+        .placed
+        .iter()
+        .filter(|placement| placement.kind == PlacedKind::Member)
+        .map(|placement| {
+            let start = repaired.tokens[placement.start].span.start as usize;
+            let end = repaired.tokens[placement.end].span.start as usize;
+            source[start..end].trim_end().to_string()
+        })
+        .collect()
+}
+
+/// A NewspeakNext member's head begins with its word -- `method`, after an
+/// access modifier where one stands, `lazy` or `class` and a name -- and a
+/// pattern and a body without the word begin none.
+// spec: syntax.next.class-body
+#[test]
+fn a_newspeak_next_member_head_begins_with_its_word() {
+    assert_eq!(
+        member_starts(
+            "NewspeakNext class A {} { method m { ^1 } private method n { ^2 } lazy l = 3. \
+             class B {} {} }"
+        ),
+        [
+            "method m { ^1 }",
+            "private method n { ^2 }",
+            "lazy l = 3.",
+            "class B {} {}"
+        ]
+    );
+    assert_eq!(
+        member_starts("NewspeakNext class A {} { method m { ^1 } foo { ^2 } }"),
+        ["method m { ^1 } foo { ^2 }"]
+    );
 }

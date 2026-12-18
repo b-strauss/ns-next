@@ -1,1 +1,1 @@
-NewspeakNext class A {} { m { || a ||
+NewspeakNext class A {} { method m { || a ||

@@ -1,1 +1,1 @@
-NewspeakNext class A {} { m { ^[1 2] } }
+NewspeakNext class A {} { method m { ^[1 2] } }

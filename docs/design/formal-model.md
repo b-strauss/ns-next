@@ -344,7 +344,11 @@ Two decisions with the user on 2026-12-11:
   point of its own, is no `object` before a `{` or `extends`
   (`primaryNameNext`'s premise `beginsWithObjectLiteral`), where the PEG
   throws `syntax.gap.object-literal` before the name
-  (`r[syntax.next.unreserved-word]`) -- and its types: the block type in
+  (`r[syntax.next.unreserved-word]`), and a method begins with the word
+  `method` after its access modifier, which commits it, the pattern and
+  the body's `{` labeled `syntax.next.method` (`methodWithModifierNext`,
+  `methodWithoutModifierNext`, `r[syntax.next.method]`) -- and its
+  types: the block type in
   braces and the tuple type in brackets (`blockTypeNext`,
   `tupleTypeNext`, a type factor's `&"{"` and `&"["` swapped,
   `r[syntax.next.type]`), a bound after the word `satisfies`
@@ -2624,7 +2628,7 @@ NewspeakNext text beginning with its language id and a line feed
 (`dialectHeader`), so that both lexers read it in its dialect. Random
 sequences of *atoms* -- a token, a run of whitespace or a comment, each
 spelled concretely -- drawn with Plausible's `Gen` from a catalogue of
-137 read alike in both dialects, for Newspeak3 its `||`, `<:`,
+138 read alike in both dialects, for Newspeak3 its `||`, `<:`,
 `'it''s'` and `"""` besides (`newspeak3Atoms`), and for NewspeakNext 12
 numbers of its own (`nextNumberAtoms`) -- separators in every run of a
 number, each base prefix, `0x0` -- which Newspeak3 reads as several
@@ -2892,10 +2896,10 @@ in a program with neither, a `)` token deleted. No program the walk draws is so 
 such an id selects no dialect, and the text is refused
 (`r[syntax.language-id.unknown]`), so the headers stand among the near
 misses, beside the fixtures that pin each. And every sequence of up to
-three tokens over a reduced alphabet of 43, each token justified in
+three tokens over a reduced alphabet of 44, each token justified in
 its comment (`tokenAlphabet`) -- a name, the pseudo-variables, `lazy`,
 `_`, `where`, NewspeakNext's contextual words `extends`, `with`,
-`object` and `satisfies`, `class` and an access word, a keyword and a setter
+`object`, `satisfies` and `method`, `class` and an access word, a keyword and a setter
 keyword, the literals, the binary selectors and the punctuation that
 is one (`-` for the sign, `<`, `>`, `|` and `||` for the two splits),
 the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` -- one for each class
@@ -2916,13 +2920,13 @@ instance side, each in its dialect's own brackets -- `class a … = ( )
 language id `NewspeakNext` `class a … {} {}`, `class a { … } {}` and
 `class a {} { … }` -- so that no sequence is read in one dialect only,
 since the cases a PEG decides silently are short (the small-scope
-hypothesis; SmallCheck); four tokens would write 43 times as many
+hypothesis; SmallCheck); four tokens would write 44 times as many
 files. The class side's members are the instance side's production,
 and its opening, `) : (` or `} : {`, is a sequence the instance side's
 frame reaches. The gate draws 10,000 programs from a seed fresh at every run,
 which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
-with the near misses and the 569,800 framed sequences into
-`target/formal-model/generated-programs/`, 639,800 files, never
+with the near misses and the 610,155 framed sequences into
+`target/formal-model/generated-programs/`, 680,155 files, never
 committed, and compares 721,200, the code bodies once in each dialect;
 `generate-syntax` exits with status 1 and the gate fails where fewer
 were written than asked, as for the texts. They are compared as the
@@ -2931,13 +2935,13 @@ the texts, by the plugin's `lexerComparisonTest`, to which
 `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-17: 10,000 programs from 16,237 drafts, 3,397
-headed by `Newspeak3`, 3,286 by `NewspeakNext` and 3,317 by none, and
-60,000 near misses, the 569,800 sequences, 721,200 compared, 49,314
-accepted and 671,886 refused, the counts varying with the seed; no
-disagreement. The programs' writing took 84 seconds on the development
-machine, their comparison 71, and the plugin's one run over the texts
-and the programs 70.
+The last run, on 2026-12-18: 10,000 programs from 16,497 drafts, 3,319
+headed by `Newspeak3`, 3,338 by `NewspeakNext` and 3,343 by none, and
+60,000 near misses, the 610,155 sequences, 767,320 compared, 53,781
+accepted and 713,539 refused, the counts varying with the seed; no
+disagreement. The programs' writing took 99 seconds on the development
+machine, their comparison 81, and the plugin's one run over the texts
+and the programs 74.
 The runs before it
 found the defects of `ns-syntax` the book's grammar named -- a refusal
 under another rule than the one its PEG meets first, a text accepted

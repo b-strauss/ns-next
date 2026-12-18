@@ -128,7 +128,7 @@ impl<'tokens> Heads<'tokens> {
     }
 
     /// Whether the token at `index` is the identifier `word`.
-    fn is_word(&self, index: usize, word: &str) -> bool {
+    pub(super) fn is_word(&self, index: usize, word: &str) -> bool {
         self.tokens.get(index).is_some_and(|token| {
             token.kind == TokenKind::Identifier && token.span.text(self.source) == word
         })
@@ -187,9 +187,10 @@ impl<'tokens> Heads<'tokens> {
 
     /// Whether a member of a side starts at `index` by the side level's
     /// token test: a nested class's head, a lazy slot's prefix, or
-    /// `[access] pattern` followed by Newspeak3's `=` or NewspeakNext's
-    /// `{` -- the pattern's types, a return type and a where clause
-    /// included -- the closers between its tokens read past.
+    /// Newspeak3's `[access] pattern` followed by its `=`, NewspeakNext's
+    /// `[access] method pattern` followed by its `{` -- the pattern's
+    /// types, a return type and a where clause included -- the closers
+    /// between its tokens read past.
     pub(super) fn member_head_at(
         &mut self,
         index: usize,
@@ -226,12 +227,17 @@ impl<'tokens> Heads<'tokens> {
                 Some(next(position))
             } else if let Some(name) = self.lazy_prefix_name(index, next) {
                 Some(name)
+            } else if self.dialect == Dialect::NewspeakNext {
+                // `[access] method pattern … {` (`r[syntax.next.method]`):
+                // without the word no method begins.
+                if self.is_word(position, "method") {
+                    self.method_head_at(next(position), closers, steps)
+                        .map(|opener| opener.saturating_sub(1))
+                } else {
+                    None
+                }
             } else {
                 self.method_head_at(position, closers, steps)
-                    .map(|opener| match self.dialect {
-                        Dialect::Newspeak3 => opener,
-                        Dialect::NewspeakNext => opener.saturating_sub(1),
-                    })
             }
         };
         if let Some(slot) = self.heads.get_mut(index) {

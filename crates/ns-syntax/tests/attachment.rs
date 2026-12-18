@@ -553,3 +553,31 @@ fn a_comment_beside_a_cascades_semicolon_trails_the_message_before_it() {
     }
     assert_eq!(before.without_positions(), after.without_positions());
 }
+
+/// A comment above a NewspeakNext method's word attaches to the method,
+/// whose span starts at the word.
+// spec: syntax.next.method
+#[test]
+fn a_comment_above_method_attaches_to_the_method() {
+    let source = indoc! {"
+        NewspeakNext
+        class A {} {
+          /// doc
+          method foo { }
+        }
+    "};
+    let module = parsed(source);
+    let method = module
+        .root_class
+        .instance_side
+        .methods()
+        .next()
+        .expect("foo");
+    assert_eq!(method.comments.len(), 1);
+    assert_eq!(method.comments[0].anchor, Anchor::Before);
+    assert_eq!(lines_of(&method.comments[0]), [" doc"]);
+    assert_eq!(
+        method.span.start as usize,
+        source.find("method foo").expect("the method")
+    );
+}

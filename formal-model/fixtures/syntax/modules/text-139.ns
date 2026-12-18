@@ -1,1 +1,1 @@
-NewspeakNext class A {} { m { ^object extends P {} {} } }
+NewspeakNext class A {} { method m { ^object extends P {} {} } }

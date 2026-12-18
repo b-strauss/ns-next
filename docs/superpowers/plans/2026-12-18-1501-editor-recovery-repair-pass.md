@@ -74,9 +74,9 @@ A class R reads also carries its skeleton state: `Head` → `Header` open → `A
 - closing the groups open inside a type at its last `>` (`type_closes`' `close_top(Before::Closer(">"))`).
 
 **Rule 2 -- certain member evidence.** A head is certain when no statement can hold it:
-- *NewspeakNext, by tokens*: a `{` whose preceding token ends a message pattern -- an identifier other than a contextual `object`, `extends` or `with` (`r[syntax.next.unreserved-word]`'s two-token decisions), or the `>` closing a pattern's type annotation -- and `class` followed by an identifier.
+- *NewspeakNext, by tokens*: `[accessModifier] method`, a message pattern, an optional return type, an optional where clause and `{` (`r[syntax.next.method]`, the main plan's Task 17b), and `class` followed by an identifier. `name {` without the word is no evidence, nor is `method foo` before no `{`, a statement sending `foo` to a variable `method`.
 - *Newspeak3, bottom up*: when a `(` group `G` closes (by its own closer or a synthetic one) and its opener follows `=` after a message pattern (a return type `^<T>` allowed between), the head is certain if `G`'s top level is empty, begins with `|`, holds a `.`, holds a `^` at a statement's start (`G`'s first token or after a `.`), or holds a certain head. Also, a `(` opening directly after the `)` of a group whose opener followed `class Name [pattern] = [clause]` makes that class head certain.
-- *The head's start* is the shortest message-pattern suffix before the `=` (Newspeak3) or the `{` (NewspeakNext) whose preceding token can end what stands before it: an identifier, a literal, a closer, a `.`, an opener, or a `|` closing a section that a leading `|` of the same group opened. The suffixes are tried in this order: unary `name`, then binary `operator name [<T>]`, then keyword suffixes `(keyword name [<T>])+`, each starting at a keyword.
+- *The head's start*, NewspeakNext's, is its `method`, or the access modifier directly before it, with no walk back. Newspeak3's is the shortest message-pattern suffix before the `=` whose preceding token can end what stands before it: an identifier, a literal, a closer, a `.`, an opener, or a `|` closing a section that a leading `|` of the same group opened. The suffixes are tried in this order: unary `name`, then binary `operator name [<T>]`, then keyword suffixes `(keyword name [<T>])+`, each starting at a keyword.
   - An access modifier before the pattern belongs to the head only where the token before the modifier cannot end what stands before it.
   - With no such suffix there is no evidence.
   - `^1 +` above `second = ( ^2 )` starts at `+`; `^x foo: a` above `bar: b = ( ^2 )` starts at `bar:`.
@@ -96,7 +96,7 @@ A class R reads also carries its skeleton state: `Head` → `Header` open → `A
   - After the instance side's closer, `:` and an opener (the class side), or the end of input. For a nested class, also a member head of the enclosing side or that side's closer.
   - After the class side's closer, the same but the `:`.
   - A side's or header's closer followed by anything else is surplus and dropped.
-  - The member-head test here is the side level's token test (Newspeak3 `[access] class Name`, a lazy slot's prefix, `[access] pattern =`; NewspeakNext `[access] class Name`, a lazy slot's prefix, `[access] pattern {`), decided once per position and kept.
+  - The member-head test here is the side level's token test (Newspeak3 `[access] class Name`, a lazy slot's prefix, `[access] pattern =`; NewspeakNext `[access] class Name`, a lazy slot's prefix, `[access] method pattern {`), decided once per position and kept.
 - *Where a class side begins.* `:` followed by an opener begins the class side of the innermost class whose instance side is open, provided the `:` neither follows an opener other than a side's nor stands in a block type's parameters. The groups above that instance side and the instance side itself close before the `:` if `missing` covers them, and the opener opens the class side. Inside a block type, `<{:{:Integer} | Integer}>`, nothing happens.
 - *Class sides hold methods only.* A class head or a lazy slot's prefix at a class side's member level closes the class side before it, if `missing` covers it.
 
@@ -176,7 +176,7 @@ Each is a test. Only a breach of one is a defect, and a disagreement with the re
 
 - Branch `feature/newspeaknext-syntax`; every commit is work in progress until the pull request's checks pass; nothing is pushed. New commits only on top of 17fc4cca: no reset, no rebase, no amend.
 - Newspeak3 `parse` output (module or every diagnostic, spans, messages, rules, order) stays byte-identical to 3757a98d's.
-- NewspeakNext `parse` trees and first diagnostics stay unchanged (equal to 3757a98d's and to 17fc4cca's); its later diagnostics are measured and judged in the task's report, never changed silently.
+- NewspeakNext `parse` trees and first diagnostics stay unchanged (equal to 3757a98d's and to 17fc4cca's until the main plan's Task 17b, and from 17b on to 17b's last commit's); its later diagnostics are measured and judged in the task's report, never changed silently.
 - Contract A (the user, 2026-12-18): the promises above are the only defects. The minimal-cost reference is a measuring instrument: no test fails on a disagreement with it as such, and a task that changes R or the parser's local repair records the measuring run's figures in its report.
 - Decision 16 holds for `parse_for_editor` and for the language server's incremental entry.
 - Time linear in the source on the editor path: no speculation, no budget, no memo keyed by context, no depth-guard cut of a speculation. The parser's own `MAX_DEPTH` guard (`r[syntax.nesting-limit]`) stays.

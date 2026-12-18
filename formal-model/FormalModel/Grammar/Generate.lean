@@ -893,9 +893,11 @@ def tokenAlphabet : List Atom :=
   -- `with`, which begins a mixin application or is a clause's unary
   -- message before a `{`, `object`, which begins an object literal
   -- before a `{` or `extends`, and `satisfies`, a bound's word after a
-  -- type parameter's name.
+  -- type parameter's name; and `method`, which begins a method after its
+  -- access modifier, `method a {` three tokens in the instance side.
   tokenAtomOf .identifier "extends" ++ tokenAtomOf .identifier "with" ++
   tokenAtomOf .identifier "object" ++ tokenAtomOf .identifier "satisfies" ++
+  tokenAtomOf .identifier "method" ++
   -- `class`, which begins a class declaration and may be a language id.
   tokenAtomOf .classWord "class" ++
   -- An access modifier, the three read alike.
@@ -928,7 +930,7 @@ def tokenAlphabet : List Atom :=
 /-- The alphabet's size, which `docs/design/formal-model.md` and
 `xtask/src/generated_programs.rs` state: a token added or removed fails
 this line, so that both are corrected with it. -/
-theorem tokenAlphabet_length : tokenAlphabet.length = 43 := by decide +kernel
+theorem tokenAlphabet_length : tokenAlphabet.length = 44 := by decide +kernel
 
 /-- Where an exhaustive sequence stands: a code body alone, which the run
 reads in each dialect, or in a module of each dialect -- headed by no

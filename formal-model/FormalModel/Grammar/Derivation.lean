@@ -1192,20 +1192,22 @@ inductive Derives :
           .token .rightParenthesis] input rest children)
       (noModifier : beginsWithAccessModifier input = false) :
       Derives .newspeak3 .method input rest (.node .method 0 children)
-  /-- `method → accessModifier messagePattern "{" codeBody "}"`, in
-  NewspeakNext (`r[syntax.next.method]`). -/
+  /-- `method → accessModifier "method" messagePattern "{" codeBody "}"`,
+  in NewspeakNext, the contextual word after the access modifier
+  (`r[syntax.next.method]`). -/
   | methodWithModifierNext {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems .newspeakNext
-        [.terminal .accessModifier, .rule .messagePattern, .token .leftBrace,
+        [.terminal .accessModifier, .word "method", .rule .messagePattern, .token .leftBrace,
           .rule .codeBody, .token .rightBrace] input rest children) :
       Derives .newspeakNext .method input rest (.node .method 0 children)
-  /-- `method → !accessModifier messagePattern "{" codeBody "}"`, in
-  NewspeakNext, as Newspeak3's. -/
+  /-- `method → !accessModifier "method" messagePattern "{" codeBody
+  "}"`, in NewspeakNext, as Newspeak3's. -/
   | methodWithoutModifierNext {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems .newspeakNext
-        [.rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace]
+        [.word "method", .rule .messagePattern, .token .leftBrace, .rule .codeBody,
+          .token .rightBrace]
         input rest children)
       (noModifier : beginsWithAccessModifier input = false) :
       Derives .newspeakNext .method input rest (.node .method 0 children)

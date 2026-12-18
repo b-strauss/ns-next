@@ -1513,24 +1513,64 @@ theorem where_argument_radix_refused :
   rintro ⟨unrefused⟩
   exact unrefused ⟨.literalNumber⟩ (.here (by decide))
 
-/-- The terminals of `foo = { }`. -/
+/-- The terminals of `method foo = { }`. -/
 def nextMethodEqualsTokens : List GrammarToken :=
-  [⟨.identifier, "foo", 0, 3, false⟩,
-    ⟨.equals, "=", 4, 5, false⟩,
-    ⟨.leftBrace, "{", 6, 7, false⟩,
-    ⟨.rightBrace, "}", 8, 9, false⟩,
-    ⟨.endOfInput, "", 9, 9, true⟩]
+  [⟨.identifier, "method", 0, 6, false⟩,
+    ⟨.identifier, "foo", 7, 10, false⟩,
+    ⟨.equals, "=", 11, 12, false⟩,
+    ⟨.leftBrace, "{", 13, 14, false⟩,
+    ⟨.rightBrace, "}", 15, 16, false⟩,
+    ⟨.endOfInput, "", 16, 16, true⟩]
 
 /-- A NewspeakNext method takes no `=` before its body
-(`r[syntax.next.method]`): `foo = { }` is no member of an instance side,
-`foo` a unary pattern followed by `=` where the body's `{` must stand,
-and neither a lazy slot nor a nested class begins so. The instance side
-derives none of it. -/
+(`r[syntax.next.method]`): `method foo = { }` is no member of an
+instance side, `foo` a unary pattern followed by `=` where the body's
+`{` must stand, and neither a lazy slot nor a nested class begins so.
+The instance side derives none of it. -/
 -- spec: syntax.next.method
 theorem next_method_takes_no_equals (rest : List GrammarToken) (tree : DerivationTree)
     (derivation : Derives .newspeakNext .instanceSide nextMethodEqualsTokens rest tree) :
     rest = nextMethodEqualsTokens := by
   unfold nextMethodEqualsTokens at derivation ⊢
+  refute_derivation
+
+/-- The terminals of `foo { }`. -/
+def nextMethodWithoutWordTokens : List GrammarToken :=
+  [⟨.identifier, "foo", 0, 3, false⟩,
+    ⟨.leftBrace, "{", 4, 5, false⟩,
+    ⟨.rightBrace, "}", 6, 7, false⟩,
+    ⟨.endOfInput, "", 7, 7, true⟩]
+
+/-- Without its word no NewspeakNext method begins
+(`r[syntax.next.method]`): `foo { }` is no member of an instance side,
+and the instance side derives none of it. -/
+-- spec: syntax.next.method
+-- spec: syntax.next.class-body
+theorem next_member_without_word_is_no_member (rest : List GrammarToken)
+    (tree : DerivationTree)
+    (derivation : Derives .newspeakNext .instanceSide nextMethodWithoutWordTokens rest tree) :
+    rest = nextMethodWithoutWordTokens := by
+  unfold nextMethodWithoutWordTokens at derivation ⊢
+  refute_derivation
+
+/-- The terminals of `method private foo { }`. -/
+def nextModifierAfterWordTokens : List GrammarToken :=
+  [⟨.identifier, "method", 0, 6, false⟩,
+    ⟨.privateWord, "private", 7, 14, false⟩,
+    ⟨.identifier, "foo", 15, 18, false⟩,
+    ⟨.leftBrace, "{", 19, 20, false⟩,
+    ⟨.rightBrace, "}", 21, 22, false⟩,
+    ⟨.endOfInput, "", 22, 22, true⟩]
+
+/-- The access modifier stands before the word `method`, never after it
+(`r[syntax.next.method]`): `method private foo { }` is no member of an
+instance side, and the instance side derives none of it. -/
+-- spec: syntax.next.method
+theorem next_modifier_after_word_is_no_member (rest : List GrammarToken)
+    (tree : DerivationTree)
+    (derivation : Derives .newspeakNext .instanceSide nextModifierAfterWordTokens rest tree) :
+    rest = nextModifierAfterWordTokens := by
+  unfold nextModifierAfterWordTokens at derivation ⊢
   refute_derivation
 
 /-- The terminals of `[1 2]`. -/

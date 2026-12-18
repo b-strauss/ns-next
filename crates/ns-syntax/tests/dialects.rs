@@ -58,7 +58,7 @@ const BODY_NEXT: &str = indoc! {"
     class Root usingPlatform: platform {
       | count ::= 0. |
     } {
-      public run {
+      public method run {
         | total ::= 0. |
         1 to: 3 do: {:index | total:: total + index}.
         ^ total + count
@@ -453,7 +453,7 @@ fn a_newspeaknext_module_parses_its_numbers() {
     let source = indoc! {"
         NewspeakNext
         class Root {} {
-          public run {
+          public method run {
             ^ [1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 2.5e1_0]
           }
         }
@@ -462,7 +462,7 @@ fn a_newspeaknext_module_parses_its_numbers() {
     let refused = ns_syntax::parse(indoc! {"
         NewspeakNext
         class Root {} {
-          public run {
+          public method run {
             ^ 4_0r1
           }
         }
@@ -1182,7 +1182,7 @@ fn same_tree(next: &str, newspeak3: &str) {
 fn in_a_method(dialect: Dialect, statements: &str) -> String {
     match dialect {
         Dialect::Newspeak3 => format!("m = ( {statements} )"),
-        Dialect::NewspeakNext => format!("m {{ {statements} }}"),
+        Dialect::NewspeakNext => format!("method m {{ {statements} }}"),
     }
 }
 
@@ -1201,7 +1201,7 @@ fn same_statements(next: &str, newspeak3: &str) {
 #[test]
 fn a_class_body_is_three_groups_in_braces() {
     same_tree(
-        "class Inner { | a = 1. | a } { m { ^a } } : { make { ^self new } }",
+        "class Inner { | a = 1. | a } { method m { ^a } } : { method make { ^self new } }",
         "class Inner = ( | a = 1. | a ) ( m = ( ^a ) ) : ( make = ( ^self new ) )",
     );
     same_tree(
@@ -1213,9 +1213,9 @@ fn a_class_body_is_three_groups_in_braces() {
         class Root {
           | count ::= 0. |
         } {
-          public count { ^count }
+          public method count { ^count }
         } : {
-          public make { ^self new }
+          public method make { ^self new }
         }
     "});
     assert_eq!(module.root_class.instance_side.members.len(), 1);
@@ -1226,10 +1226,10 @@ fn a_class_body_is_three_groups_in_braces() {
 // spec: syntax.next.method
 #[test]
 fn a_method_body_stands_in_braces_after_its_pattern() {
-    same_tree("foo { ^1 }", "foo = ( ^1 )");
-    same_tree("at: i put: v { }", "at: i put: v = ( )");
+    same_tree("method foo { ^1 }", "foo = ( ^1 )");
+    same_tree("method at: i put: v { }", "at: i put: v = ( )");
     same_tree(
-        "public + other ^<Integer> { | t | t:: other. ^t }",
+        "public method + other ^<Integer> { | t | t:: other. ^t }",
         "public + other ^<Integer> = ( | t | t:: other. ^t )",
     );
 }
@@ -1402,12 +1402,12 @@ fn an_editor_keeps_the_name_of_a_half_written_newspeaknext_header() {
 #[test]
 fn class_before_a_brace_names_a_method_and_before_a_name_a_class() {
     same_tree(
-        "class { ^1 } class Inner { } { }",
+        "method class { ^1 } class Inner { } { }",
         "class = ( ^1 ) class Inner = ( ) ( )",
     );
-    same_tree("public class { ^2 }", "public class = ( ^2 )");
-    same_tree("lazy { ^3 }", "lazy = ( ^3 )");
-    same_tree("class: x { ^x }", "class: x = ( ^x )");
+    same_tree("public method class { ^2 }", "public class = ( ^2 )");
+    same_tree("method lazy { ^3 }", "lazy = ( ^3 )");
+    same_tree("method class: x { ^x }", "class: x = ( ^x )");
 }
 
 /// In the class header `extends` before a `{` is the factory's unary
@@ -1473,7 +1473,7 @@ fn object_is_a_name_where_it_begins_no_object_literal() {
     same_statements("object foo", "object foo");
     same_statements("^x at: object", "^x at: object");
     same_statements("object foo: object. ^object", "object foo: object. ^object");
-    same_tree("object { ^object }", "object = ( ^object )");
+    same_tree("method object { ^object }", "object = ( ^object )");
     same_class(
         "class A { | object = 1. | } { }",
         "class A = ( | object = 1. | ) ( )",
@@ -1508,11 +1508,11 @@ fn a_type_parameters_bound_follows_satisfies() {
 #[test]
 fn a_where_clauses_bound_follows_satisfies() {
     same_tree(
-        "m ^<E> where { E satisfies B:: arg 1 } { ^nil }",
+        "method m ^<E> where { E satisfies B:: arg 1 } { ^nil }",
         "m ^<E> where { E <: B:: arg 1 } = ( ^nil )",
     );
     same_tree(
-        "m ^<E> where { E satisfies A | B :: arg 1, R:: receiverType } { ^nil }",
+        "method m ^<E> where { E satisfies A | B :: arg 1, R:: receiverType } { ^nil }",
         "m ^<E> where { E <: A | B :: arg 1, R:: receiverType } = ( ^nil )",
     );
 }
@@ -1522,17 +1522,17 @@ fn a_where_clauses_bound_follows_satisfies() {
 // spec: syntax.next.type
 #[test]
 fn a_tuple_type_is_bracketed_and_a_block_type_braced() {
-    same_tree("m ^<[A. B]> { ^nil }", "m ^<{A. B}> = ( ^nil )");
-    same_tree("m ^<[]> { ^nil }", "m ^<{}> = ( ^nil )");
-    same_tree("m ^<{:A | R}> { ^nil }", "m ^<[:A | R]> = ( ^nil )");
+    same_tree("method m ^<[A. B]> { ^nil }", "m ^<{A. B}> = ( ^nil )");
+    same_tree("method m ^<[]> { ^nil }", "m ^<{}> = ( ^nil )");
+    same_tree("method m ^<{:A | R}> { ^nil }", "m ^<[:A | R]> = ( ^nil )");
     same_tree(
-        "m ^<{:Class:Symbol}> { ^nil }",
+        "method m ^<{:Class:Symbol}> { ^nil }",
         "m ^<[:Class:Symbol]> = ( ^nil )",
     );
-    same_tree("m ^<{R}> { ^nil }", "m ^<[R]> = ( ^nil )");
-    same_tree("m ^<{}> { ^nil }", "m ^<[]> = ( ^nil )");
+    same_tree("method m ^<{R}> { ^nil }", "m ^<[R]> = ( ^nil )");
+    same_tree("method m ^<{}> { ^nil }", "m ^<[]> = ( ^nil )");
     same_tree(
-        "m: x <List[{:[A. B] | R}]> { | t <[{}. JS Array[E]]> | ^x }",
+        "method m: x <List[{:[A. B] | R}]> { | t <[{}. JS Array[E]]> | ^x }",
         "m: x <List[[:{A. B} | R]]> = ( | t <{[]. JS Array[E]}> | ^x )",
     );
 }
@@ -1546,7 +1546,7 @@ fn a_closing_angle_stands_apart() {
         "class Inner { | count <Integer> = 1. | } { }",
         "class Inner = ( | count <Integer>= 1. | ) ( )",
     );
-    same_tree("m { | t <T> | ^t }", "m = ( | t <T>| ^t )");
+    same_tree("method m { | t <T> | ^t }", "m = ( | t <T>| ^t )");
     same_statements("^<x: <y: 1> >", "^<x: <y: 1>>");
     same_statements("^<x: <y: <z: 1> > >", "^<x: <y: <z: 1>>>");
 }
@@ -1590,9 +1590,9 @@ fn a_newspeaknext_simultaneous_section_is_delimited_by_the_token_double_bar() {
 // spec: syntax.next.method
 #[test]
 fn a_newspeaknext_binary_method_may_be_named_by_bars() {
-    same_tree("| other { ^other }", "| other = ( ^other )");
-    same_tree("|| other { ^other }", "|| other = ( ^other )");
-    same_tree("||| other { ^other }", "||| other = ( ^other )");
+    same_tree("method | other { ^other }", "| other = ( ^other )");
+    same_tree("method || other { ^other }", "|| other = ( ^other )");
+    same_tree("method ||| other { ^other }", "||| other = ( ^other )");
     same_statements("^a || b ||| c | d", "^a || b ||| c | d");
 }
 
@@ -1689,7 +1689,7 @@ fn a_module_reads_an_interpolation() {
     let module = parsed(indoc! {r#"
         NewspeakNext
         class Root {} {
-          greet: name {
+          method greet: name {
             ^"hello \(name , '!') and \(1 + 2)".
           }
         }
@@ -1749,7 +1749,7 @@ fn an_object_literal_is_refused_where_it_begins() {
     for statements in [
         "^object { } { }",
         "^object extends P with M { } { }",
-        "^object extends P new: 1 { | a = 1. | } { m { ^a } } : { }",
+        "^object extends P new: 1 { | a = 1. | } { method m { ^a } } : { }",
     ] {
         let body = in_a_method(Dialect::NewspeakNext, statements);
         let source = format!("NewspeakNext\nclass Root {{}} {{\n{body}\n}}\n");
@@ -1762,4 +1762,40 @@ fn an_object_literal_is_refused_where_it_begins() {
     }
     // `object` alone is a name.
     same_statements("^object", "^object");
+}
+
+/// Every NewspeakNext method begins with the contextual word `method`,
+/// after its access modifier: an instance side's, a class side's, and one
+/// named `method`, `class` or `lazy`.
+// spec: syntax.next.method
+// spec: syntax.next.unreserved-word
+#[test]
+fn a_newspeaknext_method_begins_with_method() {
+    same_tree("method foo { ^1 }", "foo = ( ^1 )");
+    same_tree(
+        "private method top ^<E> { ^nil }",
+        "private top ^<E> = ( ^nil )",
+    );
+    same_tree("method method { }", "method = ( )");
+    same_tree("method class { ^1 }", "class = ( ^1 )");
+    same_tree("method lazy { ^1 }", "lazy = ( ^1 )");
+    same_tree(
+        "class A {} {} : { method new: x { ^self } }",
+        "class A = () () : ( new: x = ( ^self ) )",
+    );
+}
+
+/// Away from a member's start `method` is a name: a slot, a statement's
+/// receiver, a lazy slot's and a nested class's name, a variable read and
+/// a symbol.
+// spec: syntax.next.method
+// spec: syntax.next.unreserved-word
+#[test]
+fn method_is_a_name_away_from_a_members_start() {
+    same_tree(
+        "class A { | method = 1. | method foo. } { lazy method = 2. class method {} {} \
+         method m { ^method + #method size } }",
+        "class A = ( | method = 1. | method foo. ) ( lazy method = 2. class method = () () \
+         m = ( ^method + #method size ) )",
+    );
 }

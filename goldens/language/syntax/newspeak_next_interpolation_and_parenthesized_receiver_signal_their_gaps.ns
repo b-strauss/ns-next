@@ -19,20 +19,20 @@ class InterpolationRuns {
 
   class Mixed extends Base with (self increment) Mixin {} {}
 
-  public increment {
+  public method increment {
     count:: count + 1.
     ^self.
   }
 
-  public describe {
+  public method describe {
     ^'count \(self increment count) and \(count)'.
   }
 
-  public neverRun {
+  public method neverRun {
     ^Wrapped new , 'a\(count)b'.
   }
 
-  public main: platform args: arguments {
+  public method main: platform args: arguments {
     |
       transcript = platform transcript.
     |

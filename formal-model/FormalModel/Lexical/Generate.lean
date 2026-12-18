@@ -178,7 +178,7 @@ def wordAtoms : List Atom :=
     tokenAtom .identifier "returnType" .word, tokenAtom .identifier "Newspeak3" .word,
     tokenAtom .identifier "NewspeakNext" .word, tokenAtom .identifier "extends" .word,
     tokenAtom .identifier "with" .word, tokenAtom .identifier "object" .word,
-    tokenAtom .identifier "satisfies" .word,
+    tokenAtom .identifier "satisfies" .word, tokenAtom .identifier "method" .word,
     tokenAtom .classWord "class" .word, tokenAtom .publicWord "public" .word,
     tokenAtom .protectedWord "protected" .word, tokenAtom .privateWord "private" .word,
     tokenAtom .symbol "#a" .word, tokenAtom .symbol "#class" .word,
@@ -378,7 +378,7 @@ set_option maxRecDepth 4096 in
 /-- The catalogue's size, which `docs/design/formal-model.md` states
 ("The differential run"): an atom added or removed fails this line, so
 that the document is corrected with it. -/
-theorem catalogue_length : catalogue.length = 137 := rfl
+theorem catalogue_length : catalogue.length = 138 := rfl
 
 /-- The atoms a generated sequence of `dialect` is drawn from: the
 catalogue, read alike in both dialects, and each dialect's own besides:

@@ -460,6 +460,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         let _ = self.parse_access_modifier();
+        let _ = self.eat_method_word();
         let _ = self.parse_message_pattern();
         let brackets = self.dialect.brackets();
         if brackets.equals_before_body {
@@ -743,7 +744,40 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_method_declaration(&mut self) -> Option<MethodDeclaration> {
         let start = self.current().span;
         let access = self.parse_access_modifier();
-        let (pattern, types) = self.parse_message_pattern();
+        let (pattern, types) = if self.dialect == Dialect::NewspeakNext {
+            // `method (NewspeakNext) ← [accessModifier] "method"
+            // messagePattern^syntax.next.method "{"^syntax.next.method
+            // codeBody "}"^syntax.next.method` (`r[syntax.next.method]`):
+            // the word commits the member, so a pattern that fails without
+            // a label of its own is refused under the method's rule.
+            if !self.eat_method_word() {
+                let token = self.current();
+                self.push_refusal(
+                    token.span,
+                    &format!(
+                        "expected the word `method` before a method's pattern, found {}",
+                        self.found(token)
+                    ),
+                    "syntax.next.method",
+                );
+            }
+            let checkpoint = self.checkpoint();
+            let (pattern, types) = self.parse_message_pattern();
+            if self.first_failure_throws(checkpoint) == Some(false)
+                && let Some(index) =
+                    (checkpoint.diagnostics..self.diagnostics.len()).find(|index| {
+                        let diagnostic = &self.diagnostics[*index];
+                        diagnostic.severity == crate::diagnostic::Severity::Error
+                            && !super::is_condition(diagnostic)
+                    })
+            {
+                self.plain_failures.retain(|plain| *plain != index);
+                self.diagnostics[index].rule = "syntax.next.method";
+            }
+            (pattern, types)
+        } else {
+            self.parse_message_pattern()
+        };
         let brackets = self.dialect.brackets();
         if brackets.equals_before_body {
             self.expect(
@@ -2199,6 +2233,21 @@ impl<'a> Parser<'a> {
             && kind_at(class_position + 1).is_some_and(super::is_name)
     }
 
+    /// Consumes the word `method` that begins a NewspeakNext method after
+    /// its access modifier (`r[syntax.next.method]`), and answers whether
+    /// it stood there; in Newspeak3, which writes no such word, it
+    /// consumes nothing and answers `true`.
+    fn eat_method_word(&mut self) -> bool {
+        if self.dialect != Dialect::NewspeakNext {
+            return true;
+        }
+        let word = self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "method";
+        if word {
+            self.bump();
+        }
+        word
+    }
+
     fn at_lazy_word(&self, position: usize) -> bool {
         self.tokens
             .get(position)
@@ -2407,10 +2456,21 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Parser::looks_like_method`] where `throwing_counts`, otherwise
-    /// [`Parser::at_derived_method_head`].
+    /// [`Parser::at_derived_method_head`]. In NewspeakNext the word
+    /// `method` after the optional access modifier commits the member
+    /// (`r[syntax.next.method]`): without it no method begins, and with
+    /// it a method does, whatever its pattern does, but for a recovery's
+    /// member start, which asks the pattern and the `{` to derive too.
     fn method_head(&mut self, throwing_counts: bool) -> bool {
         let checkpoint = self.checkpoint();
         self.parse_access_modifier();
+        if self.dialect == Dialect::NewspeakNext {
+            let word = self.eat_method_word();
+            if !word || throwing_counts {
+                self.restore(checkpoint);
+                return word;
+            }
+        }
         let (pattern, _) = self.parse_message_pattern();
         let is_method = match self.first_failure_throws(checkpoint) {
             Some(throws) => throwing_counts && throws,

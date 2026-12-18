@@ -461,9 +461,10 @@ fn member(dialect: Dialect, member: &Member) -> Document {
     }
 }
 
-/// `[access] pattern [^<Type>] = (` on one line when it fits, `{` without
-/// the `=` in NewspeakNext; otherwise every keyword after the first on its
-/// own continuation line.
+/// `[access] pattern [^<Type>] = (` on one line when it fits, `[access]
+/// method pattern … {` in NewspeakNext, the word after the access
+/// modifier and no `=` (`r[syntax.next.method]`); otherwise every keyword
+/// after the first on its own continuation line.
 fn method_declaration(dialect: Dialect, method: &MethodDeclaration) -> Document {
     let mut tokens = OwnTokens::new(&method.comments);
     let mut first = Vec::new();
@@ -472,10 +473,16 @@ fn method_declaration(dialect: Dialect, method: &MethodDeclaration) -> Document 
         first.push(text(access_word(access)));
         first.push(text(" "));
     }
+    let word = dialect == Dialect::NewspeakNext;
+    if word {
+        first.push(tokens.next());
+        first.push(text("method"));
+        first.push(text(" "));
+    }
     let (before_first, parts) = pattern_parts(dialect, &method.pattern, &mut tokens, false);
-    // The comments before the pattern follow the access modifier, before
-    // the space.
-    if method.access.is_some() {
+    // The comments before the pattern follow the access modifier or the
+    // word, before the space.
+    if method.access.is_some() || word {
         first.insert(first.len() - 1, before_first);
     } else {
         first.push(before_first);

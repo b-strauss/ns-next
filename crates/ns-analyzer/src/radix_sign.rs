@@ -241,7 +241,7 @@ mod tests {
         let text = indoc! {"
             NewspeakNext
             class Module {} {
-              public value: x {
+              public method value: x {
                 ^'a\\(x)' -16r1F.
               }
             }
@@ -271,7 +271,7 @@ mod tests {
         let text = indoc! {"
             NewspeakNext
             class Module {} {
-              public values {
+              public method values {
                 ^[-1_6rFF. -16rF_F]
               }
             }
@@ -295,7 +295,7 @@ mod tests {
         let text = indoc! {"
             NewspeakNext
             class Module {} {
-              public values {
+              public method values {
                 ^[-0x1F. -0b1_0. -16rF__F. -16rF_. -1__6rF]
               }
             }

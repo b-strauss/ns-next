@@ -282,14 +282,15 @@ with the language id `NewspeakNext`, Newspeak3's with none or another
 --; a class declaration's header without `=`, its superclass clause
 after `extends`, each mixin application after `with` and a superclass
 clause's receiver in parentheses; a class body's three groups in braces,
-a method's body in braces without `=`, a closure in braces and a tuple
+a method begun by the word `method` after its access modifier and its
+body in braces without `=`, a closure in braces and a tuple
 in brackets, a `[` after a name or a selector opening type arguments and
 anywhere else a tuple; a block type in braces and a tuple type in
 brackets, a bound after `satisfies` in a class's type parameters and a
 where clause's entries, and a closing `>` that splits no token; a `|`
 and a `||` each the token it is, never split; a simultaneous slot
 section's delimiter; an interpolated string; an object literal, parsed
-and refused as a gap; and the contextual words `extends`, `with`,
+and refused as a gap; and the contextual words `method`, `extends`, `with`,
 `object` and `satisfies`, each a name wherever its rule does not read
 it. Every other rule of this chapter, its refusals and its nesting limit
 among them, holds in both. The lexical structure
@@ -513,7 +514,11 @@ method on a class side ([`syntax.class-side`](#r-syntax.class-side)),
 while `class = ( ^1 )` and `class: x = ( ^1 )`, where no name follows
 `class`, are methods. A nested class is read past the same words, where
 its level is entered
-([`syntax.nesting-limit`](#r-syntax.nesting-limit)).
+([`syntax.nesting-limit`](#r-syntax.nesting-limit)). In NewspeakNext a
+method begins with the word `method` after its access modifier
+([`syntax.next.method`](#r-syntax.next.method)), so that a member
+without the word, `foo { }`, `class { ^1 }` or `lazy { ^1 }`, is no
+member and is refused where the side's `}` is expected.
 
 <!-- generated: syntax.instance-side -->
 ```text
@@ -531,6 +536,9 @@ r[syntax.class-side]
 The class side is any number of methods, with nothing between them: a dot
 between two is refused, ``no `.` stands between a class side's methods
 (§6.3)``. A class side declares no slots, lazy slots or nested classes.
+In NewspeakNext each of its methods begins with the word `method` as an
+instance side's does ([`syntax.next.method`](#r-syntax.next.method)):
+`class A {} {} : { method new: x { ^self } }`.
 
 <!-- generated: syntax.class-side -->
 ```text
@@ -642,21 +650,21 @@ lazySlot ← ("lazy" [accessModifier] | accessModifier "lazy") slotName ("=" | "
 r[syntax.method]
 A method is an optional access modifier, a message pattern, `=`, and the
 method's code body in parentheses, in Newspeak3; NewspeakNext writes the
-body in braces and no `=`
-([`syntax.next.method`](#r-syntax.next.method)). A method whose body is not closed is
+word `method` after the access modifier and the body in braces and no
+`=` ([`syntax.next.method`](#r-syntax.next.method)). A method whose body is not closed is
 refused, ``expected `)` to end the method body``.
 
 <!-- generated: syntax.method -->
 ```text
 method (Newspeak3) → accessModifier messagePattern "=" "(" codeBody ")"
                    | !accessModifier messagePattern "=" "(" codeBody ")"
-method (NewspeakNext) → accessModifier messagePattern "{" codeBody "}"
-                      | !accessModifier messagePattern "{" codeBody "}"
+method (NewspeakNext) → accessModifier "method" messagePattern "{" codeBody "}"
+                      | !accessModifier "method" messagePattern "{" codeBody "}"
 ```
 
 ```text
 method (Newspeak3) ← [accessModifier] messagePattern "=" "(" codeBody ")"^syntax.method
-method (NewspeakNext) ← [accessModifier] messagePattern "{" codeBody "}"^syntax.next.method
+method (NewspeakNext) ← [accessModifier] "method" messagePattern^syntax.next.method "{"^syntax.next.method codeBody "}"^syntax.next.method
 ```
 <!-- end generated -->
 
@@ -860,7 +868,7 @@ type arguments, which throw their label wherever these names fail, so a
 selector's type parameters are refused under
 [`syntax.type`](#r-syntax.type), or under the label a type inside them
 throws: NewspeakNext's block or tuple type not closed by its own bracket,
-`of[{:A] { }`, under [`syntax.next.type`](#r-syntax.next.type).
+`method of[{:A] { }`, under [`syntax.next.type`](#r-syntax.next.type).
 
 <!-- generated: syntax.type-parameters -->
 ```text
@@ -1736,21 +1744,36 @@ production of their own.
 r[syntax.next.class-body]
 A class body is three groups in braces: the header, the instance side
 and, after `:`, the optional class side, `class A {} {}`,
-`class A { | x = 1. | } { x { ^x } } : { new { ^self } }`. Where a
+`class A { | x = 1. | } { method x { ^x } } : { method new { ^self } }`. Where a
 group's brace is missing, the class body is refused under this rule:
 `class A {}` and `class A {} {} : ()`; a member the instance side
-cannot read, `foo = { }`, is refused where its closing `}` is expected.
+cannot read, `method foo = { }` or `foo { }`, is refused where its
+closing `}` is expected.
 A class written in Newspeak3's parentheses is no class body:
 `class A () ()` reads `(` where a pattern, `extends` or a class body's
 `{` is expected
 ([`syntax.next.class-declaration`](#r-syntax.next.class-declaration)).
 
 r[syntax.next.method]
-A method is an optional access modifier, a message pattern and its code
-body in braces, with no `=` between them: `foo { ^1 }`,
-`at: index put: value { }`, `public + other ^<Integer> { ^other }`. A
-method whose body is not closed is refused, ``expected `}` to end the
-method body``.
+A method is an optional access modifier, the word `method`, a message
+pattern and its code body in braces, with no `=` between them:
+`method foo { ^1 }`, `method at: index put: value { }`,
+`public method + other ^<Integer> { ^other }`, on a class side
+`method new { ^self }`, and in an object literal's class body alike
+([`syntax.next.object-literal`](#r-syntax.next.object-literal)). The
+access modifier stands before the word, never after it. The pattern may
+be any message pattern, the selectors `method`, `class` and `lazy`
+among them: `method method { }`, `method class { ^1 }`,
+`method lazy { ^1 }`. A member without the word is no method, nor any
+other member, and is refused where the side's `}` is expected
+([`syntax.next.class-body`](#r-syntax.next.class-body)): `foo { }`,
+`private foo { }`, `class { ^1 }`, `lazy { ^1 }`. The word commits the
+member: a message pattern missing after it, or a `{` missing after the
+pattern, is refused under this rule where it is expected,
+`method { }` at `{`, `method foo bar { }` at `bar`, and
+`method private foo { }` at `foo`, `private` read as the unary pattern
+it may be there. A method whose body is
+not closed is refused, ``expected `}` to end the method body``.
 
 r[syntax.next.block]
 A closure is `{`, optional parameters as a block's
@@ -1865,7 +1888,7 @@ what the `|` ends, named as written: `{:x || t | t}` under
 [`syntax.next.block`](#r-syntax.next.block), `| t || ^t` under
 [`syntax.next.slot-section`](#r-syntax.next.slot-section). A bar written
 as a binary selector or a binary method's name is the token the lexer
-reads, `a || b`, `a ||| b`, and the member `||| other { ^other }` a
+reads, `a || b`, `a ||| b`, and the member `method ||| other { ^other }` a
 binary method, since no slot section stands among a class's members.
 
 r[syntax.next.slot-section]
@@ -1933,7 +1956,7 @@ mixin applications, each `with` and a clause
 ([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause),
 [`syntax.next.mixin-application`](#r-syntax.next.mixin-application)),
 then a class body ([`syntax.next.class-body`](#r-syntax.next.class-body)):
-`object {} {}`, `object extends P with M { | a = 1. | } { a { ^a } }`.
+`object {} {}`, `object extends P with M { | a = 1. | } { method a { ^a } }`.
 It is refused where it begins, at `object`, as the gap
 [`syntax.gap.object-literal`](#r-syntax.gap.object-literal) says, and no
 other production reaches its production, NewspeakNext's
@@ -1942,17 +1965,23 @@ Bracha's.
 
 r[syntax.next.unreserved-word]
 NewspeakNext's words `class`, `public`, `protected`, `private`, `lazy`,
-`extends`, `with`, `object` and `satisfies` reserve nothing beyond what
-Newspeak3's
+`method`, `extends`, `with`, `object` and `satisfies` reserve nothing
+beyond what Newspeak3's
 do ([`syntax.reserved-word`](#r-syntax.reserved-word)): each is a name
 wherever a name may stand, and the token after it decides where it is
-the word. At a member's start, `class` before a name begins a nested
-class and before anything else is a method's pattern,
-`class Inner {} {}` beside `class { ^1 }`, `class[T] { ^1 }` and
-`class: x { ^x }`, an access modifier before it alike,
-`public class { ^1 }`; an access modifier and `lazy` decide as
+the word. At a member's start, after an access modifier or none,
+`method` begins a method
+([`syntax.next.method`](#r-syntax.next.method)), whatever follows it,
+and is a name everywhere else: a slot's, a lazy slot's or a nested
+class's name, a variable read and a message,
+`class A { | method = 1. | method foo. } { lazy method = 2. class method {} {} method m { ^method } }`.
+At a member's start `class` before a name begins a nested class, and
+before anything else is no member, `class { ^1 }` refused where the
+side's `}` is expected, a method named `class` written
+`method class { ^1 }`; an access modifier and `lazy` decide as
 Newspeak3's do ([`syntax.slot-definition`](#r-syntax.slot-definition),
-[`syntax.lazy-slot`](#r-syntax.lazy-slot)), `lazy { ^1 }` a method.
+[`syntax.lazy-slot`](#r-syntax.lazy-slot)), and `lazy { ^1 }` is no
+member either.
 After a class's name or its type parameters, `extends` before a `{` is
 the factory's unary pattern `extends` and before anything else begins
 the superclass clause
@@ -1979,8 +2008,8 @@ After a type parameter's name and a where clause entry's, `satisfies` is
 the word before a bound, and a name everywhere else
 ([`syntax.next.type-parameters`](#r-syntax.next.type-parameters),
 [`syntax.next.where-clause`](#r-syntax.next.where-clause)). Two tokens
-decide `class`, `extends`, `with` and `object`, and one `satisfies`: no
-reading of them is tried and dropped.
+decide `class`, `extends`, `with` and `object`, and one `method` and
+`satisfies`: no reading of them is tried and dropped.
 
 ## Gaps
 

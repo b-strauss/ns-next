@@ -159,13 +159,13 @@ fn in_method(body: &str) -> String {
 
 /// `body` as the body of a method of a NewspeakNext module's class.
 fn in_next_method(body: &str) -> String {
-    format!("{NEXT_HEADER}class A {{}} {{ m {{ {body} }} }}\n")
+    format!("{NEXT_HEADER}class A {{}} {{ method m {{ {body} }} }}\n")
 }
 
 /// A method of a NewspeakNext module whose parameter's type is
 /// `type_text`.
 fn next_typed_parameter(type_text: &str) -> String {
-    format!("{NEXT_HEADER}class A {{}} {{ m: p <{type_text}> {{ ^p }} }}\n")
+    format!("{NEXT_HEADER}class A {{}} {{ method m: p <{type_text}> {{ ^p }} }}\n")
 }
 
 /// How deep the deepest interpolation of the grammar's inputs nests: the
@@ -254,7 +254,7 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
                 .map(|index| format!(" class C{index} {{}} {{"))
                 .collect();
             format!(
-                "{NEXT_HEADER}class C0 {{}} {{{opens} m {{ }}{} }}\n",
+                "{NEXT_HEADER}class C0 {{}} {{{opens} method m {{ }}{} }}\n",
                 " }".repeat(count)
             )
         }),

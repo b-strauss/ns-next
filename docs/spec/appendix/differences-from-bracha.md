@@ -306,7 +306,8 @@ in parentheses, `class W extends (platform ui) Panel {} {}`
 [`syntax.next.inheritance-clause.parenthesized`](../language/grammar.md#r-syntax.next.inheritance-clause.parenthesized),
 [`syntax.next.mixin-application`](../language/grammar.md#r-syntax.next.mixin-application));
 class bodies, method bodies and closures in braces and tuples in
-brackets, `class A {} { at: i { ^[i. {:x | x}] } }`
+brackets, each method begun by the word `method` after its access
+modifier, `class A {} { method at: i { ^[i. {:x | x}] } }`
 ([`syntax.next.class-body`](../language/grammar.md#r-syntax.next.class-body),
 [`syntax.next.method`](../language/grammar.md#r-syntax.next.method),
 [`syntax.next.block`](../language/grammar.md#r-syntax.next.block),
@@ -324,8 +325,8 @@ digit separators and base prefixes
 ([`lex.next.string`](../language/lexical-structure.md#r-lex.next.string),
 [`syntax.next.interpolation`](../language/grammar.md#r-syntax.next.interpolation),
 [`lex.next.number.separator`](../language/lexical-structure.md#r-lex.next.number.separator));
-and `extends`, `with`, `object` and `satisfies` contextual words, each
-a name wherever two tokens do not make it the word
+and `method`, `extends`, `with`, `object` and `satisfies` contextual
+words, each a name wherever its tokens do not make it the word
 ([`syntax.next.unreserved-word`](../language/grammar.md#r-syntax.next.unreserved-word)).
 A NewspeakNext module means what the Newspeak3 module written the same
 way in Newspeak3's syntax means, but for the constructs that have no
@@ -341,7 +342,10 @@ factory's pattern and before a superclass clause, which needs the class
 header's two readings, `|` and `||` as delimiters and as selectors,
 which need splits and joins, a `>` closing a type split from the token
 it touches -- and a syntax whose delimiters mean one thing each needs
-none of them. Decided with the user on 2026-12-11 and 2026-12-15
+none of them. A method begins with the word `method` because a
+declaration that begins with a word is the one the tools an agent
+reaches through the Model Context Protocol write and find reliably.
+Decided with the user on 2026-12-11, 2026-12-15 and 2026-12-18
 (`docs/issues/0421-newspeaknext-has-no-syntax-of-its-own.md`;
 `docs/design/formal-model.md`, decision 33).
 

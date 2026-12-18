@@ -510,14 +510,16 @@ section SlotsAndMethods
 variable {dialect : Dialect} {tokens : Array GrammarToken} {start : Nonterminal}
 
 /-- A method's parts after its access modifier: `messagePattern "="
-"(" codeBody ")"` in Newspeak3, `messagePattern "{" codeBody "}"` in
-NewspeakNext (`r[syntax.next.method]`). -/
+"(" codeBody ")"` in Newspeak3, `"method" messagePattern "{" codeBody
+"}"` in NewspeakNext, the pattern and the `{` committed by the word
+(`r[syntax.next.method]`). -/
 def methodBodyParts : Dialect → List PegExpression
   | .newspeak3 =>
     [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
       .throwing (.token .rightParenthesis) .method]
   | .newspeakNext =>
-    [.rule .messagePattern, .token .leftBrace, .rule .codeBody,
+    [.word "method", .throwing (.rule .messagePattern) .nextMethod,
+      .throwing (.token .leftBrace) .nextMethod, .rule .codeBody,
       .throwing (.token .rightBrace) .nextMethod]
 
 /-- The items of `methodBodyParts`, as the method's constructors read
@@ -526,7 +528,8 @@ def methodBodyItems : Dialect → List Item
   | .newspeak3 =>
     [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
       .token .rightParenthesis]
-  | .newspeakNext => [.rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace]
+  | .newspeakNext =>
+    [.word "method", .rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace]
 
 theorem methodBodyItems_of_parts (dialect : Dialect) :
     methodBodyItems dialect = PegExpression.itemsOfSequence (methodBodyParts dialect) := by
@@ -1290,51 +1293,13 @@ theorem DerivesItems.readsSurely_le {items : List Item} {input rest : List Gramm
     omega
 termination_by structural derived
 
-/-- A method without an access modifier in NewspeakNext reads three
-terminals at least -- its pattern reads one, then `{` and `}` -- or
-begins with its `{` where its pattern read nothing, which no class head
-begins. -/
-theorem method_next_frontier_long {input rest : List GrammarToken}
-    {children : DerivationForest}
-    (items : DerivesItems dialect
-      [.rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace] input rest
-      children) :
-    3 ≤ children.frontier.length ∨ beginsWithClassHead input = false := by
-  obtain ⟨middle, patternChildren, bodyChildren, patternPart, bodyPart, rfl⟩ :=
-    DerivesItems.split items [.rule .messagePattern]
-      [.token .leftBrace, .rule .codeBody, .token .rightBrace] rfl
-  have bodyLong : 2 ≤ bodyChildren.frontier.length :=
-    Nat.le_trans (by decide) (DerivesItems.readsSurely_le bodyPart)
-  rw [DerivationForest.frontier_append, List.length_append]
-  cases patternFrontier : patternChildren.frontier with
-  | cons first later =>
-    left
-    simp only [List.length_cons]
-    omega
-  | nil =>
-    right
-    have consumed := DerivesItems.consumes patternPart
-    rw [patternFrontier] at consumed
-    simp only [consumeAll, Option.some.injEq] at consumed
-    subst consumed
-    cases bodyPart with
-    | terminal matched _ =>
-      cases matched with
-      | whole accepted =>
-        simp only [Terminal.accepts, beq_iff_eq] at accepted
-        unfold beginsWithClassHead
-        split <;> simp_all [TokenCondition.isAccessModifier]
-
 /-- A lazy slot or a method reads at least three terminals, or no class
-head begins its input (`method_next_frontier_long`). -/
+head begins its input. -/
 theorem member_frontier_long {nonterminal : Nonterminal} {input rest : List GrammarToken}
     {tree : DerivationTree} (which : nonterminal = .lazySlot ∨ nonterminal = .method)
     (derives : Derives dialect nonterminal input rest tree) :
     3 ≤ tree.frontier.length ∨ beginsWithClassHead input = false := by
   rcases which with rfl | rfl <;> cases derives
-  case methodWithoutModifierNext =>
-    simp only [DerivationTree.frontier]
-    exact method_next_frontier_long ‹DerivesItems _ _ _ _ _›
   all_goals
     left
     simp only [DerivationTree.frontier]

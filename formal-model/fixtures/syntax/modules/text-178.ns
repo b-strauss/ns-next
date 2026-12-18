@@ -1,1 +1,1 @@
-NewspeakNext class A {} { of[{:A] { } }
+NewspeakNext class A {} { method of[{:A] { } }

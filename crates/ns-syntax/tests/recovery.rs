@@ -1243,8 +1243,8 @@ fn an_unclosed_brace_at_the_end_of_a_newspeak_next_file_keeps_the_class() {
     let source = indoc! {"
         NewspeakNext
         class Module {} {
-          first { ^1 }
-          second {
+          method first { ^1 }
+          method second {
     "};
     let (module, rules, refused) = half_written(source);
     assert_eq!(module.root_class.name.name, "Module");
@@ -1258,8 +1258,8 @@ fn an_unclosed_brace_at_the_end_of_a_newspeak_next_file_keeps_the_class() {
     let source = indoc! {"
         NewspeakNext
         class Module {} {
-          first { ^1 }
-          second { ^{:x | x
+          method first { ^1 }
+          method second { ^{:x | x
     "};
     let (module, rules, refused) = half_written(source);
     assert_eq!(
@@ -1309,8 +1309,8 @@ fn an_unterminated_interpolation_at_the_end_of_a_newspeak_next_file_keeps_the_cl
     let source = indoc! {r"
         NewspeakNext
         class Module {} {
-          first { ^1 }
-          second { ^'a \(b"};
+          method first { ^1 }
+          method second { ^'a \(b"};
     let (module, rules, refused) = half_written(source);
     assert_eq!(
         method_names(&module.root_class.instance_side),
@@ -1337,8 +1337,8 @@ fn a_nested_unterminated_interpolation_reports_each_level_once() {
     let source = indoc! {r"
         NewspeakNext
         class Module {} {
-          first { ^1 }
-          second { ^'a \('b \(c"};
+          method first { ^1 }
+          method second { ^'a \('b \(c"};
     let (module, rules, refused) = half_written(source);
     assert_eq!(
         method_names(&module.root_class.instance_side),
@@ -1368,8 +1368,8 @@ fn an_unterminated_interpolation_in_a_multi_line_string_keeps_the_class() {
     let source = indoc! {r#"
         NewspeakNext
         class Module {} {
-          first { ^1 }
-          second { ^"""
+          method first { ^1 }
+          method second { ^"""
             a \(b
     "#};
     let (module, rules, refused) = half_written(source);
@@ -1401,12 +1401,12 @@ fn a_half_typed_newspeak_next_method_keeps_the_members_after_it() {
         let source = formatdoc! {"
             NewspeakNext
             class Module {{}} {{
-              first {{
+              method first {{
                 {unfinished}
-              second: y {{ ^y }}
-              third {{ ^3 }}
+              method second: y {{ ^y }}
+              method third {{ ^3 }}
             }} : {{
-              fourth {{ ^4 }}
+              method fourth {{ ^4 }}
             }}
         "};
         let (module, rules, refused) = half_written(&source);
@@ -1434,11 +1434,11 @@ fn an_unclosed_newspeak_next_closure_keeps_the_members_after_it() {
         let source = formatdoc! {"
             NewspeakNext
             class Module {{}} {{
-              first {{ {unfinished}
-              second {{ ^2 }}
-              third {{ ^3 }}
+              method first {{ {unfinished}
+              method second {{ ^2 }}
+              method third {{ ^3 }}
             }} : {{
-              fourth {{ ^4 }}
+              method fourth {{ ^4 }}
             }}
         "};
         let (module, _, _) = half_written(&source);
@@ -1462,15 +1462,15 @@ fn an_unclosed_newspeak_next_closure_keeps_the_members_after_it() {
 fn a_complete_object_literal_keeps_the_members_after_it() {
     for literal in [
         "^object {} {}",
-        "^object extends Object {} { m { ^1 } }",
+        "^object extends Object {} { method m { ^1 } }",
         "^x at: object {} {}",
         "^{ object {} {} }",
     ] {
         let source = formatdoc! {"
             NewspeakNext
             class A {{}} {{
-              m {{ {literal} }}
-              n {{ ^2 }}
+              method m {{ {literal} }}
+              method n {{ ^2 }}
             }}
         "};
         let (module, rules, refused) = half_written(&source);
@@ -1497,8 +1497,8 @@ fn a_newspeak_next_statement_ended_at_a_member_says_what_was_expected() {
         let source = formatdoc! {"
             NewspeakNext
             class Module {{}} {{
-              first {{ {unfinished}
-              second {{ ^2 }}
+              method first {{ {unfinished}
+              method second {{ ^2 }}
             }}
         "};
         let Err(diagnostics) = ns_syntax::parse(&source) else {
@@ -1520,18 +1520,18 @@ fn a_newspeak_next_statement_ended_at_a_member_says_what_was_expected() {
 // spec: syntax.next.method
 #[test]
 fn a_half_typed_method_inside_an_object_literal_stays_the_literals() {
-    for inner in ["k { ^1", "k { ^{:x | x"] {
+    for inner in ["method k { ^1", "method k { ^{:x | x"] {
         let source = formatdoc! {"
             NewspeakNext
             class A {{}} {{
-              m {{
+              method m {{
                 ^object {{}} {{
                   {inner}
-                  j {{ ^2 }}
+                  method j {{ ^2 }}
                 }}
               }}
-              n {{ ^2 }}
-              o {{ ^3 }}
+              method n {{ ^2 }}
+              method o {{ ^3 }}
             }}
         "};
         let (module, _, _) = half_written(&source);
@@ -1572,9 +1572,9 @@ fn a_missing_dot_before_a_closure_keeps_the_method_whole() {
         let source = formatdoc! {"
             NewspeakNext
             class M {{}} {{
-              first {{ {body} }}
-              second {{ ^2 }}
-              third {{ ^3 }}
+              method first {{ {body} }}
+              method second {{ ^2 }}
+              method third {{ ^3 }}
             }}
         "};
         let (module, rules, refused) = half_written(&source);
@@ -1606,8 +1606,8 @@ fn an_object_literal_without_its_class_body_keeps_the_members_after_it() {
         let source = formatdoc! {"
             NewspeakNext
             class A {{}} {{
-              m {{ {body} }}
-              n {{ ^2 }}
+              method m {{ {body} }}
+              method n {{ ^2 }}
             }}
         "};
         let (module, rules, refused) = half_written(&source);
@@ -1630,16 +1630,16 @@ fn an_object_literal_without_its_class_body_keeps_the_members_after_it() {
 #[test]
 fn parse_names_an_object_literals_gap_once() {
     for body in [
-        "m { ^object {} {} foo",
-        "m { ^object {} {}",
-        "m { ^{:x | object {} {}",
-        "m { ^object {} { k { ^1\n  n { ^2 }",
+        "method m { ^object {} {} foo",
+        "method m { ^object {} {}",
+        "method m { ^{:x | object {} {}",
+        "method m { ^object {} { method k { ^1\n  method n { ^2 }",
     ] {
         let source = formatdoc! {"
             NewspeakNext
             class A {{}} {{
               {body}
-              n {{ ^2 }}
+              method n {{ ^2 }}
             }}
         "};
         let Err(diagnostics) = ns_syntax::parse(&source) else {
@@ -1741,7 +1741,7 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                   {
                     class D {} {}
                   }
-                  z { ^2 }
+                  method z { ^2 }
                 }
             "},
             "A||[G|x|[D||[]], z]",
@@ -1766,14 +1766,14 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                 NewspeakNext
                 class A {} {
                   class B {} {
-                    m { ^1 }
-                    n: f <{:Integer | Integer x { ^f }
-                    p { ^5 }
+                    method m { ^1 }
+                    method n: f <{:Integer | Integer x { ^f }
+                    method p { ^5 }
                   } : {
-                    k { ^3 }
+                    method k { ^3 }
                   }
-                  other { ^true }
-                  z { ^4 }
+                  method other { ^true }
+                  method z { ^4 }
                 }
             "},
             "A||[B||[m, n:, p]:[k], other, z]",
@@ -1783,11 +1783,11 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                 NewspeakNext
                 class A {} {
                   class B {} {
-                    n: f <{:Integer | Integer x { ^f }
+                    method n: f <{:Integer | Integer x { ^f }
                   } : {
-                    k { ^3 }
+                    method k { ^3 }
                   }
-                  > other { ^true }
+                  method > other { ^true }
                 }
             "},
             "A||[B||[n:]:[k], >]",
@@ -1800,10 +1800,10 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                     | x = 1. |
                     (x +
                   {
-                    m { ^1 }
+                    method m { ^1 }
                   }
-                  z { ^2 }
-                  w { ^3 }
+                  method z { ^2 }
+                  method w { ^3 }
                 }
             "},
             "A||[G|x|[m], z, w]",
@@ -1816,10 +1816,10 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                     | x = 1. |
                     x do: { :a | a
                   {
-                    m { ^1 }
+                    method m { ^1 }
                   }
-                  z { ^2 }
-                  w { ^3 }
+                  method z { ^2 }
+                  method w { ^3 }
                 }
             "},
             "A||[G|x|[m], z, w]",
@@ -1861,11 +1861,11 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                   | x = 1. |
                   x at: object {
                 {
-                  m { ^1 }
+                  method m { ^1 }
                   class H {} { h { ^2 } }
-                  z { ^3 }
+                  method z { ^3 }
                 } : {
-                  k { ^4 }
+                  method k { ^4 }
                 }
             "},
             "A|x|[m, H||[h], z]:[k]",
@@ -1875,13 +1875,13 @@ fn the_skeleton_decides_classes_open_brackets_and_types_by_structure() {
                 NewspeakNext
                 class A {} {
                   class B {} {
-                    m { ^1 }
+                    method m { ^1 }
                     n: f <{:List[Integer] :{:Integer} :{:Integer} | Integer}> x { ^f }
-                    p { ^5 }
+                    method p { ^5 }
 
-                  am { ^3 }
+                  method am { ^3 }
                 } : {
-                  ak { ^4 }
+                  method ak { ^4 }
                 }
             "},
             "A||[B||[m, >, p, am]:[ak]]",
@@ -2102,9 +2102,9 @@ fn nested_classes_behind_unended_statements_past_the_depth_guard_parse_in_linear
         } else {
             (
                 [
-                    "m { x foo. class C { self init } {\n",
-                    "m { x do: { y at: ( x foo. class C { self init } {\n",
-                    "x:: self class C { self other } { a {\n",
+                    "method m { x foo. class C { self init } {\n",
+                    "method m { x do: { y at: ( x foo. class C { self init } {\n",
+                    "x:: self class C { self other } { method a {\n",
                 ][shape],
                 "} } ",
             )
@@ -3196,7 +3196,7 @@ fn damaged_class_after_method_of(
 /// before it that lost its `.` before a parenthesized group a class's
 /// instance side could be: `self class name = (self other) (a = (1))
 /// printString.` -- in NewspeakNext with closures, `self class name {
-/// self other } { a { 1 } } printString.`. The brace count closes the
+/// self other } { method a { 1 } } printString.`. The brace count closes the
 /// method after it, so the statement stands and no class `name` is
 /// invented; the method itself is free.
 fn statement_before_group_of(source: &str, module: &Module) -> Vec<Damaged> {
@@ -3209,7 +3209,7 @@ fn statement_before_group_of(source: &str, module: &Module) -> Vec<Damaged> {
         ]
     } else {
         &[
-            " self class name { self other } { a { 1 } } printString. ",
+            " self class name { self other } { method a { 1 } } printString. ",
             " self class name { self other } (count = (items size)) printString. ",
         ]
     };
@@ -3816,13 +3816,13 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
             class Shapes extends Object {
               | count ::= 0. |
             } {
-              area: width by: height {
+              method area: width by: height {
                 | product |
                 product:: width * height.
                 ^product
               }
 
-              each: items do: action {
+              method each: items do: action {
                 items do: {:item |
                   item isNil ifFalse: {
                     action value: item.
@@ -3830,44 +3830,44 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
                 ^count
               }
 
-              tuple {
+              method tuple {
                 ^[1. [2. 3]. { 4 } value]
               }
 
-              literal {
+              method literal {
                 ^object {} {
-                  inner { ^{:x | x + 1 } }
-                  other: y { ^y * 2 }
+                  method inner { ^{:x | x + 1 } }
+                  method other: y { ^y * 2 }
                 }
               }
 
               class Square side: length {
                 | side = length. public scale = (1 + 1). |
               } {
-                area { ^side * side }
+                method area { ^side * side }
 
-                scaled: factor {
+                method scaled: factor {
                   ^factor > 0 ifTrue: { Square side: side * factor }
                 }
               } : {
-                unit { ^self side: 1 }
+                method unit { ^self side: 1 }
               }
 
               class Circle radius: length {
                 | radius = length. |
               } {
-                area { ^radius * radius * 3 }
+                method area { ^radius * radius * 3 }
               }
 
-              + other { ^count + other }
+              method + other { ^count + other }
 
               lazy cached = count + 1.
 
-              last { ^count > 0 ifTrue: { self area: 2 by: 3 } }
+              method last { ^count > 0 ifTrue: { self area: 2 by: 3 } }
             } : {
-              make { ^self new }
+              method make { ^self new }
 
-              makeWith: items {
+              method makeWith: items {
                 | made |
                 made:: self new.
                 made each: items do: {:each | each }.
@@ -3880,21 +3880,21 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
             class Nest {} {
               class Outer {} {
                 class Inner {} {
-                  deep { ^{ {:a | { a } } } }
+                  method deep { ^{ {:a | { a } } } }
                 } : {
-                  build { ^self new }
+                  method build { ^self new }
                 }
 
-                outer: x { ^x ifTrue: { 1 } ifFalse: { 2 } }
+                method outer: x { ^x ifTrue: { 1 } ifFalse: { 2 } }
               }
 
-              first {
-                ^[object {} { m { ^1 } }. 2]
+              method first {
+                ^[object {} { method m { ^1 } }. 2]
               }
 
-              second { ^'text \\(1 + 2) more' }
+              method second { ^'text \\(1 + 2) more' }
 
-              third {
+              method third {
                 | a b |
                 a:: 1.
                 b:: a + 2.
@@ -3906,50 +3906,50 @@ fn well_formed_modules(newspeak_next: bool) -> Vec<(String, String)> {
             NewspeakNext
             class Sides {} {
               class Inner {} {
-                im { ^1 }
+                method im { ^1 }
               } : {
-                ik { ^2 }
+                method ik { ^2 }
               }
 
-              am { ^3 }
+              method am { ^3 }
 
               class Middle {} {
                 class Deep {} {
-                  dm { ^4 }
+                  method dm { ^4 }
                 } : {
-                  dk { ^5 }
+                  method dk { ^5 }
                 }
 
-                mm { ^6 }
+                method mm { ^6 }
               } : {
-                mk { ^7 }
+                method mk { ^7 }
               }
 
-              an { ^8 }
+              method an { ^8 }
             } : {
-              ak { ^9 }
+              method ak { ^9 }
             }
         "},
         indoc! {"
             NewspeakNext
             class Types {} {
-              m { ^1 }
+              method m { ^1 }
               class Inner { | x = 1. | x foo. } {
-                b { ^{:e | e} value: 2 }
-                c: f <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^f }
+                method b { ^{:e | e} value: 2 }
+                method c: f <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^f }
               } : {
-                bc { ^[ 1. 2 ] }
-                bd: g <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^g }
+                method bc { ^[ 1. 2 ] }
+                method bd: g <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^g }
               }
               lazy l = 3.
-              n: f <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^f }
+              method n: f <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^f }
               class Other {} {
-                p { ^2 }
+                method p { ^2 }
               }
-              o { ^{ 1 } }
+              method o { ^{ 1 } }
             } : {
-              k { ^3 }
-              j: h <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^h }
+              method k { ^3 }
+              method j: h <{:{:Integer | Integer} :{:Integer | Integer} | Integer}> { ^h }
             }
         "},
     ];
@@ -4112,23 +4112,23 @@ fn a_colon_and_brace_inside_a_block_type_begin_no_class_side() {
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  m: f <{:{:Integer} | Integer}> ] { ^f }
-                  n { ^2 }
-                  o { ^3 }
+                  method m: f <{:{:Integer} | Integer}> ] { ^f }
+                  method n { ^2 }
+                  method o { ^3 }
                 }
             "},
-            vec!["n", "o"],
+            vec!["m:", "n", "o"],
         ),
         (
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  m {
+                  method m {
                     ^1.
                     x:: {:g <{:{:Integer} | Integer}> | g }.
                   }
-                  n { ^2 }
-                  o { ^3 }
+                  method n { ^2 }
+                  method o { ^3 }
                 }
             "},
             vec!["m", "n", "o"],
@@ -4159,12 +4159,12 @@ fn a_nested_class_whose_header_lost_its_closer_keeps_the_members_after_it() {
               class G {
                 | x = 1. |
                 {
-                m { ^1 }
+                method m { ^1 }
               }
               class H {} {
-                h { ^2 }
+                method h { ^2 }
               }
-              z { ^3 }
+              method z { ^3 }
             }
         "},
         indoc! {"
@@ -4203,11 +4203,11 @@ fn the_members_after_a_top_level_class_closed_early_are_its_own() {
         indoc! {"
             NewspeakNext
             class A {} {
-              m { ^x ifTrue: 1 } }
-              n { ^2 }
-              o { ^3 }
+              method m { ^x ifTrue: 1 } }
+              method n { ^2 }
+              method o { ^3 }
             } : {
-              make { ^self new }
+              method make { ^self new }
             }
         "},
         indoc! {"
@@ -4259,14 +4259,14 @@ fn a_class_side_left_open_holds_no_nested_class_and_no_lazy_slot() {
                 NewspeakNext
                 class A {} {
                   class C {} {
-                    a { ^1 }
+                    method a { ^1 }
                   } : {
-                    b { ^2
+                    method b { ^2
                   }
                   class D {} {
-                    d { ^4 }
+                    method d { ^4 }
                   }
-                  z { ^5 }
+                  method z { ^5 }
                 }
             "},
             ["class C [a] [b]", "class D [d] []", "z"],
@@ -4276,12 +4276,12 @@ fn a_class_side_left_open_holds_no_nested_class_and_no_lazy_slot() {
                 NewspeakNext
                 class A {} {
                   class C {} {
-                    a { ^1 }
+                    method a { ^1 }
                   } : {
-                    b { ^2.
+                    method b { ^2.
                   }
                   lazy l = 3.
-                  z { ^5 }
+                  method z { ^5 }
                 }
             "},
             ["class C [a] [b]", "lazy l", "z"],
@@ -4337,7 +4337,7 @@ fn a_class_side_left_open_holds_no_nested_class_and_no_lazy_slot() {
 #[test]
 fn parse_names_the_refusal_before_the_recovery() {
     let closures = format!(
-        "NewspeakNext class A {{}} {{ m {{ ^{}: {{:x | 1{} }} }}",
+        "NewspeakNext class A {{}} {{ method m {{ ^{}: {{:x | 1{} }} }}",
         "{:x | ".repeat(126),
         "}".repeat(127)
     );
@@ -4357,7 +4357,7 @@ fn parse_names_the_refusal_before_the_recovery() {
     assert_eq!(flood[0].message, "expected an expression, found Colon");
     assert_eq!(
         first_refusal(indoc! {"
-            NewspeakNext class A {} { m { ^1 } n { ^2 } : { make { ^self new } }
+            NewspeakNext class A {} { method m { ^1 } method n { ^2 } : { method make { ^self new } }
         "}),
         (
             "syntax.next.class-body",
@@ -4368,9 +4368,9 @@ fn parse_names_the_refusal_before_the_recovery() {
         first_refusal(indoc! {"
             NewspeakNext
             class A {} {
-              m { ^x do:
-              at: i put: v { ^1 }
-              o { ^3 }
+              method m { ^x do:
+                at: i put: v }
+              method o { ^3 }
             }
         "}),
         (
@@ -4435,16 +4435,16 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
           class G {
             | x = 1. |
             {
-            m { ^1 }
+            method m { ^1 }
           }
-          y { ^2 }
+          method y { ^2 }
           class H {
             | x = 1. |
             {
-            h { ^1 }
+            method h { ^1 }
           }
-          z { ^3 }
-          w { ^4 }
+          method z { ^3 }
+          method w { ^4 }
         }
     "};
     let header_lost_twice = indoc! {"
@@ -4479,10 +4479,10 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  m { ^1 }
-                  o { ^x ifTrue: 1 } }
+                  method m { ^1 }
+                  method o { ^x ifTrue: 1 } }
                 } : {
-                  k { ^3 }
+                  method k { ^3 }
                 }
             "}
             .to_string(),
@@ -4516,9 +4516,9 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  m { ^1
+                  method m { ^1
                 } : {
-                  k { ^2
+                  method k { ^2
                 }
             "}
             .to_string(),
@@ -4528,11 +4528,11 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  m { ^1 }
-                  n { ^2
+                  method m { ^1 }
+                  method n { ^2
                 } : {
-                  k { ^3 }
-                  j { ^4
+                  method k { ^3 }
+                  method j { ^4
                 }
             "}
             .to_string(),
@@ -4545,10 +4545,10 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
                   class G {
                     | x = 1. |
                     {
-                    m { ^1 }
+                    method m { ^1 }
                   }
-                  y { ^2 }
-                  w { ^4 }
+                  method y { ^2 }
+                  method w { ^4 }
                 }
             "}
             .to_string(),
@@ -4578,12 +4578,12 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
                   class G {
                     | x = 1. |
                     {
-                    m { ^1 }
+                    method m { ^1 }
                   }
                   class H {} {
-                    h { ^2 }
+                    method h { ^2 }
                   }
-                  z { ^3 }
+                  method z { ^3 }
                 }
             "}
             .to_string(),
@@ -4666,7 +4666,7 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
                 NewspeakNext class A {
                   | a ::= 1 b ::= 2 c ::= 3. |
                 } {
-                  m { ^1 }
+                  method m { ^1 }
                 }
             "}
             .to_string(),
@@ -4688,9 +4688,9 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
         (
             indoc! {"
                 NewspeakNext class A {} {
-                  ||| other {
-                  || other { }
-                  | other { }
+                  method ||| other {
+                  method || other { }
+                  method | other { }
                 }
             "}
             .to_string(),

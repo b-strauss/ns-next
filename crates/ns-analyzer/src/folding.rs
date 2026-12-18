@@ -473,7 +473,7 @@ mod tests {
         let text = indoc! {"
             NewspeakNext
             class Module {} {
-                run {
+                method run {
                     ^{:each |
                         each}
                 }

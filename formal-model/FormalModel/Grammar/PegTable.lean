@@ -407,8 +407,9 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .sequence [.optional (.terminal .accessModifier), .rule .messagePattern, .token .equals,
         .token .leftParenthesis, .rule .codeBody, .throwing (.token .rightParenthesis) .method]
     | .newspeakNext =>
-      .sequence [.optional (.terminal .accessModifier), .rule .messagePattern,
-        .token .leftBrace, .rule .codeBody, .throwing (.token .rightBrace) .nextMethod]
+      .sequence [.optional (.terminal .accessModifier), .word "method",
+        .throwing (.rule .messagePattern) .nextMethod, .throwing (.token .leftBrace) .nextMethod,
+        .rule .codeBody, .throwing (.token .rightBrace) .nextMethod]
   | .messagePattern =>
     .sequence [
       .labeledChoice [.rule .keywordPattern, .rule .binaryPattern, .rule .unaryPattern],

@@ -30,15 +30,15 @@ class DialectNewspeakNext extends Object new {} {
       tally <Integer> ::= 0.
     |
   } {
-    public increment {
+    public method increment {
       tally:: tally + 1.
     }
 
-    public count ^<Integer> {
+    public method count ^<Integer> {
       ^tally.
     }
 
-    public describe {
+    public method describe {
       ^'counted \(tally) times'.
     }
   }
@@ -50,7 +50,7 @@ class DialectNewspeakNext extends Object new {} {
       prefix = text.
     |
   } {
-    public name {
+    public method name {
       ^prefix.
     }
   }
@@ -60,13 +60,13 @@ class DialectNewspeakNext extends Object new {} {
       label = text.
     |
   } {
-    public greet {
+    public method greet {
       ^label , ' ' , name.
     }
   }
 
   class Greeter prefix: text extends Named prefix: text with Greeting label: 'hello' {} {
-    public loud {
+    public method loud {
       ^greet , '!'.
     }
   }
@@ -78,7 +78,7 @@ class DialectNewspeakNext extends Object new {} {
       last < [ Integer.Integer ]> ::= [0. 0].
     |
   } {
-    public add: item <E>
+    public method add: item <E>
         using: action <{:E | Integer}> ^<Integer> where { E satisfies Object :: arg 1 } {
       last:: [item. action value: item].
       ^last at: 2.
@@ -90,16 +90,16 @@ class DialectNewspeakNext extends Object new {} {
       object ::= 0.
     |
   } {
-    public with {
+    public method with {
       ^object.
     }
 
-    public ||| other {
+    public method ||| other {
       ^object + other.
     }
   }
 
-  public main: platform args: arguments {
+  public method main: platform args: arguments {
     ||
       counter = Counter new.
       total ::= 0.

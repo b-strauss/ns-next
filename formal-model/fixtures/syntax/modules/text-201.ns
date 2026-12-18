@@ -1,4 +1,4 @@
-NewspeakNext class A {} { m: x { ^"""
+NewspeakNext class A {} { method m: x { ^"""
     a \(x
  foo: 1) b
     c \(x)

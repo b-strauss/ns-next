@@ -570,7 +570,7 @@ impl Pass<'_> {
             self.placements[member].end = Some(End::Out(start));
         }
         let member = self.place(PlacedKind::Member, start);
-        let pattern_start = if matches!(
+        let mut pattern_start = if matches!(
             self.kind(index),
             TokenKind::Public | TokenKind::Protected | TokenKind::Private
         ) {
@@ -578,6 +578,11 @@ impl Pass<'_> {
         } else {
             index
         };
+        // NewspeakNext's word before a method's pattern
+        // (`r[syntax.next.method]`).
+        if self.dialect() == Dialect::NewspeakNext && self.heads.is_word(pattern_start, "method") {
+            pattern_start = self.free_closers.next_non_closer(pattern_start + 1);
+        }
         let top = self.top_mut();
         top.member = Some(member);
         top.head_until = Some(until);

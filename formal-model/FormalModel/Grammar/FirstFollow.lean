@@ -548,9 +548,10 @@ def pointItems : Dialect → Nonterminal → List (List Item)
       [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
         .token .rightParenthesis]]
   | .newspeakNext, .method =>
-    [[.terminal .accessModifier, .rule .messagePattern, .token .leftBrace, .rule .codeBody,
-        .token .rightBrace],
-      [.rule .messagePattern, .token .leftBrace, .rule .codeBody, .token .rightBrace]]
+    [[.terminal .accessModifier, .word "method", .rule .messagePattern, .token .leftBrace,
+        .rule .codeBody, .token .rightBrace],
+      [.word "method", .rule .messagePattern, .token .leftBrace, .rule .codeBody,
+        .token .rightBrace]]
   | _, .primary =>
     [[.terminal .nameButNotReserved, .optional [.rule .typeArguments]],
       [.word "super", .optional [.rule .typeArguments]]]

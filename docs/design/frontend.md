@@ -1148,8 +1148,10 @@ them, since an editor shows each where it stands.
   class side, an access modifier before it included -- a nested class,
   `class` and a name (`at_nested_class`); a lazy slot's modifiers and name
   (`at_lazy_slot_prefix`); a method, a message pattern, `=` and `(`, in
-  NewspeakNext a message pattern and `{` (`looks_like_method`). A bare
-  `= (` has no pattern and starts no method. A category string starts no
+  NewspeakNext the word `method` after the access modifier, which commits
+  the member whatever follows it (`looks_like_method`, `method_head`;
+  `r[syntax.next.method]`). A bare `= (` has no pattern and starts no
+  method. A category string starts no
   member: the grammar has a category only at a module's head.
 
 **The rules.**
@@ -1187,8 +1189,8 @@ them, since an editor shows each where it stands.
    In NewspeakNext a member's body is no part of an expression -- no
    expression goes on at a `{` after a name or a selector -- so the
    half-typed body's statement ends before the member's `{` without an
-   error of its own: `^1` above `second { ^2 }` reads `^1 second`, and
-   `{` is where the statement fails. A statement that ends at a token
+   error of its own: `^1` above `method second { ^2 }` reads
+   `^1 method second`, and `{` is where the statement fails. A statement that ends at a token
    that neither ends it, a `.` or the body's close, nor starts a member
    takes that token as its first error (`Parser::unended_statement`), and
    the member holding it is found and the statement parsed again as at an

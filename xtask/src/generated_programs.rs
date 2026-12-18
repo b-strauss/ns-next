@@ -55,7 +55,7 @@ const NEAR_MISSES_PER_PROGRAM: u64 = 6;
 
 /// How many tokens the reduced token alphabet holds: `tokenAlphabet` in
 /// `Grammar/Generate.lean`, whose length a theorem there pins.
-const TOKEN_ALPHABET: u64 = 43;
+const TOKEN_ALPHABET: u64 = 44;
 
 /// The frames the exhaustive sequences stand in, each the name of its
 /// directory: `ExhaustiveFrame.all` in `Grammar/Generate.lean`.
@@ -196,17 +196,17 @@ mod tests {
     use super::*;
 
     /// The count the gate holds `generate-syntax` to: every program with
-    /// its six near misses, and the sequences of lengths 0 to 3 over 43
+    /// its six near misses, and the sequences of lengths 0 to 3 over 44
     /// tokens in each of seven frames: a code body, and a class
     /// declaration's head, a class header and an instance side in a
     /// module of each dialect.
     #[test]
     fn the_expected_files_count_programs_near_misses_and_framed_sequences() {
         assert_eq!(expected_files(0, 0), 7);
-        assert_eq!(expected_files(10, 1), 70 + 7 * 44);
+        assert_eq!(expected_files(10, 1), 70 + 7 * 45);
         assert_eq!(
             expected_files(10_000, 3),
-            70_000 + 7 * (1 + 43 + 43 * 43 + 43 * 43 * 43)
+            70_000 + 7 * (1 + 44 + 44 * 44 + 44 * 44 * 44)
         );
     }
 

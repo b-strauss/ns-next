@@ -1284,22 +1284,22 @@ fn a_language_id_is_read_as_its_production_says() {
 #[test]
 fn an_interpolation_is_refused_without_its_expression_or_its_close() {
     assert_refused(
-        &in_next_class(r"m { ^ 'a\()b' }"),
+        &in_next_class(r"method m { ^ 'a\()b' }"),
         "expected an expression, found StringTail",
         "syntax.next.interpolation",
     );
     assert_refused(
-        &in_next_class(r"m { ^ 'a\(x)\()b' }"),
+        &in_next_class(r"method m { ^ 'a\(x)\()b' }"),
         "expected an expression, found StringTail",
         "syntax.next.interpolation",
     );
     assert_refused(
-        &in_next_class(r"m { ^ 'a\(x 3)b' }"),
+        &in_next_class(r"method m { ^ 'a\(x 3)b' }"),
         "expected `)` to close the interpolation, found",
         "syntax.next.interpolation",
     );
     assert_refused(
-        &in_next_class(r"m { ^ 'a\(x. y)b' }"),
+        &in_next_class(r"method m { ^ 'a\(x. y)b' }"),
         "expected `)` to close the interpolation, found",
         "syntax.next.interpolation",
     );
@@ -1369,23 +1369,23 @@ fn a_newspeaknext_class_body_is_refused_in_parentheses() {
 }
 
 /// No `=` stands before a NewspeakNext method's body, and a body in
-/// parentheses is none: `foo = { }` and `foo ( | t | )` are no members,
-/// refused where the instance side's `}` is expected.
+/// parentheses is none: `method foo = { }` and `method foo ( | t | )`
+/// are refused where the method's `{` is expected.
 // spec: syntax.next.method
 #[test]
 fn a_newspeaknext_method_is_refused_with_an_equals_or_parentheses() {
     assert_refused(
-        &in_next_class("foo = { }"),
-        "expected a method, nested class, or lazy slot declaration",
-        "syntax.next.class-body",
+        &in_next_class("method foo = { }"),
+        "expected LeftBrace, found Equals",
+        "syntax.next.method",
     );
     assert_refused(
-        &in_next_class("foo ( | t | )"),
-        "expected a method, nested class, or lazy slot declaration",
-        "syntax.next.class-body",
+        &in_next_class("method foo ( | t | )"),
+        "expected LeftBrace, found LeftParenthesis",
+        "syntax.next.method",
     );
     assert_refused(
-        "NewspeakNext\nclass A {} { foo { ^1 ",
+        "NewspeakNext\nclass A {} { method foo { ^1 ",
         "expected `}` to end the method body, found EndOfInput",
         "syntax.next.method",
     );
@@ -1397,12 +1397,12 @@ fn a_newspeaknext_method_is_refused_with_an_equals_or_parentheses() {
 #[test]
 fn a_newspeaknext_closure_is_refused_unclosed() {
     assert_refused(
-        &in_next_class("foo { ^{:x | x ] }"),
+        &in_next_class("method foo { ^{:x | x ] }"),
         "expected `.` between statements, found RightBracket",
         "syntax.next.block",
     );
     assert_refused(
-        &in_next_class("foo { ^{:x x} }"),
+        &in_next_class("method foo { ^{:x x} }"),
         "expected Bar, found Identifier",
         "syntax.next.block",
     );
@@ -1416,12 +1416,12 @@ fn a_newspeaknext_closure_is_refused_unclosed() {
 #[test]
 fn a_newspeaknext_body_ends_at_a_parenthesis() {
     assert_refused(
-        &in_next_class("foo { ^(x: {) }"),
+        &in_next_class("method foo { ^(x: {) }"),
         "expected RightBrace, found RightParenthesis",
         "syntax.next.block",
     );
     assert_refused(
-        &in_next_class("foo { x ) }"),
+        &in_next_class("method foo { x ) }"),
         "expected `}` to end the method body, found RightParenthesis",
         "syntax.next.method",
     );
@@ -1455,12 +1455,12 @@ fn a_newspeaknext_tuple_is_refused_unclosed() {
         "`{{1. 2}}` is a closure"
     );
     assert_refused(
-        &in_next_class("foo { ^[1. 2 }"),
+        &in_next_class("method foo { ^[1. 2 }"),
         "expected `.` between a tuple's elements, found RightBrace",
         "syntax.next.tuple",
     );
     assert_refused(
-        &in_next_class("foo { ^[1 2] }"),
+        &in_next_class("method foo { ^[1 2] }"),
         "expected `.` between a tuple's elements, found Number",
         "syntax.next.tuple",
     );
@@ -1473,7 +1473,7 @@ fn a_newspeaknext_tuple_is_refused_unclosed() {
 #[test]
 fn a_newspeaknext_bracket_after_a_name_is_read_as_type_arguments() {
     assert_refused(
-        &in_next_class("foo { ^x [1. 2] }"),
+        &in_next_class("method foo { ^x [1. 2] }"),
         "expected a type -- a name, a block type, a tuple type or a type in parentheses -- found Number",
         "syntax.type",
     );
@@ -1564,17 +1564,17 @@ fn a_newspeaknext_mixin_application_is_refused_without_its_clause_or_end() {
 #[test]
 fn a_newspeaknext_object_literal_is_refused_as_a_gap() {
     assert_refused(
-        &in_next_class("m { ^object { } { } }"),
+        &in_next_class("method m { ^object { } { } }"),
         "object literals are not supported (§5.1.10)",
         "syntax.gap.object-literal",
     );
     assert_refused(
-        &in_next_class("m { ^object extends P with M { } { } }"),
+        &in_next_class("method m { ^object extends P with M { } { } }"),
         "object literals are not supported (§5.1.10)",
         "syntax.gap.object-literal",
     );
     assert_refused(
-        &in_next_class("m { ^3 + object { } { } }"),
+        &in_next_class("method m { ^3 + object { } { } }"),
         "object literals are not supported (§5.1.10)",
         "syntax.gap.object-literal",
     );
@@ -1631,7 +1631,8 @@ fn a_reserved_word_is_refused_in_a_newspeaknext_clause() {
 #[test]
 fn a_newspeaknext_object_is_refused_only_where_a_name_is() {
     let refusals = |name: &str| {
-        let Err(diagnostics) = ns_syntax::parse(&in_next_class(&format!("m {{ {name} := 1 }}")))
+        let Err(diagnostics) =
+            ns_syntax::parse(&in_next_class(&format!("method m {{ {name} := 1 }}")))
         else {
             panic!("{name} := 1 is refused");
         };
@@ -1654,12 +1655,12 @@ fn a_newspeaknext_closing_angle_is_never_split() {
         "syntax.next.closing-angle",
     );
     assert_refused_exactly(
-        &in_next_class("m { | t <T>| ^t }"),
+        &in_next_class("method m { | t <T>| ^t }"),
         "`>|` closes no type in NewspeakNext, whose closing `>` stands apart: write `> |`",
         "syntax.next.closing-angle",
     );
     assert_refused_exactly(
-        &in_next_class("m { ^<x: <y: 1>> }"),
+        &in_next_class("method m { ^<x: <y: 1>> }"),
         "`>>` closes no pattern in NewspeakNext, whose closing `>` stands apart: write `> >`",
         "syntax.next.closing-angle",
     );
@@ -1677,12 +1678,12 @@ fn a_newspeaknext_closing_angle_is_never_split() {
 #[test]
 fn a_newspeaknext_closing_angle_missing_otherwise_names_what_stands_there() {
     assert_refused(
-        &in_next_class("m { ^<x: 1 }"),
+        &in_next_class("method m { ^<x: 1 }"),
         "expected `>` to close the pattern, found RightBrace",
         "syntax.next.closing-angle",
     );
     assert_refused(
-        &in_next_class("m ^<Integer = { ^1 }"),
+        &in_next_class("method m ^<Integer = { ^1 }"),
         "expected `>` to close the type, found Equals",
         "syntax.next.closing-angle",
     );
@@ -1716,12 +1717,12 @@ fn a_newspeaknext_type_parameter_takes_no_mixin_operator() {
 #[test]
 fn a_newspeaknext_where_clause_takes_no_mixin_operator() {
     assert_refused(
-        &in_next_class("m ^<E> where { E <: B:: arg 1 } { ^nil }"),
+        &in_next_class("method m ^<E> where { E <: B:: arg 1 } { ^nil }"),
         "expected `::` before a where clause's inference expression",
         "syntax.next.where-clause",
     );
     assert_refused(
-        &in_next_class("m ^<E> where { E satisfies B:: nil } { ^nil }"),
+        &in_next_class("method m ^<E> where { E satisfies B:: nil } { ^nil }"),
         "expected an inference expression",
         "syntax.next.where-clause",
     );
@@ -1733,17 +1734,17 @@ fn a_newspeaknext_where_clause_takes_no_mixin_operator() {
 #[test]
 fn a_newspeaknext_tuple_or_block_type_is_refused_unclosed() {
     assert_refused(
-        &in_next_class("m ^<[A. B}> { ^nil }"),
+        &in_next_class("method m ^<[A. B}> { ^nil }"),
         "expected `]` to close the tuple type, found RightBrace",
         "syntax.next.type",
     );
     assert_refused(
-        &in_next_class("m ^<{:A | R]> { ^nil }"),
+        &in_next_class("method m ^<{:A | R]> { ^nil }"),
         "expected `}` to close the block type, found RightBracket",
         "syntax.next.type",
     );
     assert_refused(
-        &in_next_class("m ^<[:A | R]> { ^nil }"),
+        &in_next_class("method m ^<[:A | R]> { ^nil }"),
         "expected `]` to close the tuple type, found Colon",
         "syntax.next.type",
     );
@@ -1756,7 +1757,7 @@ fn a_newspeaknext_tuple_or_block_type_is_refused_unclosed() {
 #[test]
 fn a_newspeaknext_block_type_refuses_a_keyword_without_its_next_type() {
     assert_refused(
-        &in_next_class("m: p <{:at:}> { ^p }"),
+        &in_next_class("method m: p <{:at:}> { ^p }"),
         "expected `}` to close the block type, found Colon",
         "syntax.next.type",
     );
@@ -1770,7 +1771,7 @@ fn a_newspeaknext_block_type_refuses_a_keyword_without_its_next_type() {
 #[test]
 fn a_newspeaknext_selectors_type_parameters_refuse_as_type_arguments_do() {
     assert_refused(
-        &in_next_class("of[{:A] { }"),
+        &in_next_class("method of[{:A] { }"),
         "expected `}` to close the block type, found RightBracket",
         "syntax.next.type",
     );
@@ -1787,12 +1788,12 @@ fn a_newspeaknext_double_bar_is_never_two_bars() {
     let one_bar = "`||` stands where one `|` is expected: NewspeakNext reads `||` as one \
                    token, never as two `|`";
     assert_refused_exactly(
-        &in_next_class("m { ^{:x || t | t} }"),
+        &in_next_class("method m { ^{:x || t | t} }"),
         one_bar,
         "syntax.next.block",
     );
     assert_refused_exactly(
-        &in_next_class("m { | t || ^t }"),
+        &in_next_class("method m { | t || ^t }"),
         one_bar,
         "syntax.next.slot-section",
     );
@@ -1803,7 +1804,7 @@ fn a_newspeaknext_double_bar_is_never_two_bars() {
         "syntax.next.slot-section",
     );
     assert_refused_exactly(
-        &in_next_class("m { || a = 1. ^a }"),
+        &in_next_class("method m { || a = 1. ^a }"),
         "expected a slot name or `||` to end the simultaneous slot section, found Caret",
         "syntax.next.slot-section",
     );
@@ -1813,7 +1814,7 @@ fn a_newspeaknext_double_bar_is_never_two_bars() {
         "syntax.next.class-body",
     );
     assert_refused(
-        &in_next_class("m { | | a | | ^a }"),
+        &in_next_class("method m { | | a | | ^a }"),
         "expected `.` between statements, found Bar",
         "syntax.next.method",
     );
@@ -1825,4 +1826,91 @@ fn a_newspeaknext_double_bar_is_never_two_bars() {
 fn a_newspeak3_double_bar_is_still_two_bars_where_a_bar_is_expected() {
     assert_accepted("class A = () ( m = ( ^[:x || t | t] ) )");
     assert_accepted("class A = ( | | a = 1. | | ) ( )");
+}
+
+/// `source` is refused, its first diagnostic under `rule` and starting
+/// where `place` -- its first occurrence after `after` -- starts.
+fn assert_refused_at(source: &str, after: &str, place: &str, rule: &str) {
+    let Err(diagnostics) = ns_syntax::parse(source) else {
+        panic!("{source:?} is refused");
+    };
+    let from = source.find(after).expect("the text holds the anchor") + after.len();
+    let start = from
+        + source[from..]
+            .find(place)
+            .expect("the text holds the place");
+    let first = &diagnostics[0];
+    assert_eq!(first.rule, rule, "{source:?}: {:?}", first.message);
+    assert_eq!(
+        first.span.start as usize, start,
+        "{source:?}: {:?}",
+        first.message
+    );
+    assert_every_rule_in_the_book(source, &diagnostics, book_rules());
+}
+
+/// Without its word no NewspeakNext method begins: a pattern and a body,
+/// with or without an access modifier, named `class` or `lazy`, on either
+/// side, is no member, refused where the side's `}` is expected.
+// spec: syntax.next.method
+// spec: syntax.next.class-body
+#[test]
+fn a_member_without_its_word_is_no_member() {
+    for (members, place) in [
+        ("foo { }", "foo"),
+        ("private foo { }", "private"),
+        ("class { ^1 }", "class"),
+        ("lazy { ^1 }", "lazy"),
+    ] {
+        assert_refused_at(
+            &in_next_class(members),
+            "class A {} {",
+            place,
+            "syntax.next.class-body",
+        );
+    }
+    assert_refused_at(
+        "NewspeakNext\nclass A {} {} : { new { } }",
+        ": {",
+        "new",
+        "syntax.next.class-body",
+    );
+}
+
+/// The word `method` commits the member: a pattern missing after it, a
+/// modifier after it rather than before, and anything but the body's `{`
+/// after the pattern are refused under the method's rule.
+// spec: syntax.next.method
+#[test]
+fn the_word_method_commits_the_member() {
+    for (members, place) in [
+        ("method { }", "{"),
+        ("method private foo { }", "foo"),
+        ("method foo bar { }", "bar"),
+    ] {
+        assert_refused_at(
+            &in_next_class(members),
+            "class A {} {",
+            place,
+            "syntax.next.method",
+        );
+    }
+}
+
+/// An object literal's methods take the word as a class's do: a literal
+/// written so is refused under its gap alone.
+// spec: syntax.next.method
+// spec: syntax.gap.object-literal
+#[test]
+fn an_object_literals_methods_take_the_word() {
+    let Err(diagnostics) = ns_syntax::parse(&in_next_class(
+        "method m { ^object {} { method a { ^1 } } }",
+    )) else {
+        panic!("an object literal is refused");
+    };
+    let rules: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.rule)
+        .collect();
+    assert_eq!(rules, ["syntax.gap.object-literal"]);
 }
