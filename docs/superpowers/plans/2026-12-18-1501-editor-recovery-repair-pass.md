@@ -2,82 +2,194 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `parse_for_editor` answers, for every refused text, the members the minimal-cost repair defines -- computed by one linear, non-recursive bracket-repair pass and the existing parser with member-local recovery only, verified against an exact reference -- and the language server keeps every member an edit did not touch, from the last version `parse` accepted.
+**Goal:** `parse_for_editor` answers every refused text with a module that keeps decision 16, declares nothing the text does not, keeps every member outside a single damage's reach in its place and recovers the pinned shapes, in linear time and within `parse`'s stack. It gets there with a linear pass `R`, which places the class skeleton and the members, and with the existing parser, which repairs locally where it refuses, inside R's placements. The minimal-cost repair stays as a measuring instrument. The language server keeps every member an edit did not touch, from the last version `parse` accepted.
 
-**Architecture:** The editor-only recovery of rounds 3-10 is reverted, by new commits, to 3757a98d's parser plus the kept `parse` fixes. `parse_for_editor` then runs the parser over the lexer's tokens with the speculation switched off; if it reports no error that is `parse`'s module, otherwise a pass `R` (`parser/repair.rs`) turns the tokens into a balanced stream -- zero-width synthetic closers, surplus closers dropped, each with one diagnostic -- which the same parser reads with member-local recovery only. The language server (`ns-analyzer`) keeps each document's last accepted version, reparses only the side's members an edit touched through an `ns-syntax` region entry, and falls back to the pure entry wherever it cannot. A slow exact search of the definition lives in the tests and is the oracle.
+**Architecture:** The editor-only recovery of rounds 3-10 is reverted (17.1). `parse_for_editor` answers `parse`'s module where the parser, speculation off, reports no error. Otherwise:
+- `R` (`parser/repair.rs`) reads the tokens once. It decides only what it can know: the class skeleton (header, sides, where a class side begins, the end of input), each method body's end, and member evidence. It writes and drops only the closers those decisions need, and it answers *placements*: where each header, side, body and member begins and ends.
+- The same parser reads R's tokens in the editor's mode. Each placed group and member is read with its end standing as the end of input. Where a production expects its closer and meets something else, the parser inserts that closer as a zero-width token or skips a closer it cannot take. So the grammar repairs where it lives, and no repair crosses into another member.
+
+The language server keeps each document's last accepted version and reparses only the side's members an edit touched (17.7, 17.8).
 
 **Tech Stack:** Rust (`ns-syntax`, `ns-analyzer`), the existing gates (`cargo xtask gates commit lean analyzer`), Lean only through the unchanged differential run.
 
-**Spec:** `.superpowers/sdd/2026-12-15-0927-newspeaknext-syntax/task-17-recovery-design.md` (gitignored; sections 3.2, 3.3, 5(a), 5(c), 7 and 8), and the user's decisions of 2026-12-18: the target is the minimal-cost repair of 3.2 (latest edit wins a tie, closers at end of input free, composition and locality as 3.3), verified by an exact reference; the pure `parse_for_editor` is option (a); option (c) is added in the language server; the editor-only mechanisms of 876813fa..17fc4cca are reverted or replaced, d3f466de..17fc4cca dropped, round 10's work discarded (kept as `task-17-round10-wip.patch`), history not rewritten; a deletion costs 2 and an insertion 1. The plan carries the definition and R's rules below, since the report is not in the tree.
+**Spec:** `.superpowers/sdd/2026-12-15-0927-newspeaknext-syntax/task-17-recovery-design.md` (gitignored; sections 3.2, 3.3, 5(a), 5(c), 7 and 8), and the user's decisions:
+- **2026-12-18, first set:** the target was the minimal-cost repair of 3.2 (latest edit wins a tie, closers at end of input free), verified by an exact reference. The pure `parse_for_editor` is option (a), and option (c) is added in the language server. The editor-only mechanisms of 876813fa..17fc4cca are reverted or replaced, d3f466de..17fc4cca dropped, and round 10's work discarded (kept as `task-17-round10-wip.patch`), with history not rewritten. A deletion costs 2 and an insertion 1.
+- **2026-12-18, contract A ("as practice"), superseding the exact target.** The reason is the measurement of Task 17.3's second fix round (`.superpowers/sdd/2026-12-18-1501-editor-recovery-repair-pass/task-17.3-report.md`, "Fix round 2", "Fix round 2: measurement"):
+  - A pass that sees only brackets cannot meet the definition. On 2,000 generated programs, 2,271 of 82,161 decided damages disagree, and 2,215 of those move members; in every one of the 2,215, R's output is no repair at all.
+  - About three quarters of the causes lie in class heads (superclass clauses, mixin applications, type parameters), and matching the definition everywhere means writing the grammar's end and follow conditions a third time.
+  - The parser alone refuses too late in the main Newspeak3 case (`m = ( ^1` above `n = ( ^2 )` is refused at the `^` inside `( ^2 )`); only R's member evidence gets it right.
+
+  So R is narrowed to the skeleton and the member evidence, and everything else is repaired by the parser where it refuses, inside R's member boundaries: linear, with no speculation, no budget and no memo. The promises below are tests, and they are the only things that count as defects. The reference (17.2) stays as a measuring instrument, not a gate. Option (c), 17.9, the `parse` identity, the definition and the deletion cost of 2 are unchanged.
+
+The plan carries the definition, R's rules, the parser's local repair and the promises below, since the report is not in the tree.
 
 **Relation to the main plan.** This plan replaces the remainder of Task 17 of `docs/superpowers/plans/2026-12-15-0927-newspeaknext-syntax.md` (its Steps 1-3 landed as 41152339; the fix rounds' remainder is this plan). Its tasks are logged in that plan's SDD ledger, `.superpowers/sdd/2026-12-15-0927-newspeaknext-syntax/progress.md`, as "Task 17.1" to "Task 17.9", and that plan's Global Constraints bind every task here. After Task 17.9, Task 17 is complete and the main plan resumes at Task 18.
 
-## The definition (the report's section 3.2, 3.3)
+## The definition (the report's section 3.2, 3.3) — the measuring instrument's meaning
+
+Since contract A, the definition says what the measuring run (Tasks 17.3 and 17.5) counts agreement with. Its "exactness" and "composition" are measured, never promised.
 
 Let T be the lexer's token stream of a refused text.
 
 - **Edits.** Insert a token of Σ = ( `)` `]` `}` `(` `[` `{` `.` `|` `>` `=` ⟨expression⟩ ), in this order, ⟨expression⟩ written `nil` (`Literal::Nil`); or delete any token. An insertion costs 1 and a deletion costs 2 (decided by the user 2026-12-18: a half-typed text lacks tokens far more often than it holds surplus ones, and with equal costs deleting the `^` of a last `n = ( ^2 )` before the free closers outbids closing a half-typed `m = ( ^1` above it), except that the closers which close the groups still open at the end of input cost 0. Σ holds no name, so no repair declares anything (rule 5 by construction).
-- **A repair** is a set of edits after which `parse` accepts the text, an object literal's gap counting as accepted (`well_formed` in `crates/ns-syntax/tests/recovery.rs`).
+- **A repair** is a set of edits after which `parse` accepts the text, an object literal's gap counting as accepted (`well_formed` in `crates/ns-syntax/tests/common/reference_repair.rs`).
 - **The recovered structure** is the members by place -- class path, side (or `header` for a slot), kind, name -- of `parse` on the repaired text, for the repair of least cost; among those, the one whose edit positions, read from the first, are lexicographically greatest ("latest edit first"); at one position an insertion before a deletion, in Σ's order.
-- **Guaranteed exactly** are the members by place, not the expressions inside a damaged member.
-- **Exactness:** for every text one edit from a valid module (cost ≤ 1, and ≤ 2 on small modules) the editor's members by place equal the definition's.
-- **Composition:** two damages, each in a different member with an intact member between them, give the union of the two single-damage results.
-- Beyond that: decision 16, rule 5, linear work and the stack bound.
+- **Measured:** the members by place and the edits, on single damages.
 
-## R, the bracket-repair pass (the report's section 5(a), made precise)
+## R, the bracket-repair pass, narrowed (the report's section 5(a), made precise)
 
-`R` reads the lexer's tokens once, left to right, with an explicit stack and no recursion, and answers the tokens to parse: the lexer's, minus the closers it drops, plus zero-width synthetic closers, and one diagnostic per dropped or synthetic token.
+`R` reads the lexer's tokens once, left to right, with an explicit stack and no recursion. It answers the tokens to parse (the lexer's, minus the closers it drops, plus zero-width synthetic closers), one diagnostic per dropped or synthetic token, and the placements.
 
-**Groups.** `(`…`)`, `[`…`]`, `{`…`}`, and an interpolation (`StringHead` opens, `StringMiddle` closes and opens the next, `StringTail` closes). `<`…`>` is no group. An interpolation's synthetic closer is a zero-width `StringTail`.
+**What R decides, and nothing else.**
+- The skeleton: a class's header, instance side and class side, which closer may end a header or a side (rule 3), where a class side begins, and the end of input (rule 4).
+- Each method body's end, which is its member's boundary.
+- Member evidence (rule 2).
 
-**Output.** Emitted tokens go to `out`. A synthetic closer inserted before `out[index]` is recorded as `(index, token)` and merged when the pass ends (stable by index, then by the order recorded), its span `Span::new(end, end)` where `end` is the end of `out[index - 1]` (0 at index 0). Recording an insertion behind the cursor is what lets a head be lifted after its group was read.
+R pairs every bracket so that it can find those groups. It writes no closer for a code group, and it drops no closer on a code group's account, except where one of its own decisions closes the groups above a skeleton group (a lift, a header's end, a class side's `:`, a class head on a class side, the end of input). Every other repair inside a member is the parser's.
 
-**Stack entries.** `kind`, `out_index` of the opener, `role`, and for a Newspeak3 `(` a running summary of its top level. Roles: `Root` (module level; the bottom unless the pass starts in a side), `Side(Instance | Class)`, `Header`, `Body` (a method's), `Code` (any other group). A class R reads also carries its skeleton state: `Head` → `Header` open → `AwaitInstanceSide` → instance side open → `AwaitClassSide` → class side open → `Done`.
+**Groups.** `(`…`)`, `[`…`]`, `{`…`}`, and an interpolation (`StringHead` opens, `StringMiddle` closes and opens the next, `StringTail` closes). `<`…`>` is no group. An interpolation's synthetic closer is a zero-width `StringTail`. Type annotations are tracked only so that a diagnostic can name a group inside one ("the block type", "the tuple type"); R closes nothing at a type's `>`.
 
-**The free-closer count.** Before the pass, one backward scan computes `closers_after[i]`, the number of closers in `tokens[i..]` that close a group opened before `i`: scanning from the end, a closer pushes, an opener pops its own closer at the top, pops down to it where it is deeper, and pops nothing where it is absent; `closers_after[i]` is the stack's size at `i`. At position `i` with `open` real groups on R's stack, `missing(i) = open - closers_after[i]` is how many of them the text never closes. Every lift below happens only when `missing` covers every group it closes; otherwise the cheaper repair edits the head's own text and the head stays a statement (`[:each | each = ( ^each ) ]` holds no member, `a_member_inside_a_block_is_none`).
+**Output.** Emitted tokens go to `out`. A synthetic closer inserted before `out[index]` is recorded as `(index, token)` and merged when the pass ends (stable by index, then by the order recorded). Its span is `Span::new(end, end)`, where `end` is the end of `out[index - 1]` (0 at index 0). Recording an insertion behind the cursor is what lets a head be lifted after its group was read. Placements are recorded by `out` index too, and translated to indices of the merged tokens in `finish`.
 
-**Rule 1 -- closers.** At a closer `c`:
-- it matches the top: the top closes (a side or a header first passes rule 3's check);
-- no open group is of its kind: `c` is surplus, dropped;
-- it matches a deeper group `G`: if `G` is a side or a header and rule 3 refuses what follows, `c` is dropped; otherwise every group above `G` closes with a synthetic closer before `c`, and `c` closes `G`.
+**Stack entries.** Each entry holds its `kind`, the `out_index` of its opener, and its `role`, plus, for a Newspeak3 `(`, a running summary of its top level. The roles:
+- `Root`: module level, the bottom unless the pass starts in a side;
+- `Side(Instance | Class)`;
+- `Header`;
+- `Body`: a method's;
+- `Code`: any other group.
+
+A class R reads also carries its skeleton state: `Head` → `Header` open → `AwaitInstanceSide` → instance side open → `AwaitClassSide` → class side open → `Done`.
+
+**The free-closer count.** Before the pass, one backward scan computes `closers_after[i]`, the number of closers in `tokens[i..]` that close a group opened before `i`. Scanning from the end, a closer pushes; an opener pops its own closer at the top, pops down to it where it is deeper, and pops nothing where it is absent. `closers_after[i]` is the stack's size at `i`. At position `i`, with `open` real groups on R's stack, `missing(i) = open - closers_after[i]` is how many of them the text never closes. Every lift below happens only when `missing` covers every group it closes; otherwise the head stays a statement (`[:each | each = ( ^each ) ]` holds no member).
+
+**Rule 1 -- closers.** At a closer `c`, let `G` be the innermost open group of its kind above the innermost open interpolation.
+- No `G`: where the top is a `Root`, a side or a header, `c` is surplus and dropped ("it closes no open group"). Inside a member (the top a `Body` or a `Code` group), `c` is emitted unchanged, and the parser skips it.
+- `G` is a header, a side or a body, and the text after `c` closes every group open at it (`surplus`): `c` is dropped as the surplus one in two cases. One is where `G` is not the top. The other is where `G` cannot end yet (`complete`: a side whose class lacks its header or instance side; a body after `^`, an operator, a keyword, `:`, `::=`, `=`, `<` or `<-:`) or what follows cannot follow it (`follows_end`, rule 3 for headers and sides; for a body, a member head, the side's closer, `:` with an opener, or the end of input). The closers right after `c` are read past (`next_non_closer`): of two closers, the later is the surplus.
+- Otherwise `c` closes `G`. The groups above `G` are code groups; they are popped without a closer, and the parser repairs them.
+
+*Removed from the committed rule 1:*
+- the `surplus`/`may_end` gate for a closer whose group is a `Code` group, with `complete`'s and `follows_end`'s `Code` arms;
+- the synthetic closers written before a real closer for the code groups above its group;
+- the drop of a closer that closes nothing inside a member;
+- closing the groups open inside a type at its last `>` (`type_closes`' `close_top(Before::Closer(">"))`).
 
 **Rule 2 -- certain member evidence.** A head is certain when no statement can hold it:
-- *NewspeakNext, by tokens*: a `{` whose preceding token ends a message pattern -- an identifier other than a contextual `object`, `extends` or `with` (`r[syntax.next.unreserved-word]`'s two-token decisions), or the `>` closing a pattern's type annotation; and `class` followed by an identifier.
-- *Newspeak3, bottom up*: when a `(` group `G` closes (by its own closer or a synthetic one) and its opener follows `=` after a message pattern (a return type `^<T>` allowed between), the head is certain if `G`'s top level is empty, begins with `|`, holds a `.`, holds a `^` at a statement's start (`G`'s first token or after a `.`), or holds a certain head; and a `(` opening directly after the `)` of a group whose opener followed `class Name [pattern] = [clause]` makes that class head certain.
-- *The head's start* is the shortest message-pattern suffix before the `=` (Newspeak3) or the `{` (NewspeakNext) -- unary `name`, then binary `operator name [<T>]`, then keyword suffixes `(keyword name [<T>])+` each starting at a keyword -- whose preceding token can end what stands before it: an identifier, a literal, a closer, a `.`, an opener, or a `|` closing a section a leading `|` of the same group opened. An access modifier before the pattern belongs to the head only where the token before the modifier cannot end what stands before it. With no such suffix there is no evidence. (`^1 +` above `second = ( ^2 )` starts at `+`; `^x foo: a` above `bar: b = ( ^2 )` starts at `bar:`.) A class head starts at `class`, or at its access modifier under the same rule.
-- *The lift.* At evidence for a head starting at `out` index `head`, let `target` be the innermost entry below it that can hold a member: a side, `Root`, or a group directly inside a `Header`. The groups above `target` close with synthetic closers at `head`, innermost first, if `missing` at the position after the head's group (or after the class head's second opener) is at least their number, plus one where `target` is a group inside a `Header`: then the header also closes at that group's opener and the group becomes the class's instance side (rule 3's header end). Closing a group whose own head was evidence makes the closers below it go before that head instead, so a run of open methods closes each before the next. A head both readings allow, `bar = ( 2 )`, is no evidence.
+- *NewspeakNext, by tokens*: a `{` whose preceding token ends a message pattern -- an identifier other than a contextual `object`, `extends` or `with` (`r[syntax.next.unreserved-word]`'s two-token decisions), or the `>` closing a pattern's type annotation -- and `class` followed by an identifier.
+- *Newspeak3, bottom up*: when a `(` group `G` closes (by its own closer or a synthetic one) and its opener follows `=` after a message pattern (a return type `^<T>` allowed between), the head is certain if `G`'s top level is empty, begins with `|`, holds a `.`, holds a `^` at a statement's start (`G`'s first token or after a `.`), or holds a certain head. Also, a `(` opening directly after the `)` of a group whose opener followed `class Name [pattern] = [clause]` makes that class head certain.
+- *The head's start* is the shortest message-pattern suffix before the `=` (Newspeak3) or the `{` (NewspeakNext) whose preceding token can end what stands before it: an identifier, a literal, a closer, a `.`, an opener, or a `|` closing a section that a leading `|` of the same group opened. The suffixes are tried in this order: unary `name`, then binary `operator name [<T>]`, then keyword suffixes `(keyword name [<T>])+`, each starting at a keyword.
+  - An access modifier before the pattern belongs to the head only where the token before the modifier cannot end what stands before it.
+  - With no such suffix there is no evidence.
+  - `^1 +` above `second = ( ^2 )` starts at `+`; `^x foo: a` above `bar: b = ( ^2 )` starts at `bar:`.
+  - A class head starts at `class`, or at its access modifier under the same rule.
+- *The lift.* At evidence for a head starting at `out` index `head`, let `target` be the innermost entry below it that can hold a member: a side, `Root`, or a group directly inside a `Header`.
+  - The groups above `target` close with synthetic closers at `head`, innermost first, if `missing` at the position after the head's group (or after the class head's second opener) is at least their number, plus one where `target` is a group inside a `Header`. In that case the header also closes at that group's opener, and the group becomes the class's instance side (rule 3's header end).
+  - Closing a group whose own head was evidence makes the closers below it go before that head instead, so a run of open methods closes each before the next.
+  - The lifted head starts a placed member.
+  - A head both readings allow, `bar = ( 2 )`, is no evidence.
 
 **Rule 3 -- the skeleton (§6) on the tree.**
-- A class's header opener is the first opener of the dialect's body bracket (`(` in Newspeak3, `{` in NewspeakNext) after the class head, outside every group opened since `class`, standing directly after the class's `=` (Newspeak3) or after an identifier, a literal, a closer or a type's `>`.
-- After the header's closer the instance side's opener must follow; after the instance side's closer `:` and an opener (the class side), or, for a nested class, a member head of the enclosing side, its closer or the end of input, and for the top-level class the end of input; after the class side's closer the same but the `:`. A side's or header's closer followed by anything else is surplus, dropped. The member-head test here is the side level's token test (Newspeak3 `[access] class Name`, a lazy slot's prefix, `[access] pattern =`; NewspeakNext `[access] class Name`, a lazy slot's prefix, `[access] pattern {`), decided once per position and kept.
-- `:` followed by an opener, where the `:` neither directly follows an opener nor follows a block type's parameter, begins the class side of the innermost class whose instance side is open: the groups above that instance side and the instance side close before the `:` if `missing` covers them, and the opener opens the class side. Inside a block type, `<{:{:Integer} | Integer}>`, nothing happens.
-- A class head or a lazy slot's prefix at a class side's member level closes the class side before it if `missing` covers it: a class side holds methods only.
+- *The header's opener.* A class's header opener is the first opener of the dialect's body bracket (`(` in Newspeak3, `{` in NewspeakNext) after the class head that lies outside every group opened since `class`. It stands directly after the class's `=` (Newspeak3), or after an identifier, a literal, a closer or a type's `>`. In Newspeak3, after a second `=` since the head, the `(` is the header only where its partner closer is followed by the instance side's opener or the text never closes it.
+- *What may follow each closer.*
+  - After the header's closer, the instance side's opener.
+  - After the instance side's closer, `:` and an opener (the class side), or the end of input. For a nested class, also a member head of the enclosing side or that side's closer.
+  - After the class side's closer, the same but the `:`.
+  - A side's or header's closer followed by anything else is surplus and dropped.
+  - The member-head test here is the side level's token test (Newspeak3 `[access] class Name`, a lazy slot's prefix, `[access] pattern =`; NewspeakNext `[access] class Name`, a lazy slot's prefix, `[access] pattern {`), decided once per position and kept.
+- *Where a class side begins.* `:` followed by an opener begins the class side of the innermost class whose instance side is open, provided the `:` neither follows an opener other than a side's nor stands in a block type's parameters. The groups above that instance side and the instance side itself close before the `:` if `missing` covers them, and the opener opens the class side. Inside a block type, `<{:{:Integer} | Integer}>`, nothing happens.
+- *Class sides hold methods only.* A class head or a lazy slot's prefix at a class side's member level closes the class side before it, if `missing` covers it.
 
-**Rule 4 -- end of input.** Every open group closes, innermost first, each with a synthetic closer before the end of input, Newspeak3's bottom-up classification applying to each `(` as it closes.
+**Rule 4 -- end of input.** Every open group closes, innermost first, each with a synthetic closer before the end of input. Newspeak3's bottom-up classification applies to each `(` as it closes.
 
-**Diagnostics.** One per synthetic closer, `expected \`<closer>\` to close <the method's body | the class header | the instance side | the class side | the parenthesis | the block | the closure | the tuple | the interpolation> before <the next member | the instance side | the class side | \`<c>\` | the end of the text>`, at the span of the token the closer stands before, under the group's production rule (`Dialect::bracket_rule` of `syntax.method`, `syntax.class-header`, `syntax.instance-side`, `syntax.class-side`, `syntax.block`, `syntax.tuple`; `syntax.primary` for a parenthesis; `syntax.next.interpolation`); one per dropped closer, `unexpected \`<c>\`: it closes no open group` or `unexpected \`<c>\`: <the class header | the instance side | the class side> cannot end here`, at the closer, under the innermost open group's production rule (`syntax.compilation-unit` at `Root`).
+**Placements.** R records:
+- every header, instance side, class side and method body it opens, from its opener to its closer, real or synthetic;
+- every member at a side's level, from its first token to the token that ends its reach: the next member's first token at that level, or the side's closer.
 
-**Work.** Each token is pushed and popped once, each pattern walked back once, each group classified once, each side-level head test decided once: linear, no recursion.
+A member's first token is where the side-level head test holds, or where a lift places a head. Tokens at a side's level that start no member lie in the reach of the member before them; before a side's first member they lie in no reach. Members inside an object literal are not placed: the literal is code, and the parser reads it inside its member.
+
+**Diagnostics.**
+- One per synthetic closer: `expected \`<closer>\` to close <the method's body | the class header | the instance side | the class side | the parenthesis | the block | the closure | the tuple | the block type | the tuple type | the interpolation> before <the next member | the instance side | the class side | \`<c>\` | the end of the text>`. It stands at the span of the token the closer stands before, under the group's production rule: `Dialect::bracket_rule` of `syntax.method`, `syntax.class-header`, `syntax.instance-side`, `syntax.class-side`, `syntax.block` or `syntax.tuple`; `syntax.primary` for a parenthesis; `syntax.type` or `syntax.next.type` for a group in a type; `syntax.next.interpolation`.
+- One per dropped closer: `unexpected \`<c>\`: it closes no open group`, or `unexpected \`<c>\`: <the class header | the instance side | the class side | the method's body> cannot end here`. It stands at the closer, under the innermost open group's production rule (`syntax.compilation-unit` at `Root`).
+
+**Work.** Each token is pushed and popped once, each pattern walked back once, each group classified once, and each side-level head test decided once: linear, no recursion.
+
+## The parser's local repair (`Parser::reading_repaired_stream`)
+
+The editor's mode of the one parser, over R's tokens and placements. `parse` and `parse_code_body` never set it, so their output is unchanged.
+
+- **Bounds.**
+  - Where the parser takes a placed header's, side's or body's opener as that group, it reads the group's content with the group's closer standing as the end of input. The bound is lifted before the group takes its closer.
+  - Where a side's member loop stands at a placed member's first token, it reads the member with the token that ends the member's reach standing as the end of input. What the member's parse leaves before that token is skipped, with one diagnostic.
+  - A token at a side's level that starts no placed member is skipped, with one diagnostic, up to the next placed member or the side's bound.
+  - The bound is the `parse_statement` mechanism: the token's kind is replaced by `EndOfInput` for the one call, and `bump` never passes it. Its current index is computed when it is pushed: the cursor, plus the placement's `end - start`, less one for a group, whose content begins after the opener. It is then carried along by the net count of tokens the splits have inserted since. A bound at a token that an enclosing bound already holds replaces nothing and restores nothing.
+  - `found` describes a bound by the kind of the token it stands for, so one token is never described two ways (issue 314).
+- **Closers.** The parser keeps a stack of the closers its open groups expect (`open_closers`), maintained only in this mode. A production that expects its closer `c` and meets token `t` does one of the following:
+  - `t` is `c`: it takes `t`.
+  - `t` is a bound, the end of input, or a closer that an enclosing open group inside the innermost bound expects: it inserts a zero-width `c` at the end of the token before (`Parser::split_current`, so `restore` undoes it), with one diagnostic (the production's own refusal message and rule), and takes it.
+  - `t` is a closer no open group expects: it skips `t`, with one diagnostic `unexpected \`<t>\`: it closes no open group` under the production's rule, records it in `skipped_closers`, and looks again.
+  - `t` is any other token: it gives the production's own refusal and skip (master's rules 2 to 4, "Recovery" in `frontend.md`), then looks again.
+
+  A code body's statements end at its own closer, at a bound, or at a closer an enclosing group expects. A closer no group expects is skipped by the statements' loop (rule 2's stray closer).
+- **Off in this mode:**
+  - rule 1's statement re-look: `member_holding_error`, `speculative_member_end`, `inside_block_or_tuple`, `member_ends` and the parser's `FreeClosers` are never reached, and `recovery_work_left` is never consulted;
+  - a skip stopping at a member start other than a placed member's first token, in a side's member loop.
+
+  A `Checkpoint` restores `open_closers` as it was. The stack is never deeper than the depth guard lets the groups nest, so saving it whole is a bounded copy.
+
+## The promises (contract A)
+
+Each is a test. Only a breach of one is a defect, and a disagreement with the reference is a defect only where it breaks one.
+
+1. **Decision 16** (`docs/design/formal-model.md`): an accepted text gets `parse`'s module and no error; a refused text gets at least one error.
+2. **No invented declarations:** every declaration of the editor's module (class, method, each selector part, slot, lazy slot, parameter, temporary, block parameter) has a name whose span in the text spells it.
+3. **A single damage keeps every member outside its reach in its place.** The damage is defined first, then its damaged member and its reach.
+
+   **The damage.** Let `M` be a module `parse` accepts, and `D` a text one edit from `M`: a token of `M` deleted, or a token of Σ inserted at a gap of `M`. Each member of `M` (a method, a lazy slot, or a nested class, at any depth, on either side) has a span from its first token (an access modifier included) to its last.
+
+   **The damaged member:**
+   - the innermost member whose span holds the deleted token, or holds tokens on both sides of the insertion's gap;
+   - otherwise, for a gap between two members of a side, before its first member or after its last: the class whose side it is, where that class is a member, and no member where it is the top-level class;
+   - otherwise no member. The damage then hits the top-level class's skeleton: its head, superclass clause or mixin applications, its header with its slot section and initializer expressions, a side's opener or closer, the class side's `:`, or what stands before the class or after its last token, the end of input.
+
+   **The reach** is the damaged member and every member inside it (a nested class's header slots among them), plus:
+   - for a damage to the top-level class's head, superclass clause, mixin applications or header, that header's slots;
+   - for a damage to the top-level instance side's opener, that side's members;
+   - for a damage to the class side's `:` or opener, the class side's members (Σ holds no `:`, and R inserts no opener);
+   - where `D` leaves a group open to its end that `M` closes (a plain stack over `D`'s tokens ends deeper than over `M`'s: a closer deleted, or an opener inserted):
+     - if the innermost such group lies inside a method (its head or body) or a lazy slot, the members after the damage in the same side, up to and not including the first certain head;
+     - otherwise, every member after the damage.
+
+     A certain head, judged on `M`, is every NewspeakNext member, every nested class, and a Newspeak3 method whose body is empty, begins with temporaries, or holds a `.` or a return at its top level. A lazy slot and any other Newspeak3 method are not certain heads: the definition's own readings absorb them (`first = ( x foo. bar = ( 2 )` above `baz = ( ^3 )` reads `bar` as a comparison).
+
+   For every `D` that `parse` refuses, every member of `M` outside the reach is a member of `parse_for_editor(D)` at its place (class path, side or `header`, kind, name). A `D` that `parse` accepts is held by promise 1 alone.
+4. **Linear time**, by counted steps: R's and the parser's steps together, per token, at most `EDITOR_STEPS_PER_TOKEN` (Task 17.6).
+5. **The stack:** every depth-128 shape of both dialects fits a 1 MiB thread in a debug build, and the editor's stack per level is at most `parse`'s.
+6. **The fixed cases:**
+   - the Newspeak3 shapes of 2026-12-17, `k01`, `y19`/`y10` and `y01`/`y02`, with their NewspeakNext counterparts `h01`, `x19`, `x01` and `x02`;
+   - the main case, `m = ( ^1` above `n = ( ^2 )` in both dialects;
+   - the readings of 17.2's reference tests;
+
+   each with its members written out (Task 17.5).
 
 ## Global Constraints
 
 - Branch `feature/newspeaknext-syntax`; every commit is work in progress until the pull request's checks pass; nothing is pushed. New commits only on top of 17fc4cca: no reset, no rebase, no amend.
 - Newspeak3 `parse` output (module or every diagnostic, spans, messages, rules, order) stays byte-identical to 3757a98d's.
 - NewspeakNext `parse` trees and first diagnostics stay unchanged (equal to 3757a98d's and to 17fc4cca's); its later diagnostics are measured and judged in the task's report, never changed silently.
-- Decision 16 (`docs/design/formal-model.md`): an accepted text gets exactly `parse`'s module and no error; a refused text at least one error. It holds for `parse_for_editor` and for the language server's incremental entry.
+- Contract A (the user, 2026-12-18): the promises above are the only defects. The minimal-cost reference is a measuring instrument: no test fails on a disagreement with it as such, and a task that changes R or the parser's local repair records the measuring run's figures in its report.
+- Decision 16 holds for `parse_for_editor` and for the language server's incremental entry.
 - Time linear in the source on the editor path: no speculation, no budget, no memo keyed by context, no depth-guard cut of a speculation. The parser's own `MAX_DEPTH` guard (`r[syntax.nesting-limit]`) stays.
 - Stack per nesting level on the editor path at most `parse`'s and below master's editor figure (9.8 KiB debug, 8.5 KiB release); every depth-128 shape of both dialects fits a 1 MiB thread in a debug build.
-- The user's 2026-12-17 shapes stay fixed: Newspeak3 `k01` (a header missing its `)`), `y19`/`y10` (a removed `(` in a method of the top-level class), `y01`/`y02` (a class side's open last method above a nested class or a lazy slot), with their NewspeakNext counterparts `h01`, `x19`, `x01`, `x02` (texts in `.superpowers/sdd/2026-12-15-0927-newspeaknext-syntax/task-17-rereview-2.md` and `crates/ns-syntax/tests/recovery.rs`).
-- The "left as it is" readings of `frontend.md` follow from the definition; none is a special case in code.
-- Not used: layout or indentation (option d), a second parser for the editor. The exact reference lives in the tests only.
+- The fixed cases stay fixed (texts in `.superpowers/sdd/2026-12-15-0927-newspeaknext-syntax/task-17-rereview-2.md` and `crates/ns-syntax/tests/recovery.rs`).
+- The grammar is used where it lives, in the parser: R decides only the skeleton, method bodies' ends and member evidence, and no third copy of the grammar's end and follow conditions is written. The readings `frontend.md` lists as "left as it is" are consequences of R's rules and the parser's local repair; none is a special case in code.
+- Not used: layout or indentation (option d), a second parser for the editor. The reference lives in the tests only.
 - `dump-syntax` and the formal model's differential stay on the pure `parse_for_editor`.
 - Names written out; every new test carries `// spec:` lines naming the rules it checks; inline modules are `indoc!`/`formatdoc!`; no new dependency (a test's random numbers come from a seeded SplitMix64 written in the test).
 - Gates: `cargo xtask gates commit lean analyzer` for a commit touching `crates/ns-syntax` (timeout 600000 ms per call, `--only <step>` while iterating, the full groups before the commit); `cargo xtask gates commit analyzer` for a commit touching only `crates/ns-analyzer`; every command in the foreground.
 
 ## Review Focus
 
-1. A file opened already broken by a lexer error -- an unterminated string, comment or interpolation -- answers a module with an error and the members before the error, without panicking; Task 17.5's `lexer_errors_answer_the_members_before_them`, and the lexer-error damages in Task 17.6's fuzzing.
-2. A comment directly before or after a synthetic or dropped closer attaches to the member it documents and moves no other comment; Task 17.5's `comments_beside_a_repaired_closer_attach_to_their_member`.
+1. A file opened already broken by a lexer error (an unterminated string, comment or interpolation) answers a module with an error and the members before the error, without panicking; Task 17.5's `lexer_errors_answer_the_members_before_them`, and the lexer-error damages in Task 17.6's fuzzing.
+2. A placed body or header whose opener the parser does not take as that group, because a damaged pattern or class head leaves it reading something else, still has its member bounded by R's reach. Nothing after the member moves, and no bound is left substituted; Task 17.5's `a_placed_group_the_parser_reads_otherwise_keeps_its_member_bounded`.
 3. A source of junk only, an empty source, `class` alone, a lone `}` or `)` at the top: a module, at least one error, no invented member; Task 17.6's `degenerate_sources_answer_a_module_and_invent_nothing`.
 4. In the language server, an edit that opens a string or a comment, changing every token after it, falls back to the pure entry; Task 17.8's `an_edit_that_changes_the_lexing_of_the_rest_falls_back`.
 5. Two edits in different members delivered as one full-text change widen to one region over both members and those between, every other member kept; Task 17.8's `two_edits_in_one_change_keep_every_member_outside_them`.
@@ -85,6 +197,8 @@ Let T be the lexer's token stream of a refused text.
 ---
 
 ### Task 17.1: Discard round 10 and revert the editor-only recovery
+
+**Status: done** -- commits 60914228, bc601bac.
 
 **Files:**
 - Restore: `crates/ns-syntax/src/parser/declaration.rs`, `expression.rs`, `mod.rs`, `types.rs`, `crates/ns-syntax/tests/recovery.rs` (`git restore`, round 10's work); delete `crates/ns-syntax/examples/`
@@ -157,6 +271,8 @@ Commit: `revert(syntax): return the editor's recovery to 3757a98d's, keeping the
 ---
 
 ### Task 17.2: The exact reference of the definition
+
+**Status: done** -- commits 02be6539, 05219724.
 
 **Files:**
 - Create: `crates/ns-syntax/tests/common/mod.rs`, `crates/ns-syntax/tests/common/reference_repair.rs`
@@ -236,66 +352,145 @@ Commit: `test(syntax): the minimal-cost repair as the editor recovery's exact re
 
 ---
 
-### Task 17.3: R's brackets and skeleton (rules 1, 3, 4)
+### Task 17.3: R narrowed to the skeleton, its placements, and the measuring run (rescoped)
+
+Committed first under the exact contract as a1f4bb92, 4822e3ad and 28e28efa. Rescoped by contract A, this task is one more commit on top of them.
+
+**What of the committed R stays** (`crates/ns-syntax/src/parser/repair.rs`, `repair/free_closers.rs`, `repair/skeleton.rs`):
+- `free_closers.rs` whole: `closers_after`, `closers_after_of`, `partner`, `next_non_closer`.
+- `skeleton.rs` whole: `Role`, `ClassState`, `Pending`, `Heads` with its memo.
+- In `repair.rs`:
+  - the driver, `Group`, `Entry`, the stack with `open_of`, `instance_sides` and the interpolation barrier;
+  - `read`, `note_inside`, `advance_pending`, `member_level_token`, `open`, `header_opener`, `body_opener`, `push`, `pop`;
+  - `close` for a group that is a header, a side or a body, with `surplus`, `may_end`, `complete`'s side and body arms, and `follows_end`'s `Header`, `Side`, `Body` and `Root` arms;
+  - `colon` (rule 3), the class head on a class side, and `end` (rule 4: every open group);
+  - `close_top`, `drop_closer`, `finish`, and the diagnostics' forms with `group_noun`, `rule_of` and `role_noun`;
+  - the type tracking (`types`, `type_opens`, `closes_angles`, `in_type`), kept for the nouns and rules only.
+
+**What is removed:** rule 1's decisions inside a member, as "R, the bracket-repair pass, narrowed" lists them:
+- the gate on a `Code` group's closer, with `complete`'s `Code` arm (parameters, the empty parenthesis, the operator and `.` tests) and `follows_end`'s `Code` arm;
+- the synthetic closers written before a real closer for the code groups above its group: they are popped without a token;
+- the drop of a closer that closes nothing while the top is a `Body` or a `Code` group: it is emitted unchanged;
+- `type_closes`' closing of the groups open inside a type.
 
 **Files:**
-- Create: `crates/ns-syntax/src/parser/repair.rs` (driver, rules 1 and 4, output and diagnostics), `crates/ns-syntax/src/parser/repair/free_closers.rs` (the count), `crates/ns-syntax/src/parser/repair/skeleton.rs` (rule 3: class states, roles, the side-level head test), `crates/ns-syntax/src/parser/repair/tests.rs`
-- Modify: `crates/ns-syntax/src/parser/mod.rs` (`mod repair;`)
+- Modify: `crates/ns-syntax/src/parser/repair.rs`, `crates/ns-syntax/src/parser/repair/tests.rs`
+- Rename and modify: `crates/ns-syntax/tests/repair_reference.rs` (the uncommitted widened exact test) → `crates/ns-syntax/tests/recovery_measurement.rs`
+- Create: `crates/ns-syntax/tests/common/domain.rs`; modify `crates/ns-syntax/tests/common/mod.rs` (`pub mod domain;`)
 
 **Interfaces:**
-- Consumes: `Token`, `TokenKind`, `Dialect`, `Diagnostic::refusal`, `Dialect::bracket_rule`.
-- Produces:
+- Consumes: `Token`, `TokenKind`, `Dialect`, `Diagnostic::refusal`, `Dialect::bracket_rule`; `common::reference_repair::{minimal_repair, applied, Edit, EditKind, Inserted, Reference, members_by_place, well_formed}`.
+- Produces, in `parser/repair.rs` (the rest of the committed interface unchanged):
 
 ```rust
-pub(crate) enum RepairStart { Module, Side(SidePlace) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SidePlace { Instance, Class }          // in crate::ast, public: Task 17.7 names it
+pub(crate) enum PlacedKind { Header, InstanceSide, ClassSide, Body, Member }
+/// A group or a member R placed: indices into `Repaired::tokens`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(crate) kind: PlacedKind,
+    /// A group's opener; a member's first token. Never a synthetic token.
+    pub(crate) start: usize,
+    /// A group's closer; for a member, the next member's first token at its level or its side's closer.
+    pub(crate) end: usize,
+}
 pub(crate) struct Repaired {
-    pub(crate) tokens: Vec<Token>,              // ends with the input's EndOfInput
-    pub(crate) diagnostics: Vec<Diagnostic>,    // in the order of the tokens they stand at
+    pub(crate) tokens: Vec<Token>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    /// Sorted by `start`, an enclosing placement before those inside it.
+    pub(crate) placed: Vec<Placed>,
     #[cfg(test)] pub(crate) steps: usize,
 }
-pub(crate) fn repair(source: &str, tokens: &[Token], dialect: Dialect, start: RepairStart) -> Repaired;
 ```
 
-This task builds rules 1, 3 and 4 and the free-closer count; rule 2's evidence is a hook that finds nothing yet (Task 17.4).
+- Produces, in `tests/common/domain.rs`:
 
-- [ ] **Step 1: Write the failing unit tests** (`repair/tests.rs`; helper `repaired(source) -> (String, Vec<String>)` answering the repaired tokens' spellings, a synthetic one written `⟨)⟩`, and the diagnostics' messages)
+```rust
+/// The measuring run's and the promises' modules: the construct modules (the 15 of
+/// `MODULES` and the 24 of `CONSTRUCTS`, moved here from repair_reference.rs) and every
+/// module `parse` accepts, object-literal gaps aside, of at most 40 tokens under
+/// formal-model/fixtures/syntax/modules, goldens, corpus, benchmarks and crates/ns-runtime/core-library.
+pub fn default_domain() -> Vec<String>;
+/// Every text one edit from `source`: each token deleted (a NewspeakNext language id kept)
+/// and each token of Σ inserted at every gap, the end included; spelled by `applied`.
+pub fn single_damages(source: &str) -> Vec<(Edit, String)>;
+/// The modules `parse` accepts within the bound under `directory`, a seeded SplitMix64
+/// sample of `sample` of them where given.
+pub fn generated_domain(directory: &Path, sample: Option<usize>, seed: u64) -> Vec<String>;
+```
+
+- [ ] **Step 1: Change R's tests** (`repair/tests.rs`; each keeps or gains its `// spec:` lines)
+
+Kept unchanged:
+- `a_balanced_stream_is_answered_as_it_is`, `a_closer_that_closes_nothing_is_dropped`, `the_end_of_input_closes_every_open_group`;
+- `a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus` and `a_closer_that_ends_its_group_too_early_is_the_surplus_one`: a body's end is R's;
+- `a_stray_closer_after_a_sides_closer_is_the_surplus_one`, `a_colon_right_after_a_sides_opener_begins_the_class_side`, `a_colon_and_opener_after_a_member_begin_the_class_side`, `a_colon_and_brace_inside_a_block_type_begin_nothing`, `a_class_head_on_a_class_side_closes_the_class_side`;
+- `an_interpolation_left_open_closes_at_the_end`, `a_pass_started_in_a_side_reads_its_members`, `each_synthetic_or_dropped_token_has_one_diagnostic`, `a_synthetic_closer_is_zero_width_at_the_end_of_the_token_before`, `the_pass_is_linear`.
+
+Replaced:
+
+```rust
+// replaces a_closer_of_a_deeper_group_closes_the_groups_above_it
+#[test] fn a_closer_inside_a_member_closes_its_group_and_leaves_the_rest_to_the_parser()
+    // "class A = () ( m = ( [ 1 ) )", "class A = () ( m = ( ^x ] ) )", "NewspeakNext class A {} { m { ^(1 } }":
+    // repaired tokens == lexed(source), no diagnostic; the placed Body of m ends at m's real closer
+// replaces a_group_left_open_in_a_type_closes_before_its_closing_angle
+#[test] fn a_group_left_open_in_a_type_is_left_to_the_parser()
+    // "NewspeakNext class A {} { m: f <{:Integer | Integer> { ^f } n { ^2 } }": tokens == lexed(source) + " ⟨}⟩",
+    // diagnostics == ["expected `}` to close the instance side before the end of the text"] (Task 17.4's lift adds ⟨}⟩ before "n")
+// replaces every_repaired_stream_is_balanced
+#[test] fn every_placement_nests_in_order()
+    // every single damage of well_formed_modules(): placed sorted by start; a group's end is a closer of its opener's kind;
+    // each placement lies inside the one enclosing it; the members of one side are in order and disjoint, each end <= the
+    // side's closer; the tokens end with EndOfInput
+#[test] fn the_placed_groups_pair_as_a_stack()
+    // same inputs: the placed groups' openers and closers, read alone in token order, pair by a plain stack
+```
+
+New:
 
 ```rust
 // spec: syntax.method
-#[test] fn a_balanced_stream_is_answered_as_it_is()        // every well-formed module of goldens/language/syntax and formal-model/fixtures/syntax/modules: tokens equal, no diagnostic
-#[test] fn a_closer_that_closes_nothing_is_dropped()        // "class A = () ( ) )": the last ")" dropped, one diagnostic "unexpected `)`: it closes no open group"
-#[test] fn a_closer_of_a_deeper_group_closes_the_groups_above_it() // "m = ( [ 1 )": ⟨]⟩ before ")"
-#[test] fn the_end_of_input_closes_every_open_group()       // "class A = () ( m = ( [ 1": ⟨]⟩⟨)⟩⟨)⟩, three diagnostics "... before the end of the text"
-// spec: syntax.class-side
-#[test] fn a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus() // y19's three texts: the early closer dropped, n and o inside the side
-#[test] fn a_colon_and_opener_after_a_member_begin_the_class_side() // NewspeakNext "m { ^1" then ": { make { ^2 } }": ⟨}⟩⟨}⟩ before ":"
-#[test] fn a_colon_and_brace_inside_a_block_type_begin_nothing() // "<{:{:Integer} | Integer}>": unchanged
-#[test] fn a_class_head_on_a_class_side_closes_the_class_side() // y01, x01 texts: ⟨)⟩ / ⟨}⟩ before "class D"
-#[test] fn an_interpolation_left_open_closes_at_the_end()   // NewspeakNext "'a\(x" … : a zero-width StringTail
-#[test] fn every_repaired_stream_is_balanced()             // every single damage of the well-formed modules: repaired tokens match by a plain stack
-#[test] fn each_synthetic_or_dropped_token_has_one_diagnostic() // same inputs: diagnostics == synthetic + dropped
-#[test] fn a_synthetic_closer_is_zero_width_at_the_end_of_the_token_before()
-#[test] fn the_pass_is_linear()                             // 100,000 open methods, 10,000 nested open groups, a keyword message of 8,000 parts: steps <= 8 * tokens
+// spec: syntax.class-body
+// spec: syntax.next.class-body
+#[test] fn on_a_well_formed_module_the_placements_are_parses_members()
+    // every module of well_formed_modules(): the placed Members' starts are exactly the first tokens of parse's members at
+    // every depth, in source order; each class's Header, InstanceSide, ClassSide and each method's Body start and end at
+    // the delimiters parse recorded (ClassBody::delimiters, ClassBody::members_delimiters, MethodDeclaration::body_delimiters)
+#[test] fn a_member_reaches_to_the_next_member_or_its_sides_closer()
+    // "class A = () ( m = ( ^1 ) . n = ( ^2 ) )": Member m from "m" to "n", Member n from "n" to the side's ")", the "."
+    // inside m's reach; the NewspeakNext twin the same
 ```
 
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `cargo nextest run -p ns-syntax repair::tests`
-Expected: FAIL to compile (`repair` missing).
+Expected: FAIL to compile (`placed` missing), then, with a stub, the two replaced closer tests and the placement tests fail.
 
-- [ ] **Step 3: Implement `repair`** as "R, the bracket-repair pass" states rules 1, 3 and 4, the free-closer count, the output merge and the diagnostics.
+- [ ] **Step 3: Narrow R and record the placements** as "R, the bracket-repair pass, narrowed" states. A placement is recorded by `out` index when its group is pushed or its member starts, and its end when the group pops or the next member starts or the side closes. `finish` translates both through the merge.
 
 - [ ] **Step 4: Run them to see them pass**
 
 Run: `cargo nextest run -p ns-syntax repair::tests`
 Expected: PASS.
 
-- [ ] **Step 5: Gates and commit**
+- [ ] **Step 5: Turn the widened exact test into the measuring run**
 
-Run: `cargo xtask gates commit lean analyzer`. Expected: PASS (`repair` is not wired yet; nothing else changes).
-Commit: `feat(syntax): a linear bracket-repair pass for the editor: groups, the class skeleton and the end of input`.
+Run `git mv crates/ns-syntax/tests/repair_reference.rs crates/ns-syntax/tests/recovery_measurement.rs` (the uncommitted widening goes with the file), then:
+- Move `MODULES`, `CONSTRUCTS`, `SOURCE_DIRECTORIES`, `modules_under` and `within_domain` into `common/domain.rs` as above, and the LCG shuffle to SplitMix64.
+- Remove the closer-only domain and the lift labeller (`closers_only`, `lifts_a_member_head`, the head test).
+- Make it two tests that fail on no disagreement:
+  - `the_editor_recovery_measured_against_the_minimal_repair` returns at once unless `NS_NEXT_RECOVERY_MEASURE` is set. Otherwise, over `default_domain()` and `single_damages`, with `minimal_repair(text, 2)`, it prints one line `modules <m>, damages <d>, valid <v>, repaired <r> (cost 0 <a>, 1 <b>, 2 <c>), above the bound <o>, lexer-refused <l>; edits equal <e> of <r>`. R's edits come from `ns_syntax::bracket_repair` (Task 17.5 adds the members and the editor's edits).
+  - `the_generated_programs_measured_against_the_minimal_repair` does the same over `generated_domain` of `NS_NEXT_REPAIR_GENERATED`, `NS_NEXT_REPAIR_SAMPLE` and `NS_NEXT_REPAIR_SEED`.
+
+Run: `NS_NEXT_RECOVERY_MEASURE=1 cargo nextest run --release -p ns-syntax --test recovery_measurement --no-capture` (timeout 600000), and the generated run over `target/formal-model/generated-programs/random` with sample 2,000 and seed 17 if that directory exists.
+Expected: PASS, with the count lines recorded in the report. Without the variable, `cargo nextest run -p ns-syntax --test recovery_measurement` passes in under a second.
+
+- [ ] **Step 6: Gates and commit**
+
+Run: `git status --short` (expected: only this task's files), then `cargo xtask gates commit lean analyzer` (timeout 600000).
+Expected: PASS (R is still not wired; nothing else changes).
+Commit: `refactor(syntax): narrow the repair pass to the skeleton and member evidence, place groups and members, and measure instead of gating` -- the body names contract A, the removed rule-1 decisions, the changed tests and the measured figures.
 
 ---
 
@@ -306,28 +501,29 @@ Commit: `feat(syntax): a linear bracket-repair pass for the editor: groups, the 
 - Modify: `crates/ns-syntax/src/parser/repair.rs`, `repair/tests.rs`
 
 **Interfaces:**
-- Consumes: `repair` (Task 17.3).
-- Produces: `repair` with rule 2; for the tests, `#[cfg(test)] pub(crate) fn newspeak3_group_classes(tokens: &[Token]) -> Vec<(usize, bool)>` -- each `(` group's opener index and whether R classifies its content as no parenthesized expression's.
+- Consumes: `repair`, `Placed`, `PlacedKind` (Task 17.3).
+- Produces: `repair` with rule 2, each lifted head a placed `Member` and the groups the lift closes placed with their synthetic closers. For the tests, `#[cfg(test)] pub(crate) fn newspeak3_group_classes(tokens: &[Token]) -> Vec<(usize, bool)>`: each `(` group's opener index, and whether R classifies its content as no parenthesized expression's.
 
 - [ ] **Step 1: Write the failing unit tests**
 
 ```rust
 // spec: syntax.method
-#[test] fn an_open_method_closes_before_the_certain_head_after_it()   // "m = ( ^1" / "n = ( ^2 )" / ") : ()": ⟨)⟩ before "n"; NewspeakNext the same with braces
-#[test] fn a_run_of_open_methods_closes_each_before_the_next()        // 1,000 open methods then ") : ()": a ⟨)⟩ before every head but the first (issue 311's shape)
+#[test] fn an_open_method_closes_before_the_certain_head_after_it()   // the main case: "m = ( ^1" / "n = ( ^2 )" / ") : ()": ⟨)⟩ before "n", Member n placed from "n"; NewspeakNext the same with braces
+#[test] fn a_run_of_open_methods_closes_each_before_the_next()        // 1,000 open methods then ") : ()": a ⟨)⟩ before every head but the first (issue 311's shape), 1,000 placed Members
 #[test] fn a_head_both_readings_allow_is_no_evidence()                // "first = ( x foo. bar = ( 2 )" / "baz = ( ^3 )": ⟨)⟩ before "baz" only
-#[test] fn a_head_whose_groups_close_later_stays_a_statement()        // a_member_inside_a_block_is_none's text: unchanged
+#[test] fn a_head_whose_groups_close_later_stays_a_statement()        // "[:each | each = ( ^each ) ]" in a body: unchanged, no Member placed inside it
 #[test] fn the_head_starts_at_the_shortest_pattern_after_an_end()     // "^1 +" -> before "+"; "^dict at:" -> before "at:"; "^x foo: a" + "bar: b = ( ^2 )" -> before "bar:"
-#[test] fn a_header_that_lost_its_closer_ends_before_the_group_holding_a_head() // k01, h01: ⟨)⟩ / ⟨}⟩ before that group's opener
+#[test] fn a_header_that_lost_its_closer_ends_before_the_group_holding_a_head() // k01, h01: ⟨)⟩ / ⟨}⟩ before that group's opener, which is placed as the InstanceSide
 #[test] fn a_newspeak3_class_after_an_open_method_is_lifted_at_its_second_group() // "m = ( ^1" / "class B = () ( b = ( ^2 ) )"
 #[test] fn a_newspeak_next_head_is_decided_by_two_tokens()            // "class X", "object {", "extends {", "with {": only "class X" and "name {" are evidence
+#[test] fn a_newspeak_next_head_after_a_type_left_open_closes_the_type() // 17.3's type text: ⟨}⟩ before "n"
 // spec: syntax.primary
 #[test] fn a_group_newspeak3_classifies_as_no_expression_is_refused_as_one()
     // every "(" group of every Newspeak3 module under corpus/, goldens/, crates/ns-runtime/core-library/, benchmarks/
     // that newspeak3_group_classes marks true: crate::parse_code_body(&format!("^{group_text}"), Dialect::Newspeak3) is Err
 #[test] fn on_a_well_formed_module_every_evidence_is_a_member_and_nothing_changes()
-    // every module parse accepts, both dialects: repair answers the tokens unchanged, and every head R found
-    // is the start of a member in parse's module
+    // every module parse accepts, both dialects: repair answers the tokens unchanged, and every head R found is the first
+    // token of a placed Member that on_a_well_formed_module_the_placements_are_parses_members accepts
 ```
 
 - [ ] **Step 2: Run them to see them fail**
@@ -335,12 +531,12 @@ Commit: `feat(syntax): a linear bracket-repair pass for the editor: groups, the 
 Run: `cargo nextest run -p ns-syntax repair::tests`
 Expected: FAIL (no evidence yet: the lifts are missing).
 
-- [ ] **Step 3: Implement rule 2** as stated, the lift through the deferred insertions, and the bottom-up classification kept per open `(` (its top-level summary updated as tokens are emitted at its level).
+- [ ] **Step 3: Implement rule 2** as stated: the lift through the deferred insertions and placements, and the bottom-up classification kept per open `(`, its top-level summary updated as tokens are emitted at its level.
 
-- [ ] **Step 4: Run them to see them pass**
+- [ ] **Step 4: Run them to see them pass, and measure**
 
-Run: `cargo nextest run -p ns-syntax repair::tests`
-Expected: PASS, the two corpus-wide tests included.
+Run: `cargo nextest run -p ns-syntax repair::tests`, then `NS_NEXT_RECOVERY_MEASURE=1 cargo nextest run --release -p ns-syntax --test recovery_measurement --no-capture` (timeout 600000).
+Expected: PASS, the two corpus-wide tests included; the count line recorded in the report beside 17.3's.
 
 - [ ] **Step 5: Gates and commit**
 
@@ -349,52 +545,106 @@ Commit: `feat(syntax): the repair pass decides member heads, NewspeakNext's by t
 
 ---
 
-### Task 17.5: The parser over R's stream, wired into `parse_for_editor`, held to the reference
+### Task 17.5: The parser's local repair, wired into `parse_for_editor`, held to the promises
 
 **Files:**
-- Modify: `crates/ns-syntax/src/parser/mod.rs` (`member_local_recovery` field, `Parser::reading_repaired_stream`), `crates/ns-syntax/src/parser/declaration.rs` (rule 1's re-look, `member_holding_error`, `speculative_member_end`, `inside_block_or_tuple`, `FreeClosers`, `member_ends` and the budget left unused under it)
-- Modify: `crates/ns-syntax/src/lib.rs` (`parse_for_editor`, new `accepted_for_editor`)
-- Modify: `crates/ns-syntax/tests/recovery.rs` (the ignored tests restored or replaced; `check_damage`, `may_move`, `exempt`, `movable`, `joined` deleted)
-- Modify: `docs/design/frontend.md` ("Recovery" rewritten: the definition, R, the two passes, the guarantees; "Left as it is" as consequences of the definition; the 140 lines of shapes removed)
+- Modify: `crates/ns-syntax/src/parser/mod.rs`. Add the mode flag, `open_closers`, the bound record with the token it stands for and its index bookkeeping, `skipped_closers`, `reading_repaired_stream`, `repair_closer`, `opened` and `closed`. In this mode, `found` describes a bound by its token, and `Checkpoint`/`restore` carry `open_closers`.
+- Modify: `crates/ns-syntax/src/parser/declaration.rs`:
+  - `parse_code_body`'s stray closer and `at_body_close` in this mode;
+  - the bounds in `parse_method_declaration`, `parse_class_header`, `finish_class_sides`, `parse_class_side`, `parse_side_body` and `parse_class_side_body`;
+  - `close_method_body`;
+  - rule 1's re-look left unused in this mode (`parse_statement`, `member_holding_error`).
+- Modify: `crates/ns-syntax/src/parser/expression.rs`: the closers of the parenthesis, the interpolation, the block and the tuple.
+- Modify: `crates/ns-syntax/src/parser/types.rs`: the block type's `}`, the parenthesized type's `)`, and type arguments' `]`.
+- Modify: `crates/ns-syntax/src/lib.rs`: `parse_for_editor`, the new `accepted_for_editor` and `editor_edits`, and `bracket_repair` removed.
+- Create: `crates/ns-syntax/tests/common/promises.rs`; modify `tests/common/mod.rs`.
+- Modify: `crates/ns-syntax/tests/recovery.rs` and `crates/ns-syntax/tests/recovery_measurement.rs`.
+- Modify: `docs/design/frontend.md`, "Recovery".
 
 **Interfaces:**
-- Consumes: `repair`, `RepairStart::Module`, `common::reference_repair::{minimal_repair, members_by_place, Reference}`.
+- Consumes: `repair`, `RepairStart::Module`, `Repaired::placed`, `Placed`, `PlacedKind`; `common::domain::{default_domain, single_damages, generated_domain}`; `common::reference_repair::{minimal_repair, members_by_place, MemberByPlace, Edit, Reference}`.
 - Produces:
 
 ```rust
 impl<'a> Parser<'a> {
-    /// Recovery acts inside the node an error stands in only: no statement is looked at again
-    /// for a member it swallowed, no bound, no budget, and a skip stops at a member start only
-    /// in a side's member loop.
-    pub(crate) fn reading_repaired_stream(self) -> Parser<'a>;
+    /// The editor's mode over R's tokens: each group and member `placed` names is read with its end as the
+    /// end of input, a production meeting a token its closer is not inserts or skips as "The parser's local
+    /// repair" says, no statement is looked at again and no budget is spent.
+    pub(crate) fn reading_repaired_stream(self, placed: &[Placed]) -> Parser<'a>;
+    /// The closers skipped because no open group expects them, by span.
+    pub(crate) fn skipped_closers(&self) -> &[Span];
+    /// In the editor's mode, takes `closer`, inserting it or skipping stray closers first; every production
+    /// that expects a closer calls it there, keeping its own code for `parse`.
+    fn repair_closer(&mut self, closer: TokenKind, rule: &'static str) -> Option<Token>;
+    fn opened(&mut self, closer: TokenKind);   // no-op outside the editor's mode
+    fn closed(&mut self);                      // no-op outside the editor's mode
 }
-/// The editor's answer for a source `parse` accepts -- the lexer's tokens read by the parser
-/// with member-local recovery, which acts only where an error is reported -- or `None` for a
-/// source with any error.
+/// The editor's answer for a source `parse` accepts -- the lexer's tokens read by the parser with no
+/// speculation -- or `None` for a source with any error.
 pub fn accepted_for_editor(source: &str) -> Option<EditorParse>;
 pub fn parse_for_editor(source: &str) -> EditorParse; // unchanged signature
+/// The editor's edits on `source`, gaps counted in the lexer's tokens: R's synthetic and dropped closers
+/// and the parser's inserted and skipped ones. For the measuring run.
+#[doc(hidden)]
+pub fn editor_edits(source: &str) -> Vec<EditorEdit>;
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorEdit { Insert { gap: usize, kind: TokenKind }, Delete { gap: usize } }
+// tests/common/promises.rs
+/// The members of `source` (a module parse accepts) outside the reach of `edit`, as "The promises" defines it.
+pub fn members_outside_reach(source: &str, edit: Edit) -> Vec<MemberByPlace>;
+/// Every declaration of `module` whose name is empty or whose name span does not spell it in `text`.
+pub fn invented_declarations(text: &str, module: &Module) -> Vec<String>;
 ```
 
-`parse_for_editor`: a source too long as now; `accepted_for_editor` if it answers; otherwise `repair(source, lexer tokens, dialect, RepairStart::Module)`, the parser `reading_repaired_stream` over its tokens, comments attached by the walk (`attach::attach_comments`) over those tokens; `tokens` the lexer's; `diagnostics` the lexer's, then R's and the parser's merged by start offset, R's first at one offset.
+`parse_for_editor` does the following:
+- a source too long, as now;
+- otherwise `accepted_for_editor`, if it answers;
+- otherwise `repair(source, lexer tokens, dialect, RepairStart::Module)`, then the parser `reading_repaired_stream(&repaired.placed)` over its tokens, with comments attached by the walk (`attach::attach_comments`) over those tokens.
 
-- [ ] **Step 1: Write the failing tests** (`recovery.rs`)
+Its `tokens` are the lexer's. Its `diagnostics` are the lexer's, then R's and the parser's merged by start offset, R's first at one offset.
+
+- [ ] **Step 1: Write the failing tests** (`tests/common/promises.rs` with its own test file `tests/promises_helpers.rs`, then `recovery.rs`)
 
 ```rust
-// spec: syntax.method, syntax.class-body, syntax.next.method, syntax.next.class-body
-#[test] fn every_single_damage_of_a_small_module_recovers_as_the_minimal_repair()
-    // modules of at most 40 tokens among well_formed_modules(both dialects) and the hand-written ones of
-    // reference_repair.rs; every Σ insertion at every gap and every deletion; minimal_repair(text, 2);
-    // for Repaired: assert_eq!(members_by_place(&parse_for_editor(text).module), members); counts printed
-#[test] fn sampled_single_damages_of_every_module_recover_as_the_minimal_repair()
-    // every generator of recovery.rs over well_formed_modules, every 11th damage, minimal_repair(text, 1);
-    // NS_NEXT_RECOVERY_EXHAUSTIVE=1 takes every damage and maximum cost 2 for modules of at most 80 tokens
-#[test] fn the_pinned_shapes_recover_as_the_minimal_repair()
-    // k01, h01, y19 (three texts), x19, y10, y01, y02, x01, x02, and every text of the formerly ignored
-    // structure tests: editor == reference, and for the user's 2026-12-17 shapes the members written out
-#[test] fn two_damages_in_members_apart_recover_as_each_alone()
-    // modules with a side of at least three members: for members i and j >= i + 2, a damage of each from the
-    // generators (every 7th pair); members_by_place(both) == those of editor(i) outside member j's original
-    // span, merged in source order with those of editor(j) inside it
+// tests/promises_helpers.rs
+// spec: syntax.class-body
+#[test] fn the_reach_of_a_damage_is_the_damaged_member_and_what_the_damage_leaves_open()
+    // members_outside_reach on hand-written modules, each case's expected list written out:
+    //   a token deleted inside a method -> every member but it;
+    //   ")" inserted between two top-level methods -> every member;
+    //   ")" inserted between two members of nested B -> every member outside B;
+    //   a token of nested G's header or superclass clause deleted -> every member outside G;
+    //   a top-level header slot's "." deleted -> every member of both sides, no header slot;
+    //   the top-level class side's ":" deleted -> every member of the instance side;
+    //   a method's body closer deleted before "bar = ( 2 )" and "baz = ( ^3 )" -> every member but the method and bar;
+    //   nested B's instance side closer deleted -> every member before B;
+    //   the module's last ")" deleted, or ")" inserted at the end -> every member
+#[test] fn invented_declarations_names_an_empty_or_misplaced_name()
+
+// recovery.rs
+// spec: syntax.method, syntax.class-body, syntax.class-side, syntax.next.method, syntax.next.class-body
+#[test] fn every_single_damage_keeps_every_member_outside_its_reach()
+    // for every module of default_domain() and every (edit, text) of single_damages(module) that parse refuses:
+    //   let editor = parse_for_editor(&text);
+    //   assert!(editor.diagnostics.iter().any(is_error));                        // decision 16
+    //   assert!(invented_declarations(&text, &editor.module).is_empty());
+    //   let found = members_by_place(&editor.module);
+    //   every member of members_outside_reach(module, edit) is in found
+    // failures collected and printed with the text, the missing members and the found ones; the count of damages
+    // checked printed; NS_NEXT_RECOVERY_EXHAUSTIVE=1 adds every module of well_formed_modules(both dialects), any length
+#[test] fn the_fixed_cases_recover_as_pinned()
+    // k01, h01, y19 (its three texts), x19, y10, y01, y02, x01, x02, the main case in both dialects, and the texts of
+    // reference_repair.rs's reading tests: members_by_place(parse_for_editor(text)) == the members written out
+#[test] fn the_parser_closes_a_group_whose_enclosing_groups_closer_it_meets()
+    // "class A = () ( m = ( [ 1 ) )": a zero-width "]" in the editor's tokens before ")", one diagnostic under syntax.block;
+    // "class A = () ( m = ( ^x ] ) )": "]" skipped, one diagnostic "unexpected `]`: it closes no open group";
+    // NewspeakNext "m { ^(1 }" and "m { ^x ) }" the same
+#[test] fn no_repair_crosses_a_member_bound()
+    // "m = ( ( 1" above "n = ( ^2 )" in both dialects: the parenthesis closes before "n"; members m and n
+#[test] fn a_placed_group_the_parser_reads_otherwise_keeps_its_member_bounded()
+    // a method whose pattern is damaged before its "= (", a nested class whose head is damaged before its header:
+    // every member after it in place, and the parser's tokens hold no EndOfInput but the last
 #[test] fn comments_beside_a_repaired_closer_attach_to_their_member()
     // a /// comment above a method after an open method, and one after a dropped ")": each in its member's comments
 #[test] fn lexer_errors_answer_the_members_before_them()
@@ -403,26 +653,51 @@ pub fn parse_for_editor(source: &str) -> EditorParse; // unchanged signature
 #[test] fn a_clean_source_parses_as_parse_parses_it()  // exists: kept
 ```
 
-Delete the `#[ignore = "Task 17.5…"]` marks: each formerly ignored structure test either passes unchanged or is replaced by its texts in `the_pinned_shapes_recover_as_the_minimal_repair`; the oracle-based property tests are deleted with their helpers.
+The 12 tests marked `#[ignore = "Task 17.5: the repair pass restores it"]` lose the mark. Each then has one of three outcomes:
+- It passes unchanged.
+- Its texts move into `the_fixed_cases_recover_as_pinned`, where they are the user's fixed shapes (`a_nested_class_whose_header_lost_its_closer_keeps_the_members_after_it`, `the_members_after_a_top_level_class_closed_early_are_its_own`, `a_class_side_left_open_holds_no_nested_class_and_no_lazy_slot`).
+- It is deleted, where it asserts a reading no promise or fixed case pins, or rests on the oracle helpers. Each deleted test is named in the report with the reading it asserted and the editor's answer now.
+
+`check_damage`, `may_move`, `exempt`, `movable` and `joined` are deleted.
 
 - [ ] **Step 2: Run them to see them fail**
 
-Run: `cargo nextest run -p ns-syntax --test recovery`
-Expected: FAIL (the editor still runs 3757a98d's recovery).
+Run: `cargo nextest run -p ns-syntax --test recovery --test promises_helpers`
+Expected: the helper tests FAIL to compile before `common/promises.rs` exists, then pass with it. The recovery tests FAIL (the editor still runs 3757a98d's recovery).
 
-- [ ] **Step 3: Implement** `reading_repaired_stream`, `accepted_for_editor` and the new `parse_for_editor`.
+- [ ] **Step 3: Implement** `reading_repaired_stream`, its bounds, `repair_closer` at every closer-taking production the Files list names, `accepted_for_editor`, `editor_edits` and the new `parse_for_editor`. Delete `bracket_repair`, and in `recovery_measurement.rs` take R's edits from `editor_edits`.
 
 - [ ] **Step 4: Run them to see them pass**
 
-Run: `cargo nextest run -p ns-syntax --test recovery --test reference_repair` and `NS_NEXT_RECOVERY_EXHAUSTIVE=1 cargo nextest run --release -p ns-syntax --test recovery sampled_single_damages` (timeout 600000).
-Expected: PASS; `grep -c 'ignore = "Task 17.5' crates/ns-syntax/tests/recovery.rs` prints 0; the exhaustive run's counts (texts, `AboveBound`, equal) in the report. A disagreement is fixed in R or the parser, never by an exemption; a disagreement whose cause is the definition itself goes to the controller, as does any pinned reading the deletion cost of 2 changes.
+Run: `cargo nextest run -p ns-syntax --test recovery --test promises_helpers --test reference_repair`, and `NS_NEXT_RECOVERY_EXHAUSTIVE=1 cargo nextest run --release -p ns-syntax --test recovery every_single_damage_keeps` (timeout 600000).
+Expected:
+- PASS; `grep -c 'ignore = "Task 17.5' crates/ns-syntax/tests/recovery.rs` prints 0.
+- A failing damage is fixed in R's skeleton or evidence rules or in the parser's local repair, never by an exemption.
+- A failure that no linear rule of R's domain or the parser's repair can meet goes to the controller with the text, for the user, as does any fixed case the deletion cost changes.
 
-- [ ] **Step 5: Rewrite `frontend.md`, "Recovery"** to the definition, R's rules, the two passes, the guarantees (exactness, composition, decision 16, rule 5, linear work, the stack), the "left as it is" readings as consequences, and the tests that hold each.
+- [ ] **Step 5: Extend and run the measuring run**
 
-- [ ] **Step 6: Gates and commit**
+`the_editor_recovery_measured_against_the_minimal_repair` and its generated twin add, for each `Repaired` reference:
+- whether `members_by_place(parse_for_editor(text).module)` equals the reference's `members`;
+- whether `editor_edits(text)` equals its edits with the free suffix.
+
+Each prints `members equal <p> of <r>; edits equal <e> of <r>; members differ where the reference's are outside the reach <x>`.
+Run: `NS_NEXT_RECOVERY_MEASURE=1 cargo nextest run --release -p ns-syntax --test recovery_measurement --no-capture` and the generated sample (2,000, seed 17) (timeout 600000).
+Expected: PASS; the lines recorded in the report beside 17.3's and 17.4's.
+
+- [ ] **Step 6: Rewrite `frontend.md`, "Recovery"** to describe:
+- contract A;
+- R's narrowed rules and its placements;
+- the parser's local repair;
+- the two entries;
+- the promises, with the reach, each with the test that holds it;
+- the measuring instrument and its last figures;
+- the "left as it is" readings as consequences, the 140 lines of shapes removed.
+
+- [ ] **Step 7: Gates and commit**
 
 Run: `cargo xtask gates commit lean analyzer`. Expected: PASS, the grammar's differential run reporting no disagreement with decision 16.
-Commit: `feat(syntax): the editor parses the repaired stream with member-local recovery only`.
+Commit: `feat(syntax): the editor parses the repaired stream, the parser repairing inside R's placements, held to contract A's promises`.
 
 ---
 
@@ -432,8 +707,8 @@ Commit: `feat(syntax): the editor parses the repaired stream with member-local r
 - Modify: `crates/ns-syntax/tests/recovery.rs`, `crates/ns-syntax/src/parser/repair/tests.rs`, `docs/design/frontend.md` ("Recovery": the measured figures)
 
 **Interfaces:**
-- Consumes: `parse_for_editor`, `repair`, `Parser::reading_repaired_stream`, the parser's `#[cfg(test)] steps`.
-- Produces: `const EDITOR_STEPS_PER_TOKEN: usize` in `repair/tests.rs`, the measured maximum over the inputs below rounded up to a power of two, its doc comment stating the measurement.
+- Consumes: `parse_for_editor`, `repair`, `Repaired::placed`, `Parser::reading_repaired_stream`, the parser's `#[cfg(test)] steps`, `common::promises::invented_declarations`.
+- Produces: `const EDITOR_STEPS_PER_TOKEN: usize` in `repair/tests.rs`: the measured maximum over the inputs below, rounded up to a power of two, its doc comment stating the measurement.
 
 - [ ] **Step 1: Write the tests**
 
@@ -443,8 +718,8 @@ Commit: `feat(syntax): the editor parses the repaired stream with member-local r
 #[test] fn multi_damage_fuzzing_keeps_decision_16_and_declares_nothing()
     // seed from NS_NEXT_RECOVERY_SEED or the clock, printed; 2,000 texts per dialect, 2 to 5 damages each from
     // the generators, lexer-error damages among them; for each: no panic; accepted => module == parse's and no
-    // error; refused => at least one error; every member's name span holds its name's spelling as a token of the
-    // text; no diagnostic says "the start of the next member" (issue 314)
+    // error; refused => at least one error; invented_declarations(text, module) is empty; no diagnostic says
+    // "the start of the next member" (issue 314)
 // spec: syntax.nesting-limit
 #[test] fn every_depth_128_shape_recovers_on_a_one_mebibyte_stack()
     // Task 17.1 Step 7's shapes, closed and with every closer removed, both dialects, on a 1 MiB thread
@@ -452,15 +727,16 @@ Commit: `feat(syntax): the editor parses the repaired stream with member-local r
     // 1,000 open methods then the side's closer, both dialects: 1,000 methods, one diagnostic each (issue 311)
 #[test] fn a_keyword_message_of_eight_thousand_parts_keeps_the_members_after_it() // issue 312's shape
 #[test] fn degenerate_sources_answer_a_module_and_invent_nothing()
-    // "", "class", "}", ")", "( ( (", ") ) )", 10,000 random tokens: a module, an error where refused, no member
+    // "", "class", "}", ")", "( ( (", ") ) )", 10,000 random tokens: a module, an error where refused,
+    // invented_declarations empty
 #[test] fn the_editor_parse_is_linear_on_long_damaged_inputs()
-    // runs of open methods, open nested groups and open classes at n and 4n, n giving at least 20 ms in debug:
-    // time(4n) < 8 * time(n)
+    // runs of open methods, open nested groups, open classes and stray closers inside members at n and 4n, n giving at
+    // least 20 ms in debug: time(4n) < 8 * time(n)
 
 // repair/tests.rs
 #[test] fn editor_work_per_token_stays_below_the_bound()
-    // every single deletion of a closer in every module under goldens/ and corpus/, and the adversarial shapes
-    // above: (repaired.steps + parser.steps) / tokens <= EDITOR_STEPS_PER_TOKEN
+    // every single deletion of a closer in every module under goldens/ and corpus/, and the adversarial shapes above:
+    // (repaired.steps + parser.steps) / tokens <= EDITOR_STEPS_PER_TOKEN
 ```
 
 - [ ] **Step 2: Run them**
@@ -468,7 +744,7 @@ Commit: `feat(syntax): the editor parses the repaired stream with member-local r
 Run: `cargo nextest run -p ns-syntax --test recovery` and `cargo nextest run -p ns-syntax repair::tests`.
 Expected: PASS; a failure is a defect of Task 17.3-17.5's code, fixed here.
 
-- [ ] **Step 3: Measure** each shape's stack per level for `parse` and `parse_for_editor` (Task 17.1 Step 7's method).
+- [ ] **Step 3: Measure** each shape's stack per level for `parse` and `parse_for_editor`, by Task 17.1 Step 7's method.
 Expected: the editor's at most `parse`'s, below 9.8 KiB debug and 8.5 KiB release; the figures written into `frontend.md`.
 
 - [ ] **Step 4: Gates and commit**
@@ -485,7 +761,7 @@ Commit: `test(syntax): the editor's recovery fuzzed, bounded in steps and stack,
 - Test: `crates/ns-syntax/tests/regions.rs`
 
 **Interfaces:**
-- Consumes: `repair` with `RepairStart::Side`, `Parser::reading_repaired_stream`, the parser's side member loops (`parse_side_body`, `parse_class_side_body`).
+- Consumes: `repair` with `RepairStart::Side`, `Repaired::placed`, `Parser::reading_repaired_stream(&placed)`, the parser's side member loops (`parse_side_body`, `parse_class_side_body`).
 - Produces:
 
 ```rust
@@ -526,7 +802,7 @@ impl Module {
 Run: `cargo nextest run -p ns-syntax --test regions`
 Expected: FAIL to compile.
 
-- [ ] **Step 3: Implement** the four functions; the region's tokens with an `EndOfInput` at `region.end`, R started at `RepairStart::Side(place)`, the parser's side member loop read to that end.
+- [ ] **Step 3: Implement** the four functions; the region's tokens with an `EndOfInput` at `region.end`, R started at `RepairStart::Side(place)`, the parser `reading_repaired_stream` over R's tokens and placements, its side member loop read to that end.
 
 - [ ] **Step 4: Run them to see them pass**
 
@@ -613,12 +889,12 @@ Commit: `feat(analyzer): recover a document from its last accepted version, repa
 ### Task 17.9: The documents and the issues
 
 **Files:**
-- Modify: `CLAUDE.md` (the `ns-syntax` paragraph: "its recovery bounded by a work budget" becomes the repair pass and member-local recovery, `frontend.md`, "Recovery"; the analyzer paragraph: the incremental entry; the pointer "(`frontend.md`, "Recovery", rule 7)" to the section's present name for the chain rule)
+- Modify: `CLAUDE.md` (the `ns-syntax` paragraph: "its recovery bounded by a work budget" becomes the repair pass, which places the skeleton and the members, and the parser's local repair inside its placements, held to contract A's promises, `frontend.md`, "Recovery"; the analyzer paragraph: the incremental entry; the pointer "(`frontend.md`, "Recovery", rule 7)" to the section's present name for the chain rule)
 - Modify: `docs/design/README.md` (the frontend row and the diagram where they name the recovery)
 - Modify: `docs/issues/0311-…`, `0312-…`, `0314-…` (closed or narrowed, below), `docs/issues/README.md` (`cargo xtask issues`)
 - Check: `docs/spec/` -- no rule of the book states the editor's recovery or its messages (`r[vm.compiler.only-error-free-source]` stays true); if a rule's text names one, it changes with it
 
-- [ ] **Step 1: Check each issue against the tree.** For 311 (more than 128 open methods), 312 (the budget is the whole parse's), 314 (one token described two ways): the editor no longer has the behaviour (Task 17.6's tests); `parse` keeps master's rule-1 speculation for its later diagnostics. Each issue is closed -- `status: closed`, when and by what, `### Resolution` describing the repair pass and the test that pins it, `### Rationale` the minimal-cost definition and why the pass needs no budget -- or, where `parse`'s later diagnostics still show it, narrowed to `parse` (ruled 2026-12-18: an issue closes only when no entry shows its behaviour), its body saying that the editor no longer shows it and why. 313 and 348 stay open, unchanged. Issue 421 records no recovery decision and is not changed: Task 26 names Task 17's commits in its resolution.
+- [ ] **Step 1: Check each issue against the tree.** For 311 (more than 128 open methods), 312 (the budget is the whole parse's), 314 (one token described two ways): the editor no longer has the behaviour (Task 17.6's tests); `parse` keeps master's rule-1 speculation for its later diagnostics. Each issue is closed -- `status: closed`, when and by what, `### Resolution` describing the repair pass and the test that pins it, `### Rationale` contract A -- why R decides only the skeleton and member evidence and the parser repairs the rest -- and why neither needs a budget -- or, where `parse`'s later diagnostics still show it, narrowed to `parse` (ruled 2026-12-18: an issue closes only when no entry shows its behaviour), its body saying that the editor no longer shows it and why. 313 and 348 stay open, unchanged. Issue 421 records no recovery decision and is not changed: Task 26 names Task 17's commits in its resolution.
 
 - [ ] **Step 2: Update the documents** listed above; `frontend.md` and `editor-support.md` were updated by Tasks 17.5, 17.6 and 17.8 and are re-read here for consistency with each other and with `formal-model.md` (decision 16, the differential's `editor` field).
 
