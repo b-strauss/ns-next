@@ -207,12 +207,20 @@ parameters in one pair of braces look as if they could read them.
 - **`return` replaces `^`** as the return statement, its meaning
   unchanged: `return x` ends the method, and in a closure it is the
   non-local return from the method around it, as `^` is in Newspeak3.
-  `return` is a reserved word of NewspeakNext: as a contextual word,
-  `return foo` at a statement's start would also read as the send `foo`
-  to a variable `return`. The converter refuses or renames a Newspeak3
-  module that uses `return` as a name or a selector.
-- **The return type is written `->`**, after the message pattern:
-  `method at: index <Integer> -> Element { … }`. With it `^` leaves
+  `return` is reserved as a name in NewspeakNext, not as a selector: at
+  an expression's start it is always the return, so no variable, slot or
+  parameter is called `return` -- as a contextual word, `return foo`
+  would also read as the send `foo` to a variable `return` -- while
+  `e return`, the core library's `Exception>>return`, and `method return
+  { … }` stay. The converter refuses a Newspeak3 module that names a
+  variable, a slot or a parameter `return`, with its rule and place, as
+  it refuses everything without a form in the other dialect; renaming it
+  could collide with another name.
+- **The return type is written `->`**, after the message pattern, the
+  type in angle brackets as every type annotation is: `method at: index
+  <Integer> -> <Element> { … }`. A bare type after the arrow would leave
+  a block type's `{` and the body's, and a following `where`, to a rule
+  of their own. With it `^` leaves
   NewspeakNext, each character meaning one thing; `:`, as Kotlin and
   TypeScript write it, was refused, since a colon already ends a
   keyword and begins a class side.
@@ -220,7 +228,7 @@ parameters in one pair of braces look as if they could read them.
   at a member's position, where no statement stands, and a name
   everywhere else, so that a mirror's variable or a selector may still
   be called `method`, and a method named so is written `method method {
-  … }`. An access modifier stands before it: `private method top -> E {
+  … }`. An access modifier stands before it: `private method top -> <E> {
   … }`. The reason the user gave is the tools that use the language
   through the Model Context Protocol: a declaration that begins with a
   word, as Python's, Ruby's, Kotlin's and Rust's do, is the one a

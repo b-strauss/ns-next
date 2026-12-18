@@ -20,6 +20,14 @@
 - Same semantics: a NewspeakNext module means what its Newspeak3 conversion means. The one exception is the parenthesized superclass receiver (SR1), which has no Newspeak3 form.
 - Lexical values, exactly: escapes `\n \t \r \0 \\ \' \"` and `\u{H…}` of 1 to 6 hexadecimal digits naming a Unicode scalar value (at most `10FFFF`, not `D800`–`DFFF`); any other `\` sequence in a non-raw string is refused. `_` stands only between two digits of one number (a radix number's extended digits count), exactly one: `1__0`, `0x_FF`, `1_.5` refused; a `_` not followed by a digit ends the number, `1_foo` is `1` and `_foo`. `0x`, `0o`, `0b` take an integer only and are taken only when a digit of their base follows (`0x` alone is `0` and `x`); sign `-0x1F`. A `"""` string: `"""`, a line break, the lines, the closing `"""` on a line of its own whose leading whitespace is taken from every line, a line indented less refused (blank lines excepted), the first and last line break not its own, every line break `\n`, escapes applying, `\` before a line break joining the lines. Raw strings `r'…'`, `r"…"`, `r#"…"#` (any number of `#`), `r"""…"""`, `r#"""…"""#`, `\` meaning nothing, the indentation rule applying to the multi-line forms. Interpolation `\(` … `)` in `'…'`, `"…"` and `"""…"""`, never in a raw string or a symbol, meaning `'head' , expression asString , …`. A quoted symbol is `#` and a one-line non-raw string of either quote, its escapes applying, an interpolation refused.
 - Grammar values, exactly: no `=` before a method's body or in the class header, `=` staying in slots; `extends` before the superclass clause, `with` before each mixin level; closures `{:x | x}`, tuples `[1. 2]`, parentheses for expressions alone; `[` directly after a name or a selector opens type arguments, anywhere else a tuple; `<T>` with every closing `>` a token of its own (`<Integer>=`, `<T>|`, `<x: <y: 1>>` refused); a tuple type `<[A. B]>`, a block type `<{:A | R}>`; the bound `satisfies`, contextual, in type parameters `[K satisfies Comparable, V]` and where clauses; no `<:`; a delimiter `|` is the token `|` alone (`{:x | | t | t}`), a simultaneous section `|| a = 1. b = 2 ||`, `| | a | |` refused; `class`, `public`, `protected`, `private`, `lazy`, `extends`, `with`, `satisfies`, `object` contextual, decided by two tokens at a member's start (`class {` a method, `class Inner` a class), the class header (`extends {` a factory message, `extends S` a superclass clause), the superclass clause (`with M` a mixin, `with {` a unary message) and an expression's start (`object {`, `object extends` an object literal); reserved words refused by the tree as in Newspeak3 (`r[syntax.reserved-word]`); a parenthesized superclass receiver `class W extends (platform ui) Panel { … }`; pattern literals `<x: 1>`, nested ones closed `> >`.
+- The return and the method, decided on 2026-12-18 (Task 17b):
+  - `return` replaces `^`, non-local in a closure, and is a reserved word of NewspeakNext;
+  - the return type is written `-> <T>` after the message pattern (its form is settled in Task 17b's Step 1);
+  - `^` is refused by NewspeakNext's lexer;
+  - every method, class-side ones and an object literal's included, begins with the contextual word `method`, after its access modifier: `private method top -> <E> { return items last }`;
+  - factories, lazy slots and nested classes take no `method`.
+
+  Every NewspeakNext text a task after 17b writes uses these forms.
 - An object literal (`object { … }`, `object extends P with M { … }`) is parsed in NewspeakNext and refused under the gap `r[syntax.gap.object-literal]` as Newspeak3 refuses its form: its semantics is issue 134's, in both dialects. A scaled decimal `2.50s` stays issue 139's in both dialects. No map literal (issue 429).
 - The converter: `ns-next-analyzer fmt --to NewspeakNext|Newspeak3 [--check] <paths>`, both ways, refusing with rule and place what has no form in the other dialect; strings to NewspeakNext readably per issue 421 (unchanged where possible; a doubled quote through the other quote where it is absent, else `\'`; a backslash makes it raw, `r'…'`/`r"…"`/`r#"…"#`; several lines `"""`, or `r"""…"""` with a backslash); to Newspeak3 an escape becomes its character, and a string holding a code point that is neither visible nor a space, a tab or a line feed is refused (CVE-2021-42574).
 - `Object>>asString` answers `printString`; the classes that answer their own keep theirs.
@@ -237,6 +245,204 @@ Each task below changes, together: the parser (`crates/ns-syntax/src/parser/`, a
 - [ ] **Step 2: Run** `cargo xtask gates commit lean analyzer` — PASS; disagreements fixed.
 - [ ] **Step 3: Commit** `test: NewspeakNext's grammar in the differential runs and the long inputs`.
 
+### Task 17b: return, `->` and `method` in NewspeakNext's syntax
+
+Runs after Task 17.3 of the sub-plan `docs/superpowers/plans/2026-12-18-1501-editor-recovery-repair-pass.md` and before its 17.4, which decides NewspeakNext's member heads by tokens and so must see `method`. Spec: issue 421, "Decided with the user on 2026-12-18, the return and the method". Newspeak3 does not change at all (Global Constraints). Two commits, each green: first `method` (Steps 2-8), then `return` and `->` (Steps 9-16). Part B's way holds: the parser, the printer, the model, the book, the fixtures and the golden `dialect_newspeak_next.ns` change together.
+
+**What the decisions mean for the grammar** (settled here from the grammar; only Step 1 goes to the user):
+- **Where `^` stands.** NewspeakNext's grammar has `^` in two places only: the return statement (`statements ← "^" expression …`) and the return type (`returnType ← "^" type`). A block type's result follows `|` (`blockReturnType ← typeExpr`), and where clauses, inference expressions and every other production hold no `^`. Both places are replaced, and `^` leaves NewspeakNext.
+- **`^` is refused by the lexer.** The precedents are `:=` (`r[lex.assignment-refused]`) and `#(` (`r[lex.literal-array-refused]`). `^` begins no NewspeakNext token, so it is refused where it stands. The message names the replacement, no token is emitted, and lexing goes on after it, as the Rust lexer's `:=` arm does, so the editor keeps the rest of the module.
+- **`->` is already one token in both dialects.** It is the binary selector `->` (`r[lex.binary-selector]`, `r[lex.next.binary-selector]`), a valid message and method name (`syntax.message-pattern` names it). It gets no token kind of its own. The grammar reads the binary selector spelled `->` after a message pattern as the return type's arrow, the way it reads `extends` by its spelling; the model's terminal `.selector "->"` exists already. So the lexer, the plugin's lexer and the model's lexical structure keep `->` unchanged, and `method -> other -> <Association> { return other }` declares the binary method `->` with a return type. `-><Integer>` is the binary selector `-><` and no arrow: NewspeakNext splits no token (`r[syntax.next.closing-angle]`).
+- **`return` is reserved as a name in NewspeakNext alone, not as a selector** (decided with the user 2026-12-18: the core library's `Exception>>return` and the golden's `e return` stay writable).
+  - It is lexed as an identifier, as the six are (`r[lex.reserved-words]`), and listed in a table of its own, `next-reserved-words`, which says it is reserved where a name stands.
+  - The refusals of `r[syntax.reserved-word]` hold for it where a name stands -- a slot, a temporary, a parameter, a block parameter, a slot assignment's target: `| return |`, `{ :return | }`, `return:: 3` -- and not where a selector stands: `x return` is the unary send `return`, and `method return { }` declares the unary method `return`.
+  - `name but not reservedWord` keeps it out of `primary`, so no primary derives it: `(return 1)` is refused under `syntax.primary`.
+  - A keyword that begins with it is no reserved word, so `e return: nil` stays the send of `return:`.
+  - The statement is `statements (NewspeakNext) ← "return" expression^syntax.next.return ["."] | …`.
+- **`method` is a contextual word: the first token of the method production after the access modifier.** The production is `method (NewspeakNext) ← [accessModifier] "method" messagePattern^syntax.next.method "{"^syntax.next.method codeBody "}"^syntax.next.method`. No other member begins with `method`, so the word commits.
+  - Class-side methods: yes. `classSide ← method*` is the same production: `: { method new { return self } }`.
+  - An object literal's methods: yes. Its body is a class body (`r[syntax.next.object-literal]`), and the literal stays refused under its gap.
+  - The primary factory in the class header: no. It is no member but the declaration's pattern after `class` and the name, which already begin the declaration: `class A x: a extends S new: a {} {}` is unchanged. It takes `-> <A>` as every message pattern does.
+  - Lazy slots: no. A lazy slot is a slot; `lazy` and its modifier begin it as today: `lazy count = 0.`.
+  - Nested classes: no. `class Name` begins them.
+  - **At a member's start** the first word after an optional modifier decides: `method` a method, `class` and a name a nested class, `lazy` a lazy slot. Anything else is no member, and the side's closer is expected there. `foo { }` is refused at `foo` under `syntax.next.class-body`, as `foo = { }` is today. `class { }` and `lazy { }`, which were methods, are no member now; those methods are written `method class { }` and `method lazy { }`.
+  - **Elsewhere `method` is a name:** `| method = 1. |` in a header, the statement `method foo`, `lazy method = 1.`, `class method {} {}`, `#method`, the keyword `method:`.
+- **The abstract syntax does not change.** `method`, `return` and `->` are layout, as `=` and `^` are, so `MethodDeclaration`, `StatementKind::Return` and `return_type` keep their shapes. A method's span starts at its modifier or at `method`. `dump-syntax`'s JSON and the model's `FromJson`/`ToJson` are unchanged, and a NewspeakNext module dumps as its Newspeak3 counterpart does, but for the dialect.
+
+**Files:**
+- Modify: `crates/ns-syntax/src/lexer.rs` (the `b'^'` arm, NewspeakNext), `crates/ns-syntax/src/parser/mod.rs` (`RESERVED_WORDS` → `reserved_words`), `parser/declaration.rs` (`parse_method_declaration`, `looks_like_method`, `at_member_start`, `member_starts_at`, `parse_side_body`, `parse_class_side_body`, `parse_code_body`, `take_return_type`, `reserved_word_tests`), `parser/expression.rs` (the name primary), `ast.rs` (doc comments only), `printer/declarations.rs`, `printer/expressions.rs`
+- Modify: `crates/ns-syntax/src/parser/repair.rs` (`complete`'s body arm, the type tracking after a head's arrow), `parser/repair/skeleton.rs` (`Heads`' side-level member-head test, `method_head_at`, the class head's factory return type, `type_end`), `parser/repair/tests.rs`, `crates/ns-syntax/tests/common/domain.rs` (`MODULES`, `CONSTRUCTS`)
+- Modify: `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/lexer/NewspeakLexer.kt`, `NewspeakTokenTypes.kt`, `editors/jetbrains/src/test/kotlin/io/github/bstrauss/newspeak/lexer/NewspeakLexerTest.kt`, `LexerRestartTest.kt`
+- Modify: `xtask/src/grammar_blocks.rs` (`TABLES`, four), `xtask/src/long_inputs.rs`, `xtask/src/generated_programs.rs` (the token alphabet's count), `xtask/src/syntax_differential.rs` (the fixture list)
+- Modify, in `formal-model/`:
+  - lexical: `FormalModel/Lexical/Token.lean`, `Segmentation.lean`, `Lexer.lean`, `LexerProofs.lean`, `Determinism.lean`, `Generate.lean`, `Examples.lean`, `Differential/Lexer.lean`;
+  - grammar: `FormalModel/Grammar/Derivation.lean`, `Conditions.lean`, `PegTable.lean`, `Peg.lean`, `Lookaheads.lean`, `Admissible.lean`, `Abstract.lean`, `AbstractTotal.lean`, `Generate.lean`, `GenerateProofs.lean`, `Examples.lean`, `PegExamples.lean`, `CompletenessExamples.lean`, and every proof module the build names;
+  - fixtures: every NewspeakNext file under `formal-model/fixtures/lexical/` and `fixtures/syntax/` and their READMEs.
+- Modify: `crates/ns-syntax/tests/dialects.rs`, `parser_refusals.rs`, `lexer_refusals.rs`, `format_rules.rs`, `attachment.rs`, `recovery.rs`, `reference_repair.rs`; `crates/ns-analyzer/tests/syntax_dump.rs` and `crates/ns-analyzer/tests/fixtures/syntax/`, wherever they hold NewspeakNext; `goldens/language/syntax/dialect_newspeak_next.ns`, `newspeak_next_interpolation_and_parenthesized_receiver_signal_their_gaps.ns` (their `.toml`s unchanged)
+- Modify: `docs/spec/language/lexical-structure.md`, `docs/spec/language/grammar.md`, `docs/spec/appendix/differences-from-bracha.md`, `docs/design/frontend.md` ("The module header", "A member start"), `docs/design/formal-model.md` ("The lexical model", the grammar's sections, the token alphabet's size)
+
+**Interfaces:**
+- Produces, in `ns-syntax`:
+  - `pub(crate) fn reserved_words(dialect: Dialect) -> &'static [&'static str]` in `parser/mod.rs`, replacing `RESERVED_WORDS`: Newspeak3 the six; NewspeakNext the six and `return`. `refuse_reserved_word` and the name primary read it with the parser's dialect.
+  - The book's table `next-reserved-words`, read by `spec_tables::lexical_table`.
+- Produces, in the model:
+  - `Lexical.reservedWordsOf : Dialect → List String` and `Lexical.nextReservedWords := ["return"]`; `isReservedWord (dialect : Dialect) (token : GrammarToken)`, and `Terminal.nameButNotReserved` matched by the dialect;
+  - the lexical refusal rule `nextCaretRefused` (`lex.next.caret-refused`), and the grammar's refusal rules `nextReturn` (`syntax.next.return`) and `nextReturnType` (`syntax.next.return-type`);
+  - the constructors `statementsReturnNext` (`.word "return"`) and `returnTypeNext` (`.selector "->"`), and `methodWithModifierNext` and `methodWithoutModifierNext` with their `.word "method"` leaf.
+- Produces, in the plugin: `NewspeakTokenTypes.reservedWords(dialect)`, NewspeakNext's set holding `return`.
+- Produces, for the sub-plan's 17.4, in R:
+  - `Heads`' side-level member-head test for NewspeakNext reads `[accessModifier] method`, `[accessModifier] class name` and a lazy slot's prefix, and no longer `[accessModifier] pattern {`;
+  - `complete` holds that a NewspeakNext body cannot end directly after `return`, as a Newspeak3 body cannot after `^`;
+  - a head's return type is `-> <T>` where Newspeak3's is `^<T>`.
+
+- [x] **Step 1: Decided with the user 2026-12-18: form A, `-> <Element>`** (recorded in issue 421). The alternatives as they were weighed:
+  - **Form A, `-> <Element>`.** Every type stays in angle brackets, as NewspeakNext writes all of them (`<T>`, `r[syntax.next.type]`). The arrow only replaces `^`, and nothing else in the grammar changes.
+  - **Form B, `-> Element`,** as issue 421's record writes its examples. A bare type expression ends where nothing of a type follows. But a type term is a juxtaposition of type primaries (`<JS Array[String]>`), so `-> Element where { … }` would read `where` as a type primary, and a factory's `class A new -> A extends S` would read `extends` as one. Form B therefore needs `returnType (NewspeakNext) ← "->" typeExpr`, whose type primaries take no `where` and no `extends` (a predicate in `Lookaheads.lean`), and a test `a_bare_return_type_ends_before_where_and_extends`.
+
+  The steps below are written for form A, the decided one.
+
+- [ ] **Step 2: Write the failing tests for `method`** (each with its `// spec:` lines).
+  - In `tests/dialects.rs`, `// spec: syntax.next.method`, `// spec: syntax.next.unreserved-word`:
+    - `a_newspeaknext_method_begins_with_method` asserts `same_tree` for `method foo { ^1 }` / `foo = ( ^1 )`, `private method top ^<E> { ^nil }` / `private top ^<E> = ( ^nil )`, `method method { }` / `method = ( )`, `method class { ^1 }` / `class = ( ^1 )`, `method lazy { ^1 }` / `lazy = ( ^1 )`, and a class side `class A {} {} : { method new: x { ^self } }` / `class A = () () : ( new: x = ( ^self ) )`.
+    - `method_is_a_name_away_from_a_members_start` asserts `same_tree` for `class A { | method = 1. | method foo. } { lazy method = 2. class method {} {} method m { ^method + #method size } }` and its Newspeak3 counterpart.
+  - In `tests/parser_refusals.rs`, `// spec: syntax.next.method`, `// spec: syntax.next.class-body`:
+    - `a_member_without_its_word_is_no_member`: `class A {} { foo { } }` refused at `foo` under `syntax.next.class-body`, and likewise `private foo { }` at `private`, `class { ^1 }` at `class`, `lazy { ^1 }` at `lazy`, and `class A {} {} : { new { } }` at `new`.
+    - `the_word_method_commits_the_member`, each under `syntax.next.method`: `method { }` refused at `{`; `method private foo { }` at `foo`, since the modifier stands before `method`; `method foo bar { }` at `bar`.
+    - `an_object_literals_methods_take_the_word`: `method m { ^object {} { method a { ^1 } } }` refused under `syntax.gap.object-literal` alone.
+  - In `tests/format_rules.rs`, `// spec: syntax.next.method`: `a_newspeaknext_method_prints_its_word` asserts `print(parse(text)) == text` for `class A {} { private method at: index <Integer> ^<E> { ^index } } : { method new { ^self } }`, with the module's header and its own layout.
+  - In `tests/attachment.rs`, `// spec: syntax.next.method`: `a_comment_above_method_attaches_to_the_method` asserts that `/// doc` above `  method foo { }` attaches to the method, and that the method's span starts at `method`.
+  - In `parser/repair/tests.rs`, `// spec: syntax.next.class-body`:
+    - `a_newspeak_next_member_head_begins_with_its_word`: in `NewspeakNext class A {} { method m { ^1 } private method n { ^2 } lazy l = 3. class B {} {} }`, the placed Members start at `method`, `private`, `lazy` and `class`.
+    - In `NewspeakNext class A {} { method m { ^1 } foo { ^2 } }`, one Member is placed, from `method` to the side's `}`.
+
+- [ ] **Step 3: Run them**: `cargo nextest run -p ns-syntax`. Expected: FAIL, since `method` is a pattern today.
+
+- [ ] **Step 4: Implement `method` in the parser and the printer.**
+  - In NewspeakNext, `parse_method_declaration` takes the word `method` after `parse_access_modifier` and refuses its absence under `syntax.next.method` at the token found.
+  - `looks_like_method`, `at_member_start` and `member_starts_at` read `[access] method` in NewspeakNext.
+  - The printer writes `method ` after the modifier in NewspeakNext.
+
+- [ ] **Step 5: Rewrite the NewspeakNext sources.**
+  - Use a throwaway program in the scratchpad, never committed, that depends on `ns-syntax` by path and is run on the tree as Step 3 left it. It inserts `method ` before the first token of each method's pattern, at the spans `parse_for_editor` answers.
+  - It covers every NewspeakNext text in the formal model's fixtures, `tests/common/domain.rs`, the test files of the Files list, `xtask/src/long_inputs.rs`, the two goldens, and the plugin's and the analyzer's tests.
+  - Then rewrite by hand what no span reaches, and the READMEs' written-out texts.
+  - Check that every refusal fixture still refuses under the rule its README line names (`syntax-differential` prints the rule).
+  - Run `cargo run -p ns-analyzer -- fmt goldens/language/syntax`.
+
+- [ ] **Step 6: Adapt R.** `Heads`' side-level test reads NewspeakNext's `[access] method` where it read `[access] pattern {`, and `method_head_at`'s NewspeakNext arm starts at the word. Every test of `repair/tests.rs` passes with its NewspeakNext texts rewritten and its assertions unchanged, `on_a_well_formed_module_the_placements_are_parses_members` over the rewritten domain among them.
+
+- [ ] **Step 7: Model and book.**
+  - **The model:**
+    - Grammar: `methodWithModifierNext` and `methodWithoutModifierNext` take the `.word "method"` leaf; `grammarTable`'s NewspeakNext `.method` throws `nextMethod` at the pattern and at `{`.
+    - Proofs: the two throws proved safe in `Admissible.lean`, against the labeled choice `lazySlot /{L} method` and the instance side's loop. If a label cannot be proved safe, stop and put it to the user with the production and the counterexample, as Task 13 says.
+    - `abstractOf` and its theorems skip the leaf, and `parse_sound`, `parse_complete`, `valid_unique`, `labels_change_no_derivation`, `parse_refusal_sound`, `parseText_print` and the modules they rest on stay green: `Points.lean`'s `UnreservedWords` (`class` at a member's start before no name is now no member), `ClassSide`, `Shapes`, `Starts`, `FirstFollow`.
+    - Generators: the grammar generator's token alphabet gains the word `method`, with `tokenAlphabet_length` and `generated_programs.rs`'s count.
+    - Examples: every NewspeakNext example in `Examples.lean`, `PegExamples.lean` and `CompletenessExamples.lean` rewritten, and one example theorem per Rust test above (`-- spec:`).
+  - **The book:**
+    - `syntax.next.method` rewritten with the word, the modifier before it, the method named `method`, and the refusals of Step 2;
+    - `syntax.next.unreserved-word`: `method` the word at a member's start, a name elsewhere; `class` before no name, and `lazy` before a `{`, are no member;
+    - `syntax.instance-side` and `syntax.class-side` each gain a clause naming `syntax.next.method`, and `syntax.dialect`'s list gains `method`;
+    - every NewspeakNext example in `grammar.md` gets its word (`x { ^x }`, `new { ^self }`, `class { ^1 }`, `||| other { ^other }`, `a { ^a }`, …), and `cargo xtask grammar-blocks` writes the blocks;
+    - the appendix gains `method`, with the user's reason: a declaration that begins with a word is the one tools reach through the Model Context Protocol write and find reliably;
+    - `frontend.md`'s "A member start" says NewspeakNext's `[access] method`.
+
+- [ ] **Step 8: Run and commit.**
+  - Run `cargo nextest run -p ns-syntax` (expected: PASS), then `NS_NEXT_RECOVERY_MEASURE=1 cargo nextest run --release -p ns-syntax --test recovery_measurement --no-capture` (timeout 600000), recording its count line in the report beside 17.3's.
+  - Run `cargo xtask gates commit lean analyzer` (timeout 600000). Expected: PASS.
+  - Commit `feat(syntax): every NewspeakNext method begins with the contextual word method`.
+
+- [ ] **Step 9: Write the failing tests for `return` and `->`.**
+  - In `tests/lexer_refusals.rs`, `// spec: lex.next.caret-refused`: `a_caret_is_refused_in_newspeaknext`.
+    - `NewspeakNext class A {} { method m { ^1 } }` gives one diagnostic, under `lex.next.caret-refused`, whose span is the `^`, and whose message contains `` `return expression` `` and `` `-> <Type>` ``. Its tokens are those of the same text without the `^`.
+    - A `^` inside `'…'`, `"…"`, `r'…'`, a comment and an interpolation's text gives no diagnostic.
+    - Under Newspeak3, `^` is `Caret`.
+  - In `crates/ns-syntax/src/lexer.rs`'s tests, `// spec: lex.next.reserved-words`: `return_is_reserved_in_newspeaknext_alone` asserts `reserved_words(Dialect::NewspeakNext)` equal to the tables `reserved-words` and `next-reserved-words` joined, `reserved_words(Dialect::Newspeak3)` equal to `reserved-words`, and `return` an `Identifier` in both dialects.
+  - In `tests/dialects.rs`, `// spec: syntax.next.return`, `// spec: syntax.next.return-type`:
+    - `a_newspeaknext_return_is_the_word_return` asserts `same_tree` for `method foo { return 1 }` / `foo = ( ^1 )`, and for `method find { items do: {:each | return each}. return nil }` / `find = ( items do: [:each | ^each]. ^nil )`, the non-local return.
+    - `a_newspeaknext_return_type_follows_an_arrow` asserts `same_tree` for `method at: index <Integer> -> <Element> { return index }` / `at: index <Integer> ^<Element> = ( ^index )`, for `method -> other -> <Association> { return other }` / `-> other ^<Association> = ( ^other )`, and for the factory `class A new -> <A> extends S {} {}` / `class A new ^<A> = S () ()`.
+    - `a_code_body_returns_with_the_word`: `parse_code_body("return 3 + 4", Dialect::NewspeakNext)` is one `StatementKind::Return`.
+    - `return_colon_stays_a_keyword`: `x return: 3` / `x return: 3`.
+  - In `parser/declaration.rs`'s `reserved_word_tests`, `// spec: syntax.reserved-word`:
+    - `return_is_reserved_as_a_name_in_newspeaknext`: `| return |`, `{:return | 1}` and `return:: 3` are each refused under `syntax.reserved-word` with ``"`return` is a reserved word and cannot …"``; `method return { return 1 }` and `method m { return e return }` are accepted, the second the unary send `return` to `e`.
+    - `return_stays_a_name_in_newspeak3`: `| return |`, `return = ( ^1 )` and `e return` are accepted.
+  - In `tests/parser_refusals.rs`:
+    - `// spec: syntax.next.return` `a_return_needs_its_expression`: `method m { return }` refused at `}`, `method m { return. }` at `.`, `method m { {return} }` at the closure's `}`, and `method m { return return 1 }` at the second `return`, all under `syntax.next.return`.
+    - `// spec: syntax.primary` `return_is_no_primary`: `method m { return (return 1) }`, refused at the inner `return`, and `method m { x foo: return }`, refused at its `return`, both under `syntax.primary`.
+    - `// spec: syntax.next.return-type` `an_arrow_needs_its_type`: `method foo -> { }` refused at `{` under `syntax.next.return-type`; `method foo -><Integer> { }` refused at `-><` under `syntax.next.method`.
+  - In `tests/format_rules.rs`: `a_newspeaknext_return_prints_as_written` asserts round trips of the texts above.
+  - In `parser/repair/tests.rs`:
+    - `a_closer_right_after_return_is_the_surplus_one`: in `NewspeakNext class A {} { method m { return } } }`, the first `}` is dropped with ``"unexpected `}`: the method's body cannot end here"``, as is the first `)` of `class A = () ( m = ( ^ ) ) )`.
+    - `a_group_left_open_in_a_type_is_left_to_the_parser` gains the return type `method m -> <{:Integer | Integer> { return 1 } }`, answering the same `⟨}⟩` and the one diagnostic of its parameter case.
+  - In the plugin's `NewspeakLexerTest.kt`: `a caret is a bad character in NewspeakNext` and `return is a reserved word in NewspeakNext only`.
+
+- [ ] **Step 10: Run them**: `cargo nextest run -p ns-syntax`. Expected: FAIL.
+
+- [ ] **Step 11: Implement.**
+  - The lexer: the `b'^'` arm in NewspeakNext pushes the refusal ``"`^` is not NewspeakNext syntax; a return is written `return expression` and a return type `-> <Type>`"`` and no token.
+  - The parser:
+    - `reserved_words(dialect)`;
+    - `parse_code_body` reads the identifier `return` at a statement's start in NewspeakNext as `Return`, refusing a missing expression under `syntax.next.return`;
+    - the name primary takes no `return` in NewspeakNext;
+    - `take_return_type` takes the `BinarySelector` spelled `->` in NewspeakNext and a type, refusing a missing one under `syntax.next.return-type`.
+  - The printer writes `return ` and `-> ` in NewspeakNext, for methods and for the class factory.
+  - The plugin: mirror in `NewspeakLexer.kt` (a `^` in NewspeakNext is a `BAD_CHARACTER`; `wordKind` reads `reservedWords(dialect)`).
+  - xtask: `xtask/src/grammar_blocks.rs`'s `TABLES` holds four.
+
+- [ ] **Step 12: Rewrite and adapt.**
+  - **The sources:** as Step 5, with a second throwaway program on the tree as Step 10 left it. It writes `return ` for each `Return` statement's `^`, and `-> ` for the `^` before each method's and each factory's return type.
+  - **R:** `complete`'s body arm and the type tracking read NewspeakNext's `return` and `->` where they read `^`, and `skeleton.rs`'s `method_head_at`, its class head and its `type_end` take `-> <T>`.
+  - **The long inputs:** `xtask/src/long_inputs.rs` writes `return` in its NewspeakNext texts.
+
+- [ ] **Step 13: Model and book.**
+  - **The model, lexical:**
+    - `reservedWordsOf` and `nextReservedWords`;
+    - `^` a refused segment in NewspeakNext (`nextCaretRefused`), in `Segments`, `lex` and `lexReading`, and `lex_sound`, `lex_complete`, `segmentation_exists_unique` and `lexReading_refused` kept for both dialects;
+    - `Generate.lean`: NewspeakNext's atoms lose `^`, its near misses gain it as a refused atom, and the reserved-word swap draws from `reservedWordsOf dialect`. The exhaustive reduced alphabet stays as it is, since a refused `^` is the same wherever it stands; the fixtures and the near misses meet it;
+    - `Differential/Lexer.lean` names the rule.
+  - **The model, grammar:**
+    - `isReservedWord` and `reservedWordToken` take the dialect;
+    - `statementsReturnNext` throws `nextReturn` and `returnTypeNext` throws `nextReturnType`, both safe in `Admissible.lean` (if a label cannot be proved safe, stop and put it to the user);
+    - `abstractOf`, the theorems and the generator: its token alphabet gains `return` and the selector `->` (to the NewspeakNext frames' alphabet alone if the run grows by more than a quarter), with the counts;
+    - the examples, as Step 7.
+  - **The book, lexical:**
+    - `lex.punctuation` says `^` is Newspeak3's;
+    - new `lex.next.caret-refused`;
+    - new `lex.next.reserved-words` with the table `next-reserved-words` holding `return`;
+    - `lex.next.binary-selector` gains a sentence: `->` is one binary selector, read by the grammar as the arrow after a message pattern.
+  - **The book, grammar:**
+    - new `syntax.next.return` (the word, non-local in a closure as `^` is, the refusals of Step 9);
+    - new `syntax.next.return-type` (`-> <T>` after a method's or a factory's pattern; `-><T>` refused);
+    - `syntax.reserved-word` names `return` for NewspeakNext, and `syntax.type-annotation`, `syntax.statements` and `syntax.nesting-limit` (its "a `^`") name NewspeakNext's forms;
+    - `syntax.dialect`'s list, and every `^` in a NewspeakNext example written `return`;
+    - `cargo xtask grammar-blocks`.
+  - **The book, appendix:** `return` and `->`, with the reason that each character means one thing.
+  - **The design documents:** `frontend.md` and `formal-model.md` as the Files list says.
+  - **Under form B:** the predicate of Step 1 and its test.
+
+- [ ] **Step 14: Fixtures.**
+  - `formal-model/fixtures/syntax/` gains, each the next number with a README line:
+    - modules refused under `syntax.next.return`, `syntax.next.return-type`, and `syntax.reserved-word` for `return`;
+    - a module accepted with a class-side method, a non-local `return`, a binary method `->` with a return type, a factory's `-> <A>`, and `method` as names;
+    - a NewspeakNext code body `return 3` and one refused, `return`.
+  - `formal-model/fixtures/lexical/` gains `^` in NewspeakNext code (refused), and `^` in a string, a comment and a raw string (accepted).
+
+- [ ] **Step 15: Run them**: `cargo nextest run -p ns-syntax`, then `gradlew --no-daemon test lexerComparisonTest` in `editors/jetbrains/`. Expected: PASS.
+
+- [ ] **Step 16: Gates, measurement and commit.**
+  - Run the measuring run of Step 8 and record its line.
+  - Run `cargo xtask gates commit lean analyzer` (timeout 600000). Expected: PASS.
+  - Commit `feat(syntax): NewspeakNext returns with the reserved word return and writes a return type after ->`.
+
+**What the sub-plan's Task 17.4 must change** (its note points here):
+- Rule 2's NewspeakNext evidence becomes `[accessModifier] method`, a message pattern, an optional `-> <T>`, an optional where clause and `{`, together with `class` followed by an identifier.
+  - `name {` without the word is no evidence.
+  - `method foo` without its `{` is a statement sending `foo` to a variable `method`, and is no evidence either.
+  - The head starts at `method`, or at the access modifier directly before it, with no walk back over pattern suffixes: "The head's start" becomes Newspeak3's alone.
+- `a_newspeak_next_head_is_decided_by_two_tokens` becomes `a_newspeak_next_head_begins_with_method_or_class`: `method foo {` and `class X` are evidence; `object {`, `extends {`, `with {`, `foo {` and `method foo` before no `{` are not.
+- The NewspeakNext twins in `an_open_method_closes_before_the_certain_head_after_it` and the other tests read `method m { return 1` above `method n { return 2 }`. `the_head_starts_at_the_shortest_pattern_after_an_end` keeps its Newspeak3 cases, and gains the NewspeakNext case `return 1 +` above `private method n {`, with the `⟨}⟩` placed before `private`.
+- From 17b on, the sub-plan's Global Constraint that NewspeakNext's `parse` trees and first diagnostics stay unchanged is measured against 17b's last commit, not against 3757a98d or 17fc4cca.
+- The NewspeakNext fixed cases of 17.5 (`h01`, `x19`, `x01`, `x02`, the main case) stand in `recovery.rs` in 17b's syntax.
+
 ## Part C: what NewspeakNext means
 
 ### Task 18: `Object>>asString`
@@ -279,6 +485,12 @@ Each task below changes, together: the parser (`crates/ns-syntax/src/parser/`, a
 **Files:**
 - Create: under `goldens/language/syntax/`, `newspeaknext_numbers.ns`, `newspeaknext_strings.ns`, `newspeaknext_raw_strings.ns`, `newspeaknext_multi_line_strings.ns`, `newspeaknext_classes.ns` (header, `extends`, `with`, the three groups, the class side, nested classes, contextual words as method names), `newspeaknext_types.ns`, `newspeaknext_blocks_and_tuples.ns`, `newspeaknext_slots.ns` (simultaneous sections, lazy slots), each with its `.toml` and `rules`
 
+- Note (Task 17b): every golden is written with `method`, `return` and `-> <T>`. `newspeaknext_classes.ns`'s contextual words as method names are `method class { }`, `method method { }` and `method lazy { }`, with a class-side `method new`. Add `newspeaknext_returns.ns`, with its `.toml` and `rules = ["syntax.next.return", "syntax.next.return-type", …]`. It holds:
+  - a `return` from a method;
+  - a non-local `return` from a closure inside `do:`, ending the method;
+  - `-> <T>` on a method, a binary method `->` and a factory;
+  - an exception left with `e return: nil`, since the unary `return` is a reserved word in NewspeakNext.
+
 - [ ] **Step 1: Write** each, printing the values through `platform transcript`; check every printed line by hand against the rules; record with `NS_NEXT_NO_JIT=1`; `cargo run -p ns-analyzer -- fmt goldens/language/syntax`.
 - [ ] **Step 2: Run** `cargo xtask gates commit lean` — PASS. **Step 3: Commit** `test: NewspeakNext's goldens`.
 
@@ -290,6 +502,7 @@ Each task below changes, together: the parser (`crates/ns-syntax/src/parser/`, a
 - Modify: `crates/ns-syntax/src/printer/` (strings printed as written, the multi-line and raw forms kept, interpolations, every NewspeakNext node), `crates/ns-analyzer/tests/formatting_gate.rs` (walks the NewspeakNext goldens as the others)
 - Modify: `docs/design/formatting.md` (NewspeakNext's layout: braces, the header on one line until it is too wide, `extends`/`with` breaking as keyword messages do)
 - Test: `crates/ns-syntax/tests/format_properties.rs` (`format` is idempotent and keeps the abstract syntax over every NewspeakNext golden and fixture), `format_rules.rs`
+- Note (Task 17b): the printer already writes `method`, `return ` and `-> <T>`. `formatting.md`'s NewspeakNext layout states that a method's line begins with its access modifier and `method`, and that the return type follows the pattern as ` -> <T>` and breaks as `^<T>` does. The properties run over 17b's fixtures too.
 
 - [ ] **Step 1: Write** the properties over NewspeakNext sources. **Step 2: Run** — FAIL where an arm is missing. **Step 3: Implement**. **Step 4: Run** `cargo xtask gates commit lean analyzer` — PASS. **Step 5: Commit** `feat(syntax): the printer finished for NewspeakNext`.
 
@@ -303,6 +516,11 @@ Each task below changes, together: the parser (`crates/ns-syntax/src/parser/`, a
 **Interfaces:**
 - Produces: to NewspeakNext the language id `NewspeakNext`, strings re-spelled by LS1, `16r` numbers kept as written, `<:` → `satisfies`; to Newspeak3 escapes to characters, `0x1F` → `16r1F`, `1_000` → `1000`, `satisfies` → `<:`, refusals: a parenthesized receiver, an object literal's form only NewspeakNext writes, a selector Newspeak3 cannot lex (`|||`), a string with a code point NC1 names.
 - **Decide with the user before Step 3** (one question, laid out in text first): whether an interpolation going to Newspeak3 is written as its meaning, `('h' , e asString , 't')`, or refused; the round-trip property below is stated for the answer.
+- Task 17b's forms:
+  - To NewspeakNext, the converter writes `method` before each method's pattern, after its modifier (the class side's and an object literal's included); `return` for `^`; and `-> <T>` for `^<T>`, the factory's included.
+  - Back to Newspeak3, it drops `method` and writes `^` and `^<T>`.
+  - Decided with the user 2026-12-18: a Newspeak3 module that names a slot, a temporary, a parameter or a block parameter `return` is refused with its rule (`syntax.reserved-word`) and place; a method declared `return` and a unary send `e return` convert unchanged, since `return` is reserved only as a name.
+  - Tests: `method_return_and_the_arrow_convert_both_ways` (`foo = ( ^1 )` ↔ `method foo { return 1 }`, `at: i ^<E> = ( ^i )` ↔ `method at: i -> <E> { return i }`, a class side, a factory's return type), and `a_newspeak3_return_name_is_handled_as_decided`. `every_converted_golden_runs_to_its_outcome` covers `return_retry_resume_pass.ns` as decided.
 
 - [ ] **Step 1: Write the failing tests** `strings_go_over_readably` (`'it''s'` → `"it's"`, `'say "hi" it''s'` → `'say "hi" it\'s'`, `'C:\temp'` → `r'C:\temp'`, a string with a line break → `"""`, with both → `r"""`), `escapes_come_back_as_characters`, `an_invisible_code_point_is_refused_going_to_newspeak3` (`\0`, `\r`, `\u{202E}`), `numbers_and_bounds_convert`, `what_has_no_form_is_refused_with_its_place`; `every_golden_and_corpus_module_round_trips` (Newspeak3 → NewspeakNext → Newspeak3: the abstract syntax equal); in `converted_goldens.rs` `every_converted_golden_runs_to_its_outcome` (each Newspeak3 golden converted to NewspeakNext runs to its `.toml`'s status, stdout and stderr under both lowerings).
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement**. **Step 4: Run** `cargo xtask gates commit analyzer` — PASS.
@@ -313,6 +531,12 @@ Each task below changes, together: the parser (`crates/ns-syntax/src/parser/`, a
 **Files:**
 - Modify: `crates/ns-analyzer/src/semantic_tokens.rs` (the contextual words as keywords where the tree reads them so, interpolation parts), `folding.rs` (braces), `document_symbols.rs`, `hover.rs`, `method_names.rs`, `radix_sign.rs` (its fix writes `-0x1F`'s form in NewspeakNext and is offered only where the dialect has the warning), `module_metadata.rs`, `hints/edits.rs` (the hints' edits written in the module's dialect)
 - Test: each module's tests, one NewspeakNext case per feature, and the `hints` profile (`cargo xtask gates analyzer`)
+- Note (Task 17b):
+  - Semantic tokens mark as keywords `method` where the tree says it begins a method (the word before a method's pattern), `return` where it begins a return statement, and the `->` of a return type, while `method` as a name stays a name.
+  - Document symbols and `newspeak/methodNames` give a method's range from its modifier or `method`.
+  - The hover's signature reads `method at: index <Integer> -> <Element>` in NewspeakNext.
+  - The hints' edits write `return` and `method` where they write a statement or a member.
+  - `semantic_tokens_mark_contextual_words_in_newspeaknext` gains `method` and `return`.
 
 - [ ] **Step 1: Write the failing tests** `semantic_tokens_mark_contextual_words_in_newspeaknext` (`class`, `extends`, `with`, `satisfies` keywords where they begin a declaration, a name where a method is named `class`), `folding_ranges_follow_braces`, `document_symbols_of_a_newspeaknext_module`, `method_names_of_a_newspeaknext_module` (the tools' names as for Newspeak3), `hints_edit_in_the_modules_dialect` (a local's first value moved into its declaration in `{ }`).
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement**. **Step 4: Run** `cargo xtask gates commit analyzer` — PASS. **Step 5: Commit** `feat(analyzer): NewspeakNext in the language server`.
@@ -322,6 +546,11 @@ Each task below changes, together: the parser (`crates/ns-syntax/src/parser/`, a
 **Files:**
 - Modify: `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/editor/NewspeakBraceMatcher.kt`, `NewspeakIndentation.kt`, `NewspeakQuoteHandler.kt` (both quotes, `"""`, raw strings), `NewspeakOneLineMethodFolding.kt` (a method `{ }` without `=`), `NewspeakSpellcheckingStrategy.kt` (the new string kinds), `highlighting/NewspeakSyntaxHighlighter.kt`, `structure/` where it reads the header, `docs/design/editor-support.md`
 - Test: the plugin's tests (`editors/jetbrains/src/test/`), one NewspeakNext case each
+- Note (Task 17b):
+  - Since 17b, the lexer gives `return` as `RESERVED_WORD` in NewspeakNext and a `^` there as `BAD_CHARACTER`. The highlighter colours NewspeakNext's `return` as it colours `^` (`NewspeakColors.RETURN`), through a token type of its own mirrored as `Identifier`.
+  - `method` is coloured by the server's semantic tokens (Task 24), since the lexer cannot tell the word from the name.
+  - `NewspeakOneLineMethodFolding.kt` folds `method foo { return 1 }`.
+  - Tests: `return is highlighted as a return in NewspeakNext` and `a one-line method with its word folds`.
 
 - [ ] **Step 1: Write the failing tests** for brace matching in a NewspeakNext body, Enter inside `{ }` indenting, typing `"` closing a string and `"""` opening a multi-line one, folding a one-line `foo { ^1 }`, an interpolation highlighted as string with its expression as code.
 - [ ] **Step 2: Run** `gradlew --no-daemon check` in `editors/jetbrains/` — FAIL. **Step 3: Implement**. **Step 4: Run** `cargo xtask gates commit` — PASS. **Step 5: Commit** `feat(plugin): NewspeakNext in the editor`.
@@ -329,7 +558,7 @@ Each task below changes, together: the parser (`crates/ns-syntax/src/parser/`, a
 ### Task 26: The documentation and issue 421
 
 **Files:**
-- Modify: `CLAUDE.md` (the `ns-syntax` paragraph: NewspeakNext's lexical structure and grammar are its own, the converter; the `formal-model/` paragraph: the lexical model takes the dialect, the grammar of two dialects; the analyzer's `fmt --to`), `docs/design/README.md` (the map), `docs/PROGRESS.md`, `docs/OPEN-WORK.md` ("Next"), `docs/ROADMAP.md` where it names issue 421
+- Modify: `CLAUDE.md` (the `ns-syntax` paragraph: NewspeakNext's lexical structure and grammar are its own, its methods beginning with the contextual word `method`, its return the reserved word `return`, its return type after `->`, `^` refused by its lexer (Task 17b), the converter; the `formal-model/` paragraph: the lexical model takes the dialect, the grammar of two dialects; the analyzer's `fmt --to`), `docs/design/README.md` (the map), `docs/PROGRESS.md`, `docs/OPEN-WORK.md` ("Next"), `docs/ROADMAP.md` where it names issue 421
 - Modify: `docs/issues/0421-newspeaknext-has-no-syntax-of-its-own.md` (closed: `### Resolution` what was built, with its rules, files and commits; `### Rationale` the decisions and why, from the issue's own record), every `Open:` paragraph naming it
 - Create: a `design-question` issue for the class body's layout (2b), with the user's objection and the options discussed (`filing-an-issue`), named by `OPEN-WORK.md`
 
