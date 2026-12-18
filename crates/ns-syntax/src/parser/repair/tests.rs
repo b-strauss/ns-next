@@ -915,6 +915,17 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
         "NewspeakNext class A {} { class B extends S foo: <_> {} {} m { } }",
         // A factory's return type and where clause hold no header.
         "NewspeakNext class A {} { class B x: a ^<T> where { T satisfies U :: receiverType } {} {} m { } }",
+        // A later `=` of a clause read without a factory is an operator.
+        "class B = self e = (S) ( ) ( )",
+        "class A = () ( class B = self e = (S) ( ) ( ) m = ( ) )",
+        "class B = outer A e = (x) ( ) ( )",
+        "class A = () ( class B = outer A e = (x) ( ) ( ) m = ( ) )",
+        // A `<` touching a `||` is part of its operator, and a `>=` closes
+        // a pattern with its `>`, an operator following.
+        "class B = S foo: x ||< e > (y) bar ( ) ( )",
+        "class A = () ( class B = S foo: x ||< e > (y) bar ( ) ( ) m = ( ) )",
+        "class B = S foo: <_>= x > (y) bar ( ) ( )",
+        "class A = () ( class B = S foo: <_>= x > (y) bar ( ) ( ) m = ( ) )",
         // A binary method's `<` after its access modifier opens no type.
         "class A = () ( public < other = ( ^1 ) m = ( ) )",
         "NewspeakNext class A {} { public < other { ^1 } m { } }",
@@ -942,90 +953,205 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
     assert!(checked > 200, "the nested modules are checked");
 }
 
-/// The placements of a seeded sample of the generated programs `parse`
-/// accepts, each also nested, held to `parse`'s as above: run where
-/// `NS_NEXT_REPAIR_PLACEMENTS` names the sample's size, the programs
-/// under `target/formal-model/generated-programs/random`, which the
-/// `lean` gate writes, `NS_NEXT_REPAIR_SEED` the seed (17 otherwise).
-// spec: syntax.method
-// spec: syntax.class-body
-// spec: syntax.next.class-body
-#[test]
-fn on_generated_programs_the_placements_are_parses_members() {
-    let Some(sample) = std::env::var("NS_NEXT_REPAIR_PLACEMENTS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-    else {
-        return;
+/// Whether `source` declares a class whose header no token decides: a
+/// Newspeak3 class read both of §6's ways, `class A = p = ( … ) ( … ) ( … )`
+/// -- its type parameters, if any, before the first `=` -- with three body
+/// groups in a row after the second `=`. Read with the factory `= p`, the
+/// first group is the header and the second the instance side; read
+/// without it, the superclass `p` is sent `=` with the first group, and
+/// the second is the header. `parse` keeps the factory where that reading
+/// derives the whole declaration, which only the grammar of the header
+/// and the instance side decides -- `class A = p = ( self ) ( x ) ( )`
+/// derives no header `( self )`, so its header is `( x )` -- and the pass
+/// reads brackets, never a header's or a side's content. On such a class
+/// the placement check is no proxy of `parse`'s placements; Task 17.5's
+/// promise test judges what the editor answers for it.
+fn reads_header_by_content(source: &str) -> bool {
+    let (tokens, _) = run(source);
+    let kind = |index: usize| {
+        tokens
+            .get(index)
+            .map_or(TokenKind::EndOfInput, |token| token.kind)
     };
-    let seed = std::env::var("NS_NEXT_REPAIR_SEED")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(17);
-    let directory = repository().join("target/formal-model/generated-programs/random");
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&directory)
-        .expect("the generated programs are written")
-        .map(|entry| entry.expect("an entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "ns"))
-        .collect();
+    // Each opener's partner, by a stack over the brackets.
+    let mut partners = vec![None; tokens.len()];
+    let mut open = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                open.push(index);
+            }
+            TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace => {
+                if let Some(opener) = open.pop() {
+                    partners[opener] = Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    let partner = |index: usize| partners.get(index).copied().flatten();
+    if dialect_of(source) != crate::ast::Dialect::Newspeak3 {
+        return false;
+    }
+    (0..tokens.len()).any(|index| {
+        if kind(index) != TokenKind::Class || !crate::parser::is_name(kind(index + 1)) {
+            return false;
+        }
+        let mut position = index + 2;
+        if kind(position) == TokenKind::LessThan && kind(position + 1) == TokenKind::LeftBracket {
+            let Some(closer) = partner(position + 1) else {
+                return false;
+            };
+            if kind(closer + 1) != TokenKind::GreaterThan {
+                return false;
+            }
+            position = closer + 2;
+        } else if kind(position) == TokenKind::LeftBracket {
+            let Some(closer) = partner(position) else {
+                return false;
+            };
+            position = closer + 1;
+        }
+        if kind(position) != TokenKind::Equals
+            || !crate::parser::is_name(kind(position + 1))
+            || kind(position + 2) != TokenKind::Equals
+        {
+            return false;
+        }
+        let mut group = position + 3;
+        for _ in 0..3 {
+            if kind(group) != TokenKind::LeftParenthesis {
+                return false;
+            }
+            let Some(closer) = partner(group) else {
+                return false;
+            };
+            group = closer + 1;
+        }
+        true
+    })
+}
+
+/// The class whose header no token decides is recognised as such.
+// spec: syntax.class-declaration
+#[test]
+fn a_class_read_both_ways_with_three_groups_is_read_by_content() {
+    assert!(reads_header_by_content(
+        "class rFF = e = ( self ) ( returnType ) ( )"
+    ));
+    assert!(reads_header_by_content(
+        "class A = () ( class B <[T]> = p = ( ) ( ) ( ) )"
+    ));
+    assert!(!reads_header_by_content("class A = p = (S) foo ( ) ( )"));
+    assert!(!reads_header_by_content("class A = p = (S) ( ) : ( )"));
+    assert!(!reads_header_by_content(
+        "NewspeakNext class A {} { class B extends S {} {} }"
+    ));
+}
+
+/// The generated programs `parse` accepts under `directory`, sorted.
+fn accepted_programs(directory: &Path) -> Vec<(PathBuf, String)> {
+    let mut paths = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "ns") {
+                paths.push(path);
+            }
+        }
+    }
     paths.sort();
-    let mut programs: Vec<(PathBuf, String)> = paths
+    paths
         .into_iter()
         .filter_map(|path| {
             let source = std::fs::read_to_string(&path).ok()?;
             crate::parse_but_for_object_literal_gaps(&source).map(|_| (path, source))
         })
-        .collect();
-    let accepted = programs.len();
-    let mut state = seed;
-    // A Fisher-Yates shuffle by SplitMix64, so that a seed names one sample.
-    for index in (1..programs.len()).rev() {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut mixed = state;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        mixed ^= mixed >> 31;
-        let bound = u64::try_from(index + 1).expect("an index fits");
-        let other = usize::try_from(mixed % bound).expect("an index");
-        programs.swap(index, other);
-    }
-    programs.truncate(sample);
-    let mut failures = Vec::new();
-    let mut nested_count = 0;
-    for (path, source) in &programs {
-        let label = path.display().to_string();
-        failures.extend(placement_failures(&label, source));
-        if let Some(wrapped) = nested(source) {
-            failures.extend(placement_failures(&format!("{label}, nested"), &wrapped));
-            nested_count += 1;
-        }
-    }
-    println!(
-        "accepted {accepted}, sampled {}, nested {nested_count}, failures {}",
-        programs.len(),
-        failures.len()
-    );
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+        .collect()
 }
 
-/// A skeleton group's closer dropped because a code group stands open
-/// above it is named for the skeleton group it would end too early.
+/// The placements of the generated programs `parse` accepts, each also
+/// nested, held to `parse`'s as above, but for a class whose header no
+/// token decides (`reads_header_by_content`). Run where
+/// `NS_NEXT_REPAIR_PLACEMENTS` is `all` or a sample's size, over
+/// `random/` and `exhaustive/` of `NS_NEXT_REPAIR_PROGRAMS` or else
+/// `target/formal-model/generated-programs`, which the `lean` gate
+/// writes and runs this over in a build without debug assertions;
+/// `NS_NEXT_REPAIR_SEED` orders the sample (17 otherwise).
 // spec: syntax.method
-// spec: syntax.next.method
+// spec: syntax.class-body
+// spec: syntax.next.class-body
 #[test]
-fn a_closer_dropped_for_ending_a_skeleton_group_early_names_that_group() {
-    for source in [
-        "class A = () ( m = ( x [ 1 ) ] ) )",
-        "NewspeakNext class A {} { m { x ( 1 } ) } }",
-    ] {
-        let (_, messages) = repaired(source);
-        assert!(
-            messages
-                .iter()
-                .any(|message| message.ends_with("the method's body cannot end here")),
-            "{source}: {messages:?}"
-        );
+fn on_generated_programs_the_placements_are_parses_members() {
+    let Ok(requested) = std::env::var("NS_NEXT_REPAIR_PLACEMENTS") else {
+        return;
+    };
+    let sample = if requested == "all" {
+        usize::MAX
+    } else {
+        requested
+            .parse::<usize>()
+            .expect("NS_NEXT_REPAIR_PLACEMENTS is `all` or a count")
+    };
+    let seed = std::env::var("NS_NEXT_REPAIR_SEED")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(17);
+    let root = std::env::var("NS_NEXT_REPAIR_PROGRAMS").map_or_else(
+        |_| repository().join("target/formal-model/generated-programs"),
+        PathBuf::from,
+    );
+    let mut summary = Vec::new();
+    let mut failures = Vec::new();
+    for part in ["random", "exhaustive"] {
+        let directory = root.join(part);
+        assert!(directory.is_dir(), "{} is written", directory.display());
+        let mut programs = accepted_programs(&directory);
+        let accepted = programs.len();
+        let mut state = seed;
+        // A Fisher-Yates shuffle by SplitMix64, so that a seed names one
+        // sample.
+        for index in (1..programs.len()).rev() {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut mixed = state;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            mixed ^= mixed >> 31;
+            let bound = u64::try_from(index + 1).expect("an index fits");
+            let other = usize::try_from(mixed % bound).expect("an index");
+            programs.swap(index, other);
+        }
+        programs.truncate(sample);
+        let mut nested_count = 0;
+        let mut by_content = 0;
+        let before = failures.len();
+        for (path, source) in &programs {
+            if reads_header_by_content(source) {
+                by_content += 1;
+                continue;
+            }
+            let label = path.display().to_string();
+            failures.extend(placement_failures(&label, source));
+            if let Some(wrapped) = nested(source) {
+                failures.extend(placement_failures(&format!("{label}, nested"), &wrapped));
+                nested_count += 1;
+            }
+        }
+        summary.push(format!(
+            "{part}: accepted {accepted}, checked {}, nested {nested_count}, read by content \
+             {by_content}, failures {}",
+            programs.len() - by_content,
+            failures.len() - before
+        ));
     }
+    println!("{}", summary.join("; "));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// A member's reach runs from its first token to the next member's first

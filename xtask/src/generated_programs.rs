@@ -13,11 +13,19 @@
 //! the grammar's differential run (`syntax_differential.rs`) compares
 //! `ns-syntax`'s parser with the reference parser over them, every random
 //! program, near miss and framed sequence as a module, the sequences of
-//! the code-body frame as code bodies in each dialect. The plugin's lexer
-//! comparison reads the same directory (`generated_texts.rs`). The
-//! programs are written at every run and never committed.
+//! the code-body frame as code bodies in each dialect. Then the editor's
+//! bracket-repair pass is held to the parser over every program of both
+//! directories `parse` accepts, each also nested in an outer class: it
+//! places each class's header, sides, bodies and members where `parse`
+//! reads them, but for the class whose header only its content decides
+//! (`ns-syntax`'s `parser::repair::tests`,
+//! `on_generated_programs_the_placements_are_parses_members`). The
+//! plugin's lexer comparison reads the same directory
+//! (`generated_texts.rs`). The programs are written at every run and
+//! never committed.
 
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
 use crate::generated_texts::{self, Generation};
@@ -137,7 +145,47 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     let compared = Instant::now();
     syntax_differential::compare(root, formal_model, &sources(root)?, DUMP, None)?;
     println!("compared in {:.1?}", compared.elapsed());
+    let placed = Instant::now();
+    check_placements(root)?;
+    println!("placements compared in {:.1?}", placed.elapsed());
     Ok(())
+}
+
+/// The test that holds the bracket-repair pass's placements to `parse`'s
+/// over every generated program `parse` accepts.
+const PLACEMENT_TEST: &str =
+    "parser::repair::tests::on_generated_programs_the_placements_are_parses_members";
+
+/// The bracket-repair pass's placements held to `parse`'s over the
+/// generated programs, built without debug assertions in the profile
+/// `release-checks`, as the size tests are, so that the half a million
+/// files read take seconds.
+fn check_placements(root: &Path) -> Result<(), String> {
+    let status = Command::new(crate::cargo())
+        .args([
+            "test",
+            "--profile",
+            "release-checks",
+            "--package",
+            "ns-syntax",
+            "--lib",
+            "--",
+            PLACEMENT_TEST,
+            "--exact",
+            "--nocapture",
+        ])
+        .env("NS_NEXT_REPAIR_PLACEMENTS", "all")
+        .env("NS_NEXT_REPAIR_PROGRAMS", root.join(GENERATED))
+        .current_dir(root)
+        .status()
+        .map_err(|error| format!("start the placement check: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the bracket-repair pass placed a generated program otherwise than `parse` ({status})"
+        ))
+    }
 }
 
 #[cfg(test)]

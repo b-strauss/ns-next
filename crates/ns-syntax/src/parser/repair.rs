@@ -139,6 +139,8 @@ pub(crate) fn repair(
         position: 0,
         end_span: end_token.span,
         steps,
+        last_written: None,
+        operator_until: 0,
     };
     for index in 0..end_of_input {
         pass.position = index;
@@ -338,6 +340,12 @@ struct Pass<'tokens> {
     /// The end of the input's span.
     end_span: Span,
     steps: usize,
+    /// The index of the lexer's token written last.
+    last_written: Option<usize>,
+    /// The position after Newspeak3's run of special tokens touching a
+    /// `||` in a class's clause: one operator, `||<`, the parser reads
+    /// as it reads a binary pattern's (`Heads::touching_end`).
+    operator_until: usize,
 }
 
 impl Pass<'_> {
@@ -445,6 +453,11 @@ impl Pass<'_> {
                 self.emit(index);
             }
             TokenKind::BinarySelector => {
+                self.clause_angle(index, kind);
+                self.member_level_token(index, kind);
+                self.emit(index);
+            }
+            TokenKind::DoubleBar => {
                 self.clause_angle(index, kind);
                 self.member_level_token(index, kind);
                 self.emit(index);
@@ -717,7 +730,16 @@ impl Pass<'_> {
         if index < head.pattern_end {
             return false;
         }
-        if self.dialect() == Dialect::Newspeak3 && kind == TokenKind::Equals {
+        // The equals rule reads only the `=` the head reads as the
+        // class's, the one before its clause; a later `=` is the clause's
+        // operator.
+        let class_equals = match head.clause {
+            Some(clause) => self
+                .last_written
+                .is_some_and(|written| written + 1 == clause),
+            None => true,
+        };
+        if self.dialect() == Dialect::Newspeak3 && kind == TokenKind::Equals && class_equals {
             return equals <= 1
                 || self
                     .free_closers
@@ -748,9 +770,10 @@ impl Pass<'_> {
     /// A `<` or `>` in a clause of a class pending in its head: a `<` where
     /// an operand is expected -- not after one, nor after the `<-:` that
     /// begins an asynchronous message -- opens a pattern literal, `<_>`,
-    /// and a `>`, or
-    /// Newspeak3's `>>` whole, closes the ones open, the operand ending
-    /// there; every other is an operator.
+    /// and a `>`, or Newspeak3's leading `>`s of a binary selector, closes
+    /// the ones open, the operand ending there where the token is `>`s
+    /// alone; every other is an operator, Newspeak3's `<` and `>` in the
+    /// run of special tokens touching a `||` among them, `||<`.
     fn clause_angle(&mut self, index: usize, kind: TokenKind) {
         let top = self.top();
         if !top.role.is_member_level() {
@@ -764,16 +787,28 @@ impl Pass<'_> {
         {
             return;
         }
+        if self.dialect() == Dialect::Newspeak3 {
+            if index < self.operator_until {
+                return;
+            }
+            if kind == TokenKind::DoubleBar {
+                self.operator_until = self.heads.touching_end(index + 1, &mut self.steps);
+                return;
+            }
+        }
         let operand = self.clause_operand_ended()
             || self.previous_kind() == Some(TokenKind::EventualSendOperator);
-        let angles = match kind {
-            TokenKind::GreaterThan => 1,
+        // Newspeak3's leading `>`s of a binary selector close patterns, as
+        // they close types (`r[syntax.closing-angle]`): `>>` two, `>=` one,
+        // its `=` the operator after the operand.
+        let (angles, whole) = match kind {
+            TokenKind::GreaterThan => (1, true),
             TokenKind::BinarySelector if self.dialect() == Dialect::Newspeak3 => {
                 let text = self.token(index).span.text(self.heads.source);
                 let angles = text.bytes().take_while(|byte| *byte == b'>').count();
-                if angles == text.len() { angles } else { 0 }
+                (angles, angles == text.len())
             }
-            _ => 0,
+            _ => (0, false),
         };
         let after = self.out.len() + 1;
         let Some(pending) = &mut self.top_mut().class else {
@@ -783,9 +818,12 @@ impl Pass<'_> {
             if !operand {
                 pending.patterns = pending.patterns.saturating_add(1);
             }
-        } else if angles > 0 && pending.patterns >= angles {
-            pending.patterns -= angles;
-            pending.pattern_closed = Some(after);
+        } else if angles > 0 && pending.patterns > 0 {
+            let closed = angles.min(pending.patterns);
+            pending.patterns -= closed;
+            if whole && closed == angles {
+                pending.pattern_closed = Some(after);
+            }
         }
     }
 
@@ -1130,6 +1168,7 @@ impl Pass<'_> {
     fn emit(&mut self, index: usize) {
         let token = self.token(index);
         self.out.push(token);
+        self.last_written = Some(index);
     }
 
     /// Rule 4: the end of the input closes every open group, innermost

@@ -410,7 +410,7 @@ impl<'tokens> Heads<'tokens> {
 
     /// The position after the run of special tokens touching one another
     /// from `index`, its end kept for every position of the run.
-    fn touching_end(&mut self, index: usize, steps: &mut usize) -> usize {
+    pub(super) fn touching_end(&mut self, index: usize, steps: &mut usize) -> usize {
         if self.touching_ends.is_empty() {
             self.touching_ends = vec![None; self.tokens.len() + 1];
         }
