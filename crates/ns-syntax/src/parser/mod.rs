@@ -2,14 +2,7 @@
 
 mod declaration;
 mod expression;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no entry of the parser reads through the pass yet"
-    )
-)]
-mod repair;
+pub(crate) mod repair;
 mod tokens;
 mod types;
 

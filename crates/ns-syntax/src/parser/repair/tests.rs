@@ -248,13 +248,15 @@ fn the_end_of_input_closes_every_open_group() {
 
 /// Nothing may follow the module's class but its class side, so the
 /// closer before `n` is the surplus one, and `n` and `o` stay in the
-/// side.
+/// side. Where the closer before it cannot end the method's body either
+/// -- a `.` follows it -- that one is the surplus: the members stay in
+/// the side all the same.
 // spec: syntax.class-side
 // spec: syntax.instance-side
 // spec: syntax.next.class-body
 #[test]
 fn a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus() {
-    for (source, closer, occurrence) in [
+    for (source, closer, occurrence, group) in [
         (
             indoc! {"
                 class A = () (
@@ -265,6 +267,7 @@ fn a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus() {
             "},
             ")",
             2,
+            "the instance side",
         ),
         (
             indoc! {"
@@ -275,7 +278,8 @@ fn a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus() {
                 )
             "},
             ")",
-            2,
+            1,
+            "the method's body",
         ),
         (
             indoc! {"
@@ -288,18 +292,138 @@ fn a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus() {
             "},
             "}",
             2,
+            "the instance side",
         ),
     ] {
         let (tokens, diagnostics) = repaired(source);
         assert_eq!(tokens, without(source, closer, occurrence), "{source}");
         assert_eq!(
             diagnostics,
-            [format!(
-                "unexpected `{closer}`: the instance side cannot end here"
-            )],
+            [format!("unexpected `{closer}`: {group} cannot end here")],
             "{source}"
         );
     }
+}
+
+/// Where the text after a closer closes every group open at it, a closer
+/// that ends its group before what cannot follow the group is the
+/// surplus one: deleting it is the one repair, and closing the group
+/// there would move the members after it out of their class.
+// spec: syntax.method
+// spec: syntax.instance-side
+#[test]
+fn a_closer_that_ends_its_group_too_early_is_the_surplus_one() {
+    for (source, occurrence) in [
+        ("class A = () ( m = ( ) ^1 ) n = ( ^2 ) )", 1),
+        (
+            indoc! {"
+                class A = () (
+                  class B = () (
+                    class D = () (
+                      d = ( ) ^1
+                    )
+                  )
+                  x = ( ^2 )
+                )
+                y = ( ^3 )
+                )
+            "},
+            3,
+        ),
+    ] {
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(tokens, without(source, ")", occurrence), "{source}");
+        assert_eq!(
+            diagnostics,
+            ["unexpected `)`: the method's body cannot end here"],
+            "{source}"
+        );
+    }
+}
+
+/// A stray closer between a side's closer and what may follow it is the
+/// surplus one, not the side's closer: the head or the class side after
+/// it is read past it.
+// spec: syntax.class-side
+// spec: syntax.instance-side
+// spec: syntax.next.class-body
+#[test]
+fn a_stray_closer_after_a_sides_closer_is_the_surplus_one() {
+    for (source, closer, occurrence, reason) in [
+        (
+            "class A = () ( m = ( ^1 ) ) : ) ( k = ( ^3 ) )",
+            ")",
+            3,
+            "it closes no open group",
+        ),
+        (
+            "class A = () ( class B = () ( b = ( ^1 ) ) c ) = ( ^2 ) )",
+            ")",
+            4,
+            "the instance side cannot end here",
+        ),
+        (
+            "NewspeakNext class A {} { class C {} { a { ^1 } } : { b { ^2 } } m ) { ^3 } }",
+            ")",
+            0,
+            "it closes no open group",
+        ),
+    ] {
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(tokens, without(source, closer, occurrence), "{source}");
+        assert_eq!(
+            diagnostics,
+            [format!("unexpected `{closer}`: {reason}")],
+            "{source}"
+        );
+    }
+}
+
+/// A side's opener begins no block's parameters, so a `:` and an opener
+/// right after it begin the class side, the empty instance side closed
+/// before the `:`.
+// spec: syntax.class-side
+// spec: syntax.next.class-body
+#[test]
+fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
+    for (source, closer) in [
+        (
+            "class A = () ( class C = () ( : ( k = ( ^3 ) ) z = ( ^5 ) )",
+            ")",
+        ),
+        (
+            "NewspeakNext class A {} { class C {} { : { k { ^3 } } z { ^5 } }",
+            "}",
+        ),
+    ] {
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(
+            tokens,
+            lexed(source).replacen(" : ", &format!(" ⟨{closer}⟩ : "), 1),
+            "{source}"
+        );
+        assert_eq!(
+            diagnostics,
+            [format!(
+                "expected `{closer}` to close the instance side before the class side"
+            )]
+        );
+    }
+}
+
+/// A group a type annotation opens closes before the type's last `>`.
+// spec: syntax.next.type
+#[test]
+fn a_group_left_open_in_a_type_closes_before_its_closing_angle() {
+    let source = "NewspeakNext class A {} { m: f <{:Integer | Integer> { ^f } n { ^2 } }";
+    let (tokens, diagnostics) = repaired(source);
+    assert_eq!(tokens, lexed(source).replace("Integer >", "Integer ⟨}⟩ >"));
+    assert_eq!(
+        diagnostics,
+        ["expected `}` to close the block type before `>`"]
+    );
+    let (_, repaired) = run(source);
+    assert_eq!(repaired.diagnostics[0].rule, "syntax.next.type");
 }
 
 // spec: syntax.class-side
@@ -534,7 +658,8 @@ fn a_synthetic_closer_is_zero_width_at_the_end_of_the_token_before() {
 }
 
 /// The pass's steps per token stay below a constant on the shapes that
-/// made earlier recoveries superlinear.
+/// made earlier recoveries superlinear, and on those that make each
+/// closer ask what may follow it.
 // spec: syntax.method
 // spec: syntax.class-body
 #[test]
@@ -546,11 +671,41 @@ fn the_pass_is_linear() {
         "NewspeakNext\nclass A {{}} {{ {}",
         "m { ^1 ".repeat(100_000)
     );
+    // Each `)` meets the nested side's rule-3 check, whose head test
+    // walks into a type no `>` closes.
+    let unclosed_types = format!(
+        "class A = () ( class B = () ( {}",
+        "k: x < [ ) ".repeat(4_000)
+    );
+    let next_unclosed_types = format!(
+        "NewspeakNext\nclass A {{}} {{ class B {{}} {{ {}",
+        "k: x < ( } ".repeat(4_000)
+    );
+    // Every nested class's closers ask what follows it, a member's head
+    // with a long keyword pattern among them.
+    let nested_classes = format!(
+        "class A = () ( {}",
+        "class B = () ( m = ( ^1 ) ) ) a: x b: y c: z = ( ^x ) ".repeat(5_000)
+    );
+    let next_nested_classes = format!(
+        "NewspeakNext\nclass A {{}} {{ {}",
+        "class B {} { m { ^1 } } } a: x b: y c: z { ^x } ".repeat(5_000)
+    );
+    let deep_classes = format!(
+        "class A = () ( {}{}",
+        "class B = () ( ".repeat(5_000),
+        ") ".repeat(12_000)
+    );
     for source in [
         open_methods,
         nested_groups,
         keyword_message,
         next_open_methods,
+        unclosed_types,
+        next_unclosed_types,
+        nested_classes,
+        next_nested_classes,
+        deep_classes,
     ] {
         let (tokens, repaired) = run(&source);
         assert!(

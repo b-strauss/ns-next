@@ -2,6 +2,7 @@
 //! state of a class it reads (`r[syntax.class-declaration]`, §6), and the
 //! side level's token tests for a member's head.
 
+use super::free_closers::FreeClosers;
 use crate::ast::{Dialect, SidePlace};
 use crate::parser::is_name;
 use crate::token::{Token, TokenKind};
@@ -59,13 +60,27 @@ pub(super) struct Pending {
 
 /// The token tests of the side level, over the lexer's tokens, the end of
 /// input past the last.
+///
+/// A head test reads past the bracket closers between a head's tokens,
+/// since a closer standing there is a surplus one the pass drops when it
+/// reaches it: `c ) = ( … )` holds the head of `c`. Every answer is
+/// decided once and kept -- a member's head per position, a type's end
+/// per `<` and a run of keyword parts' end per keyword -- so that no token
+/// is walked over twice, however many closers ask.
 pub(super) struct Heads<'tokens> {
     pub(super) source: &'tokens str,
     pub(super) tokens: &'tokens [Token],
     pub(super) dialect: Dialect,
-    /// Whether a member's head stands at a position, decided once per
-    /// position and kept: 0 not decided, 1 a head, 2 none.
-    decided: Vec<u8>,
+    /// Whether a member's head starts at a position; `None` while
+    /// undecided.
+    heads: Vec<Option<bool>>,
+    /// The position after the type whose `<` is at a position, `Some(None)`
+    /// where none ends it; `None` while undecided.
+    type_ends: Vec<Option<Option<usize>>>,
+    /// The position after the keyword parts starting at a keyword,
+    /// `Some(None)` where a part lacks its parameter; `None` while
+    /// undecided.
+    keyword_ends: Vec<Option<Option<usize>>>,
 }
 
 impl<'tokens> Heads<'tokens> {
@@ -74,7 +89,9 @@ impl<'tokens> Heads<'tokens> {
             source,
             tokens,
             dialect,
-            decided: Vec::new(),
+            heads: Vec::new(),
+            type_ends: Vec::new(),
+            keyword_ends: Vec::new(),
         }
     }
 
@@ -113,17 +130,26 @@ impl<'tokens> Heads<'tokens> {
     /// Whether a lazy slot's prefix starts at `index`: `lazy [access]
     /// name` or `access lazy name` (§6.3.3), starting at its first word.
     pub(super) fn lazy_prefix_starts(&self, index: usize) -> bool {
-        if self.is_access(index) {
-            return self.is_word(index + 1, "lazy") && is_name(self.kind(index + 2));
-        }
-        if !self.is_word(index, "lazy") || (index > 0 && self.is_access(index - 1)) {
+        if index > 0 && self.is_access(index - 1) && self.is_word(index, "lazy") {
             return false;
         }
-        let name = if self.is_access(index + 1) {
-            index + 2
-        } else {
-            index + 1
-        };
+        self.lazy_prefix_at(index, |position| position + 1)
+    }
+
+    /// `lazy [access] name` or `access lazy name` from `index`, `next`
+    /// answering the position of the token after one.
+    fn lazy_prefix_at(&self, index: usize, next: impl Fn(usize) -> usize) -> bool {
+        if self.is_access(index) {
+            let lazy = next(index);
+            return self.is_word(lazy, "lazy") && is_name(self.kind(next(lazy)));
+        }
+        if !self.is_word(index, "lazy") {
+            return false;
+        }
+        let mut name = next(index);
+        if self.is_access(name) {
+            name = next(name);
+        }
         is_name(self.kind(name))
     }
 
@@ -131,44 +157,56 @@ impl<'tokens> Heads<'tokens> {
     /// token test: a nested class's head, a lazy slot's prefix, or
     /// `[access] pattern` followed by Newspeak3's `=` or NewspeakNext's
     /// `{` -- the pattern's types, a return type and a where clause
-    /// included. Decided once per position.
-    pub(super) fn member_head_at(&mut self, index: usize, steps: &mut usize) -> bool {
-        if self.decided.is_empty() {
-            self.decided = vec![0; self.tokens.len() + 1];
+    /// included -- the closers between its tokens read past.
+    pub(super) fn member_head_at(
+        &mut self,
+        index: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> bool {
+        if self.heads.is_empty() {
+            self.heads = vec![None; self.tokens.len() + 1];
         }
-        if let Some(decided) = self.decided.get(index).copied()
-            && decided != 0
-        {
-            return decided == 1;
+        if let Some(Some(decided)) = self.heads.get(index) {
+            return *decided;
         }
-        let head = self.class_head_starts(index)
-            || self.lazy_prefix_starts(index)
-            || self.method_head_at(index, steps);
-        if let Some(slot) = self.decided.get_mut(index) {
-            *slot = if head { 1 } else { 2 };
+        *steps += 1;
+        let next = |position: usize| closers.next_non_closer(position + 1);
+        let head = {
+            let mut position = index;
+            if self.is_access(position) {
+                position = next(position);
+            }
+            (self.kind(position) == TokenKind::Class && is_name(self.kind(next(position))))
+                || self.lazy_prefix_at(index, next)
+                || self.method_head_at(position, closers, steps)
+        };
+        if let Some(slot) = self.heads.get_mut(index) {
+            *slot = Some(head);
         }
         head
     }
 
-    /// `[access] pattern [^<Type>] [where { … }]` and the body's start.
-    fn method_head_at(&self, index: usize, steps: &mut usize) -> bool {
-        let mut position = index;
-        if self.is_access(position) {
-            position += 1;
-        }
-        let Some(mut position) = self.pattern_end(position, steps) else {
+    /// `pattern [^<Type>] [where { … }]` from `index` and the body's start.
+    fn method_head_at(&mut self, index: usize, closers: &FreeClosers, steps: &mut usize) -> bool {
+        let next = |position: usize| closers.next_non_closer(position);
+        let Some(end) = self.pattern_end(index, closers, steps) else {
             return false;
         };
-        if self.kind(position) == TokenKind::Caret && self.kind(position + 1) == TokenKind::LessThan
-        {
-            match self.type_end(position + 1, steps) {
-                Some(end) => position = end,
+        let mut position = next(end);
+        if self.kind(position) == TokenKind::Caret {
+            let angle = next(position + 1);
+            if self.kind(angle) != TokenKind::LessThan {
+                return false;
+            }
+            match self.type_end(angle, steps) {
+                Some(end) => position = next(end),
                 None => return false,
             }
         }
         if self.is_word(position, "where") && self.kind(position + 1) == TokenKind::LeftBrace {
-            match self.balanced_end(position + 1, steps) {
-                Some(end) => position = end,
+            match closers.partner(position + 1) {
+                Some(closer) => position = next(closer + 1),
                 None => return false,
             }
         }
@@ -182,22 +220,29 @@ impl<'tokens> Heads<'tokens> {
     /// (a generic keyword's type arguments first), a binary operator and
     /// its parameter, or a unary selector with its type parameters; `None`
     /// where none stands.
-    fn pattern_end(&self, index: usize, steps: &mut usize) -> Option<usize> {
+    fn pattern_end(
+        &mut self,
+        index: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> Option<usize> {
+        let next = |position: usize| closers.next_non_closer(position);
         let kind = self.kind(index);
         if kind == TokenKind::Keyword {
-            return self.keyword_parts_end(index, steps);
+            return self.keyword_parts_end(index, closers, steps);
         }
         if is_name(kind) {
             if self.kind(index + 1) != TokenKind::LeftBracket {
                 return Some(index + 1);
             }
-            let after = self.balanced_end(index + 1, steps)?;
+            let after = closers.partner(index + 1)? + 1;
             if self.kind(after) != TokenKind::Colon {
                 return Some(after);
             }
-            let parameter = self.parameter_end(after + 1, steps)?;
-            return if self.kind(parameter) == TokenKind::Keyword {
-                self.keyword_parts_end(parameter, steps)
+            let parameter = self.parameter_end(next(after + 1), closers, steps)?;
+            let following = next(parameter);
+            return if self.kind(following) == TokenKind::Keyword {
+                self.keyword_parts_end(following, closers, steps)
             } else {
                 Some(parameter)
             };
@@ -230,7 +275,7 @@ impl<'tokens> Heads<'tokens> {
                     position += 1;
                 }
             }
-            return self.parameter_end(position, steps);
+            return self.parameter_end(next(position), closers, steps);
         }
         None
     }
@@ -248,24 +293,55 @@ impl<'tokens> Heads<'tokens> {
         }
     }
 
-    /// `(keyword name [<Type>])+` from `index`.
-    fn keyword_parts_end(&self, index: usize, steps: &mut usize) -> Option<usize> {
-        let mut position = index;
-        while self.kind(position) == TokenKind::Keyword {
-            *steps += 1;
-            position = self.parameter_end(position + 1, steps)?;
+    /// `(keyword name [<Type>])+` from the keyword at `index`, its end kept
+    /// for every keyword of the run.
+    fn keyword_parts_end(
+        &mut self,
+        index: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> Option<usize> {
+        if self.keyword_ends.is_empty() {
+            self.keyword_ends = vec![None; self.tokens.len() + 1];
         }
-        Some(position)
+        let mut walked = Vec::new();
+        let mut position = index;
+        let end = loop {
+            if let Some(Some(known)) = self.keyword_ends.get(position) {
+                break *known;
+            }
+            if self.kind(position) != TokenKind::Keyword {
+                break Some(position);
+            }
+            *steps += 1;
+            walked.push(position);
+            match self.parameter_end(closers.next_non_closer(position + 1), closers, steps) {
+                Some(after) => position = closers.next_non_closer(after),
+                None => break None,
+            }
+        };
+        for keyword in walked {
+            if let Some(slot) = self.keyword_ends.get_mut(keyword) {
+                *slot = Some(end);
+            }
+        }
+        end
     }
 
     /// `name [<Type>]` from `index`.
-    fn parameter_end(&self, index: usize, steps: &mut usize) -> Option<usize> {
+    fn parameter_end(
+        &mut self,
+        index: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> Option<usize> {
         *steps += 1;
         if !is_name(self.kind(index)) {
             return None;
         }
-        if self.kind(index + 1) == TokenKind::LessThan {
-            self.type_end(index + 1, steps)
+        let after = closers.next_non_closer(index + 1);
+        if self.kind(after) == TokenKind::LessThan {
+            self.type_end(after, steps)
         } else {
             Some(index + 1)
         }
@@ -273,20 +349,43 @@ impl<'tokens> Heads<'tokens> {
 
     /// The position after the type whose `<` is at `index`: its `>`s
     /// counted against its `<`s and its brackets balanced; `None` where a
-    /// token no type holds comes first.
-    fn type_end(&self, index: usize, steps: &mut usize) -> Option<usize> {
-        let mut angles = 0usize;
+    /// token no type holds comes first. One walk decides every `<` it
+    /// passes, each against the brackets open where it stands.
+    fn type_end(&mut self, index: usize, steps: &mut usize) -> Option<usize> {
+        if self.type_ends.is_empty() {
+            self.type_ends = vec![None; self.tokens.len() + 1];
+        }
+        if let Some(Some(known)) = self.type_ends.get(index) {
+            return *known;
+        }
+        // The `<`s open, each with the brackets open where it stands.
+        let mut open: Vec<(usize, usize)> = vec![(index, 0)];
         let mut brackets = 0usize;
-        let mut position = index;
-        loop {
+        let mut position = index + 1;
+        let failed = loop {
             *steps += 1;
-            let token = self.tokens.get(position)?;
+            let Some(token) = self.tokens.get(position) else {
+                break true;
+            };
+            let base = open.last().map_or(0, |(_, base)| *base);
             match token.kind {
-                TokenKind::LessThan => angles += 1,
+                TokenKind::LessThan => match self.type_ends.get(position).copied().flatten() {
+                    Some(Some(end)) => {
+                        position = end;
+                        continue;
+                    }
+                    Some(None) => break true,
+                    None => open.push((position, brackets)),
+                },
                 TokenKind::GreaterThan => {
-                    angles = angles.checked_sub(1)?;
-                    if angles == 0 && brackets == 0 {
-                        return Some(position + 1);
+                    if brackets != base {
+                        break true;
+                    }
+                    if let Some((angle, _)) = open.pop() {
+                        self.type_ends[angle] = Some(Some(position + 1));
+                    }
+                    if open.is_empty() {
+                        break false;
                     }
                 }
                 // Newspeak3's `>>` closing two types at once.
@@ -297,54 +396,43 @@ impl<'tokens> Heads<'tokens> {
                         .bytes()
                         .all(|byte| byte == b'>') =>
                 {
-                    let closed = token.span.text(self.source).len();
-                    angles = angles.saturating_sub(closed);
-                    if angles == 0 && brackets == 0 {
-                        return Some(position + 1);
+                    if brackets != base {
+                        break true;
+                    }
+                    for _ in 0..token.span.text(self.source).len() {
+                        if let Some((angle, _)) = open.pop() {
+                            self.type_ends[angle] = Some(Some(position + 1));
+                        }
+                    }
+                    if open.is_empty() {
+                        break false;
                     }
                 }
                 TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
                     brackets += 1;
                 }
+                // A closer of no bracket the type opened is a surplus one,
+                // read past as between a head's tokens.
                 TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace => {
-                    brackets = brackets.checked_sub(1)?;
+                    brackets = brackets.saturating_sub(1).max(base);
                 }
-                TokenKind::Dot if brackets > 0 => {}
+                TokenKind::Dot if brackets > base => {}
                 TokenKind::EndOfInput
                 | TokenKind::Equals
                 | TokenKind::Caret
                 | TokenKind::Semicolon
                 | TokenKind::Dot
                 | TokenKind::Class
-                | TokenKind::ColonColonEquals => return None,
+                | TokenKind::ColonColonEquals => break true,
                 _ => {}
             }
             position += 1;
-        }
-    }
-
-    /// The position after the group whose opener is at `index`, every
-    /// bracket inside it balanced by count; `None` where the input ends
-    /// first or a closer closes more than was opened.
-    fn balanced_end(&self, index: usize, steps: &mut usize) -> Option<usize> {
-        let mut depth = 0usize;
-        let mut position = index;
-        loop {
-            *steps += 1;
-            match self.tokens.get(position)?.kind {
-                TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
-                    depth += 1;
-                }
-                TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        return Some(position + 1);
-                    }
-                }
-                TokenKind::EndOfInput => return None,
-                _ => {}
+        };
+        if failed {
+            for (angle, _) in open {
+                self.type_ends[angle] = Some(None);
             }
-            position += 1;
         }
+        self.type_ends[index].flatten()
     }
 }

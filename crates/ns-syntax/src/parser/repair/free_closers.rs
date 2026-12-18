@@ -11,6 +11,8 @@ pub(super) struct FreeClosers {
     /// `tokens[index..]` that close a group opened before `index`; one
     /// entry past the last token, which is zero.
     closers_after: Vec<u32>,
+    /// The same count for each bracket group, `)`, `]` and `}`.
+    closers_after_of: Vec<[u32; 3]>,
     /// For each position, the first position at or after it whose token is
     /// no bracket closer.
     next_non_closer: Vec<u32>,
@@ -28,6 +30,7 @@ impl FreeClosers {
     pub(super) fn count(tokens: &[Token], steps: &mut usize) -> FreeClosers {
         let length = tokens.len();
         let mut closers_after = vec![0; length + 1];
+        let mut closers_after_of = vec![[0; 3]; length + 1];
         let mut next_non_closer = vec![0; length + 1];
         next_non_closer[length] = to_u32(length);
         let mut partner = vec![u32::MAX; length];
@@ -57,6 +60,9 @@ impl FreeClosers {
                 on_stack[group.slot()] += 1;
             }
             closers_after[index] = to_u32(stack.len());
+            for (slot, count) in closers_after_of[index].iter_mut().enumerate() {
+                *count = to_u32(on_stack[slot]);
+            }
             next_non_closer[index] = if is_bracket_closer(kind) {
                 next_non_closer[index + 1]
             } else {
@@ -65,6 +71,7 @@ impl FreeClosers {
         }
         FreeClosers {
             closers_after,
+            closers_after_of,
             next_non_closer,
             partner,
         }
@@ -75,6 +82,15 @@ impl FreeClosers {
     pub(super) fn closers_after(&self, index: usize) -> usize {
         self.closers_after
             .get(index)
+            .map_or(0, |count| *count as usize)
+    }
+
+    /// The number of closers of `group`, a bracket group, at or after
+    /// `index` that close a group opened before it.
+    pub(super) fn closers_after_of(&self, index: usize, group: Group) -> usize {
+        self.closers_after_of
+            .get(index)
+            .and_then(|counts| counts.get(group.slot()))
             .map_or(0, |count| *count as usize)
     }
 

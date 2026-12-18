@@ -86,6 +86,25 @@ pub fn parse_but_for_object_literal_gaps(source: &str) -> Option<Module> {
         .then_some(parsed.module)
 }
 
+/// The editor's bracket-repair pass over `source`'s tokens, its lexer's
+/// refusals left aside: the tokens the editor's parse reads and one
+/// diagnostic per closer the pass dropped or wrote.
+///
+/// The tests hold the pass to the exact reference of the editor
+/// recovery's definition through it; nothing else calls it.
+#[doc(hidden)]
+pub fn bracket_repair(source: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let dialect = lexer::dialect_of(source);
+    let (tokens, _) = lexer::Lexer::new(source, dialect).run();
+    let repaired = parser::repair::repair(
+        source,
+        &tokens,
+        dialect,
+        parser::repair::RepairStart::Module,
+    );
+    (repaired.tokens, repaired.diagnostics)
+}
+
 /// What [`parse`] reads before it decides: the module, the parser's tokens
 /// and diagnostics, the lexer's comments and the parser's exclusions from
 /// the clean attachment.
