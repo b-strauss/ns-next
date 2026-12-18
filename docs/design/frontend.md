@@ -1205,7 +1205,10 @@ them, since an editor shows each where it stands.
    And an object literal's gap is no error the member search starts from
    (`Parser::first_broken_place_since`): the parser reads the literal on
    whole after refusing it, so a complete one, whose `object {` reads as a
-   method's head, keeps the members after it.
+   method's head, keeps the members after it, and `parse` names its gap
+   once. A literal without its class body, `object extends`, ends where
+   its clause does, so the `}`, `)` or `.` after it stays the enclosing
+   construct's.
 
    Whether the member stands inside a block or a tuple is answered without
    walking the tokens after it: the first closer after a token that closes
