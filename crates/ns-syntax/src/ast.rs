@@ -193,6 +193,15 @@ pub enum AccessModifier {
     Private,
 }
 
+/// A side of a class: the instance side, whose members follow the
+/// header, or the class side after the `:` (`r[syntax.instance-side]`,
+/// `r[syntax.class-side]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidePlace {
+    Instance,
+    Class,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassDeclaration {
     pub access: Option<AccessModifier>,

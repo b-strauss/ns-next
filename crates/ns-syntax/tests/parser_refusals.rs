@@ -1184,10 +1184,23 @@ fn every_diagnostic_of_a_broken_code_body_names_a_rule_of_the_book() {
 #[test]
 fn every_rule_the_parser_names_is_a_rule_of_the_book() {
     let rules = book_rules();
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/src/parser");
+    let mut directories = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/parser"
+    ))];
+    let mut sources = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).expect("the parser's sources") {
+            let path = entry.expect("a parser source").path();
+            if path.is_dir() {
+                directories.push(path);
+            } else {
+                sources.push(path);
+            }
+        }
+    }
     let mut named = 0;
-    for entry in std::fs::read_dir(directory).expect("the parser's sources") {
-        let path = entry.expect("a parser source").path();
+    for path in sources {
         let text = std::fs::read_to_string(&path).expect("a parser source");
         for prefix in ["\"syntax.", "\"lex."] {
             for (start, _) in text.match_indices(prefix) {
