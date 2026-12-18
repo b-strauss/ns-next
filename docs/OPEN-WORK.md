@@ -123,7 +123,9 @@ the dynamic semantics as an executable reference interpreter ([issue
 algorithms of the runtime ([issue
 427](issues/0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md))
 and a checker of the optional types proved sound ([issue
-428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md)).
+428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md)),
+before which the where clause's future is decided ([issue
+431](issues/0431-a-where-clause-is-a-type-language-of-its-own.md)).
 Each needs its design questions decided with the user and a plan of its
 own.
 

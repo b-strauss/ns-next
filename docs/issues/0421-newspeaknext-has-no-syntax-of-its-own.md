@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-11
 origin: "Design discussion on the formal model's second batch, 2026-12-11 and 2026-12-12, branch feature/lean-grammar"
-related: [134, 139, 417, 429, 430]
+related: [134, 139, 417, 429, 430, 431]
 ---
 
 ### The question

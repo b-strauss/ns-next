@@ -440,4 +440,5 @@ copy.
 | [415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md) | Optimized code computes every `SmallInteger` chain tagged | performance | jit | P3 |
 | [416](0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md) | The emitter and the metadata take untyped words and program counters | code-quality | jit | P3 |
 | [429](0429-there-is-no-map-literal.md) | There is no map literal | enhancement | syntax, library | P3 |
+| [431](0431-a-where-clause-is-a-type-language-of-its-own.md) | A where clause is a type language of its own | design-question | syntax, tooling | P3 |
 <!-- end index -->
