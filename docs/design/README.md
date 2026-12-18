@@ -670,8 +670,9 @@ once, and a broken build reached `master`.
   the plugin's lexer, `NewspeakDocComments.kt`, `LexerComparisonTest`
   and Gradle build, `xtask/` or the workflow itself -- **and
   every push to `master`** (`.github/workflows/lean.yml`): `lean` on
-  Linux, the pinned elan and Lean toolchain installed, a JDK 21 and
-  Gradle set up as for the commit gate, and Lake's directory cached,
+  Linux, the pinned elan and Lean toolchain and cargo-nextest
+  installed, a JDK 21 and Gradle set up as for the commit gate, and
+  Lake's directory cached,
   saved on `master` only.
 - **Every push to `master`**: the commit gate, and `release-checks` and
   `codegen`, which build their profiles into the cache there. Every cache

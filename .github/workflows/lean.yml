@@ -142,6 +142,12 @@ jobs:
       # v5, for the reason `tests.yml`'s commit gate says.
       - uses: gradle/actions/setup-gradle@v5
 
+      # The group's placement step runs `ns-syntax`'s check on the generated
+      # programs through nextest (`xtask/src/generated_programs.rs`).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - name: Build the tasks
         run: cargo build --package xtask
 
