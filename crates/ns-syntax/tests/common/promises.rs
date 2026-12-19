@@ -210,6 +210,16 @@ fn reach_of(tokens: &[Token], module: &Module, entries: &[Entry], edit: Edit) ->
         return vec![true; entries.len()];
     }
     let mut reach = vec![false; entries.len()];
+    // A group the damage closes early: where it ends, the text gives no
+    // sign (the user's decision, 2026-12-19), so every member after the
+    // damage is in reach.
+    if closes_early(tokens, module, edit) {
+        for (index, entry) in entries.iter().enumerate() {
+            if after(entry) {
+                reach[index] = true;
+            }
+        }
+    }
     match innermost(&holds) {
         Some(damaged) => {
             for (index, entry) in entries.iter().enumerate() {
@@ -333,6 +343,75 @@ fn skeleton_reach(tokens: &[Token], module: &Module, entries: &[Entry], edit: Ed
         );
     }
     added
+}
+
+/// Whether `edit` closes a group of `M` early: a plain stack over the
+/// damaged tokens pops one of `M`'s openers before a stack over `M`'s
+/// tokens does -- at an inserted closer, or at the closer of a deleted
+/// opener. A closer surplus at its level is no such closer: one with no
+/// opener on the stack, or one that would end a side of the module's
+/// class, after which nothing may stand.
+fn closes_early(tokens: &[Token], module: &Module, edit: Edit) -> bool {
+    let opens = |kind: TokenKind| {
+        matches!(
+            kind,
+            TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace
+        )
+    };
+    let closes = |kind: TokenKind| {
+        matches!(
+            kind,
+            TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace
+        )
+    };
+    let index_of = |span: Span| {
+        tokens
+            .iter()
+            .position(|token| token.span.start == span.start)
+    };
+    let root = &module.root_class;
+    let root_sides: Vec<usize> = [
+        root.instance_side.members_delimiters,
+        root.class_side.as_ref().and_then(|side| side.delimiters),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|delimiters| index_of(delimiters.open))
+    .collect();
+    let early = |popped: Option<usize>| popped.is_some_and(|opener| !root_sides.contains(&opener));
+    // The stack over `M`'s tokens before `end`.
+    let stack_before = |end: usize| {
+        let mut stack = Vec::new();
+        for (index, token) in tokens.iter().enumerate().take(end) {
+            if opens(token.kind) {
+                stack.push(index);
+            } else if closes(token.kind) {
+                stack.pop();
+            }
+        }
+        stack
+    };
+    match edit.kind {
+        EditKind::Insert(inserted) if closes(inserted.kind()) => {
+            early(stack_before(edit.gap).last().copied())
+        }
+        EditKind::Delete if opens(tokens[edit.gap].kind) => {
+            // `M`'s closer of the deleted opener pops, in the damaged text,
+            // the opener below it.
+            let below = stack_before(edit.gap).last().copied();
+            let mut depth = 0usize;
+            let has_closer = tokens.iter().skip(edit.gap).any(|token| {
+                if opens(token.kind) {
+                    depth += 1;
+                } else if closes(token.kind) {
+                    depth -= 1;
+                }
+                depth == 0
+            });
+            has_closer && early(below)
+        }
+        _ => false,
+    }
 }
 
 /// Where the group a damage leaves open begins.

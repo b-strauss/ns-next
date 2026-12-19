@@ -1190,7 +1190,13 @@ with the minimal repair below is no defect as such.
    opener, or to the class side's `:`; and, where `D` leaves a group open
    that `M` closes, the members after the damage in its side up to the
    first certain head where the innermost such group lies in a method or
-   a lazy slot, every member after the damage otherwise. A certain head is
+   a lazy slot, every member after the damage otherwise; where `D` closes
+   a group early that `M` keeps open -- a plain stack over its tokens pops
+   one of `M`'s openers earlier, at a closer inserted or at the closer of
+   an opener deleted -- every member after the damage, since the text
+   gives no sign where that group ends (a closer surplus at its level, one
+   finding no opener or one that would end a side of the module's class,
+   is not covered). A certain head is
    every NewspeakNext member, every nested class, and a Newspeak3 method
    whose body is empty, begins with temporaries, or holds a `.` or a
    return at its top level. And an origin is a module `parse` accepts
@@ -1557,7 +1563,8 @@ count over the text decides it: ending the group there leaves every end
 of the module's side possible that dropping the closer leaves, one
 deletion either way, and telling them apart asks whether dropping a
 later closer makes a module `parse` accepts. An editor folds such a file
-worse, never wrongly.
+worse, never wrongly, and promise 3 puts every member after such a
+closer in reach.
 
 `crates/ns-syntax/tests/recovery.rs` holds one test per typical in-progress
 edit -- half a method, a statement after `^`, an unclosed block, a nested

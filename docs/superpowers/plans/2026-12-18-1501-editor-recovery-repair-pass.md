@@ -159,6 +159,7 @@ Each is a test. Only a breach of one is a defect, and a disagreement with the re
    - where `D` leaves a group open to its end that `M` closes (a plain stack over `D`'s tokens ends deeper than over `M`'s: a closer deleted, or an opener inserted):
      - if the innermost such group lies inside a method (its head or body) or a lazy slot, the members after the damage in the same side, up to and not including the first certain head;
      - otherwise, every member after the damage.
+   - where `D` closes a group that `M` keeps open there (a plain stack over `D`'s tokens pops one of `M`'s openers earlier than a stack over `M`'s tokens: a closer inserted that finds an opener, or an opener deleted, whose closer then pops the one below it), every member after the damage (the user's decision, 2026-12-19). A closer surplus at its level is not covered and the rules above hold for it: one a stack over `D` finds no opener for, or one that would end a side of the module's class, after which nothing may stand. Nothing before the damage changes.
 
      A certain head, judged on `M`, is every NewspeakNext member, every nested class, and a Newspeak3 method whose body is empty, begins with temporaries, or holds a `.` or a return at its top level. A lazy slot and any other Newspeak3 method are not certain heads: the definition's own readings absorb them (`first = ( x foo. bar = ( 2 )` above `baz = ( ^3 )` reads `bar` as a comparison).
 

@@ -86,8 +86,23 @@ fn the_reach_of_a_damage_is_the_damaged_member_and_what_the_damage_leaves_open()
             nested,
             inserted(gap_of(nested, "c", 0), Inserted::CloseParenthesis)
         ),
-        members(&[("/A instance", "method a"), ("/A instance", "method d")]),
-        "a `)` between two members of B"
+        members(&[("/A instance", "method a")]),
+        "a `)` between two members of B closes B early: every member after it is in reach"
+    );
+    let top_level = "class A = () ( a = ( ^0 ) b = ( ^1 ) )";
+    assert_eq!(
+        members_outside_reach(
+            top_level,
+            inserted(gap_of(top_level, "b", 0), Inserted::CloseParenthesis)
+        ),
+        members(&[("/A instance", "method a"), ("/A instance", "method b")]),
+        "a surplus `)` between two top-level methods would end the module's class's side"
+    );
+    let opener_lost = "class A = () ( class B = () ( b = ( ^1 ) c = ( ^2 ) ) d = ( ^3 ) )";
+    assert_eq!(
+        members_outside_reach(opener_lost, deleted(gap_of(opener_lost, "(", 4))),
+        members(&[("/A instance", "class B")]),
+        "b's body opener deleted: its closer closes B early"
     );
     // B's instance side closer: the `)` before `d`.
     let side_closer = gap_of(nested, "d", 0) - 1;
