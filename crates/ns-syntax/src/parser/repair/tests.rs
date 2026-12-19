@@ -984,6 +984,10 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
         "class O = () ( class A = p = ( a ) ( b ) ( c = ( ) ) m = ( ) )",
         "class A = p = ( 1 ) ( ) : ( )",
         "class O = () ( class A = p = ( 1 ) ( ) : ( ) m = ( ) )",
+        // A `|` or `||` after an operand is a binary operator, whose
+        // argument a group after it is.
+        "NewspeakNext class B extends (S) foo | { :x | x } { | y = 1. | } {}",
+        "NewspeakNext class B extends (S) foo || { 1 } {} {}",
         // A binary method's `<` after its access modifier opens no type.
         "class A = () ( public < other = ( ^1 ) m = ( ) )",
         "NewspeakNext class A {} { public method < other { return 1 } method m { } }",

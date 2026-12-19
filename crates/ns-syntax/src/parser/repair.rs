@@ -237,8 +237,9 @@ impl RootGroups {
         // How many types the walk stands in: a group inside one is the
         // type's.
         let mut angles = 0usize;
-        // Whether the token before is a `>` that closed no type, an
-        // operator whose argument a group after it is.
+        // Whether the token before is a `>` that closed no type, or a `|`
+        // or `||`, after an operand that is no counted group: an operator
+        // whose argument a group after it is.
         let mut operator_angle = false;
         // Whether the token before closes a group the walk counted, after
         // which a `>` is no operator.
@@ -283,7 +284,9 @@ impl RootGroups {
                 colon = true;
                 any_colon = true;
             }
-            operator_angle = kind == TokenKind::GreaterThan
+            // A `|` or `||` after an operand is a binary operator too.
+            operator_angle = (kind == TokenKind::GreaterThan
+                || matches!(kind, TokenKind::Bar | TokenKind::DoubleBar))
                 && angles == 0
                 && !after_counted
                 && position > 0
@@ -551,6 +554,9 @@ struct Entry {
     /// Whether it is a NewspeakNext object literal's group or inside one:
     /// its members are code, and no head in it is evidence.
     in_object: bool,
+    /// Whether it is one of an object literal's own groups, which holds
+    /// the literal's members as a side does.
+    object_group: bool,
     /// Whether NewspeakNext's `object` before a `{` or `extends` was read
     /// at its top level, and no `.` since: the `{` groups opened there are
     /// the literal's.
@@ -589,6 +595,7 @@ impl Entry {
             opener: None,
             summary: Summary::new(),
             in_object: false,
+            object_group: false,
             object_pending: false,
             code_class: None,
             evidence_head: None,
@@ -1431,10 +1438,14 @@ impl Pass<'_> {
             || (role == Role::Code
                 && parent.role == Role::Header
                 && Group::opened_by(self.body) == Some(group));
-        let in_object = parent.in_object
-            || (parent.object_pending
-                && group == Group::Brace
-                && self.dialect() == Dialect::NewspeakNext);
+        let object_group = !parent.in_object
+            && parent.object_pending
+            && group == Group::Brace
+            && self.dialect() == Dialect::NewspeakNext;
+        let in_object = parent.in_object || object_group;
+        // An object literal's own group holds its members: a certain head
+        // in a group inside it lifts to it, not past it.
+        let holds = holds || object_group;
         if holds {
             self.holders.push(index);
         }
@@ -1461,6 +1472,7 @@ impl Pass<'_> {
         entry.placed = placed;
         entry.opener = Some(opener);
         entry.in_object = in_object;
+        entry.object_group = object_group;
         entry.evidence_head = evidence_head;
         self.stack.push(entry);
     }

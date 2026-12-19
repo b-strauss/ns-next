@@ -165,7 +165,9 @@ pub struct EditorParse {
     pub module: Module,
     /// Every comment, in source order, consecutive `///` lines as one.
     pub comments: Vec<Comment>,
-    /// The lexer's diagnostics, then the parser's.
+    /// The lexer's diagnostics, then the repair pass's and the parser's
+    /// merged by their start offsets, the repair pass's first at one
+    /// offset.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -375,7 +377,9 @@ pub fn editor_edits(source: &str) -> Vec<EditorEdit> {
         .filter(|skipped| skipped.span.start == skipped.span.end)
         .map(|skipped| skipped.index)
         .collect();
-    for (_, token) in repaired
+    // The lexer's gap of each repaired token the walk matched with one.
+    let mut gap_of = vec![None; repaired.tokens.len()];
+    for (index, token) in repaired
         .tokens
         .iter()
         .enumerate()
@@ -395,6 +399,7 @@ pub fn editor_edits(source: &str) -> Vec<EditorEdit> {
             next += 1;
         }
         if next < lexer_tokens.len() && lexer_tokens[next].span.start == token.span.start {
+            gap_of[index] = Some(next);
             next += 1;
         }
     }
@@ -403,10 +408,7 @@ pub fn editor_edits(source: &str) -> Vec<EditorEdit> {
         if skipped.span.start == skipped.span.end {
             continue;
         }
-        if let Some(gap) = lexer_tokens
-            .iter()
-            .position(|token| token.span.start == skipped.span.start)
-        {
+        if let Some(gap) = gap_of.get(skipped.index).copied().flatten() {
             edits.push(EditorEdit::Delete { gap });
         }
     }

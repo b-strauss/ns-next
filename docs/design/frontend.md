@@ -9,8 +9,9 @@
 > attachment (`attach.rs`, held to the test-only
 > reference in `attach/reference.rs`) and the comparison
 > without positions (`positions.rs`); for an editor, `parse_for_editor`
-> (`lib.rs`), the recovery with its work budget (`parser/declaration.rs`,
-> `parser/mod.rs`), the AST's `Delimiters`, and `Send`'s link-by-link drop,
+> (`lib.rs`), the bracket-repair pass (`parser/repair.rs`) and the
+> parser's local repair inside its placements (`parser/mod.rs`,
+> `parser/declaration.rs`), the AST's `Delimiters`, and `Send`'s link-by-link drop,
 > clone, equality, `Debug` and `receiver_chain` (`ast.rs`); for code
 > compiled outside any module -- the debugger's evaluated expression --
 > `parse_code_body` (`lib.rs`), a code body that is the whole input; the
@@ -1161,9 +1162,14 @@ its failures as the parser met them and no condition on a tree, since a
 condition is one of a derived module, so that the first names the label
 the grammar meets; where it derives, the conditions its tree breaks by
 position, the first the one whose token comes first. `parse_for_editor`
-answers every diagnostic the lexer and the parser met, in the order
-they met them, the conditions of a source that fails to derive among
-them, since an editor shows each where it stands.
+answers the lexer's diagnostics, then the repair pass's and the
+parser's merged by their start offsets -- the repair pass's first at
+one offset, and none for a closer of R's the parser passed by because
+it closed that group itself -- the conditions of a source that fails to
+derive among them, since an editor shows each where it stands; where
+neither the repair pass nor the parser reports one on a refused text,
+`parse`'s plain refusals are added, so that a refused text never comes
+back without an error.
 
 **Contract A: what the editor promises.** The editor's parse is held to
 promises, each a test; only a breach of one is a defect. A disagreement
@@ -1202,7 +1208,8 @@ with the minimal repair below is no defect as such.
    return at its top level. And an origin is a module `parse` accepts
    that one edit turns into `D`: a member whose place differs between two
    origins of the same `D` is in reach, since the editor cannot know
-   which the user had; origins outside the test's domain are not seen.
+   which the user had; the origins seen are the test domain's modules
+   and the texts one edit of Σ from `D` that `parse` accepts, no others.
    For every `D` that `parse` refuses, every other member of `M` is a
    member of the editor's module at its place below the root class --
    class path, side or `header`, kind and name.
@@ -1220,20 +1227,29 @@ text, checking the domain's origins first and, where those break the
 promise, the neighbouring origins, every text one edit of Σ from `D`
 that `parse` accepts (`common/promises.rs`, `members_promised`,
 `neighbouring_origins`; `promises_helpers.rs` holds the helpers to
-hand-written cases). `the_fixed_cases_recover_as_pinned` holds promise 6,
-`repair/tests.rs`'s `the_pass_is_linear` and the parser's step tests
-promise 4, and the depth-128 shapes promise 5.
+hand-written cases). `the_fixed_cases_recover_as_pinned` holds promise 6.
+Promises 4 and 5 are held in full from Task 17.6 on, by the combined
+step bound of R and the parser and by the depth-128 shapes; until then
+`repair/tests.rs`'s `the_pass_is_linear` holds R's part of promise 4,
+`nested_classes_behind_unended_statements_past_the_depth_guard_parse_in_linear_time`
+the editor's time on deep shapes, and
+`a_run_of_unclosed_methods_far_past_the_depth_limit_parses_on_a_small_stack`
+part of promise 5.
 
 **R, the bracket-repair pass** (`parser/repair.rs`). R reads the lexer's
 tokens once, left to right, with a stack of its own and no recursion,
 each token pushed and popped once, each pattern walked back once, each
 side-level head decided once. It answers the tokens to parse -- the
-lexer's, less the closers it drops, plus zero-width synthetic tokens --
+lexer's, less the tokens it drops, plus zero-width synthetic tokens --
 one diagnostic for each token it dropped or wrote, and its placements. It
-decides the skeleton and nothing else: a class's header, instance side
-and class side and which closer may end each, where a class side begins,
-each method body's end, which bounds its member, and the end of input.
-Every other repair inside a member is the parser's.
+decides the skeleton -- a class's header, instance side and class side
+and which closer may end each, where a class side begins, each method
+body's end, which bounds its member, and the end of input -- and, where
+a body's end depends on it, a few repairs inside code: it drops an
+opener no group can be (a surplus opener, below), closes a group open
+inside a type before the type's `>`, closes an interpolation the text
+never ends, and writes a synthetic body opener or a type's `>`. The
+other repairs inside a member are the parser's.
 
 - *Groups* are `( )`, `[ ]`, `{ }` and an interpolation; a type's `< >`
   is none, but a group open inside a type when its last `>` is followed
@@ -1268,7 +1284,10 @@ Every other repair inside a member is the parser's.
   `.`, a return at a statement's start or a certain head, the pattern the
   shortest suffix before the `=` that can follow what stands before it --
   a joined `||=` or `||>` one selector, a `|` after a `||` and the
-  closers read past the operator's too. At a certain head the groups above
+  closers read past the operator's too. A NewspeakNext object literal's
+  own group holds its members as a side does: a head at its level is its
+  member, and a certain head in a group inside it lifts to it. At a
+  certain head the groups above
   the innermost entry that can hold a member close before it, where the
   text never closes them. A method's head followed by what only a body
   begins -- a literal, a setter keyword, a `^` but before a return type
@@ -1331,8 +1350,9 @@ damaged texts the reference repairs within its bound of two, the editor's
 members equal the reference's in 44,716 and its edits in 13,203, and of
 the members that differ, 1,125 texts differ only where the reference's
 lie outside the reach; over a sample of 2,000 generated programs (seed
-17), 262,101 repaired texts, the members equal in 254,943 and the edits
-in 60,317, 430 differing outside the reach.
+17, from the directory the `lean` group last wrote, which draws fresh
+programs at every run), 258,568 repaired texts, the members equal in
+251,915 and the edits in 59,734, 505 differing outside the reach.
 
 The rules below are the parser's own recovery, `parse`'s after its first
 diagnostic and, but for rule 1's re-look, the editor's within R's

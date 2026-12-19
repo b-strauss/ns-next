@@ -163,7 +163,7 @@ Each is a test. Only a breach of one is a defect, and a disagreement with the re
 
      A certain head, judged on `M`, is every NewspeakNext member, every nested class, and a Newspeak3 method whose body is empty, begins with temporaries, or holds a `.` or a return at its top level. A lazy slot and any other Newspeak3 method are not certain heads: the definition's own readings absorb them (`first = ( x foo. bar = ( 2 )` above `baz = ( ^3 )` reads `bar` as a comparison).
 
-   **Two origins.** An origin of `D` is a module `parse` accepts that one edit turns into `D`. A member whose place differs between two origins of the same `D` is in reach: the editor cannot know which origin the user had. Origins outside the test's domain are not seen.
+   **Two origins.** An origin of `D` is a module `parse` accepts that one edit turns into `D`. A member whose place differs between two origins of the same `D` is in reach: the editor cannot know which origin the user had. The origins seen are the test domain's modules and the texts one edit of Σ from `D` that `parse` accepts; no others are.
 
    For every `D` that `parse` refuses, every member of `M` outside the reach is a member of `parse_for_editor(D)` at its place (class path, side or `header`, kind, name), compared below the root class. A `D` that `parse` accepts is held by promise 1 alone.
 4. **Linear time**, by counted steps: R's and the parser's steps together, per token, at most `EDITOR_STEPS_PER_TOKEN` (Task 17.6).

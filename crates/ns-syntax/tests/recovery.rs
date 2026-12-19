@@ -1431,23 +1431,64 @@ fn a_newspeak_next_statement_ended_at_a_member_says_what_was_expected() {
 // spec: syntax.next.method
 #[test]
 fn a_half_typed_method_inside_an_object_literal_stays_the_literals() {
+    for inner in ["method k { return 1", "method k { return {:x | x"] {
+        let source = formatdoc! {"
+            NewspeakNext
+            class A {{}} {{
+              method m {{
+                ^object {{}} {{
+                  {inner}
+                  method j {{ return 2 }}
+                }}
+              }}
+              method n {{ return 2 }}
+              method o {{ return 3 }}
+            }}
+        "};
+        let (module, _, _) = half_written(&source);
+        assert_eq!(
+            method_names(&module.root_class.instance_side),
+            ["m", "n", "o"],
+            "{inner:?}"
+        );
+    }
+}
+
+/// A header that lost its closer before an object literal whose own
+/// group lost its closer: the certain heads inside the group after the
+/// literal's lift to the literal's group, which the header's repair makes
+/// the instance side, so the members stay the class's.
+// spec: syntax.next.object-literal
+// spec: syntax.next.class-body
+#[test]
+fn a_header_left_open_before_an_object_literal_keeps_the_members_after_it() {
     let source = indoc! {"
         NewspeakNext
-        class A {} {
-          method m {
-            ^object {} {
-              method k { return 1
-              method j { return 2 }
-            }
-          }
-          method n { return 2 }
-          method o { return 3 }
+        class A {
+          | x = 1. |
+          x at: object {
+        {
+          method m { return 1 }
+          class H {} { method h { return 2 } }
+          method z { return 3 }
+        } : {
+          method k { return 4 }
         }
     "};
-    let (module, _, _) = half_written(source);
+    let found: Vec<String> = placed(source)
+        .into_iter()
+        .map(|(place, member)| format!("{place} {member}"))
+        .collect();
     assert_eq!(
-        method_names(&module.root_class.instance_side),
-        ["m", "n", "o"]
+        found,
+        [
+            "/A header slot x",
+            "/A instance method m",
+            "/A instance class H",
+            "/A/H instance method h",
+            "/A instance method z",
+            "/A class method k",
+        ]
     );
 }
 
@@ -3038,73 +3079,71 @@ fn the_fixed_cases_recover_as_pinned() {
             "},
             &two,
         ),
-        // The reference's reading tests.
+        // The texts of `reference_repair.rs`'s reading tests, each with the
+        // members the reference reads (its header and class side texts are
+        // the cases above).
         (
             indoc! {"
-                class A = () (
-                  m = ( x foo. bar = ( ^2 )
-                  n = ( ^3 )
+                class Module = () (
+                  first = ( x foo. bar = ( 2 )
+                  baz = ( ^3 )
                 ) : ()
             "},
             &[
-                ("/A instance", "method m"),
-                ("/A instance", "method bar"),
-                ("/A instance", "method n"),
+                ("/Module instance", "method first"),
+                ("/Module instance", "method baz"),
             ],
         ),
         (
             indoc! {"
-                class A = () (
-                  m = ( ^1 +
-                  n = ( ^2 )
+                class Module = () (
+                  first = ( x foo. bar = ( ^2 )
+                  baz = ( ^3 )
                 ) : ()
             "},
-            &[("/A instance", "method m"), ("/A instance", "method +")],
+            &[
+                ("/Module instance", "method first"),
+                ("/Module instance", "method bar"),
+                ("/Module instance", "method baz"),
+            ],
         ),
         (
             indoc! {"
-                class A = () (
-                  m = ( ^dict at:
-                  n = ( ^2 )
+                class Module = () (
+                  first = ( ^1 +
+                  second = ( ^2 )
                 ) : ()
             "},
-            &[("/A instance", "method m"), ("/A instance", "method at:")],
+            &[
+                ("/Module instance", "method first"),
+                ("/Module instance", "method +"),
+            ],
         ),
         (
             indoc! {"
-                class A = () (
+                class Module = () (
+                  first = ( ^dict at:
+                  second = ( ^2 )
+                ) : ()
+            "},
+            &[
+                ("/Module instance", "method first"),
+                ("/Module instance", "method at:"),
+            ],
+        ),
+        (
+            indoc! {"
+                class Module = () (
                     class Inner = () (
                         inside = ( ^1 )
                     outside = ( ^2 )
                 ) : ()
             "},
             &[
-                ("/A instance", "class Inner"),
-                ("/A/Inner instance", "method inside"),
-                ("/A/Inner instance", "method outside"),
+                ("/Module instance", "class Inner"),
+                ("/Module/Inner instance", "method inside"),
+                ("/Module/Inner instance", "method outside"),
             ],
-        ),
-        (
-            indoc! {"
-                class A = () (
-                  m = (
-                    x foo
-                    (a = (1)) printString.
-                    ^1
-                  )
-                  n = ( ^2 )
-                ) : ()
-            "},
-            &two,
-        ),
-        (
-            indoc! {"
-                class A = () (
-                  m = ( ^1
-                  n = ( ^2 )
-                )
-            "},
-            &two,
         ),
         (
             indoc! {"
@@ -3120,6 +3159,78 @@ fn the_fixed_cases_recover_as_pinned() {
                 ("/A instance", "method n"),
                 ("/A instance", "method o"),
             ],
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  method m {
+                    return 1.
+                    x:: {:g <{:{:Integer} | Integer}> | g }.
+                  }
+                  method n { return 2 }
+                  method o { return 3 }
+                }
+            "},
+            &[
+                ("/A instance", "method m"),
+                ("/A instance", "method n"),
+                ("/A instance", "method o"),
+            ],
+        ),
+        (
+            indoc! {"
+                class Module = () (
+                  m = (
+                    x foo
+                    (a = (1)) printString.
+                    ^1
+                  )
+                  n = ( ^2 )
+                ) : ()
+            "},
+            &[
+                ("/Module instance", "method m"),
+                ("/Module instance", "method n"),
+            ],
+        ),
+        ("class A = () ( m = ( ^1 )", &[("/A instance", "method m")]),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^1
+                  n = ( 2 )
+                  o = ( ^3 )
+                )
+            "},
+            &[("/A instance", "method m"), ("/A instance", "method o")],
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^1
+                  n = ( ^2 )
+                )
+            "},
+            &two,
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  method m { return 'a \\(x . y) b' }
+                }
+            "},
+            &[("/A instance", "method m")],
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  method m { return object {} { method k { return 1 } } }
+                  method n { return 2 }
+            "},
+            &[("/A instance", "method m"), ("/A instance", "method n")],
         ),
     ];
     let mut failures = Vec::new();

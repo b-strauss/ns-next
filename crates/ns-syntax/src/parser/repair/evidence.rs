@@ -503,7 +503,9 @@ impl Pass<'_> {
             return;
         }
         let top = self.top();
-        if top.role.is_member_level() || top.in_object {
+        // At an object literal's own level a head is its member; inside a
+        // group within it, evidence that lifts to the literal's group.
+        if top.role.is_member_level() || top.object_group {
             return;
         }
         if self.lazy_evidence(index) {

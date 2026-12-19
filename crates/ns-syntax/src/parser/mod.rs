@@ -187,6 +187,10 @@ struct EditorState {
     open_closers: Vec<TokenKind>,
     /// How many of `open_closers` each slot holds (`closer_slot`).
     open_counts: [usize; CLOSER_SLOTS],
+    /// Every closer popped from `open_closers`, with the index it stood
+    /// at, so that `restore` rebuilds the stack a speculation changed
+    /// below its checkpoint's height.
+    popped_closers: Vec<(usize, TokenKind)>,
     /// The bounds, innermost last.
     bounds: Vec<EditorBound>,
     /// The closers skipped because no open group expects them.
@@ -267,8 +271,9 @@ pub(crate) struct Checkpoint {
     empty_class_sides: usize,
     joined_selectors: usize,
     splits: usize,
-    /// The editor's open closers and skipped closers then.
+    /// The editor's open closers, popped closers and skipped closers then.
     open_closers: usize,
+    popped_closers: usize,
     skipped_closers: usize,
 }
 
@@ -369,6 +374,7 @@ impl<'a> Parser<'a> {
             member_end,
             open_closers: Vec::new(),
             open_counts: [0; CLOSER_SLOTS],
+            popped_closers: Vec::new(),
             bounds: Vec::new(),
             skipped_closers: Vec::new(),
         }));
@@ -604,9 +610,13 @@ impl<'a> Parser<'a> {
     pub(super) fn closed(&mut self) {
         if let Some(editor) = self.editor.as_mut()
             && let Some(closer) = editor.open_closers.pop()
-            && let Some(slot) = closer_slot(closer)
         {
-            editor.open_counts[slot] -= 1;
+            editor
+                .popped_closers
+                .push((editor.open_closers.len(), closer));
+            if let Some(slot) = closer_slot(closer) {
+                editor.open_counts[slot] -= 1;
+            }
         }
     }
 
@@ -1325,6 +1335,10 @@ impl<'a> Parser<'a> {
                 .editor
                 .as_ref()
                 .map_or(0, |editor| editor.open_closers.len()),
+            popped_closers: self
+                .editor
+                .as_ref()
+                .map_or(0, |editor| editor.popped_closers.len()),
             skipped_closers: self
                 .editor
                 .as_ref()
@@ -1379,15 +1393,40 @@ impl<'a> Parser<'a> {
                 .undo_split(split.index, split.original, split.inserted);
         }
         if let Some(editor) = self.editor.as_mut() {
-            debug_assert!(
-                editor.open_closers.len() >= checkpoint.open_closers,
-                "a speculative parse closes no group opened before it"
-            );
-            while editor.open_closers.len() > checkpoint.open_closers {
+            // The stack below the lowest index a speculation popped is
+            // unchanged; above it, up to the checkpoint's height, each
+            // index held what was first popped from it since.
+            let since = &editor.popped_closers[checkpoint.popped_closers..];
+            let lowest = since
+                .iter()
+                .map(|(index, _)| *index)
+                .min()
+                .unwrap_or(usize::MAX)
+                .min(checkpoint.open_closers)
+                .min(editor.open_closers.len());
+            let mut restored: Vec<Option<TokenKind>> = vec![None; checkpoint.open_closers - lowest];
+            for (index, closer) in since {
+                if let Some(slot) = index
+                    .checked_sub(lowest)
+                    .and_then(|offset| restored.get_mut(offset))
+                    && slot.is_none()
+                {
+                    *slot = Some(*closer);
+                }
+            }
+            while editor.open_closers.len() > lowest {
                 if let Some(slot) = editor.open_closers.pop().and_then(closer_slot) {
                     editor.open_counts[slot] -= 1;
                 }
             }
+            for closer in restored {
+                let closer = closer.expect("every index above the lowest was popped since");
+                editor.open_closers.push(closer);
+                if let Some(slot) = closer_slot(closer) {
+                    editor.open_counts[slot] += 1;
+                }
+            }
+            editor.popped_closers.truncate(checkpoint.popped_closers);
             editor.skipped_closers.truncate(checkpoint.skipped_closers);
         }
     }
