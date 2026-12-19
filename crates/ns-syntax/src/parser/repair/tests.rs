@@ -512,7 +512,7 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
 
 /// A group a type annotation leaves open stays open past the type's
 /// `>`: the pass closes nothing at a type's end, and the end of the input
-/// closes what is left (Task 17.4's lift adds a closer before `n`).
+/// closes what is left -- `n {` without the word `method` is no head.
 // spec: syntax.next.type
 // spec: syntax.next.return-type
 #[test]
@@ -1021,7 +1021,8 @@ fn accepted_programs(directory: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// The placements of the generated programs `parse` accepts, each also
-/// nested, held to `parse`'s as above. Run where
+/// nested, held to `parse`'s as above, the pass changing nothing and every
+/// head it finds certain a member it placed. Run where
 /// `NS_NEXT_REPAIR_PLACEMENTS` is `all` or a sample's size, over
 /// `random/` and `exhaustive/` of `NS_NEXT_REPAIR_PROGRAMS` or else
 /// `target/formal-model/generated-programs`, which the `lean` gate
@@ -1075,9 +1076,12 @@ fn on_generated_programs_the_placements_are_parses_members() {
         let before = failures.len();
         for (path, source) in &programs {
             let label = path.display().to_string();
+            failures.extend(evidence_failures(&label, source));
             failures.extend(placement_failures(&label, source));
             if let Some(wrapped) = nested(source) {
-                failures.extend(placement_failures(&format!("{label}, nested"), &wrapped));
+                let label = format!("{label}, nested");
+                failures.extend(evidence_failures(&label, &wrapped));
+                failures.extend(placement_failures(&label, &wrapped));
                 nested_count += 1;
             }
         }
@@ -1267,7 +1271,52 @@ fn the_pass_is_linear() {
         "class B x: a -> <T> where { T satisfies U :: receiverType } extends S < <_> > "
             .repeat(5_000)
     );
+    // Rule 2's evidence: a run of open methods closed before each head at
+    // the end of the input, in Newspeak3 bottom up, typed keyword patterns
+    // read back, groups after `=` that the text closes later, open
+    // methods nested in groups, classes inside open methods.
+    let evidence_at_end = format!("class A = () ( m = ( ^1 {}", "n = ( ^2 ".repeat(50_000));
+    let typed_patterns = format!(
+        "class A = () ( m = ( ^1 {}",
+        "x a: b <T> c: d <{:T | T}> e: f <T> = ( ^2 ".repeat(10_000)
+    );
+    let closed_later = format!(
+        "class A = () ( m = ( ^1 {}) ) )",
+        "[ x. n = ( ^2 ) ".repeat(20_000)
+    );
+    let nested_open = format!("class A = () ( m = ( ^1 {}", "[ n = ( ^2 ( ".repeat(20_000));
+    let classes_in_methods = format!(
+        "class A = () ( {}",
+        "m = ( ^1 class B = () ( b = ( ^2 ".repeat(10_000)
+    );
+    // NewspeakNext's tokens: runs of access modifiers and `method`, of
+    // `name {`, of patterns without `{`, and of classes inside methods.
+    let modifiers_and_words = format!(
+        "NewspeakNext\nclass A {{}} {{ method m {{ return 1 {}",
+        "private public method method ".repeat(20_000)
+    );
+    let names_and_braces = format!(
+        "NewspeakNext\nclass A {{}} {{ method m {{ return 1 {}",
+        "name { ".repeat(30_000)
+    );
+    let patterns_without_brace = format!(
+        "NewspeakNext\nclass A {{}} {{ method m {{ return 1 {}",
+        "method a: x b: y method foo ".repeat(10_000)
+    );
+    let next_classes_in_methods = format!(
+        "NewspeakNext\nclass A {{}} {{ {}",
+        "method m { return 1 class B {} { method b { return 2 ".repeat(10_000)
+    );
     for source in [
+        evidence_at_end,
+        typed_patterns,
+        closed_later,
+        nested_open,
+        classes_in_methods,
+        modifiers_and_words,
+        names_and_braces,
+        patterns_without_brace,
+        next_classes_in_methods,
         open_methods,
         nested_groups,
         keyword_message,
@@ -1281,6 +1330,11 @@ fn the_pass_is_linear() {
         class_heads,
     ] {
         let (tokens, repaired) = run(&source);
+        println!(
+            "{:.2} steps per token: {}",
+            repaired.steps as f64 / tokens.len() as f64,
+            source[..source.len().min(60)].replace('\n', " ")
+        );
         assert!(
             repaired.steps <= 8 * tokens.len(),
             "{} steps for {} tokens",
@@ -1329,4 +1383,591 @@ fn a_newspeak_next_member_head_begins_with_its_word() {
         member_starts("NewspeakNext class A {} { method m { return 1 } foo { return 2 } }"),
         ["method m { return 1 } foo { return 2 }"]
     );
+}
+
+/// `lexed(source)` with a synthetic `closer` written before the
+/// `occurrence`-th (from 0) token spelled `spelling`.
+fn closed_before(source: &str, spelling: &str, occurrence: usize, closer: &str) -> String {
+    let (tokens, _) = run(source);
+    let mut seen = 0;
+    let mut written = Vec::new();
+    for token in tokens
+        .iter()
+        .filter(|token| token.kind != TokenKind::EndOfInput)
+    {
+        let text = token.span.text(source);
+        if text == spelling {
+            if seen == occurrence {
+                written.push(format!("⟨{closer}⟩"));
+            }
+            seen += 1;
+        }
+        written.push(text.to_string());
+    }
+    written.join(" ")
+}
+
+/// The open method's body closes before the certain head after it: in
+/// Newspeak3 a group holding a return after its pattern's `=`, in
+/// NewspeakNext the word `method`, a pattern and its `{`. The head starts
+/// a member reaching to the side's closer.
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn an_open_method_closes_before_the_certain_head_after_it() {
+    for (source, head, closer, members) in [
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^1
+                  n = ( ^2 )
+                ) : ()
+            "},
+            "n",
+            ")",
+            ["m = ( ^1", "n = ( ^2 )"],
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  method m { return 1
+                  method n { return 2 }
+                } : {}
+            "},
+            "method",
+            "}",
+            ["method m { return 1", "method n { return 2 }"],
+        ),
+    ] {
+        let occurrence = usize::from(head == "method");
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(
+            tokens,
+            closed_before(source, head, occurrence, closer),
+            "{source}"
+        );
+        assert_eq!(
+            diagnostics,
+            [format!(
+                "expected `{closer}` to close the method's body before the next member"
+            )],
+            "{source}"
+        );
+        assert_eq!(member_starts(source), members, "{source}");
+    }
+}
+
+/// A run of open methods closes each before the next, a closer before
+/// every head but the first (issue 311's shape), each head a member.
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn a_run_of_open_methods_closes_each_before_the_next() {
+    let count = 1_000;
+    let newspeak3 = format!(
+        "class A = () ( {}) : ()",
+        (1..=count)
+            .map(|number| format!("m{number} = ( ^{number} "))
+            .collect::<String>()
+    );
+    let newspeak_next = format!(
+        "NewspeakNext class A {{}} {{ {}}} : {{}}",
+        (1..=count)
+            .map(|number| format!("method m{number} {{ return {number} "))
+            .collect::<String>()
+    );
+    for (source, closer) in [(newspeak3, ")"), (newspeak_next, "}")] {
+        let (_, repaired) = run(&source);
+        let spelling = spelled(&source, &repaired.tokens);
+        for number in 2..=count {
+            let head = if closer == ")" {
+                format!("⟨{closer}⟩ m{number} =")
+            } else {
+                format!("⟨{closer}⟩ method m{number} {{")
+            };
+            assert!(spelling.contains(&head), "no closer before m{number}");
+        }
+        assert!(!spelling.contains(&format!("⟨{closer}⟩ m1 ")));
+        let placed = |kind: PlacedKind| {
+            repaired
+                .placed
+                .iter()
+                .filter(|placement| placement.kind == kind)
+                .count()
+        };
+        assert_eq!(placed(PlacedKind::Member), count);
+        assert_eq!(placed(PlacedKind::Body), count);
+        assert!(placements_nest(&repaired).is_ok());
+        assert!(placed_groups_pair(&repaired));
+    }
+}
+
+/// A group both a method's body and a parenthesized expression can be
+/// holds no evidence: `bar = ( 2 )` is a comparison, and only the certain
+/// head after it closes the open body.
+// spec: syntax.method
+#[test]
+fn a_head_both_readings_allow_is_no_evidence() {
+    let source = indoc! {"
+        class A = () (
+          first = ( x foo. bar = ( 2 )
+          baz = ( ^3 )
+        )
+    "};
+    let (tokens, diagnostics) = repaired(source);
+    assert_eq!(tokens, closed_before(source, "baz", 0, ")"));
+    assert_eq!(
+        diagnostics,
+        ["expected `)` to close the method's body before the next member"]
+    );
+    let (_, repaired) = run(source);
+    assert_eq!(repaired.evidence.len(), 1);
+}
+
+/// A certain head inside groups the text closes later stays a statement:
+/// the lift closes only groups the text never closes.
+// spec: syntax.method
+// spec: syntax.block
+#[test]
+fn a_head_whose_groups_close_later_stays_a_statement() {
+    for source in [
+        "class A = () ( m = ( c do: [:each | each = ( ^each ) ]. ^c ) n = ( ^2 ) )",
+        "class A = () ( m = ( c do: [ x. each = ( ^each ) ]. ^c ) n = ( ^2 ) )",
+    ] {
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(tokens, lexed(source), "{source}");
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        let members = member_starts(source);
+        assert_eq!(members.len(), 2, "{source}: {members:?}");
+        assert!(members[0].starts_with("m = ( c do: ["), "{source}");
+        assert_eq!(members[1], "n = ( ^2 )", "{source}");
+    }
+    // The head after a `.` reads back, so the second is found, and still
+    // stays a statement.
+    let (_, repaired) = run("class A = () ( m = ( c do: [ x. each = ( ^each ) ]. ^c ) )");
+    assert_eq!(repaired.evidence.len(), 1);
+}
+
+/// A Newspeak3 head starts at the shortest pattern suffix after what can
+/// end the text before it: a binary operator after an operand, a keyword
+/// part after an operand; a NewspeakNext head at its access modifier.
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn the_head_starts_at_the_shortest_pattern_after_an_end() {
+    for (source, head, occurrence, closer) in [
+        (
+            "class A = () (\n  m = ( ^1 +\n  second = ( ^2 )\n)",
+            "+",
+            0,
+            ")",
+        ),
+        (
+            "class A = () (\n  m = ( ^dict at:\n  key = ( ^2 )\n)",
+            "at:",
+            0,
+            ")",
+        ),
+        (
+            "class A = () (\n  m = ( ^x foo: a\n  bar: b = ( ^2 )\n)",
+            "bar:",
+            0,
+            ")",
+        ),
+        (
+            "NewspeakNext\nclass A {} {\n  method m { return 1 +\n  private method n { return 2 }\n}",
+            "private",
+            0,
+            "}",
+        ),
+    ] {
+        let (tokens, _) = repaired(source);
+        assert_eq!(
+            tokens,
+            closed_before(source, head, occurrence, closer),
+            "{source}"
+        );
+        let (_, repaired) = run(source);
+        let member = repaired
+            .placed
+            .iter()
+            .filter(|placement| placement.kind == PlacedKind::Member)
+            .nth(1)
+            .expect("the lifted member");
+        assert_eq!(
+            repaired.tokens[member.start].span.text(source),
+            head,
+            "{source}"
+        );
+    }
+}
+
+/// A header that lost its closer ends before the group holding a certain
+/// head, which becomes the class's instance side: the head is a member of
+/// it, and the members after it stay where they are.
+// spec: syntax.class-header
+// spec: syntax.instance-side
+// spec: syntax.next.class-body
+#[test]
+fn a_header_that_lost_its_closer_ends_before_the_group_holding_a_head() {
+    for (source, closer) in [
+        (
+            indoc! {"
+                class A = () (
+                  class G = (
+                    | x = 1. |
+                    (
+                    m = ( ^1 )
+                  )
+                  class H = () (
+                    h = ( ^2 )
+                  )
+                  z = ( ^3 )
+                )
+            "},
+            ")",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  class G {
+                    | x = 1. |
+                    {
+                    method m { return 1 }
+                  }
+                  class H {} {
+                    method h { return 2 }
+                  }
+                  method z { return 3 }
+                }
+            "},
+            "}",
+        ),
+    ] {
+        let opener = if closer == ")" { "(" } else { "{" };
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(tokens, closed_before(source, opener, 3, closer), "{source}");
+        assert_eq!(
+            diagnostics,
+            [format!(
+                "expected `{closer}` to close the class header before the instance side"
+            )],
+            "{source}"
+        );
+        let (_, repaired) = run(source);
+        let opener_index = repaired
+            .tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| token.span.text(source) == opener)
+            .nth(3)
+            .expect("the group holding m")
+            .0;
+        assert!(
+            repaired.placed.iter().any(|placement| {
+                placement.kind == PlacedKind::InstanceSide && placement.start == opener_index
+            }),
+            "{source}"
+        );
+        let header = repaired
+            .placed
+            .iter()
+            .filter(|placement| placement.kind == PlacedKind::Header)
+            .nth(1)
+            .expect("G's header");
+        assert_eq!(header.end + 1, opener_index, "{source}");
+        let names: Vec<String> = member_starts(source)
+            .iter()
+            .map(|member| {
+                member
+                    .split_whitespace()
+                    .find(|word| !matches!(*word, "class" | "method"))
+                    .expect("a name")
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, ["G", "m", "H", "h", "z"], "{source}");
+        assert!(placements_nest(&repaired).is_ok(), "{source}");
+    }
+}
+
+/// Only a group of the dialect's body bracket directly inside a header can
+/// become the instance side a header that lost its closer holds: a head in
+/// another group there closes nothing of the header, and every placed
+/// group pairs its opener with a closer of its kind.
+// spec: syntax.class-header
+// spec: syntax.next.class-body
+#[test]
+fn a_group_of_another_bracket_in_a_header_is_no_instance_side() {
+    for source in [
+        "NewspeakNext class method { ( method m { )",
+        "NewspeakNext class A {} { class G { | x | ( method m { return 1 } } method z { return 3 } }",
+        "class A = () ( class G = ( | x | [ m = ( ^1 ) ) z = ( ^3 ) )",
+    ] {
+        let (_, repaired) = run(source);
+        if let Err(error) = placements_nest(&repaired) {
+            panic!("{source}: {error}");
+        }
+        assert!(
+            repaired.placed.iter().all(|placement| {
+                placement.kind != PlacedKind::InstanceSide
+                    || matches!(
+                        repaired.tokens[placement.start].kind,
+                        TokenKind::LeftParenthesis | TokenKind::LeftBrace
+                    ) && (repaired.tokens[placement.start].kind == TokenKind::LeftBrace)
+                        == source.starts_with("NewspeakNext")
+            }),
+            "{source}: {:?}",
+            repaired.placed
+        );
+        assert!(
+            !spelled(source, &repaired.tokens).contains("⟩ ( method"),
+            "{source}"
+        );
+    }
+}
+
+/// A Newspeak3 class's head inside an open method is certain at its
+/// second group, its instance side's opener right after its header's
+/// closer: the method's body closes before `class`, and the class's
+/// skeleton is read at the side's level.
+// spec: syntax.class-declaration
+// spec: syntax.method
+#[test]
+fn a_newspeak3_class_after_an_open_method_is_lifted_at_its_second_group() {
+    let source = indoc! {"
+        class A = () (
+          m = ( ^1
+          class B = () ( b = ( ^2 ) )
+          z = ( ^3 )
+        )
+    "};
+    let (tokens, diagnostics) = repaired(source);
+    assert_eq!(tokens, closed_before(source, "class", 1, ")"));
+    assert_eq!(
+        diagnostics,
+        ["expected `)` to close the method's body before the next member"]
+    );
+    assert_eq!(
+        member_starts(source),
+        [
+            "m = ( ^1",
+            "class B = () ( b = ( ^2 ) )",
+            "b = ( ^2 )",
+            "z = ( ^3 )"
+        ]
+    );
+    let (_, repaired) = run(source);
+    let kinds: Vec<PlacedKind> = repaired
+        .placed
+        .iter()
+        .map(|placement| placement.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            PlacedKind::Header,
+            PlacedKind::InstanceSide,
+            PlacedKind::Member,
+            PlacedKind::Body,
+            PlacedKind::Member,
+            PlacedKind::Header,
+            PlacedKind::InstanceSide,
+            PlacedKind::Member,
+            PlacedKind::Body,
+            PlacedKind::Member,
+            PlacedKind::Body,
+        ]
+    );
+    assert!(placements_nest(&repaired).is_ok());
+}
+
+/// A NewspeakNext head inside a group is decided by its tokens: `method`
+/// with a pattern and its `{`, or `class` and a name (lifted at its
+/// instance side's opener); `object {`, `extends {`, `with {`, `foo {` and
+/// `method foo` before no `{` are no evidence.
+// spec: syntax.next.method
+// spec: syntax.next.unreserved-word
+#[test]
+fn a_newspeak_next_head_begins_with_method_or_class() {
+    let open = "NewspeakNext\nclass A {} {\n  method m { return 1\n  ";
+    for (member, word) in [
+        ("method foo { return 2 }", "method"),
+        ("class X {} { method x { return 2 } }", "class"),
+    ] {
+        let source = format!("{open}{member}\n}}");
+        let (tokens, diagnostics) = repaired(&source);
+        assert_eq!(tokens, closed_before(&source, word, 1, "}"), "{source}");
+        assert_eq!(
+            diagnostics,
+            ["expected `}` to close the method's body before the next member"],
+            "{source}"
+        );
+        let (_, repaired) = run(&source);
+        assert_eq!(repaired.evidence.len(), 1, "{source}");
+    }
+    for member in [
+        "object {}",
+        "extends {}",
+        "with {}",
+        "foo {}",
+        "method foo",
+        "self class name",
+    ] {
+        let source = format!("{open}{member}\n}}");
+        let (_, repaired) = run(&source);
+        assert!(repaired.evidence.is_empty(), "{source}");
+        let spelling = spelled(&source, &repaired.tokens);
+        assert!(
+            spelling.ends_with(&format!("{} }} ⟨}}⟩", lexed(member))),
+            "{source}: {spelling}"
+        );
+    }
+}
+
+/// A type left open in a method's head leaves its group open past its
+/// `>`; the certain head after it closes that group before it.
+// spec: syntax.next.type
+// spec: syntax.next.method
+#[test]
+fn a_newspeak_next_head_after_a_type_left_open_closes_the_type() {
+    for source in [
+        "NewspeakNext class A {} { method m: f <{:Integer | Integer> { return f } method n { return 2 } }",
+        "NewspeakNext class A {} { method m -> <{:Integer | Integer> { return f } method n { return 2 } }",
+    ] {
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(tokens, closed_before(source, "method", 1, "}"), "{source}");
+        assert_eq!(
+            diagnostics,
+            ["expected `}` to close the block type before the next member"],
+            "{source}"
+        );
+    }
+}
+
+/// Every `.ns` file under `directory`, at any depth.
+fn modules_under(directory: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "ns") {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// Every `(` group the pass classifies as no parenthesized expression's is
+/// refused as one: `^` before its text is no code body `parse_code_body`
+/// accepts, over every Newspeak3 module of the corpus, the goldens, the
+/// core library and the benchmarks.
+// spec: syntax.primary
+#[test]
+fn a_group_newspeak3_classifies_as_no_expression_is_refused_as_one() {
+    let mut checked = 0;
+    for directory in [
+        "corpus",
+        "goldens",
+        "crates/ns-runtime/core-library",
+        "benchmarks",
+    ] {
+        for path in modules_under(&repository().join(directory)) {
+            let source = std::fs::read_to_string(&path).expect("the source reads");
+            if dialect_of(&source) != crate::ast::Dialect::Newspeak3 {
+                continue;
+            }
+            let (tokens, _) = Lexer::new(&source, crate::ast::Dialect::Newspeak3).run();
+            // Each opener's closer, by a plain stack.
+            let mut closers = vec![None; tokens.len()];
+            let mut open: Vec<usize> = Vec::new();
+            for (index, token) in tokens.iter().enumerate() {
+                match token.kind {
+                    TokenKind::LeftParenthesis | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                        open.push(index);
+                    }
+                    TokenKind::RightParenthesis
+                    | TokenKind::RightBracket
+                    | TokenKind::RightBrace => {
+                        if let Some(opener) = open.pop() {
+                            closers[opener] = Some(index);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (opener, certain) in super::newspeak3_group_classes(&source, &tokens) {
+                let Some(closer) = closers[opener].filter(|_| certain) else {
+                    continue;
+                };
+                let text =
+                    &source[tokens[opener].span.start as usize..tokens[closer].span.end as usize];
+                assert!(
+                    crate::parse_code_body(&format!("^{text}"), crate::ast::Dialect::Newspeak3)
+                        .is_err(),
+                    "{}: `{text}` is classified as no expression",
+                    path.display()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 1_000, "{checked} groups are checked");
+}
+
+/// Where the pass changes `source`, a module `parse` accepts, or finds a
+/// head certain that is no member it placed.
+fn evidence_failures(label: &str, source: &str) -> Vec<String> {
+    let (tokens, repaired) = run(source);
+    let mut failures = Vec::new();
+    if repaired.tokens != tokens || !repaired.diagnostics.is_empty() {
+        failures.push(format!("{label}: the tokens change"));
+    }
+    let members: Vec<usize> = repaired
+        .placed
+        .iter()
+        .filter(|placement| placement.kind == PlacedKind::Member)
+        .map(|placement| placement.start)
+        .collect();
+    for head in &repaired.evidence {
+        if !members.contains(head) {
+            failures.push(format!("{label}: the head at token {head} is no member"));
+        }
+    }
+    failures
+}
+
+/// On a module `parse` accepts, in either dialect, the pass changes
+/// nothing, every head it finds certain is the first token of a member it
+/// placed, and its placements are `parse`'s.
+// spec: syntax.method
+// spec: syntax.next.method
+// spec: syntax.class-body
+#[test]
+fn on_a_well_formed_module_every_evidence_is_a_member_and_nothing_changes() {
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (path, source) in well_formed_modules() {
+        let label = path.display().to_string();
+        let wrapped = nested(&source);
+        for (label, source) in std::iter::once((label.clone(), source.clone()))
+            .chain(wrapped.map(|wrapped| (format!("{label}, nested"), wrapped)))
+        {
+            failures.extend(evidence_failures(&label, &source));
+            failures.extend(placement_failures(&label, &source));
+            checked += 1;
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(checked > 200, "the nested modules are checked");
 }

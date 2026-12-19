@@ -146,7 +146,7 @@ impl<'tokens> Heads<'tokens> {
         }
     }
 
-    fn is_access(&self, index: usize) -> bool {
+    pub(super) fn is_access(&self, index: usize) -> bool {
         matches!(
             self.kind(index),
             TokenKind::Public | TokenKind::Protected | TokenKind::Private

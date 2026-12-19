@@ -19,6 +19,8 @@ pub(super) struct FreeClosers {
     /// For each opener, the position of the closer it pops from the top
     /// of the scan's stack; `u32::MAX` for every other token.
     partner: Vec<u32>,
+    /// For each position, the number of bracket closers before it.
+    closers_before: Vec<u32>,
 }
 
 impl FreeClosers {
@@ -34,6 +36,11 @@ impl FreeClosers {
         let mut next_non_closer = vec![0; length + 1];
         next_non_closer[length] = to_u32(length);
         let mut partner = vec![u32::MAX; length];
+        let mut closers_before = vec![0; length + 1];
+        for (index, token) in tokens.iter().enumerate() {
+            closers_before[index + 1] =
+                closers_before[index] + u32::from(is_bracket_closer(token.kind));
+        }
         let mut stack: Vec<(Group, usize)> = Vec::new();
         let mut on_stack = [0usize; Group::COUNT];
         for index in (0..length).rev() {
@@ -74,7 +81,15 @@ impl FreeClosers {
             closers_after_of,
             next_non_closer,
             partner,
+            closers_before,
         }
+    }
+
+    /// Whether no bracket closer stands at a position from `start` to
+    /// before `end`.
+    pub(super) fn none_between(&self, start: usize, end: usize) -> bool {
+        let count = |index: usize| self.closers_before.get(index).copied();
+        count(start) == count(end)
     }
 
     /// The number of closers at or after `index` that close a group opened

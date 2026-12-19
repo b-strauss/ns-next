@@ -27,6 +27,7 @@
 //! the text never closes it, since closing it there costs nothing more
 //! than the closer the end of the input brings anyway.
 
+mod evidence;
 mod free_closers;
 mod skeleton;
 #[cfg(test)]
@@ -36,6 +37,7 @@ use crate::ast::{Dialect, SidePlace};
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
+use evidence::{CodeClass, CodeClassPhase, Redirect, Summary};
 use free_closers::{FreeClosers, is_bracket_closer};
 use skeleton::{ClassHead, ClassState, Heads, Pending, Role};
 
@@ -95,6 +97,14 @@ pub(crate) struct Repaired {
     /// walked.
     #[cfg(test)]
     pub(crate) steps: usize,
+    /// The first token of every head the pass found certain (rule 2),
+    /// lifted or not.
+    #[cfg(test)]
+    pub(crate) evidence: Vec<usize>,
+    /// Each `(` group's opener, a lexer index, and whether the pass
+    /// classifies its content as no parenthesized expression's.
+    #[cfg(test)]
+    pub(crate) group_classes: Vec<(usize, bool)>,
 }
 
 /// The bracket-repair pass over `tokens`, the lexer's tokens of `source`
@@ -129,6 +139,9 @@ pub(crate) fn repair(
         body: dialect.brackets().body.open,
         body_closer: dialect.brackets().body.close,
         stack: vec![Entry::new(None, bottom, false, 0, false)],
+        holders: vec![0],
+        redirect: None,
+        pending_evidence: None,
         open_of: Default::default(),
         types: Vec::new(),
         instance_sides: Vec::new(),
@@ -141,6 +154,10 @@ pub(crate) fn repair(
         steps,
         last_written: None,
         operator_until: 0,
+        #[cfg(test)]
+        evidence: Vec::new(),
+        #[cfg(test)]
+        group_classes: Vec::new(),
     };
     for index in 0..end_of_input {
         pass.position = index;
@@ -149,6 +166,14 @@ pub(crate) fn repair(
     pass.position = end_of_input;
     pass.end();
     pass.finish(end_token)
+}
+
+/// Each `(` group of `source`, a Newspeak3 module, by its opener's index
+/// in `tokens`, and whether the pass classifies its content as no
+/// parenthesized expression's (rule 2's bottom-up classification).
+#[cfg(test)]
+pub(crate) fn newspeak3_group_classes(source: &str, tokens: &[Token]) -> Vec<(usize, bool)> {
+    repair(source, tokens, Dialect::Newspeak3, RepairStart::Module).group_classes
 }
 
 /// A group of brackets the pass pairs: `(`…`)`, `[`…`]`, `{`…`}`, and an
@@ -249,6 +274,22 @@ struct Entry {
     /// In a side, the position of the first token of the pattern of the
     /// member that started last, past its access modifier.
     pattern_start: Option<usize>,
+    /// The lexer index of the token that opened it.
+    opener: Option<usize>,
+    /// Its top level as read so far (rule 2's classification).
+    summary: Summary,
+    /// Whether it is a NewspeakNext object literal's group or inside one:
+    /// its members are code, and no head in it is evidence.
+    in_object: bool,
+    /// Whether NewspeakNext's `object` before a `{` or `extends` was read
+    /// at its top level, and no `.` since: the `{` groups opened there are
+    /// the literal's.
+    object_pending: bool,
+    /// Inside a group, the class whose head was read there last.
+    code_class: Option<CodeClass>,
+    /// For a NewspeakNext body opened inside a group, the output index of
+    /// its head, whose lift the text refused.
+    evidence_head: Option<usize>,
 }
 
 impl Entry {
@@ -273,6 +314,12 @@ impl Entry {
             member: None,
             head_until: None,
             pattern_start: None,
+            opener: None,
+            summary: Summary::new(),
+            in_object: false,
+            object_pending: false,
+            code_class: None,
+            evidence_head: None,
         }
     }
 }
@@ -328,6 +375,15 @@ struct Pass<'tokens> {
     open_of: [Vec<usize>; Group::COUNT],
     /// The stack indices of the open instance sides, innermost last.
     instance_sides: Vec<usize>,
+    /// The stack indices of the entries that can hold a member -- the
+    /// bottom, a side, a group directly inside a header -- innermost last:
+    /// a lift's target.
+    holders: Vec<usize>,
+    /// The lift under way, if one is.
+    redirect: Option<Redirect>,
+    /// NewspeakNext's body opener of a head whose lift the text refused,
+    /// with the head's output index.
+    pending_evidence: Option<(usize, usize)>,
     /// The type annotations open, innermost last.
     types: Vec<TypeAnnotation>,
     out: Vec<Token>,
@@ -340,6 +396,10 @@ struct Pass<'tokens> {
     /// The end of the input's span.
     end_span: Span,
     steps: usize,
+    #[cfg(test)]
+    evidence: Vec<usize>,
+    #[cfg(test)]
+    group_classes: Vec<(usize, bool)>,
     /// The index of the lexer's token written last.
     last_written: Option<usize>,
     /// The position after Newspeak3's run of special tokens touching a
@@ -402,9 +462,11 @@ impl Pass<'_> {
     }
 
     fn read(&mut self, index: usize) {
+        debug_assert!(self.redirect.is_none(), "a lift ends where it begins");
         self.steps += 1;
         let kind = self.kind(index);
         self.note_inside(kind);
+        self.note_summary(index, kind);
         self.member_evidence(index);
         if self.top().role == Role::Side(SidePlace::Class)
             && self.top().group.is_some()
@@ -413,6 +475,7 @@ impl Pass<'_> {
         {
             // A class side holds methods only.
             self.close_top(Before::NextMember);
+            self.complete_redirect();
         }
         // A closer moves no skeleton on: one the pass drops stands for
         // nothing, and one it keeps pops its group.
@@ -432,7 +495,7 @@ impl Pass<'_> {
             TokenKind::StringMiddle => {
                 self.close(index);
                 let out_index = self.out.len() - 1;
-                self.push(Group::Interpolation, Role::Code, false, out_index);
+                self.push(Group::Interpolation, Role::Code, false, out_index, index);
             }
             TokenKind::Colon => {
                 self.colon(index);
@@ -483,9 +546,30 @@ impl Pass<'_> {
         }
     }
 
-    /// Rule 2's certain member evidence: the pass lifts no member head
-    /// out of an open group yet, so it looks for none.
-    fn member_evidence(&mut self, _index: usize) {}
+    /// Keeps the innermost group's summary of its top level, and
+    /// NewspeakNext's object literal beginning there.
+    fn note_summary(&mut self, index: usize, kind: TokenKind) {
+        if is_bracket_closer(kind)
+            || matches!(kind, TokenKind::StringMiddle | TokenKind::StringTail)
+        {
+            return;
+        }
+        let out_index = self.out.len();
+        let object = self.dialect() == Dialect::NewspeakNext
+            && !self.top().role.is_member_level()
+            && self.heads.is_word(index, "object")
+            && {
+                let next = self.free_closers.next_non_closer(index + 1);
+                self.kind(next) == TokenKind::LeftBrace || self.heads.is_word(next, "extends")
+            };
+        let top = self.top_mut();
+        top.summary.note(kind, out_index);
+        if object {
+            top.object_pending = true;
+        } else if kind == TokenKind::Dot {
+            top.object_pending = false;
+        }
+    }
 
     /// How many `>` Newspeak3's binary selector at `index` begins with,
     /// where a type is open: a `>>` closes two types, and a `>=` one, its
@@ -619,6 +703,18 @@ impl Pass<'_> {
     /// token that cannot continue it ends what the class awaited.
     fn advance_pending(&mut self, index: usize, kind: TokenKind) {
         if !self.top().role.is_member_level() {
+            let body = self.body;
+            let top = self.top_mut();
+            if let Some(class) = top.code_class {
+                let keep = match class.phase {
+                    CodeClassPhase::Head => kind != TokenKind::Dot,
+                    CodeClassPhase::InHeader { .. } => true,
+                    CodeClassPhase::AwaitSide { .. } => kind == body,
+                };
+                if !keep {
+                    top.code_class = None;
+                }
+            }
             return;
         }
         let next = self.kind(self.free_closers.next_non_closer(index + 1));
@@ -643,6 +739,7 @@ impl Pass<'_> {
     fn member_level_token(&mut self, index: usize, kind: TokenKind) {
         let role = self.top().role;
         if !role.is_member_level() {
+            self.code_level_token(index, kind);
             return;
         }
         if kind == TokenKind::Class
@@ -677,11 +774,68 @@ impl Pass<'_> {
         }
     }
 
+    /// A group's own tokens that rule 2 reads: a class's head, which a
+    /// lift may move to the member level, and the `=` its header follows.
+    fn code_level_token(&mut self, index: usize, kind: TokenKind) {
+        if kind == TokenKind::Class {
+            self.code_class_head(index);
+        } else if kind == TokenKind::Equals
+            && let Some(class) = &mut self.top_mut().code_class
+            && class.phase == CodeClassPhase::Head
+        {
+            class.pending.equals = class.pending.equals.saturating_add(1);
+        }
+    }
+
+    /// The class whose head the innermost entry reads: at a member level
+    /// its pending class, inside a group the class rule 2 follows, while
+    /// its head is read.
+    fn head_pending(&self) -> Option<Pending> {
+        let top = self.top();
+        if top.role.is_member_level() {
+            top.class
+        } else {
+            top.code_class
+                .filter(|class| class.phase == CodeClassPhase::Head)
+                .map(|class| class.pending)
+        }
+    }
+
+    /// `head_pending`, to change.
+    fn head_pending_mut(&mut self) -> Option<&mut Pending> {
+        let top = self.top_mut();
+        if top.role.is_member_level() {
+            top.class.as_mut()
+        } else {
+            top.code_class
+                .as_mut()
+                .filter(|class| class.phase == CodeClassPhase::Head)
+                .map(|class| &mut class.pending)
+        }
+    }
+
     /// An opener: a class's header or side where its skeleton awaits one,
     /// a method's body directly in a side, any other group otherwise.
     fn open(&mut self, index: usize) {
         let kind = self.kind(index);
         let group = Group::opened_by(kind).expect("an opener");
+        if !self.top().role.is_member_level()
+            && kind == self.body
+            && let Some(class) = self.top().code_class
+            && let CodeClassPhase::AwaitSide { closer, .. } = class.phase
+            && closer + 1 == self.out.len()
+        {
+            // A class's instance side right after its header's closer:
+            // its head is certain (rule 2).
+            self.class_evidence(index, class);
+        }
+        let code_header = !self.top().role.is_member_level()
+            && kind == self.body
+            && self.types.is_empty()
+            && self.top().code_class.is_some_and(|class| {
+                class.phase == CodeClassPhase::Head
+                    && self.header_opener(index, class.pending.equals, class.pending.head)
+            });
         let top = self.top();
         let mut role = Role::Code;
         let mut top_level = false;
@@ -730,7 +884,16 @@ impl Pass<'_> {
         }
         self.emit(index);
         let out_index = self.out.len() - 1;
-        self.push(group, role, top_level, out_index);
+        self.push(group, role, top_level, out_index, index);
+        if code_header {
+            let header = self.stack.len() - 1;
+            if let Some(class) = &mut self.stack[header - 1].code_class {
+                class.phase = CodeClassPhase::InHeader {
+                    index: header,
+                    opener: out_index,
+                };
+            }
+        }
     }
 
     /// Whether the body bracket at `index` opens the header of the class
@@ -792,8 +955,7 @@ impl Pass<'_> {
     /// an operator otherwise.
     fn clause_operand_ended(&self) -> bool {
         let closed = self
-            .top()
-            .class
+            .head_pending()
             .and_then(|pending| pending.pattern_closed)
             .is_some_and(|after| after == self.out.len());
         closed
@@ -810,11 +972,7 @@ impl Pass<'_> {
     /// alone; every other is an operator, Newspeak3's `<` and `>` in the
     /// run of special tokens touching a `||` among them, `||<`.
     fn clause_angle(&mut self, index: usize, kind: TokenKind) {
-        let top = self.top();
-        if !top.role.is_member_level() {
-            return;
-        }
-        let Some(pending) = top.class else {
+        let Some(pending) = self.head_pending() else {
             return;
         };
         if pending.state != ClassState::Head
@@ -846,7 +1004,7 @@ impl Pass<'_> {
             _ => (0, false),
         };
         let after = self.out.len() + 1;
-        let Some(pending) = &mut self.top_mut().class else {
+        let Some(pending) = self.head_pending_mut() else {
             return;
         };
         if kind == TokenKind::LessThan {
@@ -885,12 +1043,36 @@ impl Pass<'_> {
         }
     }
 
-    fn push(&mut self, group: Group, role: Role, top_level: bool, out_index: usize) {
+    fn push(&mut self, group: Group, role: Role, top_level: bool, out_index: usize, opener: usize) {
         self.steps += 1;
         let index = self.stack.len();
         self.open_of[group.slot()].push(index);
         if role == Role::Side(SidePlace::Instance) {
             self.instance_sides.push(index);
+        }
+        let parent = self.top();
+        // A header's group of the body bracket may be the instance side a
+        // header that lost its closer holds.
+        let holds = matches!(role, Role::Side(_))
+            || (role == Role::Code
+                && parent.role == Role::Header
+                && Group::opened_by(self.body) == Some(group));
+        let in_object = parent.in_object
+            || (parent.object_pending
+                && group == Group::Brace
+                && self.dialect() == Dialect::NewspeakNext);
+        if holds {
+            self.holders.push(index);
+        }
+        let evidence_head = match self.pending_evidence {
+            Some((body_opener, head)) if body_opener == opener => Some(head),
+            _ => None,
+        };
+        if self
+            .pending_evidence
+            .is_some_and(|(body_opener, _)| body_opener <= opener)
+        {
+            self.pending_evidence = None;
         }
         let in_type = !self.types.is_empty();
         let kind = match role {
@@ -903,6 +1085,9 @@ impl Pass<'_> {
         let placed = kind.map(|kind| self.place(kind, out_index));
         let mut entry = Entry::new(Some(group), role, top_level, out_index, in_type);
         entry.placed = placed;
+        entry.opener = Some(opener);
+        entry.in_object = in_object;
+        entry.evidence_head = evidence_head;
         self.stack.push(entry);
     }
 
@@ -919,6 +1104,31 @@ impl Pass<'_> {
         }
         if entry.role == Role::Side(SidePlace::Instance) {
             self.instance_sides.pop();
+        }
+        let index = self.stack.len();
+        if self.holders.last() == Some(&index) {
+            self.holders.pop();
+        }
+        // A class's header read inside a group: its own closer, right
+        // before what may be its instance side's opener.
+        let header = CodeClassPhase::InHeader {
+            index,
+            opener: entry.out_index,
+        };
+        let top = self.top_mut();
+        if let Some(class) = top.code_class
+            && class.phase == header
+        {
+            top.code_class = match end {
+                End::Out(closer) => Some(CodeClass {
+                    phase: CodeClassPhase::AwaitSide {
+                        opener: entry.out_index,
+                        closer,
+                    },
+                    ..class
+                }),
+                End::Synthetic(_) => None,
+            };
         }
         // A type whose group closed is over.
         while self
@@ -992,10 +1202,27 @@ impl Pass<'_> {
         }
         let end = End::Out(self.out.len());
         while self.stack.len() - 1 > target {
-            self.pop(end);
+            let entry = self.pop(end);
+            self.record_class(&entry);
         }
-        self.pop(end);
+        let entry = self.pop(end);
         self.emit(index);
+        self.after_close(&entry, end, index + 1);
+        self.run_redirect();
+    }
+
+    /// Records a `(` group popped without a closer, for the tests.
+    #[cfg_attr(
+        not(test),
+        expect(unused_variables, reason = "only the tests read the classes")
+    )]
+    fn record_class(&mut self, entry: &Entry) {
+        #[cfg(test)]
+        if entry.group == Some(Group::Parenthesis)
+            && let Some(opener) = entry.opener
+        {
+            self.group_classes.push((opener, entry.summary.certain()));
+        }
     }
 
     /// Whether the group at stack index `target`, the top, may end before
@@ -1162,35 +1389,52 @@ impl Pass<'_> {
         while self.stack.len() > side {
             self.close_top(Before::ClassSide);
         }
+        self.complete_redirect();
         if let Some(pending) = &mut self.top_mut().class {
             pending.state = ClassState::AwaitClassSide { colon: true };
         }
     }
 
     /// Closes the top group with a synthetic closer before the token being
-    /// read.
+    /// read. Inside a lift, the closer goes before the head the lift moves the
+    /// group's end to (rule 2), and a group closed there whose own head was
+    /// evidence moves the closers below it before that head.
     fn close_top(&mut self, before: Before) {
+        if self
+            .redirect
+            .as_ref()
+            .is_some_and(|redirect| self.stack.len() - 1 <= redirect.holder)
+        {
+            self.complete_redirect();
+        }
+        let redirected = self.redirect.as_ref().map(|redirect| redirect.before);
         let noun = self.group_noun(self.top());
         let rule = self.rule_of(self.top());
-        let entry = self.pop(End::Synthetic(self.insertions.len()));
+        let end = End::Synthetic(self.insertions.len());
+        let entry = self.pop(end);
         let group = entry.group.expect("the bottom is never closed");
-        let index = self.out.len();
+        let index = redirected.unwrap_or(self.out.len());
         self.insertions.push(Insertion {
             index,
             kind: group.closer(),
         });
-        let place = match before {
-            Before::NextMember => "the next member".to_string(),
-            Before::ClassSide => "the class side".to_string(),
-            Before::EndOfText => "the end of the text".to_string(),
+        let place = match (redirected, before) {
+            (Some(_), _) | (None, Before::NextMember) => "the next member",
+            (None, Before::ClassSide) => "the class side",
+            (None, Before::EndOfText) => "the end of the text",
         };
         let message = format!(
             "expected `{}` to close {noun} before {place}",
             group.closer_spelling()
         );
-        let span = self.current_span();
+        let span = if index < self.out.len() {
+            self.out[index].span
+        } else {
+            self.current_span()
+        };
         self.diagnostics
             .push((index, Diagnostic::refusal(span, message, rule)));
+        self.after_close(&entry, end, self.position);
     }
 
     /// Drops the closer at `index`, under the innermost open group's rule.
@@ -1231,6 +1475,7 @@ impl Pass<'_> {
         while self.stack.len() > 1 {
             self.close_top(Before::EndOfText);
         }
+        self.complete_redirect();
         // A pass started in a side: its last member reaches to the end.
         if let Some(member) = self.top().member {
             self.placements[member].end = Some(End::Out(self.out.len()));
@@ -1290,6 +1535,12 @@ impl Pass<'_> {
             tokens.push(*token);
         }
         self.diagnostics.sort_by_key(|(index, _)| *index);
+        #[cfg(test)]
+        let evidence = self
+            .evidence
+            .iter()
+            .map(|head| merged_out[(*head).min(merged_out.len() - 1)])
+            .collect();
         Repaired {
             tokens,
             diagnostics: self
@@ -1300,6 +1551,10 @@ impl Pass<'_> {
             placed,
             #[cfg(test)]
             steps: self.steps,
+            #[cfg(test)]
+            evidence,
+            #[cfg(test)]
+            group_classes: self.group_classes,
         }
     }
 
