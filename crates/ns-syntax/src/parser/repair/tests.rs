@@ -510,28 +510,40 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
     }
 }
 
-/// A group a type annotation leaves open stays open past the type's
-/// `>`: the pass closes nothing at a type's end. `n {` without the word
-/// `method` is no head, and a `{` after an operand in code is no closure:
-/// its opener is the surplus one, so that its closer closes the group the
-/// type left open.
+/// A group a type annotation leaves open closes before the type's `>`
+/// when the body's opener follows it, which no group of a head holds:
+/// the group lost its closer, rather than the `>` being one too many.
+/// After it, `n {` without the word `method` is no head, left to the
+/// parser.
 // spec: syntax.next.type
 // spec: syntax.next.return-type
+// spec: syntax.next.method
 #[test]
-fn a_group_left_open_in_a_type_is_left_to_the_parser() {
+fn a_group_left_open_in_a_type_closes_before_the_head_ends() {
     for source in [
         "NewspeakNext class A {} { method m: f <{:Integer | Integer> { return f } n { return 2 } }",
         "NewspeakNext class A {} { method m -> <{:Integer | Integer> { return f } n { return 2 } }",
+        "NewspeakNext class A {} { method m: f <{:Integer | Integer> { return f } method n { return 2 } }",
+        "NewspeakNext class A {} { method m -> <{:Integer | Integer> { return f } method n { return 2 } }",
+        "class A = () ( m ^<(Integer> = ( ^1 ) n = ( ^2 ) )",
     ] {
         let (tokens, diagnostics) = repaired(source);
-        assert_eq!(
-            tokens,
-            lexed(source).replace(" n { return", " n return"),
-            "{source}"
-        );
+        let closer = if source.starts_with("class") {
+            ")"
+        } else {
+            "}"
+        };
+        assert_eq!(tokens, closed_before(source, ">", 0, closer), "{source}");
+        let noun = if source.starts_with("class") {
+            "the type in parentheses"
+        } else {
+            "the block type"
+        };
         assert_eq!(
             diagnostics,
-            ["unexpected `{`: no expression and no body begins here"],
+            [format!(
+                "expected `{closer}` to close {noun} before the type's `>`"
+            )],
             "{source}"
         );
     }
@@ -1887,26 +1899,6 @@ fn a_newspeak_next_head_begins_with_method_or_class() {
             format!("{} }} ⟨}}⟩", lexed(member))
         };
         assert!(spelling.ends_with(&expected), "{source}: {spelling}");
-    }
-}
-
-/// A type left open in a method's head leaves its group open past its
-/// `>`; the certain head after it closes that group before it.
-// spec: syntax.next.type
-// spec: syntax.next.method
-#[test]
-fn a_newspeak_next_head_after_a_type_left_open_closes_the_type() {
-    for source in [
-        "NewspeakNext class A {} { method m: f <{:Integer | Integer> { return f } method n { return 2 } }",
-        "NewspeakNext class A {} { method m -> <{:Integer | Integer> { return f } method n { return 2 } }",
-    ] {
-        let (tokens, diagnostics) = repaired(source);
-        assert_eq!(tokens, closed_before(source, "method", 1, "}"), "{source}");
-        assert_eq!(
-            diagnostics,
-            ["expected `}` to close the block type before the next member"],
-            "{source}"
-        );
     }
 }
 

@@ -281,15 +281,30 @@ impl<'tokens> Heads<'tokens> {
 
     /// Whether the token at `index`, right after a method's head, can only
     /// begin its body's first statement: a return -- `^`, NewspeakNext's
-    /// `return` -- or a literal, which no head goes on with.
+    /// `return` --, a literal or a setter keyword, `x::`, which no head
+    /// goes on with.
     pub(super) fn begins_only_a_body(&self, index: usize) -> bool {
         match self.kind(index) {
-            TokenKind::Number | TokenKind::String | TokenKind::Symbol | TokenKind::StringHead => {
-                true
-            }
+            TokenKind::Number
+            | TokenKind::String
+            | TokenKind::Symbol
+            | TokenKind::StringHead
+            | TokenKind::SetterKeyword => true,
             TokenKind::Caret => self.dialect == Dialect::Newspeak3,
             _ => self.dialect == Dialect::NewspeakNext && self.is_word(index, "return"),
         }
+    }
+
+    /// Whether a Newspeak3 return type and the `=` after it stand at
+    /// `index`, `^<Type> =`: a head goes on there, its `=` before it a
+    /// surplus one, and no body begins.
+    pub(super) fn return_type_at(&mut self, index: usize, steps: &mut usize) -> bool {
+        self.dialect == Dialect::Newspeak3
+            && self.kind(index) == TokenKind::Caret
+            && self.kind(index + 1) == TokenKind::LessThan
+            && self
+                .type_end(index + 1, steps)
+                .is_some_and(|end| end < self.tokens.len() && self.ends_method_head(end))
     }
 
     /// The parts of the head of the class whose name is at `name`
@@ -455,6 +470,12 @@ impl<'tokens> Heads<'tokens> {
                 // A `||` split where a `|` is expected: the operator goes on
                 // through the special characters touching it.
                 position = self.touching_end(position, steps);
+                // A `|` after the closers read past goes on with the
+                // operator too: no parameter is a `|`.
+                let after = next(position);
+                if after != position && self.kind(after) == TokenKind::Bar {
+                    position = self.touching_end(after + 1, steps);
+                }
             }
             return self.parameter_end(next(position), closers, steps);
         }

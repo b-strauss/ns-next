@@ -1230,7 +1230,12 @@ each method body's end, which bounds its member, and the end of input.
 Every other repair inside a member is the parser's.
 
 - *Groups* are `( )`, `[ ]`, `{ }` and an interpolation; a type's `< >`
-  is none. A backward scan before the pass counts, for each position, the
+  is none, but a group open inside a type when its last `>` is followed
+  by a head's end -- Newspeak3's `=`, the body's opener -- lost its
+  closer and closes before the `>`, and NewspeakNext's body opener after
+  a whole type at a member level, `<{:A | B} {`, ends the type with a
+  synthetic `>`. A closer of a group around an interpolation the text
+  never ends ends the interpolation first. A backward scan before the pass counts, for each position, the
   closers after it that close a group opened before it
   (`free_closers.rs`): `missing` -- the groups open that the text never
   closes -- decides every closing R does, so that a head inside a group
@@ -1244,21 +1249,25 @@ Every other repair inside a member is the parser's.
   a keyword, a `:`, a `::=`, an `=` or a `<` -- or where what follows
   cannot follow the group (rule 3); of two closers, the later. A group of
   the body bracket that no expression and no body can be -- after the
-  `.` ending a return, at a member level beginning no body, class or lazy
-  slot, in Newspeak3's code a `(` holding statements not after a head's
-  `=`, in NewspeakNext's a `{` after an operand -- is a surplus opener:
-  the opener is dropped, and the closer closes the group below.
+  `.` ending a return, beginning with a binary operator, at a member
+  level beginning no body, class or lazy slot, in Newspeak3's code a `(`
+  after an operand or holding statements not after a head's `=`, in
+  NewspeakNext's a `{` after an operand -- is a surplus opener: the
+  opener is dropped, and the closer closes the group below. A closer
+  after a member's access modifier or a lazy slot's `lazy` ends no side.
 - *Member evidence* (rule 2). A head no statement can hold is certain: in
   NewspeakNext by its tokens, `[access] method pattern [-> type] [where]
   {`, `class Name`, a lazy slot's `name =`; in Newspeak3 bottom up, a `(`
   group after a pattern's `=` that is empty, begins with `|`, holds a
   `.`, a return at a statement's start or a certain head, the pattern the
   shortest suffix before the `=` that can follow what stands before it --
-  a joined `||=` or `||>` one selector. At a certain head the groups above
+  a joined `||=` or `||>` one selector, a `|` after a `||` and the
+  closers read past the operator's too. At a certain head the groups above
   the innermost entry that can hold a member close before it, where the
   text never closes them. A method's head followed by what only a body
-  begins -- a literal, a `^`, NewspeakNext's `return` -- gets a synthetic
-  body opener.
+  begins -- a literal, a setter keyword, a `^` but before a return type
+  and its `=`, NewspeakNext's `return` -- gets a synthetic body opener. A
+  lazy slot's prefix and `::=` end a lazy slot that lost its `.`.
 - *The skeleton* (rule 3, §6). A header's opener is the first opener of
   the body bracket after the class head outside every group opened since
   `class`. After the header's closer comes the instance side; after a
@@ -1268,7 +1277,10 @@ Every other repair inside a member is the parser's.
   is open; a class side holds methods only, so a class head or a lazy
   slot there closes it. Where the module's level ends with a closer of no
   group, a `:` and a group, the module's class's instance side lost its
-  opener, and a synthetic one begins it after the header.
+  opener, and a synthetic one begins it after the header -- unless two
+  groups follow, type parameters read past; and one group after the
+  class's clause that is empty or begins with `|` is the header, as
+  `parse` reads it.
 - *The end of input* (rule 4) closes every open group.
 
 R places every header, side and method body it opens, from its opener to
@@ -1310,11 +1322,11 @@ its members by place are the reading the measuring run
 editor's with. No test fails on a disagreement with it.
 Over every single damage of the default domain's 208 modules, 55,975
 damaged texts the reference repairs within its bound of two, the editor's
-members equal the reference's in 44,741 and its edits in 13,129, and of
+members equal the reference's in 44,716 and its edits in 13,203, and of
 the members that differ, 1,125 texts differ only where the reference's
 lie outside the reach; over a sample of 2,000 generated programs (seed
-17), 262,497 repaired texts, the members equal in 254,020 and the edits
-in 59,981, 542 differing outside the reach.
+17), 262,101 repaired texts, the members equal in 254,943 and the edits
+in 60,317, 430 differing outside the reach.
 
 The rules below are the parser's own recovery, `parse`'s after its first
 diagnostic and, but for rule 1's re-look, the editor's within R's

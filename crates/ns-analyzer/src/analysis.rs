@@ -238,12 +238,11 @@ mod tests {
             class Module = Object new ()
         "};
         let found = messages(text);
-        // Recovery may add further errors after the first. The one group
-        // after the clause is the instance side to the editor's repair, so
-        // the first says the header before it is missing.
+        // Recovery may add further errors after the first; the first one is
+        // the parser's own message for the missing instance side.
         assert_eq!(
             found.first().map(String::as_str),
-            Some("expected the class header's `( ... )` before the instance side (§6.3)"),
+            Some("expected the instance side's `( ... )` after the class header (§6.3)"),
             "{found:?}"
         );
     }

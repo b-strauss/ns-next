@@ -2184,185 +2184,6 @@ fn a_colon_and_brace_inside_a_block_type_begin_no_class_side() {
     }
 }
 
-/// A nested class whose header lost its closer ends at the member after
-/// it, which the side around the class holds, in both dialects; for
-/// Newspeak3 in the editor alone.
-// spec: syntax.next.class-body
-// spec: syntax.class-header
-#[test]
-fn a_nested_class_whose_header_lost_its_closer_keeps_the_members_after_it() {
-    for source in [
-        indoc! {"
-            NewspeakNext
-            class A {} {
-              class G {
-                | x = 1. |
-                {
-                method m { return 1 }
-              }
-              class H {} {
-                method h { return 2 }
-              }
-              method z { return 3 }
-            }
-        "},
-        indoc! {"
-            class A = () (
-              class G = (
-                | x = 1. |
-                (
-                m = ( ^1 )
-              )
-              class H = () (
-                h = ( ^2 )
-              )
-              z = ( ^3 )
-            )
-        "},
-    ] {
-        let (module, messages) = recovered(source);
-        assert_eq!(
-            class_structure(&module.root_class),
-            "A||[G|x|[m], H||[h], z]",
-            "{messages:?}"
-        );
-    }
-}
-
-/// Nothing stands after the top-level class, so the members after a
-/// closer that ended its side early -- a block's or a closure's opening
-/// bracket taken away above it -- are its own, and its class side after
-/// them stays its class side.
-// spec: syntax.next.class-body
-// spec: syntax.compilation-unit
-#[test]
-fn the_members_after_a_top_level_class_closed_early_are_its_own() {
-    for source in [
-        indoc! {"
-            NewspeakNext
-            class A {} {
-              method m { return x ifTrue: 1 } }
-              method n { return 2 }
-              method o { return 3 }
-            } : {
-              method make { return self new }
-            }
-        "},
-        indoc! {"
-            class A = () (
-              m = ( ^x foo: 1 ] )
-              n = ( ^2 )
-              o = ( ^3 )
-            ) : (
-              make = ( ^self new )
-            )
-        "},
-        indoc! {"
-            class A = () (
-              m = ( ^x * 1 + 2) . ^3 )
-              n = ( ^2 )
-              o = ( ^3 )
-            ) : (
-              make = ( ^self new )
-            )
-        "},
-    ] {
-        let (module, messages) = recovered(source);
-        assert_eq!(
-            member_shape(&module.root_class.instance_side),
-            ["m", "n", "o"],
-            "{messages:?}"
-        );
-        assert_eq!(
-            method_names(module.root_class.class_side.as_ref().expect("a class side")),
-            ["make"],
-            "{messages:?}"
-        );
-        let (rule, _) = first_refusal(source);
-        assert_ne!(rule, "", "{source}");
-    }
-}
-
-/// A class side holds methods only: a nested class or a lazy slot after a
-/// class side whose last method took its closer is the side's around the
-/// class, and so is every member after it.
-// spec: syntax.next.class-body
-// spec: syntax.class-side
-#[test]
-fn a_class_side_left_open_holds_no_nested_class_and_no_lazy_slot() {
-    for (source, members) in [
-        (
-            indoc! {"
-                NewspeakNext
-                class A {} {
-                  class C {} {
-                    method a { return 1 }
-                  } : {
-                    method b { return 2
-                  }
-                  class D {} {
-                    method d { return 4 }
-                  }
-                  method z { return 5 }
-                }
-            "},
-            ["class C [a] [b]", "class D [d] []", "z"],
-        ),
-        (
-            indoc! {"
-                NewspeakNext
-                class A {} {
-                  class C {} {
-                    method a { return 1 }
-                  } : {
-                    method b { return 2.
-                  }
-                  lazy l = 3.
-                  method z { return 5 }
-                }
-            "},
-            ["class C [a] [b]", "lazy l", "z"],
-        ),
-        (
-            indoc! {"
-                class A = () (
-                  class C = () (
-                    a = ( ^1 )
-                  ) : (
-                    b = ( ^2
-                  )
-                  class D = () (
-                    d = ( ^4 )
-                  )
-                  z = ( ^5 )
-                )
-            "},
-            ["class C [a] [b]", "class D [d] []", "z"],
-        ),
-        (
-            indoc! {"
-                class A = () (
-                  class C = () (
-                    a = ( ^1 )
-                  ) : (
-                    b = ( ^2.
-                  )
-                  lazy l = 3.
-                  z = ( ^5 )
-                )
-            "},
-            ["class C [a] [b]", "lazy l", "z"],
-        ),
-    ] {
-        let (module, messages) = recovered(source);
-        assert_eq!(
-            member_shape(&module.root_class.instance_side),
-            members,
-            "{messages:?}"
-        );
-    }
-}
-
 /// `parse` names the refusal of the parse without recovery first, the
 /// recovery's own diagnostics after it: a stray `: {` inside 126 closures
 /// is refused once where no expression begins, never once a closure, a missing `}` before a
@@ -3000,6 +2821,12 @@ fn the_fixed_cases_recover_as_pinned() {
         ("/A instance", "method o"),
     ];
     let two = [("/A instance", "method m"), ("/A instance", "method n")];
+    let with_class_side = [
+        ("/A instance", "method m"),
+        ("/A instance", "method n"),
+        ("/A instance", "method o"),
+        ("/A class", "method make"),
+    ];
     let cases: Vec<(&str, &[(&str, &str)])> = vec![
         // k01 and h01: a header that lost its closer.
         (
@@ -3151,6 +2978,45 @@ fn the_fixed_cases_recover_as_pinned() {
                 )
             "},
             &three,
+        ),
+        // The user's shapes: the members after a top-level class's side
+        // closed early, its class side kept.
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {
+                  method m { return x ifTrue: 1 } }
+                  method n { return 2 }
+                  method o { return 3 }
+                } : {
+                  method make { return self new }
+                }
+            "},
+            &with_class_side,
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^x foo: 1 ] )
+                  n = ( ^2 )
+                  o = ( ^3 )
+                ) : (
+                  make = ( ^self new )
+                )
+            "},
+            &with_class_side,
+        ),
+        (
+            indoc! {"
+                class A = () (
+                  m = ( ^x * 1 + 2) . ^3 )
+                  n = ( ^2 )
+                  o = ( ^3 )
+                ) : (
+                  make = ( ^self new )
+                )
+            "},
+            &with_class_side,
         ),
         // The main case.
         (
@@ -3502,6 +3368,102 @@ fn lexer_errors_answer_the_members_before_them() {
         let found = placed(source);
         for member in written(&expected) {
             assert!(found.contains(&member), "{source}\n{found:?}");
+        }
+    }
+}
+
+/// The shapes the exhaustive domain's damages showed: each keeps the
+/// members after its damage where the text places them -- a `(` after an
+/// operand in Newspeak3 code, which no expression holds; a setter keyword
+/// after a method's head, which begins its body; an access modifier's or
+/// a lazy slot's word before a closer; a lazy slot that lost its `.`
+/// before a mutable lazy slot; a return type after a surplus `=`; a type
+/// that lost its `>` before a body; a `|` after a closer in a `||`
+/// operator's head; a group beginning with a binary operator; an
+/// interpolation the text never ends; and type parameters after a surplus
+/// closer in the module's class's head.
+// spec: syntax.primary
+// spec: syntax.method
+// spec: syntax.lazy-slot
+// spec: syntax.type
+// spec: syntax.next.type
+// spec: syntax.next.method
+// spec: syntax.next.interpolation
+// spec: syntax.compilation-unit
+#[test]
+fn the_exhaustive_domains_shapes_keep_the_members_after_them() {
+    let nested: &[&str] = &["/A/C instance method n", "/A instance method o"];
+    let lazy: &[&str] = &[
+        "/A/C instance lazy l",
+        "/A/C instance method n",
+        "/A instance method o",
+    ];
+    let two_lazy: &[&str] = &[
+        "/A/C instance lazy k",
+        "/A/C instance method n",
+        "/A instance method o",
+    ];
+    let after: &[&str] = &["/A instance class C", "/A instance method n"];
+    let top: &[&str] = &["/A instance method m", "/A instance method n"];
+    for (source, members) in [
+        (
+            "class A = () ( class C = () ( m = ( ^1 ( * 3 ) ) n = ( ^2 ) ) o = ( ^3 ) )",
+            nested,
+        ),
+        (
+            "class A = () ( class C = () ( m = x:: 1. ) n = ( ^2 ) ) o = ( ^3 ) )",
+            nested,
+        ),
+        (
+            "NewspeakNext class A {} { class C {} { method m x:: 1. } method n { return 2 } } method o { return 3 } }",
+            nested,
+        ),
+        (
+            "class A = () ( class C = () ( lazy ) l = 1. n = ( ^2 ) ) o = ( ^3 ) )",
+            lazy,
+        ),
+        (
+            "class A = () ( class C = () ( public lazy l = 1 lazy k ::= 2. n = ( ^2 ) ) o = ( ^3 ) )",
+            two_lazy,
+        ),
+        (
+            "class A = () ( class C = () ( m = ^<Integer> = ( ^1 ) ) n = ( ^2 ) )",
+            after,
+        ),
+        (
+            "class A = () ( class C = () ( m ^<(Integer> = ( ^1 ) ) n = ( ^2 ) )",
+            after,
+        ),
+        (
+            "NewspeakNext class A {} { class C {} { method m: f <{:Integer | Integer} { return f } } method n { return 2 } }",
+            after,
+        ),
+        (
+            "class A = () ( class C = () ( || ) | other = ( ^other ) n = ( ^2 ) ) o = ( ^3 ) )",
+            nested,
+        ),
+        (
+            "NewspeakNext class A {} { class C {} { method m { return object { + 1. } method n { return 2 } } method o { return 3 } }",
+            nested,
+        ),
+        (
+            "NewspeakNext class A {} { class C {} { method m { return 'a \\(b .\n } } method n { return 2 } }",
+            after,
+        ),
+        (
+            "NewspeakNext class } A[K] {} { method m { return 1 } method n { return 2 } }",
+            top,
+        ),
+    ] {
+        let found: Vec<String> = placed(source)
+            .into_iter()
+            .map(|(place, member)| format!("{place} {member}"))
+            .collect();
+        for member in members {
+            assert!(
+                found.iter().any(|placed| placed == member),
+                "{source}: {member} in {found:?}"
+            );
         }
     }
 }

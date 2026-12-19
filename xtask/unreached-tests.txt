@@ -1877,7 +1877,7 @@ ns-syntax parser::repair::tests::a_closer_that_ends_its_group_too_early_is_the_s
 ns-syntax parser::repair::tests::a_colon_and_brace_inside_a_block_type_begin_nothing
 ns-syntax parser::repair::tests::a_colon_and_opener_after_a_member_begin_the_class_side
 ns-syntax parser::repair::tests::a_colon_right_after_a_sides_opener_begins_the_class_side
-ns-syntax parser::repair::tests::a_group_left_open_in_a_type_is_left_to_the_parser
+ns-syntax parser::repair::tests::a_group_left_open_in_a_type_closes_before_the_head_ends
 ns-syntax parser::repair::tests::a_group_newspeak3_classifies_as_no_expression_is_refused_as_one
 ns-syntax parser::repair::tests::a_group_of_another_bracket_in_a_header_is_no_instance_side
 ns-syntax parser::repair::tests::a_head_both_readings_allow_is_no_evidence
@@ -1885,7 +1885,6 @@ ns-syntax parser::repair::tests::a_head_whose_groups_close_later_stays_a_stateme
 ns-syntax parser::repair::tests::a_header_that_lost_its_closer_ends_before_the_group_holding_a_head
 ns-syntax parser::repair::tests::a_member_reaches_to_the_next_member_or_its_sides_closer
 ns-syntax parser::repair::tests::a_newspeak3_class_after_an_open_method_is_lifted_at_its_second_group
-ns-syntax parser::repair::tests::a_newspeak_next_head_after_a_type_left_open_closes_the_type
 ns-syntax parser::repair::tests::a_newspeak_next_head_begins_with_method_or_class
 ns-syntax parser::repair::tests::a_newspeak_next_member_head_begins_with_its_word
 ns-syntax parser::repair::tests::a_pass_started_in_a_side_reads_its_members
@@ -2326,7 +2325,6 @@ ns-syntax::patterns patterns_nest_at_most_as_deep_as_the_limit
 ns-syntax::promises_helpers a_member_two_origins_place_differently_is_in_reach
 ns-syntax::promises_helpers invented_declarations_names_an_empty_or_misplaced_name
 ns-syntax::promises_helpers the_reach_of_a_damage_is_the_damaged_member_and_what_the_damage_leaves_open
-ns-syntax::recovery a_class_side_left_open_holds_no_nested_class_and_no_lazy_slot
 ns-syntax::recovery a_clean_source_parses_as_parse_parses_it
 ns-syntax::recovery a_colon_and_brace_inside_a_block_type_begin_no_class_side
 ns-syntax::recovery a_comparison_that_fails_as_a_member_invents_none
@@ -2348,7 +2346,6 @@ ns-syntax::recovery a_missing_dot_before_a_closure_keeps_the_method_whole
 ns-syntax::recovery a_missing_name_declares_nothing
 ns-syntax::recovery a_mixin_clause_without_a_name_keeps_its_dot
 ns-syntax::recovery a_nested_class_missing_its_close_keeps_the_members_after_it
-ns-syntax::recovery a_nested_class_whose_header_lost_its_closer_keeps_the_members_after_it
 ns-syntax::recovery a_nested_unterminated_interpolation_reports_each_level_once
 ns-syntax::recovery a_newspeak_next_class_extending_nothing_keeps_the_class
 ns-syntax::recovery a_newspeak_next_statement_ended_at_a_member_says_what_was_expected
@@ -2390,8 +2387,8 @@ ns-syntax::recovery nested_classes_behind_unended_statements_past_the_depth_guar
 ns-syntax::recovery no_repair_crosses_a_member_bound
 ns-syntax::recovery parse_names_an_object_literals_gap_once
 ns-syntax::recovery parse_names_the_refusal_before_the_recovery
+ns-syntax::recovery the_exhaustive_domains_shapes_keep_the_members_after_them
 ns-syntax::recovery the_fixed_cases_recover_as_pinned
-ns-syntax::recovery the_members_after_a_top_level_class_closed_early_are_its_own
 ns-syntax::recovery the_parser_closes_a_group_whose_enclosing_groups_closer_it_meets
 ns-syntax::recovery the_skeleton_decides_classes_open_brackets_and_types_by_structure
 ns-syntax::recovery_measurement the_editor_recovery_measured_against_the_minimal_repair

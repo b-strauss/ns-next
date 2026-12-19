@@ -287,7 +287,7 @@ impl RootGroups {
                 && angles == 0
                 && !after_counted
                 && position > 0
-                && tokens[position - 1].kind != TokenKind::Colon;
+                && evidence::ends_operand(tokens[position - 1].kind);
             after_counted = false;
             match kind {
                 TokenKind::LessThan => angles += 1,
@@ -307,6 +307,15 @@ impl RootGroups {
             return None;
         }
         let (last, before_last) = *groups.last()?;
+        // One group that is empty or begins with a slot section is the
+        // header, as `parse` reads it, and the instance side is missing.
+        if groups.len() == 1
+            && closers
+                .partner(last)
+                .is_some_and(|closer| closer == last + 1 || tokens[last + 1].kind == TokenKind::Bar)
+        {
+            return None;
+        }
         // Three groups and no `:`, the first no parenthesized superclass
         // receiver: the class side lost its colon.
         if !any_colon
@@ -626,6 +635,8 @@ enum Before {
     NextMember,
     ClassSide,
     EndOfText,
+    TypeEnd,
+    EnclosingCloser,
 }
 
 struct Pass<'tokens> {
@@ -790,11 +801,11 @@ impl Pass<'_> {
             }
             TokenKind::GreaterThan => {
                 self.clause_angle(index, kind);
-                self.type_closes(1);
+                self.type_closes(index, 1);
                 self.emit(index);
             }
             TokenKind::BinarySelector if self.closes_angles(index) > 0 => {
-                self.type_closes(self.closes_angles(index));
+                self.type_closes(index, self.closes_angles(index));
                 self.emit(index);
             }
             TokenKind::BinarySelector => {
@@ -917,14 +928,30 @@ impl Pass<'_> {
         }
     }
 
-    /// `count` closing `>` of the open type: its last ends it. The groups
-    /// still open inside it stay open, for the parser to repair.
-    fn type_closes(&mut self, count: usize) {
+    /// `count` closing `>` of the open type at `index`: its last ends it.
+    /// A group still open inside it stays open, for the parser to repair,
+    /// unless the head's end follows -- Newspeak3's `=`, the body's opener
+    /// --: no group of a head holds that, so the group lost its closer
+    /// before the `>`, rather than the `>` being one too many.
+    fn type_closes(&mut self, index: usize, count: usize) {
+        let ends_head = {
+            let token = self.token(index);
+            let text = token.span.text(self.heads.source);
+            let next = self.kind(index + 1);
+            next == self.body
+                || (self.dialect() == Dialect::Newspeak3
+                    && (next == TokenKind::Equals || text.ends_with('=')))
+        };
         let Some(open) = self.types.last_mut() else {
             return;
         };
         open.angles = open.angles.saturating_sub(count);
         if open.angles == 0 {
+            let height = open.height;
+            while ends_head && self.stack.len() > height {
+                self.steps += 1;
+                self.close_top(Before::TypeEnd);
+            }
             self.types.pop();
         }
     }
@@ -936,12 +963,23 @@ impl Pass<'_> {
     /// member before it ends.
     fn member_starts(&mut self, index: usize) {
         let top = self.top();
+        // A lazy slot whose `.` the text lost ends at a lazy slot's prefix
+        // and `::=`, which no expression holds.
+        let mutable_lazy = top.lazy
+            && self.heads.lazy_prefix_starts(index)
+            && self
+                .heads
+                .lazy_prefix_name(index, |position| position + 1)
+                .is_some_and(|name| self.kind(name + 1) == TokenKind::ColonColonEquals);
         if !matches!(top.role, Role::Side(_))
             || top.class.is_some()
-            || (top.lazy && self.dialect() == Dialect::Newspeak3)
+            || (top.lazy && self.dialect() == Dialect::Newspeak3 && !mutable_lazy)
             || top.head_until.is_some_and(|until| index <= until)
         {
             return;
+        }
+        if mutable_lazy {
+            self.top_mut().lazy = false;
         }
         let Some(until) = self
             .heads
@@ -968,8 +1006,9 @@ impl Pass<'_> {
         }
         // A method's head followed by what only its body begins with: the
         // text lost the body's opener.
-        let body_missing_at =
-            (method_head && self.heads.begins_only_a_body(until + 1)).then_some(until + 1);
+        let only_a_body = self.heads.begins_only_a_body(until + 1)
+            && !self.heads.return_type_at(until + 1, &mut self.steps);
+        let body_missing_at = (method_head && only_a_body).then_some(until + 1);
         let start = self.out.len();
         if let Some(member) = self.top().member {
             self.placements[member].end = Some(End::Out(start));
@@ -1131,6 +1170,7 @@ impl Pass<'_> {
     /// a method's body directly in a side, any other group otherwise.
     fn open(&mut self, index: usize) {
         let kind = self.kind(index);
+        self.type_lost_its_angle(index, kind);
         let group = Group::opened_by(kind).expect("an opener");
         if !self.top().role.is_member_level()
             && kind == self.body
@@ -1504,10 +1544,24 @@ impl Pass<'_> {
         let kind = self.kind(index);
         let group = Group::closed_by(kind).expect("a closer");
         let barrier = self.barrier();
-        let target = self.open_of[group.slot()]
-            .last()
-            .copied()
-            .filter(|target| group == Group::Interpolation || *target > barrier);
+        let below = self.open_of[group.slot()].last().copied();
+        let target = below.filter(|target| group == Group::Interpolation || *target > barrier);
+        // A closer of a group around an interpolation the text never ends
+        // -- its string's end lost, so that the lexer read on inside it --
+        // ends the interpolation first.
+        if target.is_none()
+            && group != Group::Interpolation
+            && below.is_some()
+            && barrier > 0
+            && self.free_closers.partner(barrier).is_none()
+        {
+            while self.open_of[Group::Interpolation.slot()].last() == Some(&barrier) {
+                self.steps += 1;
+                self.close_top(Before::EnclosingCloser);
+            }
+            self.close(index);
+            return;
+        }
         let Some(target) = target else {
             if group == Group::Interpolation || matches!(self.top().role, Role::Body | Role::Code) {
                 // An interpolation's piece stands only after the lexer's
@@ -1520,11 +1574,18 @@ impl Pass<'_> {
                 // its opener, and the group after it is the instance side
                 // -- unless two groups follow, its header and its side.
                 let body_closer = self.body_closer;
-                let next = self
-                    .next_opener
-                    .get(index + 1)
-                    .copied()
-                    .unwrap_or(index + 1);
+                let next_opener = |pass: &Self, position: usize| {
+                    pass.next_opener.get(position).copied().unwrap_or(position)
+                };
+                let mut next = next_opener(self, index + 1);
+                // Type parameters and arguments in the head, `A[K]`, are
+                // neither of the two groups.
+                while self.kind(next) == TokenKind::LeftBracket
+                    && let Some(closer) = self.free_closers.partner(next)
+                {
+                    self.steps += 1;
+                    next = next_opener(self, closer + 1);
+                }
                 let two_groups = self.kind(next) == self.body
                     && self
                         .free_closers
@@ -1616,12 +1677,18 @@ impl Pass<'_> {
     fn surplus_opener(&mut self, target: usize, index: usize) -> bool {
         let top = self.stack.len() - 1;
         let body = Group::opened_by(self.body);
+        // No group begins with a binary operator: no expression, slot
+        // section, member or literal's content does.
+        let starts_with_operator = self
+            .out
+            .get(self.stack[top].out_index + 1)
+            .is_some_and(|first| first.kind == TokenKind::BinarySelector);
         if target != top
             || top == 0
             || self.stack[top].group != body
             || self.stack[top].role != Role::Code
             || self.stack[top].in_type
-            || self.stack[top].in_object
+            || (self.stack[top].in_object && !starts_with_operator)
         {
             return false;
         }
@@ -1635,6 +1702,7 @@ impl Pass<'_> {
         let after_return =
             entry.out_index > 0 && parent.summary.return_ended == Some(entry.out_index - 1);
         let impossible = after_return
+            || starts_with_operator
             || match self.dialect() {
                 Dialect::Newspeak3 => {
                     // After an `=`, or a return type's `>` touching it, the
@@ -1649,11 +1717,16 @@ impl Pass<'_> {
                     if parent.role.is_member_level() {
                         parent.class.is_none() && !parent.lazy && !after_equals
                     } else {
-                        parent
-                            .code_class
-                            .is_none_or(|class| class.phase == CodeClassPhase::Head)
-                            && entry.summary.statements()
-                            && !after_equals
+                        // No `(` follows an operand in code: Newspeak3
+                        // juxtaposes nothing.
+                        let after_operand = parent.code_class.is_none()
+                            && before.is_some_and(|before| evidence::ends_operand(before.kind));
+                        after_operand
+                            || parent
+                                .code_class
+                                .is_none_or(|class| class.phase == CodeClassPhase::Head)
+                                && entry.summary.statements()
+                                && !after_equals
                     }
                 }
                 // A closure holds anything; but no `{` follows an operand
@@ -1767,6 +1840,38 @@ impl Pass<'_> {
         }
     }
 
+    /// NewspeakNext's body opener after a whole type in a member's head,
+    /// `<{:A | B} {`, which no type goes on with: the type lost its closing
+    /// `>`, and a synthetic one ends it before the body.
+    fn type_lost_its_angle(&mut self, index: usize, kind: TokenKind) {
+        if self.dialect() != Dialect::NewspeakNext
+            || kind != self.body
+            || !self.top().role.is_member_level()
+            || self.types.len() != 1
+            || self.types[0].height != self.stack.len()
+            || !self.previous_kind().is_some_and(evidence::ends_operand)
+        {
+            return;
+        }
+        self.types.clear();
+        let token = self.token(index);
+        let out_index = self.out.len();
+        let recorded = self.insertions.len();
+        self.insertions.push(Insertion {
+            index: out_index,
+            kind: TokenKind::GreaterThan,
+        });
+        self.diagnostics.push((
+            out_index,
+            Some(recorded),
+            Diagnostic::refusal(
+                token.span,
+                "expected `>` to close the type before the method's body".to_string(),
+                "syntax.next.type",
+            ),
+        ));
+    }
+
     /// The body of the method whose head ended right before `index` and
     /// whose opener the text lost: a synthetic opener begins it.
     fn missing_body_opener(&mut self, index: usize) {
@@ -1871,13 +1976,24 @@ impl Pass<'_> {
         if matches!(entry.role, Role::Side(_)) {
             // An access modifier stands before a member, and a class whose
             // head was read lacks its header or its instance side.
-            if self.out.len() > entry.out_index + 1
-                && matches!(
-                    self.out[self.out.len() - 1].kind,
+            // A lazy slot's `lazy` likewise stands before its name.
+            if self.out.len() > entry.out_index + 1 {
+                let last = self.out[self.out.len() - 1];
+                if matches!(
+                    last.kind,
                     TokenKind::Public | TokenKind::Protected | TokenKind::Private
-                )
-            {
-                return false;
+                ) || (last.kind == TokenKind::Identifier
+                    && last.span.text(self.heads.source) == "lazy"
+                    && (entry
+                        .member
+                        .is_some_and(|member| self.placements[member].start == self.out.len() - 1)
+                        || matches!(
+                            self.out[self.out.len() - 2].kind,
+                            TokenKind::Public | TokenKind::Protected | TokenKind::Private
+                        )))
+                {
+                    return false;
+                }
             }
             return !matches!(
                 entry.class,
@@ -2053,6 +2169,8 @@ impl Pass<'_> {
             (Some(_), _) | (None, Before::NextMember) => "the next member",
             (None, Before::ClassSide) => "the class side",
             (None, Before::EndOfText) => "the end of the text",
+            (None, Before::TypeEnd) => "the type's `>`",
+            (None, Before::EnclosingCloser) => "the closer of a group around it",
         };
         let message = format!(
             "expected `{}` to close {noun} before {place}",
@@ -2236,6 +2354,7 @@ impl Pass<'_> {
         };
         match (entry.role, entry.group) {
             (Role::Code, Some(Group::Interpolation)) => "the interpolation",
+            (Role::Code, Some(Group::Parenthesis)) if entry.in_type => "the type in parentheses",
             (Role::Code, Some(Group::Parenthesis) | None) => "the parenthesis",
             (Role::Code, Some(group)) if entry.in_type && group == block => "the block type",
             (Role::Code, Some(_)) if entry.in_type => "the tuple type",
@@ -2275,6 +2394,9 @@ impl Pass<'_> {
             Role::Header => dialect.bracket_rule("syntax.class-header"),
             Role::Body => dialect.bracket_rule("syntax.method"),
             Role::Code => match entry.group {
+                Some(Group::Parenthesis) if entry.in_type => {
+                    dialect.rule_of("syntax.type", "syntax.next.type")
+                }
                 Some(Group::Parenthesis) | None => "syntax.primary",
                 Some(Group::Interpolation) => "syntax.next.interpolation",
                 Some(_) if entry.in_type => dialect.rule_of("syntax.type", "syntax.next.type"),
