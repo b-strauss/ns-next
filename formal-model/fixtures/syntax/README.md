@@ -715,6 +715,11 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   (`syntax.cascade`, `syntax.expression`).
 - `modules/text-234.ns`, `NewspeakNext class A {} { method m { x foo;
   bar:: 3 } }`: the same in NewspeakNext (`syntax.cascade`).
+- `modules/text-235.ns`, `NewspeakNext class A {} { method m {
+  self[Integer]: 3. x:: nil[Integer]: 3 foo: 4. (true[Integer]: 3) } }`:
+  reserved words other than `return` naming a generic keyword sent with no
+  receiver, as in Newspeak3, accepted (`syntax.next.return`,
+  `syntax.implicit-keyword-send`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):

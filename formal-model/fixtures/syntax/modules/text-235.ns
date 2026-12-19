@@ -1,0 +1,1 @@
+NewspeakNext class A {} { method m { self[Integer]: 3. x:: nil[Integer]: 3 foo: 4. (true[Integer]: 3) } }

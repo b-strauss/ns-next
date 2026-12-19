@@ -1080,6 +1080,7 @@ impl<'a> Parser<'a> {
     /// message the source does not have is left out.
     fn parse_cascade_message(&mut self) -> Option<MessageSend> {
         let start = self.current().span;
+        let refusals_before = self.diagnostics.len();
         // `cascade ← (";" (keywordMessage | binaryMessage |
         // unaryMessage)^syntax.cascade)+`: a `<-:` no message follows is
         // the cascade message's failure (`r[syntax.cascade]`).
@@ -1129,9 +1130,20 @@ impl<'a> Parser<'a> {
         // A setter keyword right after the `;` begins none of the three
         // messages, so the cascade's label refuses it before the
         // expression's `!setterKeyword` is reached, as the reference
-        // parser does (`r[syntax.cascade]`).
+        // parser does (`r[syntax.cascade]`). The editor's tree goes on
+        // past it -- the setter and its argument taken, refused once,
+        // even after a `<-:` already refused there -- so that a later
+        // `; baz` stays a cascade message.
         let token = self.current();
-        self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
+        if token.kind == TokenKind::SetterKeyword {
+            if self.diagnostics.len() == refusals_before {
+                self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
+            }
+            self.bump();
+            let _ = self.parse_binary_message();
+        } else {
+            self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
+        }
         None
     }
 

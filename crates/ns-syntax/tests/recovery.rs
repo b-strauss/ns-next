@@ -4721,3 +4721,58 @@ fn a_lost_closer_leaves_every_member_where_the_text_places_it() {
         failures.join("\n")
     );
 }
+
+/// A setter keyword right after a cascade's `;` is refused once, under the
+/// cascade's rule, even after a `<-:` already refused there; the setter
+/// and its argument are taken, so that a later `; baz` stays a message of
+/// the cascade.
+// spec: syntax.cascade
+#[test]
+fn a_setter_after_a_cascade_s_semicolon_is_one_error_and_the_cascade_goes_on() {
+    let cascade_of = |module: &Module| {
+        let method = module
+            .root_class
+            .instance_side
+            .methods()
+            .next()
+            .expect("a method");
+        let ns_syntax::ast::StatementKind::Expression(ns_syntax::ast::Expression {
+            kind: ns_syntax::ast::ExpressionKind::Cascade(cascade),
+            ..
+        }) = &method.body.statements[0].kind
+        else {
+            panic!("a cascade");
+        };
+        cascade
+            .rest
+            .iter()
+            .map(|message| match &message.selector {
+                ns_syntax::ast::Selector::Unary(name)
+                | ns_syntax::ast::Selector::Binary(name)
+                | ns_syntax::ast::Selector::Keyword(name) => name.clone(),
+            })
+            .collect::<Vec<_>>()
+    };
+    for (body, message, rest) in [
+        ("x foo; bar:: 3", "expected a message after `;`", vec![]),
+        (
+            "x foo; <-: bar:: 3",
+            "expected a message after `<-:` (§5.6)",
+            vec![],
+        ),
+        (
+            "x foo; bar:: 3; baz",
+            "expected a message after `;`",
+            vec!["baz"],
+        ),
+    ] {
+        let source = format!("class A = () ( m = ( {body} ) )");
+        let (module, messages) = recovered(&source);
+        assert_eq!(messages, [message], "{body}");
+        assert_eq!(cascade_of(&module), rest, "{body}");
+        let Err(diagnostics) = ns_syntax::parse(&source) else {
+            panic!("{body} is refused");
+        };
+        assert_eq!(diagnostics[0].rule, "syntax.cascade", "{body}");
+    }
+}
