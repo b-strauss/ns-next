@@ -1037,6 +1037,54 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
     assert!(checked > 200, "the nested modules are checked");
 }
 
+/// The module's groups read its class's head as the pass does: no group
+/// inside its factory's pattern is one of its skeleton's, and its clause
+/// reads `<` and `>` by `ClausePatterns` -- a binary operator after a
+/// `<-:` is an asynchronous message's, a `<` after an operand an
+/// operator, a `>` after a pattern literal's own `>` one -- so that a
+/// group after such an operator is its argument. A NewspeakNext argument
+/// that holds a `.` or begins with `||`, counted as a group of the
+/// skeleton, made the three groups from it a header, an instance side and
+/// a class side that lost its colon.
+// spec: syntax.next.class-declaration
+// spec: syntax.class-declaration
+// spec: syntax.eventual-send
+// spec: syntax.binary-operator
+#[test]
+fn the_modules_groups_read_the_classs_clause_as_the_pass_does() {
+    let heads = [
+        "NewspeakNext class B extends S foo: x <-: > { a. b } {} {}",
+        "NewspeakNext class B extends S foo: x <-: > { || y || a } {} {}",
+        "NewspeakNext class B extends S foo: x <-: | { a. b } {} {}",
+        "NewspeakNext class B extends S foo: x <-: || { a. b } {} {}",
+        "NewspeakNext class B extends S foo: x <-: = { a. b } {} {}",
+        "NewspeakNext class B extends S foo: x <-: < y > { a. b } {} {}",
+        "NewspeakNext class B extends S foo: x < y > { a. b } {} {}",
+        "NewspeakNext class B[T] extends S foo: x < y > { a. b } {} {}",
+        "NewspeakNext class B x: a <T> -> <U> extends S foo: x < y > { a. b } {} {}",
+        "NewspeakNext class B extends S foo: <_> > { a. b } {} {}",
+        "NewspeakNext class B extends S foo: 1 = { a. b } {} {}",
+        "NewspeakNext class B extends S foo: (x) = {} {} {}",
+        "NewspeakNext class B extends S foo: {} = {} {} {}",
+        "NewspeakNext class B extends S foo: x <-: > { a. b } with M {} {} : {}",
+        "class B = S foo: x <-: > (y) ( ) ( )",
+        "class B = S foo: x <-: < y > (z) ( ) ( ) : ( )",
+        "class A = p = ( 1 ) ( x ) ( )",
+        "class A = p = ( ) ( )",
+    ];
+    let mut failures = Vec::new();
+    for head in heads {
+        assert!(
+            crate::parse_but_for_object_literal_gaps(head).is_some(),
+            "{head} is well formed"
+        );
+        failures.extend(placement_failures(head, head));
+        let wrapped = nested(head).expect("the class nests");
+        failures.extend(placement_failures(&format!("{head}, nested"), &wrapped));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The generated programs `parse` accepts under `directory`, sorted.
 fn accepted_programs(directory: &Path) -> Vec<(PathBuf, String)> {
     let mut paths = Vec::new();

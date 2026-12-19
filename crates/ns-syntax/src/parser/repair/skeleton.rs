@@ -56,14 +56,95 @@ pub(super) struct Pending {
     pub(super) top_level: bool,
     /// How many `=` the member level read since the class's head.
     pub(super) equals: u8,
-    /// How many pattern literals, `<_>`, the class's clauses hold open.
-    pub(super) patterns: usize,
-    /// The output's length right after the `>` that closed a pattern
-    /// literal of a clause last: an operand ends there.
-    pub(super) pattern_closed: Option<usize>,
+    /// The pattern literals of the class's clauses, over the output.
+    pub(super) patterns: ClausePatterns,
     /// The parts of the class's head (`ClassHead`) while its state is
     /// `ClassState::Head`.
     pub(super) head: ClassHead,
+}
+
+/// How a class's superclass clause and mixin applications read `<` and
+/// `>` -- the one reading of both the pass and the module's groups
+/// (`RootGroups::find`), each over its own positions: a `<` where an
+/// operand is expected -- not after one, nor after the `<-:` that begins
+/// an asynchronous message -- opens a pattern literal, `<_>`, and a `>`,
+/// or Newspeak3's leading `>`s of a binary selector, closes the ones open
+/// (`r[syntax.closing-angle]`), the operand ending there where the token
+/// is `>`s alone; every other is an operator, Newspeak3's `<` and `>` in
+/// the run of special tokens touching a `||` among them, `||<`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) struct ClausePatterns {
+    /// How many pattern literals are open.
+    pub(super) open: usize,
+    /// The reader's position right after the `>` that closed a pattern
+    /// literal last: an operand ends there.
+    closed: Option<usize>,
+    /// The input position after Newspeak3's run of special tokens
+    /// touching a `||`, which is the `||`'s operator.
+    operator_until: usize,
+}
+
+impl ClausePatterns {
+    /// Whether an operand ends right before the reader's `position`,
+    /// `previous` the kind of the token before it: a `>` only where it
+    /// closed a pattern literal, a name, a literal or a closer otherwise.
+    pub(super) fn operand_ended(&self, position: usize, previous: Option<TokenKind>) -> bool {
+        self.closed == Some(position) || previous.is_some_and(super::evidence::ends_operand)
+    }
+
+    /// Whether the input position `index` lies in Newspeak3's run of
+    /// special tokens touching a `||` after it, the `||`'s operator.
+    pub(super) fn in_operator(&self, index: usize) -> bool {
+        index < self.operator_until
+    }
+
+    /// Reads the clause's token at the input position `index`, `previous`
+    /// the kind of the token before it and `position` the reader's
+    /// position of the token, `position + 1` the one after it.
+    pub(super) fn read(
+        &mut self,
+        heads: &mut Heads<'_>,
+        index: usize,
+        position: usize,
+        previous: Option<TokenKind>,
+        steps: &mut usize,
+    ) {
+        let kind = heads.kind(index);
+        if heads.dialect == Dialect::Newspeak3 {
+            if index < self.operator_until {
+                return;
+            }
+            if kind == TokenKind::DoubleBar {
+                self.operator_until = heads.touching_end(index + 1, steps);
+                return;
+            }
+        }
+        let operand = self.operand_ended(position, previous)
+            || previous == Some(TokenKind::EventualSendOperator);
+        // Newspeak3's leading `>`s of a binary selector close patterns, as
+        // they close types: `>>` two, `>=` one, its `=` the operator after
+        // the operand.
+        let (angles, whole) = match kind {
+            TokenKind::GreaterThan => (1, true),
+            TokenKind::BinarySelector if heads.dialect == Dialect::Newspeak3 => {
+                let text = heads.tokens[index].span.text(heads.source);
+                let angles = text.bytes().take_while(|byte| *byte == b'>').count();
+                (angles, angles == text.len())
+            }
+            _ => (0, false),
+        };
+        if kind == TokenKind::LessThan {
+            if !operand {
+                self.open = self.open.saturating_add(1);
+            }
+        } else if angles > 0 && self.open > 0 {
+            let closed = angles.min(self.open);
+            self.open -= closed;
+            if whole && closed == angles {
+                self.closed = Some(position + 1);
+            }
+        }
+    }
 }
 
 /// Where a class's head reads what: its name, type parameters, factory

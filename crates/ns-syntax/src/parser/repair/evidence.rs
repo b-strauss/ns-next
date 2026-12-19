@@ -616,8 +616,7 @@ impl Pass<'_> {
             state: super::skeleton::ClassState::AwaitInstanceSide,
             top_level,
             equals: 0,
-            patterns: 0,
-            pattern_closed: None,
+            patterns: super::skeleton::ClausePatterns::default(),
             head: super::skeleton::ClassHead::default(),
         });
     }
@@ -899,8 +898,7 @@ impl Pass<'_> {
                 state: super::skeleton::ClassState::Head,
                 top_level: false,
                 equals: 0,
-                patterns: 0,
-                pattern_closed: None,
+                patterns: super::skeleton::ClausePatterns::default(),
                 head,
             },
             start,

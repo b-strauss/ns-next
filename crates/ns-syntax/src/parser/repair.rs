@@ -39,7 +39,7 @@ use crate::span::Span;
 use crate::token::{Token, TokenKind};
 use evidence::{CodeClass, CodeClassPhase, Redirect, Summary};
 use free_closers::{FreeClosers, is_bracket_closer};
-use skeleton::{ClassHead, ClassState, Heads, Pending, Role};
+use skeleton::{ClassHead, ClassState, ClausePatterns, Heads, Pending, Role};
 
 /// Where the pass starts: at a module's level, or inside a side whose
 /// members are the tokens.
@@ -177,7 +177,6 @@ pub(crate) fn repair(
         end_span: end_token.span,
         steps,
         last_written: None,
-        operator_until: 0,
         #[cfg(test)]
         evidence: Vec::new(),
         #[cfg(test)]
@@ -240,15 +239,108 @@ impl RootGroups {
         // Whether the token before closes a group the walk counted, after
         // which a `>` is no operator.
         let mut after_counted = false;
+        // The module's class's head, read as the pass reads it
+        // (`Heads::class_head`) once its `class` and name are read: no
+        // group inside its pattern is one of its skeleton's, and its clause
+        // reads `<` and `>` as the pass does (`ClausePatterns`) up to its
+        // first counted group, where an operator is a binary one after an
+        // operand's end or after the `<-:` of an asynchronous message.
+        let mut heads = Heads::new(source, tokens, dialect);
+        let mut head: Option<ClassHead> = None;
+        let mut in_clause = false;
+        let mut patterns = ClausePatterns::default();
+        // The position after the clause's token read last as an operator,
+        // whose argument a group there is.
+        let mut operator_end: Option<usize> = None;
         let mut position = 0;
         while position < tokens.len() {
             *steps += 1;
             let kind = tokens[position].kind;
+            let previous = position.checked_sub(1).map(|before| tokens[before].kind);
+            if head.is_none()
+                && kind == TokenKind::Class
+                && crate::parser::is_name(heads.kind(position + 1))
+            {
+                let read = heads.class_head(position + 1, closers, steps);
+                in_clause = read.clause.is_some();
+                head = Some(read);
+            }
+            let clause = head
+                .and_then(|head| head.clause)
+                .is_some_and(|clause| in_clause && position >= clause);
+            if clause && Group::opened_by(kind).is_some() {
+                let closer = closers.partner(position)?;
+                let argument = operator_end == Some(position)
+                    || matches!(
+                        previous,
+                        Some(TokenKind::Keyword | TokenKind::BinarySelector)
+                    );
+                // A group inside a pattern literal is the literal's.
+                let counted = kind == body && !argument && patterns.open == 0;
+                if counted {
+                    groups.push((position, colon));
+                    colon = false;
+                    after_last = false;
+                    in_clause = false;
+                } else {
+                    after_last = true;
+                }
+                operator_angle = false;
+                after_counted = counted;
+                position = closer + 1;
+                continue;
+            }
+            if clause {
+                if Group::closed_by(kind).is_some() {
+                    return None;
+                }
+                if kind == TokenKind::Colon {
+                    colon = true;
+                    any_colon = true;
+                }
+                let operator = matches!(
+                    kind,
+                    TokenKind::LessThan
+                        | TokenKind::GreaterThan
+                        | TokenKind::Bar
+                        | TokenKind::DoubleBar
+                ) || (dialect == Dialect::NewspeakNext && kind == TokenKind::Equals);
+                // A `>` that closes a pattern literal ends an operand; any
+                // other after one, or after a `<-:`, is an operator, as is
+                // every token of Newspeak3's run touching a `||`.
+                let closes_pattern = kind == TokenKind::GreaterThan
+                    && patterns.open > 0
+                    && !patterns.in_operator(position);
+                if operator
+                    && !closes_pattern
+                    && (patterns.operand_ended(position, previous)
+                        || previous == Some(TokenKind::EventualSendOperator)
+                        || patterns.in_operator(position))
+                {
+                    operator_end = Some(position + 1);
+                }
+                if matches!(
+                    kind,
+                    TokenKind::LessThan
+                        | TokenKind::GreaterThan
+                        | TokenKind::BinarySelector
+                        | TokenKind::DoubleBar
+                ) {
+                    patterns.read(&mut heads, position, position, previous, steps);
+                }
+                operator_angle = false;
+                after_counted = false;
+                after_last = true;
+                position += 1;
+                continue;
+            }
             if Group::opened_by(kind).is_some() {
                 let closer = closers.partner(position)?;
                 // A group after a keyword or an operator is a superclass
-                // clause's argument.
-                let argument = operator_angle
+                // clause's argument, and one inside the class's pattern is
+                // no group of its skeleton.
+                let argument = head.is_some_and(|head| position < head.pattern_end)
+                    || operator_angle
                     || position > 0
                         && matches!(
                             tokens[position - 1].kind,
@@ -306,12 +398,14 @@ impl RootGroups {
             return None;
         }
         let (last, before_last) = *groups.last()?;
-        // One group that is empty or begins with a slot section is the
-        // header, as `parse` reads it, and the instance side is missing.
+        // One group that is empty or begins with a slot section -- a `|`,
+        // or a `||`, an empty or a simultaneous one -- is the header, as
+        // `parse` reads it, and the instance side is missing.
         if groups.len() == 1
-            && closers
-                .partner(last)
-                .is_some_and(|closer| closer == last + 1 || tokens[last + 1].kind == TokenKind::Bar)
+            && closers.partner(last).is_some_and(|closer| {
+                closer == last + 1
+                    || matches!(tokens[last + 1].kind, TokenKind::Bar | TokenKind::DoubleBar)
+            })
         {
             return None;
         }
@@ -696,10 +790,6 @@ struct Pass<'tokens> {
     group_classes: Vec<(usize, bool)>,
     /// The index of the lexer's token written last.
     last_written: Option<usize>,
-    /// The position after Newspeak3's run of special tokens touching a
-    /// `||` in a class's clause: one operator, `||<`, the parser reads
-    /// as it reads a binary pattern's (`Heads::touching_end`).
-    operator_until: usize,
 }
 
 impl Pass<'_> {
@@ -798,12 +888,12 @@ impl Pass<'_> {
                 self.emit(index);
             }
             TokenKind::LessThan => {
-                self.clause_angle(index, kind);
+                self.clause_angle(index);
                 self.type_opens(index);
                 self.emit(index);
             }
             TokenKind::GreaterThan => {
-                self.clause_angle(index, kind);
+                self.clause_angle(index);
                 self.type_closes(index, 1);
                 self.emit(index);
             }
@@ -812,12 +902,12 @@ impl Pass<'_> {
                 self.emit(index);
             }
             TokenKind::BinarySelector => {
-                self.clause_angle(index, kind);
+                self.clause_angle(index);
                 self.member_level_token(index, kind);
                 self.emit(index);
             }
             TokenKind::DoubleBar => {
-                self.clause_angle(index, kind);
+                self.clause_angle(index);
                 self.member_level_token(index, kind);
                 self.emit(index);
             }
@@ -1110,8 +1200,7 @@ impl Pass<'_> {
                 state: ClassState::Head,
                 top_level: role == Role::Root,
                 equals: 0,
-                patterns: 0,
-                pattern_closed: None,
+                patterns: ClausePatterns::default(),
                 head,
             });
             top.lazy = false;
@@ -1323,27 +1412,18 @@ impl Pass<'_> {
     }
 
     /// Whether an operand of the pending class's clause ends with the
-    /// token written last: a `>` only where it closed a pattern literal,
-    /// an operator otherwise.
+    /// token written last (`ClausePatterns::operand_ended`).
     fn clause_operand_ended(&self) -> bool {
-        let closed = self
-            .head_pending()
-            .and_then(|pending| pending.pattern_closed)
-            .is_some_and(|after| after == self.out.len());
-        closed
-            || self
-                .previous_kind()
-                .is_some_and(|kind| kind != TokenKind::GreaterThan && ends_operand(kind))
+        self.head_pending().is_some_and(|pending| {
+            pending
+                .patterns
+                .operand_ended(self.out.len(), self.previous_kind())
+        })
     }
 
-    /// A `<` or `>` in a clause of a class pending in its head: a `<` where
-    /// an operand is expected -- not after one, nor after the `<-:` that
-    /// begins an asynchronous message -- opens a pattern literal, `<_>`,
-    /// and a `>`, or Newspeak3's leading `>`s of a binary selector, closes
-    /// the ones open, the operand ending there where the token is `>`s
-    /// alone; every other is an operator, Newspeak3's `<` and `>` in the
-    /// run of special tokens touching a `||` among them, `||<`.
-    fn clause_angle(&mut self, index: usize, kind: TokenKind) {
+    /// A `<` or `>` in a clause of a class pending in its head, or a
+    /// Newspeak3 `||` beginning an operator, read by `ClausePatterns`.
+    fn clause_angle(&mut self, index: usize) {
         let Some(pending) = self.head_pending() else {
             return;
         };
@@ -1352,43 +1432,12 @@ impl Pass<'_> {
         {
             return;
         }
-        if self.dialect() == Dialect::Newspeak3 {
-            if index < self.operator_until {
-                return;
-            }
-            if kind == TokenKind::DoubleBar {
-                self.operator_until = self.heads.touching_end(index + 1, &mut self.steps);
-                return;
-            }
-        }
-        let operand = self.clause_operand_ended()
-            || self.previous_kind() == Some(TokenKind::EventualSendOperator);
-        // Newspeak3's leading `>`s of a binary selector close patterns, as
-        // they close types (`r[syntax.closing-angle]`): `>>` two, `>=` one,
-        // its `=` the operator after the operand.
-        let (angles, whole) = match kind {
-            TokenKind::GreaterThan => (1, true),
-            TokenKind::BinarySelector if self.dialect() == Dialect::Newspeak3 => {
-                let text = self.token(index).span.text(self.heads.source);
-                let angles = text.bytes().take_while(|byte| *byte == b'>').count();
-                (angles, angles == text.len())
-            }
-            _ => (0, false),
-        };
-        let after = self.out.len() + 1;
-        let Some(pending) = self.head_pending_mut() else {
-            return;
-        };
-        if kind == TokenKind::LessThan {
-            if !operand {
-                pending.patterns = pending.patterns.saturating_add(1);
-            }
-        } else if angles > 0 && pending.patterns > 0 {
-            let closed = angles.min(pending.patterns);
-            pending.patterns -= closed;
-            if whole && closed == angles {
-                pending.pattern_closed = Some(after);
-            }
+        let mut patterns = pending.patterns;
+        let written = self.out.len();
+        let previous = self.previous_kind();
+        patterns.read(&mut self.heads, index, written, previous, &mut self.steps);
+        if let Some(pending) = self.head_pending_mut() {
+            pending.patterns = patterns;
         }
     }
 
@@ -1531,8 +1580,7 @@ impl Pass<'_> {
                 state,
                 top_level: entry.top_level,
                 equals: 0,
-                patterns: 0,
-                pattern_closed: None,
+                patterns: ClausePatterns::default(),
                 head: ClassHead::default(),
             });
         }

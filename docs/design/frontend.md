@@ -1382,7 +1382,7 @@ finds an error, counted by the entry's own `editor_read` -- over every
 single deletion of a closer or a `.` in every module of
 the goldens and the corpus and over the adversarial shapes on which
 `the_pass_is_linear` holds R's own steps, 130,160 texts: at most 7.50
-steps per token on a shape and 6.96 on a deletion, below
+steps per token on a shape and 7.14 on a deletion, below
 `EDITOR_STEPS_PER_TOKEN`, the measured maximum rounded up to a power of
 two. It takes a minute without debug assertions, so it runs in the
 nextest profile `release-checks` (`.config/nextest.toml`), which
@@ -1477,17 +1477,24 @@ inside a member are the parser's.
   lazy slot's prefix and `::=` end a lazy slot that lost its `.`.
 - *The skeleton* (rule 3, §6). A header's opener is the first opener of
   the body bracket after the class head outside every group opened since
-  `class`. After the header's closer comes the instance side; after a
-  side's, a class side's `:` and opener, the end of input, or for a nested
-  class the enclosing side's closer or a member's head. A `:` and an
+  `class`, none inside its factory's pattern; in its superclass clause a
+  `<` where an operand is expected opens a pattern literal and a `>`
+  closes one, and every other `<` and `>` is an operator, as is a
+  binary operator after the `<-:` of an asynchronous message, a group
+  after an operator or a keyword its argument (`ClausePatterns`). The
+  module's class's groups are found by one walk over the module's level
+  before the pass, which reads the class's head so. After the header's
+  closer comes the instance side; after a side's, a class side's `:` and
+  opener, the end of input, or for a nested class the enclosing side's
+  closer or a member's head. A `:` and an
   opener begin the class side of the innermost class whose instance side
   is open; a class side holds methods only, so a class head or a lazy
   slot there closes it. Where the module's level ends with a closer of no
   group, a `:` and a group, the module's class's instance side lost its
   opener, and a synthetic one begins it after the header -- unless two
   groups follow, type parameters read past; and one group after the
-  class's clause that is empty or begins with `|` is the header, as
-  `parse` reads it.
+  class's clause that is empty or begins with `|` or `||` is the
+  header, as `parse` reads it.
 - *The end of input* (rule 4) closes every open group.
 
 R places every header, side and method body it opens, from its opener to
