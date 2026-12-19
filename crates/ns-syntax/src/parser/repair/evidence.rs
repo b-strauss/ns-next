@@ -209,9 +209,24 @@ impl Backward<'_> {
         }
     }
 
+    /// How many types the token at `index` closes where it is a return
+    /// type's `>` touching the `=` after it, Newspeak3's binary selector of
+    /// `>`s and one `=`, `>=` or `>>=`.
+    fn touching_angles(&self, index: usize) -> Option<usize> {
+        if self.kind(index) != TokenKind::BinarySelector {
+            return None;
+        }
+        let text = self.out[index].span.text(self.source);
+        (text.len() > 1 && text.trim_start_matches('>') == "=").then(|| text.len() - 1)
+    }
+
     /// The index of the `<` that opens the type whose last `>` is in the
     /// token at `last`, `depth` of the `>` in it closing; `None` where the
     /// walk meets a token no type holds or the group's opener first.
+    ///
+    /// Every token a walk back starts at -- an `=`, or a `>` touching one --
+    /// stops it, so no walk passes another's start and the walks of a whole
+    /// pass read each token a bounded number of times.
     fn type_start(&mut self, last: usize, depth: usize) -> Option<usize> {
         let mut depth = depth;
         let mut brackets = 0usize;
@@ -240,6 +255,7 @@ impl Backward<'_> {
                 | TokenKind::ColonColonEquals
                 | TokenKind::Class => return None,
                 TokenKind::Dot if brackets == 0 => return None,
+                _ if self.touching_angles(index).is_some() => return None,
                 _ => depth += self.closing_angles(index),
             }
         }
@@ -309,17 +325,10 @@ pub(super) fn newspeak3_head_start(
     };
     let equals = opener.checked_sub(1).filter(|equals| *equals > floor)?;
     // A return type's `>` touching the `=`, `^<T>= (`, is one token.
-    let touching = match walk.kind(equals) {
-        TokenKind::Equals => 0,
-        TokenKind::BinarySelector => {
-            let text = out[equals].span.text(source);
-            if text.starts_with('>') && text.trim_start_matches('>') == "=" {
-                text.len() - 1
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
+    let touching = if walk.kind(equals) == TokenKind::Equals {
+        0
+    } else {
+        walk.touching_angles(equals)?
     };
     let mut last = if touching > 0 {
         let angle = walk.type_start(equals, touching)?;

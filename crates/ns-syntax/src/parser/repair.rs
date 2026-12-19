@@ -1539,7 +1539,10 @@ impl Pass<'_> {
         let evidence = self
             .evidence
             .iter()
-            .map(|head| merged_out[(*head).min(merged_out.len() - 1)])
+            .map(|head| {
+                debug_assert!(*head < merged_out.len(), "evidence past the output");
+                merged_out[*head]
+            })
             .collect();
         Repaired {
             tokens,

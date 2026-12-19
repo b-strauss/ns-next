@@ -1307,7 +1307,24 @@ fn the_pass_is_linear() {
         "NewspeakNext\nclass A {{}} {{ {}",
         "method m { return 1 class B {} { method b { return 2 ".repeat(10_000)
     );
-    for source in [
+    // Every walk back stops at an earlier walk's start, an `=` or a
+    // return type's `>` touching it, or a run of groups after a touching
+    // `>=`, a `>` run, returns and typed patterns would walk back over every
+    // earlier group.
+    let walk_starts = [
+        ">= () ",
+        ">= ( | | ) ",
+        ">= ( . ) ",
+        ">>= () ",
+        "> = () ",
+        ">> = ( . ) ",
+        "^<A> = () ",
+        "^<A>= () ",
+        "a: x <T> = () ",
+        "+ y <T>= ( | | ) ",
+    ]
+    .map(|unit| format!("class A = () ( m = ( x {}", unit.repeat(4_000)));
+    for source in walk_starts.into_iter().chain([
         evidence_at_end,
         typed_patterns,
         closed_later,
@@ -1328,7 +1345,7 @@ fn the_pass_is_linear() {
         deep_classes,
         touching_bars,
         class_heads,
-    ] {
+    ]) {
         let (tokens, repaired) = run(&source);
         println!(
             "{:.2} steps per token: {}",
