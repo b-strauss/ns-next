@@ -1231,7 +1231,8 @@ after a side's opener -- does not take in the text inserted; and
 `Module::clear_comments` removes every attached comment, both by the one
 walk over a module's positions that `without_positions` takes
 (`positions.rs`), which destructures every node whole, so that a
-position a new field holds fails to compile until the walk visits it; `ns_syntax::attach_comments_for_editor` attaches a
+position a new field holds fails to compile until the walk visits it;
+`ns_syntax::attach_comments_for_editor` attaches a
 module's comments afresh over the lexer's tokens, as `parse_for_editor`
 attaches a refused source's.
 
@@ -1355,7 +1356,8 @@ closer, openers or closers alone, and 10,000 random tokens.
 `editor_work_per_token_stays_below_the_bound_on_every_damage` holds
 promise 4 -- the first read where the brackets balance, R, the parser
 over R's tokens and the read to the end where neither R nor the parser
-finds an error, counted by the entry's own `editor_read` -- over every single deletion of a closer or a `.` in every module of
+finds an error, counted by the entry's own `editor_read` -- over every
+single deletion of a closer or a `.` in every module of
 the goldens and the corpus and over the adversarial shapes on which
 `the_pass_is_linear` holds R's own steps, 130,160 texts: at most 7.50
 steps per token on a shape and 6.96 on a deletion, below
