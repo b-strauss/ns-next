@@ -19,7 +19,7 @@ The language server keeps each document's last accepted version and reparses onl
   - About three quarters of the causes lie in class heads (superclass clauses, mixin applications, type parameters), and matching the definition everywhere means writing the grammar's end and follow conditions a third time.
   - The parser alone refuses too late in the main Newspeak3 case (`m = ( ^1` above `n = ( ^2 )` is refused at the `^` inside `( ^2 )`); only R's member evidence gets it right.
 
-  So R is narrowed to the skeleton and the member evidence, and everything else is repaired by the parser where it refuses, inside R's member boundaries: linear, with no speculation, no budget and no memo. The promises below are tests, and they are the only things that count as defects. The reference (17.2) stays as a measuring instrument, not a gate. Option (c), 17.9, the `parse` identity, the definition and the deletion cost of 2 are unchanged.
+  So R is narrowed to the skeleton and the member evidence (including the four families of body- and side-end evidence ruled 2026-12-19, Task 17.5 review; see "R, the bracket-repair pass, narrowed"), and everything else is repaired by the parser where it refuses, inside R's member boundaries: linear, with no speculation, no budget and no memo. The promises below are tests, and they are the only things that count as defects. The reference (17.2) stays as a measuring instrument, not a gate. Option (c), 17.9, the `parse` identity, the definition and the deletion cost of 2 are unchanged.
 
 The plan carries the definition, R's rules, the parser's local repair and the promises below, since the report is not in the tree.
 
@@ -45,9 +45,18 @@ Let T be the lexer's token stream of a refused text.
 - Each method body's end, which is its member's boundary.
 - Member evidence (rule 2).
 
-R pairs every bracket so that it can find those groups. It writes no closer for a code group, and it drops no closer on a code group's account, except where one of its own decisions closes the groups above a skeleton group (a lift, a header's end, a class side's `:`, a class head on a class side, the end of input). Every other repair inside a member is the parser's.
+R pairs every bracket so that it can find those groups. It writes no closer for a code group, and it drops no closer on a code group's account, except where one of its own decisions closes the groups above a skeleton group (a lift, a header's end, a class side's `:`, a class head on a class side, the end of input). The four families below decide where a body or a side ends. Every other repair inside a member is the parser's.
 
-**Groups.** `(`…`)`, `[`…`]`, `{`…`}`, and an interpolation (`StringHead` opens, `StringMiddle` closes and opens the next, `StringTail` closes). `<`…`>` is no group. An interpolation's synthetic closer is a zero-width `StringTail`. Type annotations are tracked only so that a diagnostic can name a group inside one ("the block type", "the tuple type"); R closes nothing at a type's `>`.
+Ruled 2026-12-19, Task 17.5 review: deciding which opener has no partner, or which closer a body or side lacks, decides the skeleton, since R places a side's end from the bracket stack before the parser reads, and the parser would come too late. So four families of R's rules are skeleton evidence:
+
+- surplus openers in code;
+- the groups closed inside a type at its `>`;
+- the synthetic type `>`;
+- the synthetic body opener.
+
+Each family is a local token test that fires only where the bracket stack shows damage. It decides only where a body or a side ends. It uses no follow condition of the grammar beyond the token pair it reads, and it reads no class head.
+
+**Groups.** `(`…`)`, `[`…`]`, `{`…`}`, and an interpolation (`StringHead` opens, `StringMiddle` closes and opens the next, `StringTail` closes). `<`…`>` is no group. An interpolation's synthetic closer is a zero-width `StringTail`. Type annotations are tracked so that a diagnostic can name a group inside one ("the block type", "the tuple type"), and so that R closes a group left open inside a type at the type's `>` and writes a lost `>`, two of the four families above.
 
 **Output.** Emitted tokens go to `out`. A synthetic closer inserted before `out[index]` is recorded as `(index, token)` and merged when the pass ends (stable by index, then by the order recorded). Its span is `Span::new(end, end)`, where `end` is the end of `out[index - 1]` (0 at index 0). Recording an insertion behind the cursor is what lets a head be lifted after its group was read. Placements are recorded by `out` index too, and translated to indices of the merged tokens in `finish`.
 
@@ -185,7 +194,12 @@ Each is a test. Only a breach of one is a defect, and a disagreement with the re
 - Time linear in the source on the editor path: no speculation, no budget, no memo keyed by context, no depth-guard cut of a speculation. The parser's own `MAX_DEPTH` guard (`r[syntax.nesting-limit]`) stays.
 - Stack per nesting level on the editor path at most `parse`'s and below master's editor figure (9.8 KiB debug, 8.5 KiB release); every depth-128 shape of both dialects fits a 1 MiB thread in a debug build.
 - The fixed cases stay fixed (texts in `.superpowers/sdd/2026-12-15-0927-newspeaknext-syntax/task-17-rereview-2.md` and `crates/ns-syntax/tests/recovery.rs`).
-- The grammar is used where it lives, in the parser: R decides only the skeleton, method bodies' ends and member evidence, and no third copy of the grammar's end and follow conditions is written. The readings `frontend.md` lists as "left as it is" are consequences of R's rules and the parser's local repair; none is a special case in code.
+- The grammar is used where it lives, in the parser: R decides only the skeleton, method bodies' ends and member evidence, and no third copy of the grammar's end and follow conditions is written. Ruled 2026-12-19, Task 17.5 review: deciding which opener has no partner, or which closer a body or side lacks, decides the skeleton, since R places a side's end from the bracket stack before the parser reads, and the parser would come too late. So four families of R's rules are skeleton evidence:
+  - surplus openers in code;
+  - the groups closed inside a type at its `>`;
+  - the synthetic type `>`;
+  - the synthetic body opener.
+  Each family is a local token test that fires only where the bracket stack shows damage. It decides only where a body or a side ends. It uses no follow condition of the grammar beyond the token pair it reads, and it reads no class head. The readings `frontend.md` lists as "left as it is" are consequences of R's rules and the parser's local repair; none is a special case in code.
 - Not used: layout or indentation (option d), a second parser for the editor. The reference lives in the tests only.
 - `dump-syntax` and the formal model's differential stay on the pure `parse_for_editor`.
 - Names written out; every new test carries `// spec:` lines naming the rules it checks; inline modules are `indoc!`/`formatdoc!`; no new dependency (a test's random numbers come from a seeded SplitMix64 written in the test).

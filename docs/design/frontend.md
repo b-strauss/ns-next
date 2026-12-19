@@ -1248,8 +1248,15 @@ body's end, which bounds its member, and the end of input -- and, where
 a body's end depends on it, a few repairs inside code: it drops an
 opener no group can be (a surplus opener, below), closes a group open
 inside a type before the type's `>`, closes an interpolation the text
-never ends, and writes a synthetic body opener or a type's `>`. The
-other repairs inside a member are the parser's.
+never ends, and writes a synthetic body opener or a type's `>`. These
+are evidence for where a body or a side ends, and so part of the
+skeleton: R places a side's end from the bracket stack before the
+parser reads, so deciding which opener has no partner decides the
+skeleton, and the parser would decide it too late. Each is a local token
+test that fires only where the stack shows damage. It decides only a
+body's or a side's end, and it uses no follow condition of the grammar
+beyond the token pair it reads and no class head. The other repairs
+inside a member are the parser's.
 
 - *Groups* are `( )`, `[ ]`, `{ }` and an interpolation; a type's `< >`
   is none, but a group open inside a type when its last `>` is followed
