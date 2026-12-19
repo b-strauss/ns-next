@@ -137,6 +137,22 @@ pub struct Parser<'a> {
     /// which answers `parse`'s module where the source has no error and
     /// costs no recovery work where it has one.
     reads_without_relook: bool,
+    /// Whether the read stops at its first derivation failure, as the
+    /// editor's first read of a source does (`Parser::stopping_at_first_failure`):
+    /// it only decides whether the source is accepted, and a source with
+    /// an error is read again by the repair pass, so reading it on would
+    /// be spent for nothing.
+    stops_at_first_failure: bool,
+    /// The index among the diagnostics of the failure the read stopped
+    /// at, while it stands: the cursor is held at the end of input, so
+    /// that every production ends as at the end of a text. A restore that
+    /// discards the failure resumes the read where the checkpoint stood.
+    stopped_at: Option<usize>,
+    /// How many lookaheads are open (`Parser::begin_lookahead`): a
+    /// speculation that is always undone, whose answer must be the one a
+    /// read to the end gives, so that a failure inside one never stops
+    /// the read.
+    lookaheads: u32,
     /// The dialect the source is written in (`r[syntax.dialect]`): a
     /// module's, which the lexer decided before its first token
     /// (`lexer::dialect_of`, `r[lex.next.dialect]`), or the one a code body
@@ -320,6 +336,9 @@ impl<'a> Parser<'a> {
             plain_failures: Vec::new(),
             keeps_dropped_failure: false,
             reads_without_relook: false,
+            stops_at_first_failure: false,
+            stopped_at: None,
+            lookaheads: 0,
             dialect: Dialect::Newspeak3,
             expression_rule: "syntax.compilation-unit",
             closer_rule: "syntax.code-body",
@@ -792,6 +811,67 @@ impl<'a> Parser<'a> {
         self
     }
 
+    /// Makes the read stop at its first derivation failure
+    /// (`Parser::stops_at_first_failure`). Whether the source is accepted
+    /// is its answer: where no derivation failure stops it, it read the
+    /// source to the end as a read that does not stop would. Every
+    /// speculation keeps or undoes a failure by whether one occurred since
+    /// its checkpoint, which is the same in both reads, and the
+    /// speculations that decide otherwise are lookaheads, in which no
+    /// failure stops the read; so where the stopping read keeps a failure
+    /// the read to the end keeps it too.
+    pub(crate) fn stopping_at_first_failure(mut self) -> Parser<'a> {
+        self.stops_at_first_failure = true;
+        self
+    }
+
+    /// A checkpoint for a lookahead, which [`Parser::end_lookahead`] or,
+    /// for a skip whose cursor stays where it went,
+    /// [`Parser::end_skipped`] closes: inside one no failure stops the
+    /// read (`Parser::lookaheads`).
+    pub(super) fn begin_lookahead(&mut self) -> Checkpoint {
+        self.lookaheads += 1;
+        self.checkpoint()
+    }
+
+    /// Restores a lookahead's checkpoint and closes it.
+    pub(super) fn end_lookahead(&mut self, checkpoint: Checkpoint) {
+        self.lookaheads -= 1;
+        self.restore(checkpoint);
+    }
+
+    /// Drops what a skip begun with [`Parser::begin_lookahead`] refused,
+    /// the cursor left where the skip went, and closes it.
+    pub(super) fn end_skipped(&mut self, checkpoint: Checkpoint) {
+        self.lookaheads -= 1;
+        self.drop_diagnostics_since(checkpoint);
+    }
+
+    /// Moves the cursor back to `position` after a failure, to skip what
+    /// the failure left from there -- unless the read stopped at it, whose
+    /// cursor stays at the end of input.
+    pub(super) fn rewind_after_failure(&mut self, position: usize) {
+        if self.stopped_at.is_none() {
+            self.position = position;
+        }
+    }
+
+    /// Stops the read at the diagnostic just pushed, if it should
+    /// (`Parser::stops_at_first_failure`).
+    #[cold]
+    #[inline(never)]
+    fn stop_if_first_failure(&mut self) {
+        if self.stops_at_first_failure
+            && self.stopped_at.is_none()
+            && self.lookaheads == 0
+            && let Some(index) = self.diagnostics.len().checked_sub(1)
+            && !is_condition(&self.diagnostics[index])
+        {
+            self.stopped_at = Some(index);
+            self.position = self.tokens.len() - 1;
+        }
+    }
+
     /// Whether the parse never looks at a statement again: the editor's
     /// mode or a read `without_relook`.
     pub(super) fn reads_without_relook(&self) -> bool {
@@ -1120,6 +1200,9 @@ impl<'a> Parser<'a> {
     fn push_refusal(&mut self, span: crate::span::Span, message: &str, rule: &'static str) {
         self.diagnostics
             .push(Diagnostic::refusal(span, message.to_string(), rule));
+        if self.stops_at_first_failure {
+            self.stop_if_first_failure();
+        }
     }
 
     /// Whether the cursor is at a `>` that can close a type, a class's §6
@@ -1371,6 +1454,11 @@ impl<'a> Parser<'a> {
     /// Drop the diagnostics pushed since a [`Parser::checkpoint`], the
     /// cursor left where it is: what a skip read refuses nothing.
     pub(crate) fn drop_diagnostics_since(&mut self, checkpoint: Checkpoint) {
+        debug_assert!(
+            self.stopped_at
+                .is_none_or(|stopped_at| stopped_at < checkpoint.diagnostics),
+            "a skip whose refusals are dropped is a lookahead, in which no failure stops the read"
+        );
         self.diagnostics.truncate(checkpoint.diagnostics);
         while self
             .plain_failures
@@ -1450,6 +1538,15 @@ impl<'a> Parser<'a> {
             }
             editor.popped_closers.truncate(checkpoint.popped_closers);
             editor.skipped_closers.truncate(checkpoint.skipped_closers);
+        }
+        if let Some(stopped_at) = self.stopped_at {
+            if stopped_at >= checkpoint.diagnostics {
+                // The failure the read stopped at is undone: it reads on
+                // from the checkpoint, as the read to the end does.
+                self.stopped_at = None;
+            } else {
+                self.position = self.tokens.len() - 1;
+            }
         }
     }
 

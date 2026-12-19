@@ -196,14 +196,14 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
     }
     let dialect = lexer::dialect_of(source);
     let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    let (refusals, lexed) = match accepted_of(source, lexed, dialect) {
+    let mut lexed = match accepted_of(source, lexed, dialect, FirstRead::Stopping) {
         Ok(accepted) => return accepted,
-        Err(refused) => refused,
+        Err((_, lexed)) => lexed,
     };
     let repaired = repaired_parse(source, &lexed.tokens, dialect);
     let mut module = repaired.module;
     attach::attach_comments(&mut module, &repaired.tokens, &lexed.comments, source);
-    let mut diagnostics = lexed.diagnostics;
+    let mut diagnostics = lexed.diagnostics.clone();
     diagnostics.extend(merged_by_start(
         repaired.repair_diagnostics,
         repaired.parser_diagnostics,
@@ -211,9 +211,21 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
     // Where the text is ambiguous and R's skeleton follows a reading that
     // derives while the grammar's ordered choice takes one that does not,
     // the repaired parse finds no error: the refusals of the read without
-    // R stand, so that a text `parse` refuses always shows an error.
+    // R, read to the end now, stand, so that a text `parse` refuses always
+    // shows an error. The first read stopped at its first failure, since
+    // only this rare case needs its refusals.
     if !has_error(&diagnostics) {
-        diagnostics.extend(refusals);
+        match accepted_of(source, lexed, dialect, FirstRead::ToTheEnd) {
+            // The stopping read refuses only what the read to the end
+            // refuses (`Parser::stopping_at_first_failure`); were it ever
+            // otherwise, the source's accepted answer is still the one
+            // decision 16 gives.
+            Ok(accepted) => return accepted,
+            Err((refusals, given_back)) => {
+                diagnostics.extend(refusals);
+                lexed = given_back;
+            }
+        }
     }
     EditorParse {
         tokens: lexed.tokens,
@@ -232,16 +244,29 @@ pub fn accepted_for_editor(source: &str) -> Option<EditorParse> {
     }
     let dialect = lexer::dialect_of(source);
     let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    accepted_of(source, lexed, dialect).ok()
+    accepted_of(source, lexed, dialect, FirstRead::Stopping).ok()
+}
+
+/// How the editor's first read of a source reads one it refuses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstRead {
+    /// Stopping at the first failure, which decides that the source is
+    /// refused (`Parser::stopping_at_first_failure`); its refusals are
+    /// not the book's.
+    Stopping,
+    /// To the end, as `parse` reads, for the book's refusals.
+    ToTheEnd,
 }
 
 /// [`accepted_for_editor`] over the lexer's answer, or, where the source
 /// is refused, the parser's diagnostics -- none where the lexer refuses
-/// it -- and the lexer's answer given back.
+/// it, and no refusal of the book's where `read` stops -- and the lexer's
+/// answer given back.
 fn accepted_of(
     source: &str,
     lexed: lexer::Lexed,
     dialect: ast::Dialect,
+    read: FirstRead,
 ) -> Result<EditorParse, (Vec<Diagnostic>, lexer::Lexed)> {
     if has_error(&lexed.diagnostics) {
         return Err((Vec::new(), lexed));
@@ -264,9 +289,32 @@ fn accepted_of(
     let mut parser = parser::Parser::in_dialect(source, tokens, dialect)
         .keeping_dropped_failures()
         .without_relook();
+    if read == FirstRead::Stopping {
+        parser = parser.stopping_at_first_failure();
+    }
     let mut module = parser.parse_module();
     let exclusions = parser.take_exclusions();
     let (tokens, parser_diagnostics, splits) = parser.into_parts_and_splits();
+    // A debug build holds the stopping read to the read to the end: the
+    // same answer whether the source is accepted, and the same module
+    // where it is.
+    #[cfg(debug_assertions)]
+    if read == FirstRead::Stopping {
+        let mut to_the_end = parser::Parser::in_dialect(source, given.clone(), dialect)
+            .keeping_dropped_failures()
+            .without_relook();
+        let whole = to_the_end.parse_module();
+        let (_, whole_diagnostics) = to_the_end.into_parts();
+        debug_assert_eq!(
+            has_error(&parser_diagnostics),
+            has_error(&whole_diagnostics),
+            "the stopping read refuses exactly what the read to the end refuses"
+        );
+        debug_assert!(
+            has_error(&whole_diagnostics) || whole == module,
+            "where the source is accepted, the stopping read is the read to the end"
+        );
+    }
     if has_error(&parser_diagnostics) {
         let tokens = parser::unsplit(tokens, splits);
         #[cfg(debug_assertions)]
@@ -388,7 +436,7 @@ pub fn editor_edits(source: &str) -> Vec<EditorEdit> {
     }
     let dialect = lexer::dialect_of(source);
     let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    let lexed = match accepted_of(source, lexed, dialect) {
+    let lexed = match accepted_of(source, lexed, dialect, FirstRead::Stopping) {
         Ok(_) => return Vec::new(),
         Err((_, lexed)) => lexed,
     };

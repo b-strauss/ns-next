@@ -1135,8 +1135,14 @@ them.
   parser's, without the statements' re-look and the member starts inside
   a production that only an error makes it look for
   (`Parser::without_relook`), over the lexer's own tokens, whose splits
-  it undoes after (`parser::unsplit`). Any other source is read in two
-  more passes: the bracket-repair pass R over the lexer's tokens -- a lexer
+  it undoes after (`parser::unsplit`), and stopping at its first
+  derivation failure (`Parser::stopping_at_first_failure`): the cursor is
+  then held at the end of input, a speculation that undoes the failure
+  reads on from its checkpoint, and no failure inside a lookahead -- a
+  speculation always undone (`Parser::begin_lookahead`) -- stops it, so
+  that it refuses exactly what a read to the end refuses, which a debug
+  build checks at every call. Any other source is read in two more
+  passes: the bracket-repair pass R over the lexer's tokens -- a lexer
   error does not stop it, since the lexer answers a complete token stream
   beside its errors, an unterminated string or comment running to the end
   of the file -- then the parser in its editor mode over R's tokens and
@@ -1146,8 +1152,9 @@ them.
   first at one offset; a closer R wrote that the parser passed as one it
   had closed already, or that a real closer of the group's kind ended,
   takes its diagnostic with it, and where R and the parser report nothing
-  for a refused source the refusals of the parser's plain read are
-  added, so that the source still has an error (decision 16).
+  for a refused source the refusals of the parser's plain read, read to
+  the end this once, are added, so that the source still has an error
+  (decision 16).
   `ns_syntax::editor_edits` answers the edits the editor made, by gap in
   the lexer's tokens, which the measuring run compares.
 
@@ -1160,15 +1167,15 @@ performance cores, the sides alternating, six rounds for a clean text
 and three for a damaged one; each figure the median over the runs, its
 spread the runs' range. `parse` over every module under `corpus/`,
 `goldens/`, the core library and `benchmarks/` (977 sources, 8.3 MB)
-takes 138.9 ms (131.2 to 141.8) against 138.2 (131.3 to 146.3): level.
-`parse_for_editor` over the same sources, every one of which `parse`
-accepts, takes 133.5 ms (127.0 to 137.6) against 136.5 (130.4 to 141.4).
-Over a seeded sample of 500 of those modules each with one closer
-deleted (53 MB, a whole module each), it takes 1,524 ms (1,493 to 1,560)
-against 910 (905 to 947): a refused source is read three times -- the
-first read, which runs to the end as `parse` does, about 680 ms; R; and
-the parser over R's tokens, about as long as the first read -- where
-ecd532dc read it once with the old recovery's speculation. Only a
+takes 131.6 ms (131.1 to 134.9) against 130.9 (129.7 to 133.6), within
+the spread the layouts give one tree. `parse_for_editor` over the same
+sources, every one of which `parse` accepts, takes 127.4 ms (126.7 to
+128.0) against 130.5 (129.8 to 131.8). Over a seeded sample of 500 of
+those modules each with one closer deleted (53 MB, a whole module each),
+it takes 1,309 ms (1,306 to 1,321) against 910 (880 to 916): the lexer
+takes 87 ms of it, the first read, up to the deleted closer, about
+290, and R and the parser over R's tokens about 930, where ecd532dc
+read the source once with the old recovery's speculation. Only a
 source with an error pays for R and the second read.
 
 Every diagnostic either entry answers names the rule of the book that
@@ -1590,7 +1597,8 @@ placements.
    costliest level, each passing through the method's statement and its
    speculative member parse as well: 7.7 KiB of the stack a level in a
    debug build and 7.2 in a release build, in either dialect, so that 128
-   such levels fit a 1 MiB thread, taking at most 961 KiB. The editor
+   such levels take about 1 MiB of a debug build's stack, at the edge of
+   a 1 MiB thread, which `parse` is not held to. The editor
    reads that text as nested classes, R closing each method before the
    class after it, at 3.8 KiB a level and 3.7. Every other shape --
    nested classes, parentheses, blocks, closures, tuples, classes in

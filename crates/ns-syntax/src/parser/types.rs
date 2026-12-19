@@ -40,7 +40,7 @@ impl<'a> Parser<'a> {
         let Some((expression, _)) = parsed else {
             // Skipped from the start, so that each group the refused part
             // opened is skipped whole.
-            self.position = inside;
+            self.rewind_after_failure(inside);
             self.skip_rest_of_type();
             return None;
         };
@@ -481,7 +481,7 @@ impl<'a> Parser<'a> {
         let inside = self.position + 1;
         let arguments = self.parse_type_arguments();
         if arguments.is_none() {
-            self.position = inside;
+            self.rewind_after_failure(inside);
             self.skip_rest_of_brackets();
         }
         arguments
@@ -628,14 +628,14 @@ impl<'a> Parser<'a> {
         };
         if self.at_kind(TokenKind::LeftBracket) {
             let start = self.current().span;
-            let skipped = self.checkpoint();
-            let bracketed = self.parse_bracketed_type_parameters();
             if angled.is_some() {
                 // `classTypeParameters` is optional once: after `<[K]>` no
                 // message pattern begins at the `[` and the declaration's
                 // `"="^syntax.class-declaration` throws there, before
                 // anything in the second list is read.
-                self.drop_diagnostics_since(skipped);
+                let skipped = self.begin_lookahead();
+                let _ = self.parse_bracketed_type_parameters();
+                self.end_skipped(skipped);
                 self.push_refusal(
                     start.merge(self.previous_span()),
                     &format!(
@@ -647,7 +647,7 @@ impl<'a> Parser<'a> {
                         .rule_of("syntax.class-declaration", "syntax.next.class-declaration"),
                 );
             } else {
-                return Some(bracketed);
+                return Some(self.parse_bracketed_type_parameters());
             }
         }
         angled
@@ -802,7 +802,7 @@ impl<'a> Parser<'a> {
             match self.parse_where_entry() {
                 Some(entry) => entries.push(entry),
                 None => {
-                    self.position = entry_start;
+                    self.rewind_after_failure(entry_start);
                     self.skip_rest_of_where_clause();
                     return Some(WhereClause {
                         entries,
@@ -1115,12 +1115,12 @@ impl<'a> Parser<'a> {
         if !(self.at_name() && self.peek2() == TokenKind::LeftBracket) {
             return false;
         }
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         self.bump();
         let matched = self.parse_type_arguments().is_some()
             && self.first_derivation_failure_since(checkpoint).is_none()
             && self.at_kind(TokenKind::Colon);
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         matched
     }
 
@@ -1132,11 +1132,11 @@ impl<'a> Parser<'a> {
         if !(self.at_name() && self.peek2() == TokenKind::LeftBracket) {
             return false;
         }
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         self.bump();
         let throws = self.parse_type_arguments().is_none()
             || self.first_derivation_failure_since(checkpoint).is_some();
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         throws
     }
 
@@ -1154,13 +1154,13 @@ impl<'a> Parser<'a> {
         if !(self.at_name() && self.peek2() == TokenKind::LeftBracket) {
             return None;
         }
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         self.bump();
         let _ = self.parse_type_arguments();
         let refusal = self
             .first_derivation_failure(checkpoint)
             .filter(|diagnostic| diagnostic.rule != TYPE);
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         refusal
     }
 

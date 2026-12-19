@@ -723,9 +723,9 @@ impl<'a> Parser<'a> {
                 // anything after it is read: the refusal comes first, and
                 // the type, skipped, refuses nothing of its own.
                 let start = self.current().span;
-                let skipped = self.checkpoint();
+                let skipped = self.begin_lookahead();
                 let _ = self.take_type();
-                self.drop_diagnostics_since(skipped);
+                self.end_skipped(skipped);
                 let written = match self.dialect {
                     Dialect::Newspeak3 => "`^<Type>`",
                     Dialect::NewspeakNext => "`-> <Type>`",
@@ -1372,12 +1372,12 @@ impl<'a> Parser<'a> {
     /// refusal, the labeled choice's p1 (`r[syntax.peg]`).
     fn parse_class_with_written_factory(&mut self, head: Box<ClassHead>) -> Box<ClassDeclaration> {
         let first = self.current();
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let (pattern, _) = self.parse_message_pattern();
         let failure = self.first_failure_throws(checkpoint);
         let consumed = self.position != checkpoint.position;
         let equals_follows = self.at_kind(TokenKind::Equals);
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         let throws = failure == Some(true);
         if throws || (pattern.is_some() && failure.is_none() && equals_follows) {
             return self.parse_class_declaration_rest(head, true);
@@ -1453,7 +1453,7 @@ impl<'a> Parser<'a> {
     /// Object new ( ... ) ( ... )`, whose `= Object` could begin a factory,
     /// is read once, without one. Nothing is kept.
     fn factory_reading_head(&mut self) -> FactoryHead {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let _ = self.parse_message_pattern();
         let outcome = if let Some(throws) = self.first_failure_throws(checkpoint) {
             if throws {
@@ -1479,7 +1479,7 @@ impl<'a> Parser<'a> {
                 FactoryHead::Throws
             }
         };
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         outcome
     }
 
@@ -2733,7 +2733,7 @@ impl<'a> Parser<'a> {
     /// slot's refusal stands, as the labeled choice `lazySlot /{L} method`
     /// decides.
     fn at_lazy_slot(&mut self) -> bool {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let matched = self.lazy_slot_modifiers().is_some()
             && self.at_name()
             && {
@@ -2747,7 +2747,7 @@ impl<'a> Parser<'a> {
                 self.first_derivation_failure_since(before).is_none()
             }
             && self.at_kind(TokenKind::Dot);
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         matched
     }
 
@@ -2760,9 +2760,9 @@ impl<'a> Parser<'a> {
     /// recovery makes while its work budget lasts -- and one of the two
     /// recovery still finds once the budget is spent.
     fn at_lazy_slot_prefix(&mut self) -> bool {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let matched = self.lazy_slot_modifiers().is_some() && self.at_name();
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         matched
     }
 
@@ -2936,12 +2936,12 @@ impl<'a> Parser<'a> {
     /// it a method does, whatever its pattern does, but for a recovery's
     /// member start, which asks the pattern and the `{` to derive too.
     fn method_head(&mut self, throwing_counts: bool) -> bool {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         self.parse_access_modifier();
         if self.dialect == Dialect::NewspeakNext {
             let word = self.eat_method_word();
             if !word || throwing_counts {
-                self.restore(checkpoint);
+                self.end_lookahead(checkpoint);
                 return word;
             }
         }
@@ -2960,7 +2960,7 @@ impl<'a> Parser<'a> {
                     }
             }
         };
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         is_method
     }
 }

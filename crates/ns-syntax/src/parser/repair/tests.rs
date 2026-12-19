@@ -2179,3 +2179,82 @@ fn on_a_well_formed_module_every_evidence_is_a_member_and_nothing_changes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(checked > 200, "the nested modules are checked");
 }
+
+/// Whether the editor's first read, which stops at its first derivation
+/// failure, refuses `source` exactly where the read to the end does, and
+/// reads the same module where neither refuses it.
+fn stopping_read_agrees(source: &str) -> bool {
+    let dialect = dialect_of(source);
+    let (tokens, _) = Lexer::new(source, dialect).run();
+    let read = |stopping: bool| {
+        let mut parser = crate::parser::Parser::in_dialect(source, tokens.clone(), dialect)
+            .keeping_dropped_failures()
+            .without_relook();
+        if stopping {
+            parser = parser.stopping_at_first_failure();
+        }
+        let module = parser.parse_module();
+        let (_, diagnostics) = parser.into_parts();
+        (module, crate::has_error(&diagnostics))
+    };
+    let (stopped_module, stopped_refuses) = read(true);
+    let (whole_module, whole_refuses) = read(false);
+    stopped_refuses == whole_refuses && (whole_refuses || stopped_module == whole_module)
+}
+
+/// The editor's first read stops at its first derivation failure, and
+/// still refuses exactly what a read to the end refuses -- decision 16
+/// rests on it -- over every module of the goldens with any one token
+/// deleted, or with a closer or an opener inserted before any one token.
+// spec: syntax.compilation-unit
+// spec: syntax.peg
+#[test]
+fn the_stopping_read_refuses_exactly_what_the_read_to_the_end_refuses() {
+    let modules: Vec<PathBuf> = modules_under(&repository().join("goldens"));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let checked = std::sync::atomic::AtomicUsize::new(0);
+    let disagreements = std::sync::Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(path) =
+                    modules.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let source = std::fs::read_to_string(path).expect("the source reads");
+                    let (tokens, _) = Lexer::new(&source, dialect_of(&source)).run();
+                    for token in &tokens {
+                        let start = token.span.start as usize;
+                        let end = token.span.end as usize;
+                        let mut damaged = vec![format!("{} {}", &source[..start], &source[end..])];
+                        for inserted in [")", "]", "}", "(", "[", "{"] {
+                            damaged.push(format!(
+                                "{} {inserted} {}",
+                                &source[..start],
+                                &source[start..]
+                            ));
+                        }
+                        for text in damaged {
+                            checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if !stopping_read_agrees(&text) {
+                                disagreements
+                                    .lock()
+                                    .expect("the disagreements")
+                                    .push(format!("{} damaged at {start}", path.display()));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let disagreements = disagreements.into_inner().expect("the disagreements");
+    let checked = checked.into_inner();
+    assert!(checked > 100_000, "only {checked} texts were checked");
+    assert!(
+        disagreements.is_empty(),
+        "{} of {checked} texts disagree, among them {:?}",
+        disagreements.len(),
+        &disagreements[..disagreements.len().min(10)]
+    );
+}

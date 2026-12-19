@@ -1274,10 +1274,10 @@ impl<'a> Parser<'a> {
             // type arguments that do not derive throw their label
             // (`r[syntax.type]`), so that `<-: a [` is refused there, as `a
             // [` is, rather than read as no message at all.
-            let checkpoint = self.checkpoint();
+            let checkpoint = self.begin_lookahead();
             self.bump();
             let generic = self.at_generic_keyword() || self.at_throwing_type_arguments();
-            self.restore(checkpoint);
+            self.end_lookahead(checkpoint);
             return generic;
         }
         self.at_generic_keyword()
