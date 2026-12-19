@@ -443,6 +443,30 @@ Runs after Task 17.3 of the sub-plan `docs/superpowers/plans/2026-12-18-1501-edi
 - From 17b on, the sub-plan's Global Constraint that NewspeakNext's `parse` trees and first diagnostics stay unchanged is measured against 17b's last commit, not against 3757a98d or 17fc4cca.
 - The NewspeakNext fixed cases of 17.5 (`h01`, `x19`, `x01`, `x02`, the main case) stand in `recovery.rs` in 17b's syntax.
 
+### Task 17c: Parser benchmarks, `ns-next-analyzer bench-parse`
+
+Inserted 2026-12-19 at the user's request, after the sub-plan's Task 17.9. The user decided the form (option A over `criterion`/`divan` and a timed `parse-corpus`): a command of the analyzer's own, no new dependency, run on the release binary and nightly in the CI.
+
+**Files:**
+- Create: `crates/ns-analyzer/src/commands/bench_parse.rs` (or beside the analyzer's other commands, as they are laid out), its input sets and its report.
+- Modify: `crates/ns-analyzer/src/main.rs` (the subcommand), `.github/workflows/benchmarks.yml` (a step timing it on the runner after the release build), `.github/scripts/benchmark_summary.py` or a sibling script (its section of the run's summary), `docs/design/frontend.md` (a section "Benchmarks": the sets, the protocol, the last figures), `docs/design/editor-support.md` where the analyzer's commands are listed, `CLAUDE.md`'s `ns-analyzer` entry (the controller's edit, the command named).
+- Test: `crates/ns-analyzer/tests/bench_parse.rs`.
+
+**What it measures**, each a set of its own, one line each with the median, the minimum and maximum and the bytes per second:
+- `lex`: the lexer alone over every `.ns` under `corpus/`, `goldens/`, `crates/ns-runtime/core-library/` and `benchmarks/`;
+- `parse`: `parse` over the same files, the NewspeakNext ones among them counted apart (`parse-next`);
+- `long`: the `lean` group's long inputs written in memory as `xtask/src/long_inputs.rs` writes them -- a chain of 100,000 messages in each dialect, each depth-128 shape, the mebibyte literals and the split texts;
+- `editor-clean`: `parse_for_editor` over the accepted files;
+- `editor-damaged`: `parse_for_editor` over a fixed sample of single damages of those files, from a fixed seed, the same texts at every run.
+
+**Protocol** (`measuring-performance`): release build only, refused under debug assertions; each set repeated until a run takes at least about one second, a warm-up first, then a fixed number of runs, the median reported; `--set <name>` repeatable, `--runs <n>`, `--json <path>` writing the figures for the CI's summary and for comparing two trees.
+
+- [ ] **Step 1: Write the test**: on a small temporary directory of `.ns` files, `bench-parse --runs 1 --json <path>` writes one record per set with a positive median and the counts of files and bytes; a debug build's run is refused with exit status 2 unless a test-only switch allows it.
+- [ ] **Step 2: Implement** the command; its sets read their files once, before timing, and time no input/output.
+- [ ] **Step 3: Measure** once on the development machine, the figures written into `frontend.md`, "Benchmarks", with the commit and the machine's protocol.
+- [ ] **Step 4: CI**: `benchmarks.yml` times it after the release build, writes its section of the summary and keeps its JSON in the run's artifact, as the Are We Fast Yet scores are kept; a shared runner's figures show a large regression, never a small change (`execution.md`, "Against Java and CPython").
+- [ ] **Step 5: Gates and commit**: `cargo xtask gates commit analyzer` (timeout 600000). Commit `feat(analyzer): bench-parse times the lexer, parse and the editor's parse over fixed sets`.
+
 ## Part C: what NewspeakNext means
 
 ### Task 18: `Object>>asString`
