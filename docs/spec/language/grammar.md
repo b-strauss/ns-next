@@ -530,7 +530,7 @@ its level is entered
 ([`syntax.nesting-limit`](#r-syntax.nesting-limit)). In NewspeakNext a
 method begins with the word `method` after its access modifier
 ([`syntax.next.method`](#r-syntax.next.method)), so that a member
-without the word, `foo { }`, `class { ^1 }` or `lazy { ^1 }`, is no
+without the word, `foo { }`, `class { return 1 }` or `lazy { return 1 }`, is no
 member and is refused where the side's `}` is expected.
 
 <!-- generated: syntax.instance-side -->
@@ -1156,8 +1156,11 @@ r[syntax.expression]
 An expression is any number of setter keywords followed by a send
 expression: `a:: b:: 3`. A setter keyword stands only at the head of an
 expression -- ``a setter send `name:: value` stands only at the start of
-an expression (§5.4.3)`` -- so `self foo:: 3` and `self foo; bar:: 3` are
-refused, and a setter keyword never begins a message pattern. Bracha
+an expression (§5.4.3)`` -- so `self foo:: 3` and `self foo; bar y:: 3`
+are refused under this rule, and a setter keyword never begins a message
+pattern. A setter keyword right after a cascade's `;`, `self foo; bar:: 3`,
+begins no cascade message and is refused under
+[`syntax.cascade`](#r-syntax.cascade), whose label meets it first. Bracha
 §5.4.3 writes one optional setter keyword, yet gives as its rationale "to
 enable chaining of setter sends, e.g., `w::x::y`"; the chain is accepted.
 
@@ -1818,15 +1821,15 @@ expression.
 
 `return` with no receiver before it is always the word, never a send's
 name: a generic keyword sent to the implicit receiver is
-`implicitKeywordMessage`'s, whose name is no reserved word, so that
+`implicitKeywordMessage`'s, whose name is not `return`, so that
 `return[Integer]: 3` at a statement's start is a return of the tuple
 `[Integer]`, refused at the `:` where the method's `}` is expected, and
 `(return[Integer]: 3)`, `x:: return[Integer]: 3` and
 `<-: return[Integer]: 3` are refused where their expression is
 expected, `return` no primary
-([`syntax.primary`](#r-syntax.primary)). Nor does any other reserved
-word name such a send: `self[Integer]: 3` reads `self` and its type
-arguments as a primary. A binary operator before `return` begins no
+([`syntax.primary`](#r-syntax.primary)). `return` alone is excluded:
+the other reserved words name such a send as in Newspeak3,
+`self[Integer]: 3` sending `self:` to the implicit receiver. A binary operator before `return` begins no
 binary message, `return` beginning no operand: `a - return` ends its
 messages before the `-`, refused where the statement's end is expected,
 as `a - )` is. After a receiver the word is a
@@ -1838,13 +1841,13 @@ the implicit receiver.
 ```text
 implicitKeywordMessage → ["<-:"] implicitGenericKeyword keywordArgument (keyword keywordArgument)*
                        | ["<-:"] (keyword primary unaryMessage* binaryMessage*)+
-implicitGenericKeyword → (name but not reservedWord) typeArguments ":"
+implicitGenericKeyword → (name but not "return") typeArguments ":"
 ```
 
 ```text
 implicitKeywordMessage ← ["<-:"] implicitGenericKeyword keywordArgument (keyword keywordArgument)*
                        | ["<-:"] (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
-implicitGenericKeyword ← (name but not reservedWord) typeArguments ":"
+implicitGenericKeyword ← (name but not "return") typeArguments ":"
 ```
 <!-- end generated -->
 

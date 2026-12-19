@@ -370,7 +370,12 @@ asks for nothing to be decided (a long line left long).
     groups and a method's body in braces, no `=` between a method's
     pattern and its body, a closure in braces and a tuple in brackets
     (`r[syntax.next.class-body]`, `r[syntax.next.method]`,
-    `r[syntax.next.block]`, `r[syntax.next.tuple]`); a class header
+    `r[syntax.next.block]`, `r[syntax.next.tuple]`); a method's header
+    `[access] method pattern [-> <Type>] {`, the word `method` after the
+    access modifier and a space after it, and a return type after one
+    space, ` -> `, where rule 9 writes `^<Type>`
+    (`r[syntax.next.return-type]`); a return written `return ` and its
+    expression where Newspeak3 writes `^` (`r[syntax.next.return]`); a class header
     without `=`, `extends` where Newspeak3 writes `=` before the
     superclass clause and `with` where it writes `<:`, a class with no
     superclass clause written without either, and a header too long for
@@ -398,7 +403,8 @@ asks for nothing to be decided (a long line left long).
     holds, as `object`, its clauses as a class header's and its class
     body (`r[syntax.next.object-literal]`). A rule that names
     `(`, `[` or `{` names the bracket in that role, and a method's
-    opened-up body opens at the end of its pattern's line, `foo {`.
+    opened-up body opens at the end of its header's line,
+    `method foo {`.
     Whether two tokens touching would lex as one is asked in the
     module's dialect (`joins_cleanly`, `swallows`), and a closing `>`
     is never written against a `>` or anything else it would join, since

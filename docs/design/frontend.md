@@ -132,7 +132,24 @@ token `||`, the token at a section's start deciding its form with no
 second reading tried, and a `||` or a `|` where the other is expected
 refused, named as written (`Parser::expect_bar`,
 `Parser::expect_double_bar`; `r[syntax.next.vertical-bar]`,
-`r[syntax.next.slot-section]`). Where
+`r[syntax.next.slot-section]`). A NewspeakNext method begins with
+the contextual word `method` after its access modifier, a member
+without it no member, and the word a name everywhere else
+(`Parser::eat_method_word`; `r[syntax.next.method]`). A return is the
+word `return` and an expression (`Parser::at_return`;
+`r[syntax.next.return]`), and `return` is reserved as a name alone
+(`r[lex.next.reserved-words]`, `reserved_words`): no primary, slot,
+temporary, parameter or class is named so, no binary operator takes it
+as its operand (`Parser::at_binary_message`), and a generic keyword
+sent with no receiver before it never names it
+(`Parser::at_implicit_keyword_message`), so that `return[T]: x` begins
+a return, while after a receiver it is a selector -- `e return`,
+`self return[T]: x` -- and `return:` a keyword; the other reserved
+words name such a send as in Newspeak3. A return type is the arrow
+`->` and a type, after a method's or a factory's pattern
+(`Parser::take_return_type`; `r[syntax.next.return-type]`), and the
+lexer refuses a `^` outside strings and comments
+(`r[lex.next.caret-refused]`). Where
 the reference parser's optional parts give way to a closer's label --
 a block type's parameter type and result type, a tuple type's first
 element, a pattern keyword's value -- `parser/types.rs` and the
@@ -1189,8 +1206,8 @@ them, since an editor shows each where it stands.
    In NewspeakNext a member's body is no part of an expression -- no
    expression goes on at a `{` after a name or a selector -- so the
    half-typed body's statement ends before the member's `{` without an
-   error of its own: `^1` above `method second { ^2 }` reads
-   `^1 method second`, and `{` is where the statement fails. A statement that ends at a token
+   error of its own: `return 1` above `method second { return 2 }` reads
+   `return 1 method second`, and `{` is where the statement fails. A statement that ends at a token
    that neither ends it, a `.` or the body's close, nor starts a member
    takes that token as its first error (`Parser::unended_statement`), and
    the member holding it is found and the statement parsed again as at an

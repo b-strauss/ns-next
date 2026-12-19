@@ -315,8 +315,8 @@ def relationLookahead : Nonterminal → Lookahead
   | .clauseKeywordArgument => ⟨4494319772787539966, false⟩
   | .interpolation => ⟨18014398509481984, false⟩
   | .receiverClause => ⟨4467570832432037886, false⟩
-  | .implicitKeywordMessage => ⟨2161868559649705954, false⟩
-  | .implicitGenericKeyword => ⟨2161727822144573410, false⟩
+  | .implicitKeywordMessage => ⟨2161868559649734654, false⟩
+  | .implicitGenericKeyword => ⟨2161727822144602110, false⟩
 
 /-- What a derivation of each nonterminal may begin with in Newspeak3:
 the least solution of its alternatives alone (`dialectLookahead`). -/
@@ -404,8 +404,8 @@ def relationLookaheadNewspeak3 : Nonterminal → Lookahead
   | .clauseKeywordArgument => ⟨4476305374278057982, false⟩
   | .interpolation => ⟨18014398509481984, false⟩
   | .receiverClause => ⟨4467570831358296062, false⟩
-  | .implicitKeywordMessage => ⟨2161868559649705954, false⟩
-  | .implicitGenericKeyword => ⟨2161727822144573410, false⟩
+  | .implicitKeywordMessage => ⟨2161868559649734654, false⟩
+  | .implicitGenericKeyword => ⟨2161727822144602110, false⟩
 
 /-- What a derivation of each nonterminal may begin with in
 NewspeakNext: the least solution of its alternatives alone
@@ -494,8 +494,8 @@ def relationLookaheadNewspeakNext : Nonterminal → Lookahead
   | .clauseKeywordArgument => ⟨2188476763573846014, false⟩
   | .interpolation => ⟨18014398509481984, false⟩
   | .receiverClause => ⟨4467570832432037886, false⟩
-  | .implicitKeywordMessage => ⟨2161868559649705954, false⟩
-  | .implicitGenericKeyword => ⟨2161727822144573410, false⟩
+  | .implicitKeywordMessage => ⟨2161868559649734654, false⟩
+  | .implicitGenericKeyword => ⟨2161727822144602110, false⟩
 
 /-- What a derivation of each nonterminal may begin with in a dialect,
 computed once a dialect and checked closed under every constructor of

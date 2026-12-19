@@ -261,6 +261,14 @@ clause's message, where `with` begins the next mixin application
 def isNameButNotWith (token : GrammarToken) : Bool :=
   isName token && !(token.kind == .identifier && token.text == "with")
 
+/-- `name but not "return"`, the name of a NewspeakNext generic keyword
+sent with no receiver before it, where `return` begins a return
+(`r[syntax.next.return]`); the other reserved words name such a send as
+in Newspeak3. -/
+-- spec: syntax.next.return
+def isNameButNotReturn (token : GrammarToken) : Bool :=
+  isName token && !(token.kind == .identifier && token.text == "return")
+
 /-- An access modifier: `public`, `protected` or `private`
 (`r[syntax.access-modifier]`). -/
 -- spec: syntax.access-modifier
@@ -393,6 +401,9 @@ inductive Terminal where
   /-- A name but no word NewspeakNext reserves: NewspeakNext's
   primary's name. -/
   | nameButNotReservedNext
+  /-- A name but `return`: a NewspeakNext generic keyword sent with no
+  receiver before it. -/
+  | nameButNotReturn
   deriving DecidableEq, Repr
 
 /-- Whether a terminal of the class is the token as it stands, unsplit. -/
@@ -409,6 +420,7 @@ def Terminal.accepts : Terminal → GrammarToken → Bool
   | .expectedBar, token => token.kind == .bar
   | .nameButNotWith, token => TokenCondition.isNameButNotWith token
   | .nameButNotReservedNext, token => TokenCondition.isNameButNotReservedNext token
+  | .nameButNotReturn, token => TokenCondition.isNameButNotReturn token
 
 /-- The name a dialect's primary reads: Newspeak3's takes no word of the
 six it reserves, NewspeakNext's none of the seven, `return` among them
@@ -1751,13 +1763,13 @@ inductive Derives :
           [.many Item.keywordPart]) input rest children) :
       Derives dialect .implicitKeywordMessage input rest
         (.node .implicitKeywordMessage 1 children)
-  /-- `implicitGenericKeyword → (name but not reservedWord) typeArguments
+  /-- `implicitGenericKeyword → (name but not "return") typeArguments
   ":"`: with no receiver before it, `return` begins a return and no
   send (`r[syntax.next.return]`). -/
   | implicitGenericKeyword {dialect : Dialect} {input rest : List GrammarToken}
       {children : DerivationForest}
       (items : DerivesItems dialect
-        [.terminal .nameButNotReservedNext, .rule .typeArguments, .token .colon] input rest
+        [.terminal .nameButNotReturn, .rule .typeArguments, .token .colon] input rest
         children) :
       Derives dialect .implicitGenericKeyword input rest
         (.node .implicitGenericKeyword 0 children)

@@ -323,7 +323,7 @@ def GroupReadsAsItself (dialect : Dialect) (group : List Atom) : Prop :=
 
 -- The word group's proof grows with its words as the other groups'
 -- do: with NewspeakNext's `method` and `return` it passes the default
--- 200,000 heartbeats, so the limit stands at about twice that.
+-- 200,000 heartbeats, so the limit stands at two and a half times that.
 set_option maxHeartbeats 500000 in
 theorem wordAtoms_read_as_themselves : GroupReadsAsItself dialect wordAtoms :=
   ⟨by group_reads_at_end wordAtoms, by group_reads_before wordAtoms⟩

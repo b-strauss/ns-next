@@ -209,7 +209,9 @@ pub struct ClassDeclaration {
     /// The type parameters after the name, `<[K, V]>` or `[E <: Bound]`.
     pub type_parameters: Option<TypeParameters>,
     pub factory: Option<MessagePattern>, // absent form: `class C = Super (...)`
-    /// The factory's `^<Type>`, the caret left out.
+    /// The factory's return type, Newspeak3's `^<Type>` or NewspeakNext's
+    /// `-> <Type>` (`r[syntax.next.return-type]`), the caret or the arrow
+    /// left out.
     pub factory_return_type: Option<TypeAnnotation>,
     /// The factory's `where { ... }` clause.
     pub factory_where_clause: Option<WhereClause>,
@@ -462,7 +464,9 @@ pub enum SlotMutability {
 pub struct MethodDeclaration {
     pub access: Option<AccessModifier>,
     pub pattern: MessagePattern,
-    /// The `^<Type>` after the pattern, the caret left out.
+    /// The return type after the pattern, Newspeak3's `^<Type>` or
+    /// NewspeakNext's `-> <Type>` (`r[syntax.next.return-type]`), the caret
+    /// or the arrow left out.
     pub return_type: Option<TypeAnnotation>,
     /// The `where { ... }` clause after the pattern.
     pub where_clause: Option<WhereClause>,
@@ -527,7 +531,8 @@ pub struct Statement {
     /// The comments attached to the statement, in source order (the rule is
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,
-    /// From the statement's first token (`^` for a return) to its last,
+    /// From the statement's first token (for a return Newspeak3's `^` or
+    /// NewspeakNext's `return`, `r[syntax.next.return]`) to its last,
     /// the separating period excluded.
     pub span: Span,
 }
@@ -543,7 +548,7 @@ impl Statement {
     }
 
     /// A statement returning `expression`, spanning the expression: one
-    /// the compiler builds, which has no `^` in the source.
+    /// the compiler builds, which has no `^` or `return` in the source.
     pub fn of_return(expression: Expression) -> Statement {
         Statement {
             span: expression.span,
@@ -556,7 +561,7 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatementKind {
     Expression(Expression),
-    Return(Expression), // `^ expression`
+    Return(Expression), // `^ expression`, NewspeakNext's `return expression`
 }
 
 /// An expression: its shape, and what surrounds the shape in the source
@@ -599,7 +604,7 @@ pub struct Parenthesis {
 }
 
 /// A type, `<…>`, after a slot's, a temporary's or a parameter's name, or
-/// a return type's `^` (`r[syntax.type]`). Like every annotation it has no
+/// a return type's `^` or NewspeakNext's `->` (`r[syntax.type]`). Like every annotation it has no
 /// meaning (`r[syntax.type-annotation]`): the resolver and the compiler
 /// ignore it. Its `<` and `>` are own tokens of the node it annotates, so
 /// a comment around an annotation attaches as it does around a name; the

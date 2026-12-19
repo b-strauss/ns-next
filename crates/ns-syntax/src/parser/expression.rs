@@ -1126,12 +1126,12 @@ impl<'a> Parser<'a> {
                 type_arguments,
             });
         }
+        // A setter keyword right after the `;` begins none of the three
+        // messages, so the cascade's label refuses it before the
+        // expression's `!setterKeyword` is reached, as the reference
+        // parser does (`r[syntax.cascade]`).
         let token = self.current();
-        if token.kind == TokenKind::SetterKeyword {
-            self.refuse_setter_after_receiver();
-        } else {
-            self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
-        }
+        self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
         None
     }
 
@@ -1157,22 +1157,21 @@ impl<'a> Parser<'a> {
 
     /// Whether a keyword message sent to the implicit receiver starts
     /// here: in NewspeakNext, `implicitKeywordMessage`, whose generic
-    /// keyword is `name but not reservedWord`, so that `return[T]: x`
-    /// with no receiver before it is no send but a `return` the primary
-    /// refuses (`r[syntax.next.return]`), and `self[T]: x` reads `self`
-    /// as a primary; after a receiver, `self return[T]: x` sends
-    /// `return:`.
+    /// keyword is `name but not "return"`, so that `return[T]: x` with
+    /// no receiver before it is no send but a `return` the primary
+    /// refuses (`r[syntax.next.return]`); the other reserved words name
+    /// such a send as in Newspeak3, `self[T]: x` sending `self:`, and
+    /// after a receiver `self return[T]: x` sends `return:`.
     fn at_implicit_keyword_message(&mut self) -> bool {
         if self.dialect == Dialect::NewspeakNext {
             let offset = usize::from(self.at_kind(TokenKind::EventualSendOperator));
-            let names_reserved_word =
-                self.tokens
-                    .get(self.position + offset)
-                    .is_some_and(|token| {
-                        token.kind == TokenKind::Identifier
-                            && super::reserved_words(self.dialect).contains(&self.text(*token))
-                    });
-            if names_reserved_word {
+            let names_return = self
+                .tokens
+                .get(self.position + offset)
+                .is_some_and(|token| {
+                    token.kind == TokenKind::Identifier && self.text(*token) == "return"
+                });
+            if names_return {
                 return false;
             }
         }

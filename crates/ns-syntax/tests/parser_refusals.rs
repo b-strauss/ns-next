@@ -979,6 +979,7 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
 // spec: syntax.eventual-send
 // spec: syntax.where-clause
 // spec: syntax.lazy-slot
+// spec: syntax.cascade
 #[test]
 fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
     // `lazySlot /{L} method`: past `lazy` and a name the lazy slot throws,
@@ -1001,6 +1002,14 @@ fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
         &in_method("(at: 1 <-: put:)"),
         "expected a message after `<-:` (§5.6)",
         "syntax.eventual-send",
+    );
+    // A setter keyword right after a cascade's `;` begins no cascade
+    // message: the cascade's label refuses it before the expression's
+    // `!setterKeyword` is reached.
+    assert_refused(
+        &in_method("x foo; bar:: 1"),
+        "expected a message after `;`",
+        "syntax.cascade",
     );
     // `!setterKeyword^syntax.expression` ends a cascade too.
     assert_refused(
@@ -1995,12 +2004,9 @@ fn return_names_no_generic_keyword_without_a_receiver() {
 /// No binary operator takes `return` as its operand in NewspeakNext: the
 /// messages end before the operator, which is refused where the
 /// statement's end is expected, as before a `)`; a cascade's binary
-/// message so ended leaves the cascade without its message. A generic
-/// keyword with no receiver names no reserved word either: `self[T]: x`
-/// reads `self` with its type arguments as a primary.
+/// message so ended leaves the cascade without its message.
 // spec: syntax.next.return
 // spec: syntax.cascade
-// spec: syntax.reserved-word
 #[test]
 fn return_begins_no_operand() {
     assert_refused_at(
@@ -2015,8 +2021,26 @@ fn return_begins_no_operand() {
         "-",
         "syntax.cascade",
     );
+}
+
+/// Of NewspeakNext's reserved words only `return` names no generic
+/// keyword sent with no receiver: `self[T]: x`, `nil[T]: x` and the
+/// others are sends to the implicit receiver as in Newspeak3, while
+/// `return[T]: x` begins a return.
+// spec: syntax.next.return
+// spec: syntax.reserved-word
+// spec: syntax.implicit-keyword-send
+#[test]
+fn only_return_names_no_generic_keyword_without_a_receiver() {
+    for word in ["self", "super", "outer", "true", "false", "nil"] {
+        let source = in_next_class(&format!("method m {{ {word}[Integer]: 3 }}"));
+        assert!(
+            ns_syntax::parse(&source).is_ok(),
+            "{source:?} is a generic keyword send"
+        );
+    }
     assert_refused_at(
-        &in_next_class("method m { self[Integer]: 3 }"),
+        &in_next_class("method m { return[Integer]: 3 }"),
         "[Integer]",
         ":",
         "syntax.next.method",

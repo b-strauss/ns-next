@@ -288,8 +288,9 @@ impl<'a> Parser<'a> {
     /// member it swallowed, as at an error inside it. A NewspeakNext
     /// member's body is no part of an expression -- no expression goes on
     /// at a `{` after a name or a selector -- so a member below a
-    /// half-typed body ends the statement before its `{`, `^1` above
-    /// `second { ^2 }` reading `^1 second`, where Newspeak3's `= (` takes
+    /// half-typed body ends the statement before its `{`, `return 1`
+    /// above `method second { return 2 }` reading
+    /// `return 1 method second`, where Newspeak3's `= (` takes
     /// the member's body into the statement and meets the error inside it.
     /// The refusal is the one the body reports where it finds no member
     /// (`parse_code_body`), its message and the rule of the body's closer,
@@ -2267,10 +2268,6 @@ impl<'a> Parser<'a> {
             && kind_at(class_position + 1).is_some_and(super::is_name)
     }
 
-    /// Consumes the word `method` that begins a NewspeakNext method after
-    /// its access modifier (`r[syntax.next.method]`), and answers whether
-    /// it stood there; in Newspeak3, which writes no such word, it
-    /// consumes nothing and answers `true`.
     /// Whether a return statement begins here: Newspeak3's `^`,
     /// NewspeakNext's word `return` (`r[syntax.next.return]`).
     pub(super) fn at_return(&self) -> bool {
@@ -2282,6 +2279,10 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Consumes the word `method` that begins a NewspeakNext method after
+    /// its access modifier (`r[syntax.next.method]`), and answers whether
+    /// it stood there; in Newspeak3, which writes no such word, it
+    /// consumes nothing and answers `true`.
     fn eat_method_word(&mut self) -> bool {
         if self.dialect != Dialect::NewspeakNext {
             return true;

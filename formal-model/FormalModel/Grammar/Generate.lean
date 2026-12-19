@@ -278,6 +278,7 @@ def terminalAtoms (dialect : Dialect) : Terminal → List Atom
   | .nameButNotReserved => nameAtoms
   | .nameButNotWith => nameAtoms
   | .nameButNotReservedNext => nameAtoms
+  | .nameButNotReturn => nameAtoms
   | .accessModifier =>
     atomsOfKind .publicWord ++ atomsOfKind .protectedWord ++ atomsOfKind .privateWord
   | .string => atomsOfKind .singleQuotedString ++ atomsOfKind .doubleQuotedString

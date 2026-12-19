@@ -478,6 +478,7 @@ def terminalStarts : Terminal → ShapeSet
   | .expectedBar => kindShapes .bar ||| kindShapes .doubleBar
   | .nameButNotWith => nameShapes ^^^ 2 ^ identifierShape "with"
   | .nameButNotReservedNext => nameShapes ^^^ reservedShapes ^^^ 2 ^ identifierShape "return"
+  | .nameButNotReturn => nameShapes ^^^ 2 ^ identifierShape "return"
 
 theorem kindShapes_of_kind {token : GrammarToken} {kind : TokenKind} (same : token.kind = kind) :
     (kindShapes kind).has (shapeOf token) = true := by
@@ -554,6 +555,32 @@ theorem terminalStarts_of_accepts {terminal : Terminal} {token : GrammarToken}
       rcases accepted.2 with notIdentifier | notWith
       · simp [identifier] at notIdentifier
       · simp [text] at notWith
+  | nameButNotReturn =>
+    simp only [Terminal.accepts, TokenCondition.isNameButNotReturn, Bool.and_eq_true,
+      Bool.not_eq_true', Bool.and_eq_false_iff] at accepted
+    have name : nameShapes.has (shapeOf token) = true := by
+      have isName := accepted.1
+      simp only [TokenCondition.isName, Bool.or_eq_true, beq_iff_eq] at isName
+      simp only [nameShapes, ShapeSet.has_or, Bool.or_eq_true]
+      rcases isName with (((same | same) | same) | same) | same <;>
+        simp [kindShapes_of_kind same]
+    simp only [terminalStarts, ShapeSet.has_xor, name, ShapeSet.has_single]
+    cases returnShape : decide (identifierShape "return" = shapeOf token)
+    · rfl
+    · exfalso
+      simp only [decide_eq_true_eq] at returnShape
+      have small : shapeOf token = 61 := by rw [← returnShape]; decide
+      have identifier : token.kind = .identifier := by
+        have kindIs := kindOfShape_shapeOf token
+        rw [← kindIs, small]
+        decide
+      have shapeIs : shapeOf token = identifierShape token.text := by
+        simp [shapeOf, identifier]
+      have text := identifierShape_injective (word := "return") (by decide)
+        (shapeIs.symm.trans returnShape.symm)
+      rcases accepted.2 with notIdentifier | notReturn
+      · simp [identifier] at notIdentifier
+      · simp [text] at notReturn
   | nameButNotReservedNext =>
     -- A name none of the seven is a name none of the six, and not
     -- `return`, whose shape is its own.

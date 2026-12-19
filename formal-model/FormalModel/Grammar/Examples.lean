@@ -1573,6 +1573,94 @@ theorem next_modifier_after_word_is_no_member (rest : List GrammarToken)
   unfold nextModifierAfterWordTokens at derivation ⊢
   refute_derivation
 
+/-- The terminals of `return`. -/
+def nextReturnAloneTokens : List GrammarToken :=
+  [⟨.identifier, "return", 0, 6, false⟩,
+    ⟨.endOfInput, "", 6, 6, true⟩]
+
+/-- A NewspeakNext return needs its expression (`r[syntax.next.return]`):
+`return` alone is no code body, the word beginning no expression. -/
+-- spec: syntax.next.return
+theorem next_return_without_expression_refused (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody nextReturnAloneTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextReturnAloneTokens at derivation
+  refute_derivation
+
+/-- The terminals of `(return 1)`. -/
+def nextReturnInParenthesesTokens : List GrammarToken :=
+  [⟨.leftParenthesis, "(", 0, 1, false⟩,
+    ⟨.identifier, "return", 1, 7, true⟩,
+    ⟨.decimalNumber, "1", 8, 9, false⟩,
+    ⟨.rightParenthesis, ")", 9, 10, true⟩,
+    ⟨.endOfInput, "", 10, 10, true⟩]
+
+/-- `return` names nothing in NewspeakNext (`r[syntax.next.return]`,
+`r[syntax.primary]`): inside parentheses it begins no expression, so
+`(return 1)` is no code body. -/
+-- spec: syntax.next.return
+-- spec: syntax.primary
+theorem next_return_is_no_primary (tree : DerivationTree) :
+    ¬ Valid .newspeakNext .codeBody nextReturnInParenthesesTokens tree := by
+  rintro ⟨_, last, _, derivation, _⟩
+  unfold nextReturnInParenthesesTokens at derivation
+  refute_derivation
+
+/-- `return` is reserved as a name in NewspeakNext
+(`r[syntax.reserved-word]`): a temporary named `return`, `| return |`'s
+slot name, is refused, while Newspeak3 takes the name. -/
+-- spec: syntax.reserved-word
+-- spec: syntax.next.return
+theorem next_return_temporary_refused :
+    ¬ WellFormed .newspeakNext (node .slotName 0 [leaf ⟨.identifier, "return", 2, 8, false⟩]) ∧
+      WellFormed .newspeak3 (node .slotName 0 [leaf ⟨.identifier, "return", 2, 8, false⟩]) := by
+  refine ⟨?_, WellFormed.of_check (by decide) (by decide)⟩
+  rintro ⟨unrefused⟩
+  exact unrefused ⟨.reservedWord⟩ (.here (by decide))
+
+/-- The terminals of `method foo -> { }`. -/
+def nextArrowWithoutTypeTokens : List GrammarToken :=
+  [⟨.identifier, "method", 0, 6, false⟩,
+    ⟨.identifier, "foo", 7, 10, false⟩,
+    ⟨.binarySelector, "->", 11, 13, false⟩,
+    ⟨.leftBrace, "{", 14, 15, false⟩,
+    ⟨.rightBrace, "}", 16, 17, false⟩,
+    ⟨.endOfInput, "", 17, 17, true⟩]
+
+/-- A NewspeakNext return type is `->` and a type
+(`r[syntax.next.return-type]`): `method foo -> { }` is no member of an
+instance side, the arrow without its type. -/
+-- spec: syntax.next.return-type
+theorem next_arrow_without_type_is_no_member (rest : List GrammarToken)
+    (tree : DerivationTree)
+    (derivation : Derives .newspeakNext .instanceSide nextArrowWithoutTypeTokens rest tree) :
+    rest = nextArrowWithoutTypeTokens := by
+  unfold nextArrowWithoutTypeTokens at derivation ⊢
+  refute_derivation
+
+/-- The terminals of `method foo -><Integer> { }`. -/
+def nextArrowJoinedTokens : List GrammarToken :=
+  [⟨.identifier, "method", 0, 6, false⟩,
+    ⟨.identifier, "foo", 7, 10, false⟩,
+    ⟨.binarySelector, "-><", 11, 14, false⟩,
+    ⟨.identifier, "Integer", 14, 21, true⟩,
+    ⟨.greaterThan, ">", 21, 22, true⟩,
+    ⟨.leftBrace, "{", 23, 24, false⟩,
+    ⟨.rightBrace, "}", 25, 26, false⟩,
+    ⟨.endOfInput, "", 26, 26, true⟩]
+
+/-- `-><`, one binary selector, is no arrow
+(`r[syntax.next.return-type]`, `r[syntax.next.method]`):
+`method foo -><Integer> { }` is no member of an instance side. -/
+-- spec: syntax.next.return-type
+-- spec: syntax.next.method
+theorem next_arrow_joined_is_no_member (rest : List GrammarToken)
+    (tree : DerivationTree)
+    (derivation : Derives .newspeakNext .instanceSide nextArrowJoinedTokens rest tree) :
+    rest = nextArrowJoinedTokens := by
+  unfold nextArrowJoinedTokens at derivation ⊢
+  refute_derivation
+
 /-- The terminals of `[1 2]`. -/
 def nextTupleWithoutDotTokens : List GrammarToken :=
   [⟨.leftBracket, "[", 0, 1, false⟩,

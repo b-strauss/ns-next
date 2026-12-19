@@ -78,6 +78,8 @@ inductive LeafFits : Terminal → Fragment → Prop where
       LeafFits .nameButNotWith (.token kind text)
   | nameButNotReservedNext {kind : TokenKind} (text : String) (isName : NameKind kind) :
       LeafFits .nameButNotReservedNext (.token kind text)
+  | nameButNotReturn {kind : TokenKind} (text : String) (isName : NameKind kind) :
+      LeafFits .nameButNotReturn (.token kind text)
 
 /-- What a derived node of `nonterminal` means: the fragment of its
 shape, which the nodes above it read it as. The object literal's node,
@@ -259,9 +261,10 @@ theorem Matches.leafFits {terminal : Terminal} {input after : List GrammarToken}
       simp only [Terminal.accepts, beq_iff_eq] at accepted
       rw [accepted]
       exact .kind _ _
-    | name | nameButNotReserved | nameButNotWith | nameButNotReservedNext =>
+    | name | nameButNotReserved | nameButNotWith | nameButNotReservedNext | nameButNotReturn =>
       simp only [Terminal.accepts, TokenCondition.isNameButNotReserved,
         TokenCondition.isNameButNotWith, TokenCondition.isNameButNotReservedNext,
+        TokenCondition.isNameButNotReturn,
         TokenCondition.isName,
         Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at accepted
       first

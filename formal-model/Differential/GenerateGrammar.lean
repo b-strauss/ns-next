@@ -241,6 +241,7 @@ def terminalText : Terminal → String
   -- NewspeakNext's reserved words are seven, `return` among them
   -- (`lex.next.reserved-words`): its `reservedWord` is its own.
   | .nameButNotReservedNext => "(name but not reservedWord)"
+  | .nameButNotReturn => "(name but not \"return\")"
 
 /-- The predicates the PEG writes once and names, so that both blocks
 name them where they stand (`r[syntax.super]`). -/

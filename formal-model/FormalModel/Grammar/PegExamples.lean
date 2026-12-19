@@ -296,11 +296,11 @@ def nestedClasses (count : Nat) (member : String) : String :=
   .thrown .primary
 #guard module "NewspeakNext class A { } { method m { x:: return[Integer]: 3 } }" ==
   module "NewspeakNext class A { } { method m { x:: return } }"
--- `return` begins no binary operand, and no reserved word names a
--- generic keyword sent with no receiver.
+-- `return` begins no binary operand; the other reserved words name a
+-- generic keyword sent with no receiver, as in Newspeak3.
 #guard module "NewspeakNext class A { } { method m { a - return } }" == .thrown .nextMethod
-#guard module "NewspeakNext class A { } { method m { self[Integer]: 3 } }" ==
-  .thrown .nextMethod
+#guard ["self", "super", "outer", "true", "false", "nil"].all fun word =>
+  accepted s!"NewspeakNext class A \{ } \{ method m \{ {word}[Integer]: 3 } }"
 #guard module "NewspeakNext class A { } { method m: return { } }" == .thrown .reservedWord
 #guard module "NewspeakNext class A { | return = 1. | } { }" == .thrown .reservedWord
 #guard accepted "class A = () ( m = ( | return | return:: 1. ^return ) )"

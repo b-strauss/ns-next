@@ -381,8 +381,9 @@ Two decisions with the user on 2026-12-11:
   shape was renumbered (`headerWords`); NewspeakNext's primary reads a
   name that is none of its seven reserved words
   (`nameButNotReservedNext`), and a generic keyword sent to the implicit
-  receiver is `implicitKeywordMessage`'s, whose name is such a name too,
-  so that no NewspeakNext expression begins with `return`; the lockstep clause steps both sides where
+  receiver is `implicitKeywordMessage`'s, whose name is any but `return`
+  (`nameButNotReturn`), so that no NewspeakNext expression begins with
+  `return`; the lockstep clause steps both sides where
   a predicate meets a nonterminal it unfolds (`stepSide`), so that a
   type factor's `&"["`, whose block type's first shapes the one table
   over both dialects counts with the tuple type's, is settled by the

@@ -709,6 +709,12 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-232.ns`, `NewspeakNext class A {} { method method { return
   method } }`: `method` as a method's name and a name, accepted
   (`syntax.next.method`).
+- `modules/text-233.ns`, `class A = () ( m = ( x foo; bar:: 3 ) )`: a
+  setter keyword right after a cascade's `;` begins no cascade message,
+  refused under the cascade's label before the expression's
+  (`syntax.cascade`, `syntax.expression`).
+- `modules/text-234.ns`, `NewspeakNext class A {} { method m { x foo;
+  bar:: 3 } }`: the same in NewspeakNext (`syntax.cascade`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):

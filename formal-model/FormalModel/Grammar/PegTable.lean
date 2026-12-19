@@ -616,7 +616,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
           .star (.rule .unaryMessage), .star (.rule .binaryMessage)])]]
   | .implicitGenericKeyword =>
-    .sequence [.terminal .nameButNotReservedNext, .rule .typeArguments, .token .colon]
+    .sequence [.terminal .nameButNotReturn, .rule .typeArguments, .token .colon]
   | .binaryOperator =>
     .choice [.token .binarySelector, .token .equals, .token .lessThan, .token .greaterThan,
       .token .bar, .rule .doubleBarSelector]
