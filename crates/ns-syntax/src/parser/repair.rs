@@ -1438,8 +1438,9 @@ impl Pass<'_> {
             || (role == Role::Code
                 && parent.role == Role::Header
                 && Group::opened_by(self.body) == Some(group));
-        let object_group = !parent.in_object
-            && parent.object_pending
+        // Every literal's own group holds, a literal nested in another
+        // one's included.
+        let object_group = parent.object_pending
             && group == Group::Brace
             && self.dialect() == Dialect::NewspeakNext;
         let in_object = parent.in_object || object_group;

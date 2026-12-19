@@ -685,6 +685,28 @@ fn an_interpolation_left_open_closes_at_the_end() {
     assert_eq!(repaired.diagnostics[1].rule, "syntax.next.interpolation");
 }
 
+/// An object literal nested in another one holds its own members: where
+/// the inner literal's side lost its `}`, `method x` stays its member
+/// rather than lifting out of it to the outer literal, and the closers
+/// after it close the groups below as the text has them.
+// spec: syntax.next.object-literal
+// spec: syntax.next.method
+#[test]
+fn a_literal_nested_in_a_literal_holds_its_own_members() {
+    let source = indoc! {"
+        NewspeakNext
+        class A {} {
+          method m { return object { | s = object {} { method x { return 1 } . | } { method y { return 2 } } }
+        }
+    "};
+    let (tokens, _) = repaired(source);
+    assert_eq!(
+        tokens,
+        "NewspeakNext class A { } { method m { return object { | s = object { } \
+         { method x { return 1 } . | } { method y { return 2 } } } } ⟨}⟩"
+    );
+}
+
 /// A pass started in a side reads its tokens as the side's members: a
 /// closer of no group the tokens opened is surplus, a class's head on a
 /// class side ends nothing, and the end of the input closes the groups

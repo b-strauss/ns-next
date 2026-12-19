@@ -1245,17 +1245,24 @@ one diagnostic for each token it dropped or wrote, and its placements. It
 decides the skeleton -- a class's header, instance side and class side
 and which closer may end each, where a class side begins, each method
 body's end, which bounds its member, and the end of input -- and, where
-a body's end depends on it, a few repairs inside code: it drops an
-opener no group can be (a surplus opener, below), closes a group open
-inside a type before the type's `>`, closes an interpolation the text
-never ends, and writes a synthetic body opener or a type's `>`. These
-are evidence for where a body or a side ends, and so part of the
-skeleton: R places a side's end from the bracket stack before the
-parser reads, so deciding which opener has no partner decides the
-skeleton, and the parser would decide it too late. Each is a local token
-test that fires only where the stack shows damage. It decides only a
-body's or a side's end, and it uses no follow condition of the grammar
-beyond the token pair it reads and no class head. The other repairs
+a body's end depends on it, five families of repairs inside code:
+
+1. it drops an opener no group can be (a surplus opener, below);
+2. it closes a group open inside a type at the type's last `>`, where
+   the head's end follows;
+3. it writes a lost type `>`;
+4. it writes a lost body opener;
+5. it closes an interpolation the text never ends at a closer of a
+   group around it.
+
+These are evidence for where a body, a side or a group ends, and so
+part of the skeleton. R places a side's end from the bracket stack
+before the parser reads, so deciding which opener has no partner
+decides the skeleton, and the parser would decide it too late. Each is
+a local token test that fires only where the stack shows damage. It
+decides only a body's, a side's or a group's end, and it uses no follow
+condition of the grammar beyond the token pair it reads and no class
+head. The other repairs
 inside a member are the parser's.
 
 - *Groups* are `( )`, `[ ]`, `{ }` and an interpolation; a type's `< >`
@@ -1292,8 +1299,9 @@ inside a member are the parser's.
   shortest suffix before the `=` that can follow what stands before it --
   a joined `||=` or `||>` one selector, a `|` after a `||` and the
   closers read past the operator's too. A NewspeakNext object literal's
-  own group holds its members as a side does: a head at its level is its
-  member, and a certain head in a group inside it lifts to it. At a
+  own group holds its members as a side does, a literal nested in
+  another one's included: a head at its level is its member, and a
+  certain head in a group inside it lifts to the innermost literal. At a
   certain head the groups above
   the innermost entry that can hold a member close before it, where the
   text never closes them. A method's head followed by what only a body
