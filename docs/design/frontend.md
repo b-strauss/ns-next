@@ -1616,7 +1616,8 @@ placements.
    speculative member parse as well: 7.7 KiB of the stack a level in a
    debug build and 7.2 in a release build, in either dialect, so that 128
    such levels take about 1 MiB of a debug build's stack, at the edge of
-   a 1 MiB thread, which `parse` is not held to. The editor
+   a 1 MiB thread, a margin no test holds `parse` to yet (issue 432,
+   below). The editor
    reads that text as nested classes, R closing each method before the
    class after it, at 3.8 KiB a level and 3.7. Every other shape --
    nested classes, parentheses, blocks, closures, tuples, classes in
@@ -1715,4 +1716,7 @@ Module () (`;
 [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md),
 editor recovery can describe one token two ways at one span;
 [issue 348](../issues/0348-parse-for-editor-answer-to-source-too-long.md),
-`parse_for_editor`'s answer to a source too long for a span has no test.
+`parse_for_editor`'s answer to a source too long for a span has no test;
+[issue 432](../issues/0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md),
+`parse` takes about a mebibyte of a debug build's stack for 128 nested
+classes in open methods.
