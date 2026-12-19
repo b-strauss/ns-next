@@ -408,6 +408,40 @@ impl<'a> Parser<'a> {
         self
     }
 
+    /// [`Parser::reading_repaired_stream`] over R's tokens and placements
+    /// of a side's members standing alone (`repair::RepairStart::Side`):
+    /// no placement is the module's class's, so that a nested class among
+    /// the members is read as the nested class it is.
+    pub(crate) fn reading_repaired_side(self, placed: &[repair::Placed]) -> Parser<'a> {
+        let mut parser = self.reading_repaired_stream(placed);
+        if let Some(editor) = parser.editor.as_mut() {
+            editor.root_header = None;
+            editor.root_side = None;
+            editor.root_class_side = None;
+            editor.root_side_end = None;
+        }
+        parser
+    }
+
+    /// Makes the read start at `depth` levels of the depth guard
+    /// (`r[syntax.nesting-limit]`), as a side of a class nested `depth`
+    /// classes deep is read in its module: a region of its members nests
+    /// no deeper than the module would let it.
+    pub(crate) fn at_depth(mut self, depth: u32) -> Parser<'a> {
+        self.depth = depth;
+        self
+    }
+
+    /// The steps the parse took, which a test holds to a bound; none
+    /// outside a test, which counts none.
+    pub(crate) fn steps(&self) -> usize {
+        #[cfg(test)]
+        let steps = self.steps;
+        #[cfg(not(test))]
+        let steps = 0;
+        steps
+    }
+
     /// The closers skipped because no open group expects them.
     pub(crate) fn skipped_closers(&self) -> &[SkippedCloser] {
         self.editor

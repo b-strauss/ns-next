@@ -201,8 +201,8 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
         Err((_, lexed)) => lexed,
     };
     let repaired = repaired_parse(source, &lexed.tokens, dialect);
-    let mut module = repaired.module;
-    attach::attach_comments(&mut module, &repaired.tokens, &lexed.comments, source);
+    let mut module = repaired.read;
+    attach::attach_comments(&mut module, &lexed.tokens, &lexed.comments, source);
     let mut diagnostics = lexed.diagnostics.clone();
     diagnostics.extend(merged_by_start(
         repaired.repair_diagnostics,
@@ -400,24 +400,287 @@ fn accepted_of(
     })
 }
 
+/// What [`parse_members_for_editor`] answers: the members a region holds
+/// and its diagnostics.
+pub struct MembersParse {
+    pub members: Vec<ast::Member>,
+    /// The parser's diagnostics where the side's member loop accepts the
+    /// region; otherwise R's and the parser's merged by their start
+    /// offsets, R's first at one offset, and where neither refuses the
+    /// region the member loop's own refusals after them.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The members `region` of `source` holds, read as members of a side of
+/// `place` in `dialect` with the editor's recovery; `tokens` are the
+/// lexer's tokens of the whole `source`; spans are offsets into `source`.
+/// `depth` is how deep the side's class is nested in its module: 0 for
+/// the module's class, one more for each class it is a member of; the
+/// depth guard (`r[syntax.nesting-limit]`) starts there, so that the
+/// region nests no deeper than the module would let it. A side inside an
+/// object literal is not a region.
+///
+/// The language server's incremental entry reads the members an edit
+/// touched with it, keeping every other member of the last version
+/// [`parse`] accepted (`docs/design/editor-support.md`). The region's
+/// tokens are those that lie wholly inside it, followed by an end of
+/// input at its end, and they are read as [`parse_for_editor`] reads a
+/// module (`docs/design/frontend.md`, "Recovery"): where the side's member
+/// loop accepts them -- a first read stopping at its first failure, made
+/// where the brackets balance -- the answer is that loop's reading and no
+/// error; otherwise R, started in the side, places the members and the
+/// parser reads each placed member in its editor mode, and where neither
+/// reports an error the member loop's refusals, read to the end this
+/// once, are added, so that a region the loop refuses always shows one.
+/// Its comments are not attached: [`attach_comments_for_editor`] attaches
+/// a whole module's.
+pub fn parse_members_for_editor(
+    source: &str,
+    tokens: &[Token],
+    dialect: ast::Dialect,
+    region: Span,
+    place: ast::SidePlace,
+    depth: u32,
+) -> MembersParse {
+    members_for_editor(source, tokens, dialect, region, place, depth).parse
+}
+
+/// Attaches every comment of `comments` to the node it belongs to, as
+/// [`parse_for_editor`] does for a source with errors (`attach.rs`'s
+/// walk); `tokens` are `source`'s, as the lexer answers them.
+pub fn attach_comments_for_editor(
+    module: &mut Module,
+    tokens: &[Token],
+    comments: &[Comment],
+    source: &str,
+) {
+    attach::attach_comments(module, tokens, comments, source);
+}
+
+/// [`parse_members_for_editor`]'s answer, and in a test the steps it took.
+struct MembersRead {
+    parse: MembersParse,
+    /// The first read's, R's, the parser's over R's tokens and the read to
+    /// the end's, as `EDITOR_STEPS_PER_TOKEN` counts them.
+    #[cfg(test)]
+    steps: usize,
+}
+
+/// [`parse_members_for_editor`], counting its steps in a test.
+fn members_for_editor(
+    source: &str,
+    tokens: &[Token],
+    dialect: ast::Dialect,
+    region: Span,
+    place: ast::SidePlace,
+    depth: u32,
+) -> MembersRead {
+    let first = tokens.partition_point(|token| token.span.start < region.start);
+    let mut region_tokens: Vec<Token> = tokens[first..]
+        .iter()
+        .take_while(|token| token.kind != TokenKind::EndOfInput && token.span.end <= region.end)
+        .copied()
+        .collect();
+    region_tokens.push(Token {
+        kind: TokenKind::EndOfInput,
+        span: Span::new(region.end, region.end),
+    });
+    let mut steps = 0;
+    let region_tokens = match members_accepted(
+        source,
+        region_tokens,
+        dialect,
+        place,
+        depth,
+        FirstRead::Stopping,
+        &mut steps,
+    ) {
+        Ok(parse) => {
+            return MembersRead {
+                parse,
+                #[cfg(test)]
+                steps,
+            };
+        }
+        Err((_, given_back)) => given_back,
+    };
+    let repaired = repaired_read(
+        source,
+        &region_tokens,
+        dialect,
+        parser::repair::RepairStart::Side(place),
+        depth,
+        |parser| parser.parse_placed_side_members(place),
+    );
+    #[cfg(test)]
+    {
+        steps += repaired.steps;
+    }
+    let mut diagnostics = merged_by_start(repaired.repair_diagnostics, repaired.parser_diagnostics);
+    // As in `parse_for_editor`: where R's placements follow a reading the
+    // member loop does not take, the loop's refusals stand.
+    if !has_error(&diagnostics) {
+        match members_accepted(
+            source,
+            region_tokens,
+            dialect,
+            place,
+            depth,
+            FirstRead::ToTheEnd,
+            &mut steps,
+        ) {
+            // The stopping read refuses only what the read to the end
+            // refuses; were it ever otherwise, the loop's reading is
+            // still the answer decision 16 gives.
+            Ok(parse) => {
+                return MembersRead {
+                    parse,
+                    #[cfg(test)]
+                    steps,
+                };
+            }
+            Err((refusals, _)) => diagnostics.extend(refusals),
+        }
+    }
+    MembersRead {
+        parse: MembersParse {
+            members: repaired.read,
+            diagnostics,
+        },
+        #[cfg(test)]
+        steps,
+    }
+}
+
+/// The side's member loop over a region's `tokens`, as [`accepted_of`]
+/// reads a module: its members and diagnostics where it accepts them, or
+/// its refusals -- none where `read` stops, or where the brackets do not
+/// balance -- and the tokens given back.
+///
+/// The bracket scan holds for a region as for a module: members the loop
+/// accepts are the members of a module `parse` accepts, the class around
+/// them written in balanced brackets, so their tokens balance.
+fn members_accepted(
+    source: &str,
+    tokens: Vec<Token>,
+    dialect: ast::Dialect,
+    place: ast::SidePlace,
+    depth: u32,
+    read: FirstRead,
+    steps: &mut usize,
+) -> Result<MembersParse, (Vec<Diagnostic>, Vec<Token>)> {
+    if read == FirstRead::Stopping && !brackets_balance(&tokens) {
+        // A debug build reads it to the end, which refuses it.
+        #[cfg(debug_assertions)]
+        let tokens = {
+            let mut parser = parser::Parser::in_dialect(source, tokens.clone(), dialect)
+                .keeping_dropped_failures()
+                .without_relook()
+                .at_depth(depth);
+            drop(parser.parse_side_members(place));
+            let (_, diagnostics) = parser.into_parts();
+            assert!(
+                has_error(&diagnostics),
+                "members whose brackets do not balance are refused"
+            );
+            tokens
+        };
+        return Err((Vec::new(), tokens));
+    }
+    #[cfg(debug_assertions)]
+    let given = tokens.clone();
+    let mut parser = parser::Parser::in_dialect(source, tokens, dialect)
+        .keeping_dropped_failures()
+        .without_relook()
+        .at_depth(depth);
+    if read == FirstRead::Stopping {
+        parser = parser.stopping_at_first_failure();
+    }
+    let members = parser.parse_side_members(place);
+    *steps += parser.steps();
+    let (tokens, diagnostics, splits) = parser.into_parts_and_splits();
+    // A debug build holds the stopping read to the read to the end, as
+    // `accepted_of` does.
+    #[cfg(debug_assertions)]
+    if read == FirstRead::Stopping {
+        let mut to_the_end = parser::Parser::in_dialect(source, given.clone(), dialect)
+            .keeping_dropped_failures()
+            .without_relook()
+            .at_depth(depth);
+        let whole = to_the_end.parse_side_members(place);
+        let (_, whole_diagnostics) = to_the_end.into_parts();
+        debug_assert_eq!(
+            has_error(&diagnostics),
+            has_error(&whole_diagnostics),
+            "the stopping read refuses exactly what the read to the end refuses"
+        );
+        debug_assert!(
+            has_error(&whole_diagnostics) || whole == members,
+            "where the members are accepted, the stopping read is the read to the end"
+        );
+    }
+    if has_error(&diagnostics) {
+        let tokens = parser::unsplit(tokens, splits);
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            tokens == given,
+            "the parser's splits undo to the lexer's tokens"
+        );
+        return Err((diagnostics, tokens));
+    }
+    Ok(MembersParse {
+        members,
+        diagnostics,
+    })
+}
+
 /// What the editor's parse of a refused source reads: R's diagnostics, and
-/// the parser's module, tokens, diagnostics and skipped closers.
-struct RepairedParse {
-    module: Module,
+/// the parser's reading -- a module, or a side's members --, tokens,
+/// diagnostics and skipped closers.
+struct RepairedParse<Read> {
+    read: Read,
     tokens: Vec<Token>,
     repair_diagnostics: Vec<Diagnostic>,
     parser_diagnostics: Vec<Diagnostic>,
     skipped_closers: Vec<parser::SkippedCloser>,
+    /// R's steps and the parser's.
+    #[cfg(test)]
+    steps: usize,
 }
 
-/// R over the lexer's `tokens`, then the parser over R's tokens in the
-/// editor's mode.
-fn repaired_parse(source: &str, tokens: &[Token], dialect: ast::Dialect) -> RepairedParse {
-    let repaired =
-        parser::repair::repair(source, tokens, dialect, parser::repair::RepairStart::Module);
-    let mut parser = parser::Parser::in_dialect(source, repaired.tokens, dialect)
-        .reading_repaired_stream(&repaired.placed);
-    let module = parser.parse_module();
+/// R over the lexer's `tokens` of a module, then the parser over R's
+/// tokens in the editor's mode.
+fn repaired_parse(source: &str, tokens: &[Token], dialect: ast::Dialect) -> RepairedParse<Module> {
+    repaired_read(
+        source,
+        tokens,
+        dialect,
+        parser::repair::RepairStart::Module,
+        0,
+        |parser| parser.parse_module(),
+    )
+}
+
+/// R over `tokens`, started at `start`, then the parser over R's tokens
+/// in the editor's mode, its depth guard at `depth`, reading them with
+/// `read`.
+fn repaired_read<Read>(
+    source: &str,
+    tokens: &[Token],
+    dialect: ast::Dialect,
+    start: parser::repair::RepairStart,
+    depth: u32,
+    read: impl FnOnce(&mut parser::Parser) -> Read,
+) -> RepairedParse<Read> {
+    let repaired = parser::repair::repair(source, tokens, dialect, start);
+    let parser = parser::Parser::in_dialect(source, repaired.tokens, dialect).at_depth(depth);
+    let mut parser = match start {
+        parser::repair::RepairStart::Module => parser.reading_repaired_stream(&repaired.placed),
+        parser::repair::RepairStart::Side(_) => parser.reading_repaired_side(&repaired.placed),
+    };
+    let read = read(&mut parser);
+    #[cfg(test)]
+    let steps = repaired.steps + parser.steps();
     let skipped_closers = parser.skipped_closers().to_vec();
     let (tokens, parser_diagnostics) = parser.into_parts();
     // A closer R wrote that the parser passed closed a group the parser
@@ -437,11 +700,13 @@ fn repaired_parse(source: &str, tokens: &[Token], dialect: ast::Dialect) -> Repa
         .map(|(diagnostic, _)| diagnostic)
         .collect();
     RepairedParse {
-        module,
+        read,
         tokens,
         repair_diagnostics,
         parser_diagnostics,
         skipped_closers,
+        #[cfg(test)]
+        steps,
     }
 }
 

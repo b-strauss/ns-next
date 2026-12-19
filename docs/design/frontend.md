@@ -1154,7 +1154,11 @@ them.
   beside its errors, an unterminated string or comment running to the end
   of the file -- then the parser in its editor mode over R's tokens and
   placements (`Parser::reading_repaired_stream`), its comments attached by
-  the walk over those tokens (`attach::attach_comments`). Its diagnostics
+  the walk over the lexer's tokens (`attach::attach_comments`), never over
+  R's: a comment stands in the text, so it is placed beside the text's own
+  tokens, not beside a closer R wrote or a token R dropped, and the
+  language server's module built from a region (below) is attached the
+  same way. Its diagnostics
   are the lexer's, then R's and the parser's merged by start offset, R's
   first at one offset; a closer R wrote that the parser passed as one it
   had closed already, or that a real closer of the group's kind ended,
@@ -1164,6 +1168,58 @@ them.
   (decision 16).
   `ns_syntax::editor_edits` answers the edits the editor made, by gap in
   the lexer's tokens, which the measuring run compares.
+
+Beside them, the language server's incremental path reads only the
+members an edit touched ([editor-support.md](editor-support.md)) with
+`ns_syntax::parse_members_for_editor`: the members a region of a source
+holds, read as members of an instance or a class side, given the
+lexer's tokens of the whole source, every span an offset into it, and
+answered as a `MembersParse`, the members and the diagnostics, no
+comment attached. Its tokens are those wholly inside the region and an
+end of input at its end, and it reads them as `parse_for_editor` reads a
+module, keeping decision 16 for the region: where the side's member loop
+accepts them -- the bracket scan, then a first read with the loop
+`parse` reads a side's members with (`Parser::parse_side_members`),
+stopping at its first failure, a closer of the side's bracket refused as
+one closing no group, since the region has no side around it -- the
+answer is that reading and no error; otherwise R, started in the side
+(`RepairStart::Side`), places the members, the parser reads each in its
+editor mode as it reads a side R placed
+(`Parser::parse_placed_side_members`, `Parser::reading_repaired_side`,
+which takes no placement for the module's class's), and where neither
+reports an error the loop's refusals, read to the end, are added. The
+scan holds for a region as for a module: members the loop accepts are
+those of a module `parse` accepts around them, its brackets balanced.
+The depth guard starts at the side's depth in the module, which the
+caller gives -- 0 for the module's class's sides, one more for each class
+a side's class is a member of (`Parser::at_depth`) -- so that a region
+nests no deeper than its module lets it
+(`a_region_nests_no_deeper_than_its_module_lets_it`). Its frames per nesting level are the editor's, so
+its stack per level is `parse_for_editor`'s, and its work is counted
+with the editor's: `editor_work_per_token_stays_below_the_bound` holds
+the region of each text's instance side to `REGION_STEPS_PER_TOKEN`
+(16): at most 7.50 steps per token on a shape and 8.00 over every
+deletion, the corpus's `CommitTest.ns` without the `.` ending its one
+lazy slot, whose first read meets the failure at the region's last token
+and so reads all of it before R and the parser read it again. Each pass
+is one the editor makes over a module as well; a region is all member
+tokens, the costliest a pass reads, where a module holds its head and
+header too, so its ratio is the higher, and since the measured maximum
+is itself a power of two the bound is the next one; and
+`every_depth_128_shape_recovers_on_a_one_mebibyte_stack` reads each
+shape's region on 1 MiB. `crates/ns-syntax/tests/regions.rs` holds it to
+`parse`'s members on every side of every well-formed module of the
+sources (3,870 regions), to an error inside the region on every single
+damage inside a member of the domain's construct modules that `parse`
+refuses and to none where it accepts the damaged text, and holds every
+condition on a tree (`Diagnostic::is_condition`) to lying inside one
+member, so that a region of whole members finds each its members break.
+`Module::shift_offsets_from` moves every offset at or after one by a
+delta, and `Module::clear_comments` removes every attached comment, both
+by the one walk over a module's positions that `without_positions` takes
+(`positions.rs`); `ns_syntax::attach_comments_for_editor` attaches a
+module's comments afresh over the lexer's tokens, as `parse_for_editor`
+attaches a refused source's.
 
 **What the editor's parse costs.** Measured 2026-12-19 on the release
 builds of a timing harness over `ns-syntax` alone, at this section's

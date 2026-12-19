@@ -3849,13 +3849,46 @@ const NESTED_SHAPES: [&str; 6] = [
     "open headers",
 ];
 
+/// The region of the members of `source`'s module's instance side, as
+/// the editor's parse reads it: from its first member's first token to
+/// the last token before the side's closer, or to the text's end where
+/// the closer is missing. `None` where the side has no member.
+fn instance_side_region(source: &str) -> Option<ns_syntax::Span> {
+    let module = ns_syntax::parse_for_editor(source).module;
+    let side = &module.root_class.instance_side;
+    let start = match side.members.first()? {
+        ns_syntax::ast::Member::Class(class) => class.span.start,
+        ns_syntax::ast::Member::LazySlot(slot) => slot.span.start,
+        ns_syntax::ast::Member::Method(method) => method.span.start,
+    };
+    let closer = side
+        .members_delimiters
+        .and_then(|delimiters| delimiters.close)
+        .filter(|close| close.start < close.end)
+        .map_or(u32::MAX, |close| close.start);
+    let (tokens, _) =
+        ns_syntax::lexer::Lexer::new(source, ns_syntax::lexer::dialect_of(source)).run();
+    let end = tokens
+        .iter()
+        .filter(|token| {
+            token.kind != ns_syntax::TokenKind::EndOfInput
+                && token.span.start >= start
+                && token.span.end <= closer
+        })
+        .map(|token| token.span.end)
+        .max()?;
+    Some(ns_syntax::Span::new(start, end))
+}
+
 /// Every shape of Task 17.1's stack measurement, 128 levels deep, closed
 /// and with every closer of its levels removed, in both dialects: the
 /// editor answers each on a thread of 1 MiB, keeping decision 16 -- held
 /// to `parse`'s answer on the test's own thread -- and declaring nothing
 /// the text does not (promise 5; the stack per level of each, `parse`'s
 /// beside the editor's, is in `docs/design/frontend.md`, "Recovery",
-/// rule 7).
+/// rule 7); and so does the region entry over the module's instance
+/// side's members, an error where `parse` refuses the text and none where
+/// it accepts it.
 // spec: syntax.nesting-limit
 #[test]
 fn every_depth_128_shape_recovers_on_a_one_mebibyte_stack() {
@@ -3864,6 +3897,40 @@ fn every_depth_128_shape_recovers_on_a_one_mebibyte_stack() {
         for newspeak_next in [false, true] {
             for closed in [true, false] {
                 let text = nested_shape(shape, newspeak_next, 128, closed);
+                if let Some(region) = instance_side_region(&text) {
+                    let region_errors = std::thread::Builder::new()
+                        .stack_size(STACK_BYTES)
+                        .spawn({
+                            let text = text.clone();
+                            move || {
+                                let dialect = ns_syntax::lexer::dialect_of(&text);
+                                let (tokens, _) =
+                                    ns_syntax::lexer::Lexer::new(&text, dialect).run();
+                                ns_syntax::parse_members_for_editor(
+                                    &text,
+                                    &tokens,
+                                    dialect,
+                                    region,
+                                    ns_syntax::ast::SidePlace::Instance,
+                                    0,
+                                )
+                                .diagnostics
+                                .iter()
+                                .filter(|diagnostic| {
+                                    diagnostic.severity == ns_syntax::Severity::Error
+                                })
+                                .count()
+                            }
+                        })
+                        .expect("spawn the parsing thread")
+                        .join()
+                        .expect("the region entry answers on 1 MiB");
+                    assert_eq!(
+                        region_errors > 0,
+                        ns_syntax::parse(&text).is_err(),
+                        "the region of {shape}, NewspeakNext {newspeak_next}, closed {closed}"
+                    );
+                }
                 let editor = std::thread::Builder::new()
                     .stack_size(STACK_BYTES)
                     .spawn({

@@ -273,11 +273,16 @@ fn a_recovered_parse_attaches_without_panicking() {
     assert_eq!(editor.comments.len(), 1);
     // R closes the header before `public m`, which begins a member, with
     // a closer standing where the header's `(` ends: the class ends
-    // there, and the comment after it is the module's.
+    // there. The comments are attached over the lexer's tokens, which
+    // R's closer is none of, so the class's last token is its `(`, and the
+    // comment on its line after it trails the class.
     let side = &editor.module.root_class.instance_side;
     assert!(side.initializer_expressions.is_empty());
     assert!(side.comments.is_empty());
-    assert_eq!(editor.module.comments.len(), 1);
+    assert!(editor.module.comments.is_empty());
+    let comments = &editor.module.root_class.comments;
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].anchor, Anchor::After);
 }
 
 #[test]

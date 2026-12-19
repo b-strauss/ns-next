@@ -2649,6 +2649,45 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The members of a side of `place` that are the whole input, read by
+    /// the side's member loop as `parse` reads a side's members. The loop
+    /// ends at a closer of the side's bracket, which ends a side in a
+    /// module; standing alone, the members have no closer, so one is
+    /// refused as a closer of no open group, under the side's rule.
+    pub(crate) fn parse_side_members(&mut self, place: SidePlace) -> Vec<Member> {
+        let (members, rule) = match place {
+            SidePlace::Instance => (
+                self.parse_side_body(),
+                self.dialect.bracket_rule("syntax.instance-side"),
+            ),
+            SidePlace::Class => (
+                self.parse_class_side_body().members,
+                self.dialect.bracket_rule("syntax.class-side"),
+            ),
+        };
+        if !self.at_kind(TokenKind::EndOfInput) {
+            let token = self.current();
+            self.push_refusal(
+                token.span,
+                &format!("unexpected `{}`: it closes no open group", self.text(token)),
+                rule,
+            );
+        }
+        members
+    }
+
+    /// The members of a side of `place` that are the whole input, in the
+    /// editor's mode over R's tokens and placements, R started in the side
+    /// (`repair::RepairStart::Side`): read as the members of a side R
+    /// placed, up to the end of input.
+    pub(crate) fn parse_placed_side_members(&mut self, place: SidePlace) -> Vec<Member> {
+        let end = self.tokens.len() - 1;
+        match place {
+            SidePlace::Instance => self.parse_placed_side_body(end),
+            SidePlace::Class => self.parse_placed_class_side_body(end).members,
+        }
+    }
+
     /// Where a class's `( … )` group ends: its `)` (`}` in NewspeakNext),
     /// or, when recovery found none, the last token it consumed.
     fn end_of_group(&self) -> crate::span::Span {

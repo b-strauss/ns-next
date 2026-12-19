@@ -119,6 +119,15 @@
 //! reads it as absent); counting none of its tokens attaches every comment
 //! as it attaches in the source without the part.
 //!
+//! That is the attachment of a module [`crate::parse`] accepts. The
+//! editor's module of a refused source is attached over the lexer's
+//! tokens instead (`crate::parse_for_editor`,
+//! `crate::attach_comments_for_editor`): a comment stands in the text, so
+//! it is placed beside the text's own tokens, never beside a closer the
+//! repair pass wrote or a token it dropped, and a module the language
+//! server put together from an older version and a region read afresh is
+//! attached as the whole source's is.
+//!
 //! # Where a comment goes
 //!
 //! A comment lies between two tokens. Find the innermost commentable node
@@ -159,7 +168,8 @@ use crate::token::{Token, TokenKind};
 mod reference;
 
 /// Attaches each of `comments` (in source order, as the lexer answers
-/// them) to its node of `module`, parsed from `source` into `tokens`.
+/// them) to its node of `module`, read from `source`, whose tokens are
+/// `tokens`: the lexer's for the editor's module of a refused source.
 pub(crate) fn attach_comments(
     module: &mut Module,
     tokens: &[Token],

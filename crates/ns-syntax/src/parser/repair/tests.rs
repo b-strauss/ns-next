@@ -1481,6 +1481,23 @@ fn the_pass_is_linear() {
 /// power of two.
 const EDITOR_STEPS_PER_TOKEN: usize = 8;
 
+/// The most steps the region entry (`crate::parse_members_for_editor`)
+/// takes per token of its region, the end of input among them: its first
+/// read, R's steps, the parser's over R's tokens and the read to the end,
+/// as `EDITOR_STEPS_PER_TOKEN` counts the editor's. Measured by
+/// `editor_work_per_token_stays_below_the_bound_on_every_damage` over the
+/// region of the module's instance side of each of its 130,160 texts: at
+/// most 7.50 on a shape and 8.00 on a deletion, `corpus/modules/CommitTest.ns`
+/// without the `.` that ends its one lazy slot -- 19 steps of the first
+/// read, which meets the failure at the region's last token and so reads
+/// all of it, 27 of R and 26 of the parser, over 8 tokens and the end of
+/// input. Every pass is one the editor makes over a module too; a region
+/// is all member tokens, the costliest a pass reads, where a module also
+/// holds its head and header, so its ratio is the higher. The measured
+/// maximum is a power of two, which leaves no margin, so the bound is the
+/// next one.
+const REGION_STEPS_PER_TOKEN: usize = 16;
+
 /// The steps the editor's parse of `source` takes, as
 /// `EDITOR_STEPS_PER_TOKEN` counts them, and the lexer's tokens, the end
 /// of input among them.
@@ -1520,11 +1537,47 @@ fn editor_steps(source: &str) -> (usize, usize) {
     (steps, tokens.len())
 }
 
+/// The steps the region entry (`crate::parse_members_for_editor`) takes
+/// over the members of `source`'s module's instance side, as the
+/// editor's parse reads them -- from the first member's first token to
+/// the last token before the side's closer, or to the text's end where
+/// the closer is missing -- and the region's tokens, its end of input
+/// among them; `None` where the side has no member.
+fn region_steps(source: &str) -> Option<(usize, usize)> {
+    let dialect = dialect_of(source);
+    let (tokens, _) = Lexer::new(source, dialect).run();
+    let module = crate::parse_for_editor(source).module;
+    let side = &module.root_class.instance_side;
+    let start = match side.members.first()? {
+        crate::ast::Member::Class(class) => class.span.start,
+        crate::ast::Member::LazySlot(slot) => slot.span.start,
+        crate::ast::Member::Method(method) => method.span.start,
+    };
+    let closer = side
+        .members_delimiters
+        .and_then(|delimiters| delimiters.close)
+        .filter(|close| close.start < close.end)
+        .map_or(u32::MAX, |close| close.start);
+    let inside: Vec<&Token> = tokens
+        .iter()
+        .filter(|token| {
+            token.kind != TokenKind::EndOfInput
+                && token.span.start >= start
+                && token.span.end <= closer
+        })
+        .collect();
+    let end = inside.last()?.span.end;
+    let region = crate::span::Span::new(start, end);
+    let read = crate::members_for_editor(source, &tokens, dialect, region, SidePlace::Instance, 0);
+    Some((read.steps, inside.len() + 1))
+}
+
 /// The editor's work per token on the adversarial shapes and on every
 /// single deletion of a closer or a `.` in the modules under `goldens/`
 /// and `corpus/` -- or on every `sample`th of them -- held below
-/// `EDITOR_STEPS_PER_TOKEN`: its time is linear in the source, counted
-/// rather than timed.
+/// `EDITOR_STEPS_PER_TOKEN`, and the region entry's over each text's
+/// instance side below `REGION_STEPS_PER_TOKEN`: their time is linear in
+/// the source, counted rather than timed.
 fn check_editor_work(sample: usize) {
     let texts: Vec<(String, String)> = adversarial_shapes()
         .into_iter()
@@ -1547,9 +1600,14 @@ fn check_editor_work(sample: usize) {
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
-    // The worst ratio seen among the shapes and among the deletions, as
-    // steps and tokens, with its text's label.
-    let worst = std::sync::Mutex::new([(0usize, 1usize, String::new()), (0, 1, String::new())]);
+    // The worst ratio seen among the shapes, among the deletions and
+    // among the regions of the instance side's members of both, as steps
+    // and tokens, with its text's label.
+    let worst = std::sync::Mutex::new([
+        (0usize, 1usize, String::new()),
+        (0, 1, String::new()),
+        (0, 1, String::new()),
+    ]);
     let checked = std::sync::atomic::AtomicUsize::new(0);
     let record = |kind: usize, steps: usize, tokens: usize, label: &dyn Fn() -> String| {
         let mut worst = worst.lock().expect("the worst ratio");
@@ -1567,6 +1625,9 @@ fn check_editor_work(sample: usize) {
                         let (steps, tokens) = editor_steps(source);
                         checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         record(0, steps, tokens, &|| label.clone());
+                        if let Some((steps, tokens)) = region_steps(source) {
+                            record(2, steps, tokens, &|| format!("the region of {label}"));
+                        }
                         continue;
                     }
                     let Some((path, source)) = modules.get(index - texts.len()) else {
@@ -1592,13 +1653,18 @@ fn check_editor_work(sample: usize) {
                         record(1, steps, tokens, &|| {
                             format!("{path} without the token at {start}")
                         });
+                        if let Some((steps, tokens)) = region_steps(&damaged) {
+                            record(2, steps, tokens, &|| {
+                                format!("the region of {path} without the token at {start}")
+                            });
+                        }
                     }
                 }
             });
         }
     });
     println!("{} texts", checked.into_inner());
-    for (kind, (steps, tokens, label)) in ["shapes", "deletions"]
+    for (kind, (steps, tokens, label)) in ["shapes", "deletions", "regions"]
         .into_iter()
         .zip(worst.into_inner().expect("the worst ratio"))
     {
@@ -1606,8 +1672,13 @@ fn check_editor_work(sample: usize) {
             "{kind}: at most {:.2} steps per token: {label}",
             steps as f64 / tokens as f64
         );
+        let bound = if kind == "regions" {
+            REGION_STEPS_PER_TOKEN
+        } else {
+            EDITOR_STEPS_PER_TOKEN
+        };
         assert!(
-            steps <= EDITOR_STEPS_PER_TOKEN * tokens,
+            steps <= bound * tokens,
             "{steps} steps for {tokens} tokens: {label}"
         );
     }

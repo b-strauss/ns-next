@@ -46,10 +46,6 @@ use skeleton::{ClassHead, ClassState, Heads, Pending, Role};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RepairStart {
     Module,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the tests start the pass in a side yet")
-    )]
     Side(SidePlace),
 }
 
