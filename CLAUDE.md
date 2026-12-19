@@ -642,8 +642,8 @@ between `<!-- generated: <rule> -->` and `<!-- end generated -->`, a
 `lex.` rule's in the lexical chapter) as the formal model's
 `generate-grammar` prints them, which the `lean` group checks current,
 each under its own rule and no code block outside one but the lexical
-chapter's three tables, `reserved-words`, `words-with-tokens` and
-`special-characters`, which `ns-syntax`'s tests read, the blocks read by
+chapter's four tables, `reserved-words`, `words-with-tokens`,
+`special-characters` and `next-reserved-words`, which `ns-syntax`'s tests read, the blocks read by
 `pulldown-cmark` at mdBook 0.5.4's version and with its options, a
 dependency of xtask's alone (`grammar_blocks.rs`; formal-model.md, "The
 book"); and `issues`, which writes the index
