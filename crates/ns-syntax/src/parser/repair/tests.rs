@@ -511,8 +511,10 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
 }
 
 /// A group a type annotation leaves open stays open past the type's
-/// `>`: the pass closes nothing at a type's end, and the end of the input
-/// closes what is left -- `n {` without the word `method` is no head.
+/// `>`: the pass closes nothing at a type's end. `n {` without the word
+/// `method` is no head, and a `{` after an operand in code is no closure:
+/// its opener is the surplus one, so that its closer closes the group the
+/// type left open.
 // spec: syntax.next.type
 // spec: syntax.next.return-type
 #[test]
@@ -522,10 +524,14 @@ fn a_group_left_open_in_a_type_is_left_to_the_parser() {
         "NewspeakNext class A {} { method m -> <{:Integer | Integer> { return f } n { return 2 } }",
     ] {
         let (tokens, diagnostics) = repaired(source);
-        assert_eq!(tokens, format!("{} ⟨}}⟩", lexed(source)), "{source}");
+        assert_eq!(
+            tokens,
+            lexed(source).replace(" n { return", " n return"),
+            "{source}"
+        );
         assert_eq!(
             diagnostics,
-            ["expected `}` to close the instance side before the end of the text"],
+            ["unexpected `{`: no expression and no body begins here"],
             "{source}"
         );
     }
@@ -1324,7 +1330,44 @@ fn the_pass_is_linear() {
         "+ y <T>= ( | | ) ",
     ]
     .map(|unit| format!("class A = () ( m = ( x {}", unit.repeat(4_000)));
+    // The rules of the editor's repair: surplus openers after a return,
+    // inside a member level and after a literal; bodies that lost their
+    // opener after a head; lazy slots as evidence and closers inside a
+    // member's head; joined `||` selectors; the class side of a module
+    // whose instance side lost its opener.
+    let surplus_openers = format!(
+        "class A = () ( {}",
+        "m = ( ^1. ( ) n = ( ^x ( ) ( ".repeat(5_000)
+    );
+    let next_surplus_openers = format!(
+        "NewspeakNext\nclass A {{}} {{ {}",
+        "method m { return 1. { } method n { 1 { } ".repeat(5_000)
+    );
+    let lost_body_openers = format!("class A = () ( {}", "m = ^1 ) n: x = 'a' ) ".repeat(10_000));
+    let next_lost_body_openers = format!(
+        "NewspeakNext\nclass A {{}} {{ {}",
+        "method m return 1 } ".repeat(10_000)
+    );
+    let lazy_evidence = format!(
+        "class A = () ( m = ( ^1 {}",
+        "lazy x = 3. lazy ) y = 4. ".repeat(10_000)
+    );
+    let joined_bars = format!(
+        "class A = () ( m = ( ^1 {}",
+        "||= x = ( ||> y = ( ".repeat(10_000)
+    );
+    let root_side_lost = format!(
+        "class A = () {}) : ( k = ( ^3 ) )",
+        "m = ( ^1 ) ".repeat(20_000)
+    );
     for source in walk_starts.into_iter().chain([
+        surplus_openers,
+        next_surplus_openers,
+        lost_body_openers,
+        next_lost_body_openers,
+        lazy_evidence,
+        joined_bars,
+        root_side_lost,
         evidence_at_end,
         typed_patterns,
         closed_later,
@@ -1804,7 +1847,8 @@ fn a_newspeak3_class_after_an_open_method_is_lifted_at_its_second_group() {
 /// A NewspeakNext head inside a group is decided by its tokens: `method`
 /// with a pattern and its `{`, or `class` and a name (lifted at its
 /// instance side's opener); `object {`, `extends {`, `with {`, `foo {` and
-/// `method foo` before no `{` are no evidence.
+/// `method foo` before no `{` are no evidence, and the `{` of `foo {}` no
+/// closure, its opener the surplus one.
 // spec: syntax.next.method
 // spec: syntax.next.unreserved-word
 #[test]
@@ -1837,10 +1881,12 @@ fn a_newspeak_next_head_begins_with_method_or_class() {
         let (_, repaired) = run(&source);
         assert!(repaired.evidence.is_empty(), "{source}");
         let spelling = spelled(&source, &repaired.tokens);
-        assert!(
-            spelling.ends_with(&format!("{} }} ⟨}}⟩", lexed(member))),
-            "{source}: {spelling}"
-        );
+        let expected = if member == "foo {}" {
+            "foo } }".to_string()
+        } else {
+            format!("{} }} ⟨}}⟩", lexed(member))
+        };
+        assert!(spelling.ends_with(&expected), "{source}: {spelling}");
     }
 }
 

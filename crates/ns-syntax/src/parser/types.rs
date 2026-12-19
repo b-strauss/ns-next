@@ -34,7 +34,10 @@ impl<'a> Parser<'a> {
         }
         let open = self.bump().span;
         let inside = self.position;
-        let Some((expression, _)) = self.parse_type_expression(false) else {
+        self.opened(TokenKind::GreaterThan);
+        let parsed = self.parse_type_expression(false);
+        self.closed();
+        let Some((expression, _)) = parsed else {
             // Skipped from the start, so that each group the refused part
             // opened is skipped whole.
             self.position = inside;
@@ -259,11 +262,19 @@ impl<'a> Parser<'a> {
             return None;
         }
         let brackets = self.dialect.brackets();
-        let factor = match self.peek() {
+        let opener = self.peek();
+        let closer = match opener {
+            kind if kind == brackets.block.open => brackets.block.close,
+            kind if kind == brackets.tuple.open => brackets.tuple.close,
+            _ => TokenKind::RightParenthesis,
+        };
+        self.opened(closer);
+        let factor = match opener {
             kind if kind == brackets.block.open => self.parse_block_type(),
             kind if kind == brackets.tuple.open => self.parse_tuple_type(),
             _ => self.parse_parenthesized_type(),
         };
+        self.closed();
         self.leave();
         factor
     }
@@ -491,7 +502,9 @@ impl<'a> Parser<'a> {
         if !self.enter_type() {
             return None;
         }
+        self.opened(TokenKind::RightBracket);
         let arguments = self.parse_type_arguments_inner();
+        self.closed();
         self.leave();
         arguments
     }
@@ -565,7 +578,31 @@ impl<'a> Parser<'a> {
 
     /// The token of `kind` that closes a part of a type, or a refusal
     /// naming `what` was expected.
+    ///
+    /// In the editor's mode a bracket of a type is repaired as
+    /// `Parser::repair_closer` repairs it where a bound, the end of input,
+    /// a closer an enclosing group expects or the type's `>` stands, and a
+    /// closer no group expects is skipped first; any other token is
+    /// refused as here.
     fn expect_in_type(&mut self, kind: TokenKind, what: &str, rule: &'static str) -> Option<Span> {
+        if self.in_editor_mode() {
+            while !self.at_kind(kind) && self.at_stray_closer() {
+                self.skip_stray_closer(rule);
+            }
+            let token = self.current();
+            if token.kind != kind
+                && (token.kind == TokenKind::EndOfInput
+                    || (super::is_group_closer(token.kind) && self.closer_expected(token.kind))
+                    || (self.closer_expected(TokenKind::GreaterThan) && self.at_closing_angle()))
+            {
+                let message = |found: &str| format!("expected {what}, found {found}");
+                // A type's node ends at its closer, zero-width or not.
+                return Some(
+                    self.repair_closer_token(kind, rule, &message, &[], false)
+                        .span,
+                );
+            }
+        }
         if let Some(token) = self.eat_token(kind) {
             return Some(token.span);
         }

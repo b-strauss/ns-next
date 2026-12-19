@@ -271,11 +271,13 @@ fn a_recovered_parse_attaches_without_panicking() {
     let editor = ns_syntax::parse_for_editor("class A = ( (* x *) public m = ( ^");
     assert!(!editor.diagnostics.is_empty());
     assert_eq!(editor.comments.len(), 1);
-    // The recovery reads `public m = ( ^` as an initializer expression.
+    // R closes the header before `public m`, which begins a member, with
+    // a closer standing where the header's `(` ends: the class ends
+    // there, and the comment after it is the module's.
     let side = &editor.module.root_class.instance_side;
-    let statement = &side.initializer_expressions[0];
-    assert_eq!(statement.comments.len(), 1);
-    assert_eq!(statement.comments[0].anchor, Anchor::Before);
+    assert!(side.initializer_expressions.is_empty());
+    assert!(side.comments.is_empty());
+    assert_eq!(editor.module.comments.len(), 1);
 }
 
 #[test]

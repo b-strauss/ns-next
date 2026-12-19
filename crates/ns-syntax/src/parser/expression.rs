@@ -56,6 +56,31 @@ impl<'a> Parser<'a> {
 
     fn parse_primary_inner(&mut self) -> Expression {
         match self.peek() {
+            TokenKind::LeftParenthesis if self.in_editor_mode() => {
+                let open = self.bump().span;
+                let before = self.position;
+                self.opened(TokenKind::RightParenthesis);
+                let mut expression =
+                    self.with_expression_rule("syntax.primary", |parser| parser.parse_expression());
+                // A parenthesis holds one expression and no `.`: a `.`
+                // means it was never closed. An expression that consumed
+                // nothing has reported its token already.
+                let close = self
+                    .repair_closer(
+                        TokenKind::RightParenthesis,
+                        "syntax.primary",
+                        &|found| format!("expected `)` to close the parenthesis, found {found}"),
+                        &[TokenKind::Dot],
+                        self.position == before,
+                    )
+                    .map(|token| token.span);
+                self.closed();
+                expression.span = open.merge(close.unwrap_or(expression.span));
+                expression.parentheses.push(Parenthesis {
+                    delimiters: Delimiters { open, close },
+                });
+                expression
+            }
             TokenKind::LeftParenthesis => {
                 let open = self.bump().span;
                 let before = self.position;
@@ -204,6 +229,7 @@ impl<'a> Parser<'a> {
     /// (`r[syntax.nesting-limit]`).
     fn parse_interpolation(&mut self) -> Expression {
         let head = self.bump();
+        self.opened(TokenKind::StringTail);
         let mut tokens = vec![head];
         let mut expressions = Vec::new();
         let mut tail = None;
@@ -217,6 +243,20 @@ impl<'a> Parser<'a> {
                     let token = self.bump();
                     tokens.push(token);
                     tail = Some(token);
+                    break;
+                }
+                _ if self.in_editor_mode() => {
+                    let token = self.repair_closer(
+                        TokenKind::StringTail,
+                        INTERPOLATION,
+                        &|found| format!("expected `)` to close the interpolation, found {found}"),
+                        &[],
+                        false,
+                    );
+                    if let Some(token) = token {
+                        tokens.push(token);
+                        tail = Some(token);
+                    }
                     break;
                 }
                 _ => {
@@ -233,6 +273,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        self.closed();
         let spellings: Vec<&str> = tokens.iter().map(|token| self.text(*token)).collect();
         let values = crate::literal_values::interpolation_values(&spellings, tail.is_some());
         let mut parts = Vec::with_capacity(tokens.len() + expressions.len());
@@ -608,6 +649,7 @@ impl<'a> Parser<'a> {
         let left_bracket = self
             .expect(brackets.open, self.dialect.bracket_rule("syntax.block"))
             .unwrap_or(self.current());
+        self.opened(brackets.close);
         let mut parameters = Vec::new();
         // `blockParameters → blockParameter+ vbar`, `blockParameter → colon
         // slotDecl` (§5.1.8). A parameter without its name is left out, and
@@ -632,7 +674,18 @@ impl<'a> Parser<'a> {
         let body = self.with_closer_rule(self.dialect.bracket_rule("syntax.block"), |parser| {
             parser.parse_code_body()
         });
-        let right_bracket = self.expect(brackets.close, self.dialect.bracket_rule("syntax.block"));
+        let right_bracket = if self.in_editor_mode() {
+            self.repair_closer(
+                brackets.close,
+                self.dialect.bracket_rule("syntax.block"),
+                &|found| format!("expected {:?}, found {found}", brackets.close),
+                &[],
+                false,
+            )
+        } else {
+            self.expect(brackets.close, self.dialect.bracket_rule("syntax.block"))
+        };
+        self.closed();
         let end = right_bracket.map_or_else(|| self.previous_span(), |token| token.span);
         let span = left_bracket.span.merge(end);
         bare(ExpressionKind::Block(Box::new(BlockExpression {
@@ -653,14 +706,22 @@ impl<'a> Parser<'a> {
     fn parse_dynamic_array(&mut self) -> Expression {
         let close = self.dialect.brackets().tuple.close;
         let left_brace = self.bump(); // the opener
+        self.opened(close);
         let mut elements = Vec::new();
-        while !matches!(
-            self.peek(),
-            TokenKind::RightBrace
-                | TokenKind::RightBracket
-                | TokenKind::RightParenthesis
-                | TokenKind::EndOfInput
-        ) {
+        loop {
+            if self.at_stray_closer() {
+                self.skip_stray_closer(self.dialect.bracket_rule("syntax.tuple"));
+                continue;
+            }
+            if matches!(
+                self.peek(),
+                TokenKind::RightBrace
+                    | TokenKind::RightBracket
+                    | TokenKind::RightParenthesis
+                    | TokenKind::EndOfInput
+            ) {
+                break;
+            }
             let before = self.position;
             elements.push(
                 self.with_expression_rule(self.dialect.bracket_rule("syntax.tuple"), |parser| {
@@ -690,7 +751,18 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let right_brace = self.expect(close, self.dialect.bracket_rule("syntax.tuple"));
+        let right_brace = if self.in_editor_mode() {
+            self.repair_closer(
+                close,
+                self.dialect.bracket_rule("syntax.tuple"),
+                &|found| format!("expected {close:?}, found {found}"),
+                &[],
+                false,
+            )
+        } else {
+            self.expect(close, self.dialect.bracket_rule("syntax.tuple"))
+        };
+        self.closed();
         let end = right_brace.map_or_else(|| self.previous_span(), |token| token.span);
         bare(ExpressionKind::DynamicArray {
             elements,

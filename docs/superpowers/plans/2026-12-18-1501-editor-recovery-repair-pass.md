@@ -150,7 +150,7 @@ Each is a test. Only a breach of one is a defect, and a disagreement with the re
    **The damaged member:**
    - the innermost member whose span holds the deleted token, or holds tokens on both sides of the insertion's gap;
    - otherwise, for a gap between two members of a side, before its first member or after its last: the class whose side it is, where that class is a member, and no member where it is the top-level class;
-   - otherwise no member. The damage then hits the top-level class's skeleton: its head, superclass clause or mixin applications, its header with its slot section and initializer expressions, a side's opener or closer, the class side's `:`, or what stands before the class or after its last token, the end of input.
+   - otherwise no member. The damage then hits the top-level class's skeleton: its head, superclass clause or mixin applications, its header with its slot section and initializer expressions, a side's opener or closer, the class side's `:`, or what stands before the class -- the language id among it, a damage there or to the id reaching every member -- or after its last token, the end of input.
 
    **The reach** is the damaged member and every member inside it (a nested class's header slots among them), plus:
    - for a damage to the top-level class's head, superclass clause, mixin applications or header, that header's slots;
@@ -162,7 +162,9 @@ Each is a test. Only a breach of one is a defect, and a disagreement with the re
 
      A certain head, judged on `M`, is every NewspeakNext member, every nested class, and a Newspeak3 method whose body is empty, begins with temporaries, or holds a `.` or a return at its top level. A lazy slot and any other Newspeak3 method are not certain heads: the definition's own readings absorb them (`first = ( x foo. bar = ( 2 )` above `baz = ( ^3 )` reads `bar` as a comparison).
 
-   For every `D` that `parse` refuses, every member of `M` outside the reach is a member of `parse_for_editor(D)` at its place (class path, side or `header`, kind, name). A `D` that `parse` accepts is held by promise 1 alone.
+   **Two origins.** An origin of `D` is a module `parse` accepts that one edit turns into `D`. A member whose place differs between two origins of the same `D` is in reach: the editor cannot know which origin the user had. Origins outside the test's domain are not seen.
+
+   For every `D` that `parse` refuses, every member of `M` outside the reach is a member of `parse_for_editor(D)` at its place (class path, side or `header`, kind, name), compared below the root class. A `D` that `parse` accepts is held by promise 1 alone.
 4. **Linear time**, by counted steps: R's and the parser's steps together, per token, at most `EDITOR_STEPS_PER_TOKEN` (Task 17.6).
 5. **The stack:** every depth-128 shape of both dialects fits a 1 MiB thread in a debug build, and the editor's stack per level is at most `parse`'s.
 6. **The fixed cases:**

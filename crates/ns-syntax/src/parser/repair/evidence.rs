@@ -43,6 +43,16 @@ pub(super) struct Summary {
     pub(super) holds_head: bool,
     /// Whether the last token at its top level was a `.`.
     after_dot: bool,
+    /// Whether the statement being read at its top level began with `^`.
+    in_return: bool,
+    /// The output index of the latest `.` that ended a return statement at
+    /// its top level.
+    pub(super) return_ended: Option<usize>,
+    /// The output index of the latest token at its top level after which
+    /// no statement goes on -- a `.` that ended a return statement, or the
+    /// closer of a `(` group holding statements, a body --: a head after
+    /// it starts right after it.
+    pub(super) head_floor: Option<usize>,
     /// The section a leading `|` opened.
     pub(super) section: Section,
 }
@@ -66,13 +76,17 @@ impl Summary {
             holds_statement_caret: false,
             holds_head: false,
             after_dot: false,
+            in_return: false,
+            return_ended: None,
+            head_floor: None,
             section: Section::None,
         }
     }
 
     /// A token other than a closer read at the group's top level, emitted at
-    /// `out_index`.
-    pub(super) fn note(&mut self, kind: TokenKind, out_index: usize) {
+    /// `out_index`; `return_word` for NewspeakNext's `return`, which begins
+    /// a return statement as `^` does.
+    pub(super) fn note(&mut self, kind: TokenKind, out_index: usize, return_word: bool) {
         let statement_start = self.empty || self.after_dot;
         match kind {
             TokenKind::Bar | TokenKind::DoubleBar if self.empty => {
@@ -86,12 +100,32 @@ impl Summary {
             TokenKind::Bar | TokenKind::DoubleBar if self.section == Section::Open => {
                 self.section = Section::Closed(out_index);
             }
-            TokenKind::Dot => self.holds_dot = true,
-            TokenKind::Caret if statement_start => self.holds_statement_caret = true,
+            TokenKind::Dot => {
+                self.holds_dot = true;
+                if self.in_return {
+                    self.return_ended = Some(out_index);
+                    self.head_floor = Some(out_index);
+                }
+            }
+            TokenKind::Caret if statement_start => {
+                self.holds_statement_caret = true;
+                self.in_return = true;
+            }
+            _ if statement_start && return_word => self.in_return = true,
             _ => {}
+        }
+        if statement_start && kind != TokenKind::Caret && !return_word {
+            self.in_return = false;
         }
         self.empty = false;
         self.after_dot = kind == TokenKind::Dot;
+    }
+
+    /// Whether the content is one no parenthesized expression can be:
+    /// empty, temporaries, statements or a return -- a method's body's
+    /// content.
+    pub(super) fn statements(&self) -> bool {
+        self.empty || self.begins_with_bar || self.holds_dot || self.holds_statement_caret
     }
 
     /// Whether no parenthesized expression holds the content: a method's
@@ -154,7 +188,7 @@ fn can_end_before(kind: TokenKind) -> bool {
 
 /// Whether a token of this kind ends an operand an access modifier after
 /// it would be sent to as a unary message: a name, a literal or a closer.
-fn ends_operand(kind: TokenKind) -> bool {
+pub(super) fn ends_operand(kind: TokenKind) -> bool {
     is_name(kind)
         || matches!(
             kind,
@@ -289,11 +323,12 @@ impl Backward<'_> {
 
     /// The head starting at the pattern's first token `start`, its access
     /// modifier included where the token before the modifier ends no
-    /// operand the modifier could be sent to.
+    /// operand the modifier could be sent to, or where the pattern begins
+    /// with an access word, which only a modifier lets name a method.
     fn with_modifier(&self, start: usize) -> usize {
         if start >= self.floor + 2
             && is_access(self.kind(start - 1))
-            && !ends_operand(self.kind(start - 2))
+            && (!ends_operand(self.kind(start - 2)) || is_access(self.kind(start)))
         {
             start - 1
         } else {
@@ -307,13 +342,18 @@ impl Backward<'_> {
 /// read past -- whose preceding token can end what stands before it,
 /// tried as a unary selector, a binary operator and its parameter, then
 /// keyword parts from the last; `None` where no such suffix stands, or no
-/// `=` before the opener.
+/// `=` before the opener. Where a token after which no statement goes on
+/// (`head_floor`) stands before the shortest keyword suffix, no statement
+/// can stand between them, so the keyword suffix that starts right after
+/// it -- its access modifier included -- is the head where the parts
+/// reach back to it.
 pub(super) fn newspeak3_head_start(
     out: &[Token],
     source: &str,
     opener: usize,
     floor: usize,
     section_closer: Option<usize>,
+    head_floor: Option<usize>,
     steps: &mut usize,
 ) -> Option<usize> {
     let mut walk = Backward {
@@ -354,7 +394,16 @@ pub(super) fn newspeak3_head_start(
         return Some(walk.with_modifier(last));
     }
     if let Some(name) = walk.parameter_start(last) {
-        let operator = name - 1;
+        let mut operator = name - 1;
+        // `||` and the special token touching it, `||=` or `||>`, are one
+        // selector the lexer reads as two tokens.
+        if operator > floor + 1
+            && walk.kind(operator - 1) == TokenKind::DoubleBar
+            && walk.out[operator - 1].span.end == walk.out[operator].span.start
+            && walk.kind(operator) != TokenKind::DoubleBar
+        {
+            operator -= 1;
+        }
         if operator > floor
             && matches!(
                 walk.kind(operator),
@@ -370,18 +419,39 @@ pub(super) fn newspeak3_head_start(
             return Some(walk.with_modifier(operator));
         }
     }
+    let after_return = head_floor
+        .filter(|dot| *dot > floor && *dot < last)
+        .map(|dot| dot + 1);
+    let mut shortest = None;
     let mut part_end = last;
     loop {
         *walk.steps += 1;
-        let name = walk.parameter_start(part_end)?;
+        let Some(name) = walk.parameter_start(part_end) else {
+            return shortest;
+        };
         let keyword = name - 1;
         if keyword <= floor || walk.kind(keyword) != TokenKind::Keyword {
-            return None;
+            return shortest;
         }
+        if after_return == Some(keyword) {
+            return Some(keyword);
+        }
+        if after_return == Some(keyword - 1) && is_access(walk.kind(keyword - 1)) {
+            return Some(keyword - 1);
+        }
+        let head = walk.with_modifier(keyword);
         if walk.preceded_by_an_end(keyword) {
-            return Some(walk.with_modifier(keyword));
+            match after_return {
+                Some(start) if start < head => {
+                    shortest.get_or_insert(head);
+                }
+                _ => return Some(shortest.unwrap_or(head)),
+            }
         }
-        part_end = keyword.checked_sub(1).filter(|end| *end > floor)?;
+        let Some(end) = keyword.checked_sub(1).filter(|end| *end > floor) else {
+            return shortest;
+        };
+        part_end = end;
     }
 }
 
@@ -436,6 +506,9 @@ impl Pass<'_> {
         if top.role.is_member_level() || top.in_object {
             return;
         }
+        if self.lazy_evidence(index) {
+            return;
+        }
         let modifier = self.heads.is_access(index);
         if !modifier && !self.heads.is_word(index, "method") {
             return;
@@ -457,10 +530,26 @@ impl Pass<'_> {
         };
         let opener = until + 1;
         // Inside a group a head's tokens stand together: a closer between
-        // them closes a group or is the parser's.
-        if self.kind(opener) != TokenKind::LeftBrace
-            || !self.free_closers.none_between(index, opener)
-        {
+        // them that closes no bracket the head opened -- its types' --
+        // closes a group or is the parser's. The walk reads each head's
+        // tokens once.
+        if self.kind(opener) != TokenKind::LeftBrace {
+            return;
+        }
+        let mut depth = 0usize;
+        for position in index..opener {
+            self.steps += 1;
+            let kind = self.kind(position);
+            if Group::opened_by(kind).is_some() {
+                depth += 1;
+            } else if Group::closed_by(kind).is_some() {
+                let Some(inner) = depth.checked_sub(1) else {
+                    return;
+                };
+                depth = inner;
+            }
+        }
+        if depth > 0 {
             return;
         }
         let head = self.out.len();
@@ -475,6 +564,31 @@ impl Pass<'_> {
         } else {
             self.pending_evidence = Some((opener, head));
         }
+    }
+
+    /// NewspeakNext's lazy slot prefix at `index` inside a group, the
+    /// slot's name followed by its `=` or its type's `<`: a member, which
+    /// lifts where the text never closes the groups above it. Answers
+    /// whether it lifted.
+    fn lazy_evidence(&mut self, index: usize) -> bool {
+        if !self.heads.lazy_prefix_starts(index) {
+            return false;
+        }
+        let Some(name) = self.heads.lazy_prefix_name(index, |position| position + 1) else {
+            return false;
+        };
+        if !matches!(self.kind(name + 1), TokenKind::Equals | TokenKind::LessThan) {
+            return false;
+        }
+        self.steps += 1;
+        let (holder, groups) = self.lift_target();
+        if groups == 0 || self.missing_with(index, 0) < groups {
+            return false;
+        }
+        let head = self.out.len();
+        self.found(head);
+        self.lift(head, holder, false);
+        true
     }
 
     /// A class's head inside a group whose instance side's opener, at
@@ -584,6 +698,7 @@ impl Pass<'_> {
         let spelling = header.group.map_or(")", Group::closer_spelling);
         self.diagnostics.push((
             group.out_index,
+            Some(recorded),
             crate::diagnostic::Diagnostic::refusal(
                 self.out[group.out_index].span,
                 format!("expected `{spelling}` to close {noun} before the instance side"),
@@ -617,6 +732,9 @@ impl Pass<'_> {
         {
             self.group_classes.push((opener, entry.summary.certain()));
         }
+        if self.lazy_ended_by(entry, end) {
+            return;
+        }
         let Some(head) = self.own_head(entry) else {
             return;
         };
@@ -644,6 +762,43 @@ impl Pass<'_> {
             holder,
             heads: vec![head],
         });
+    }
+
+    /// Newspeak3's lazy slot whose `.` the text lost: a certain group at
+    /// its side's level after `pattern =` is a method's body, whose head
+    /// ends the slot and begins a member. Answers whether it did.
+    fn lazy_ended_by(&mut self, entry: &Entry, end: End) -> bool {
+        let parent = self.top();
+        if self.dialect() != Dialect::Newspeak3
+            || entry.role != Role::Code
+            || entry.group != Some(Group::Parenthesis)
+            || !parent.lazy
+            || !matches!(parent.role, Role::Side(_))
+            || !entry.summary.certain()
+        {
+            return false;
+        }
+        let floor = parent.out_index;
+        let Some(head) = newspeak3_head_start(
+            &self.out,
+            self.heads.source,
+            entry.out_index,
+            floor,
+            None,
+            None,
+            &mut self.steps,
+        ) else {
+            return false;
+        };
+        if let Some(member) = self.top().member {
+            self.placements[member].end = Some(End::Out(head));
+        }
+        let member = self.place(PlacedKind::Member, head);
+        self.place_body(entry.out_index, end);
+        let top = self.top_mut();
+        top.lazy = false;
+        top.member = Some(member);
+        true
     }
 
     /// The head of the group `entry`, just popped, where it was evidence.
@@ -678,6 +833,7 @@ impl Pass<'_> {
                     entry.out_index,
                     floor,
                     section_closer,
+                    parent.summary.head_floor,
                     &mut self.steps,
                 )
             }
@@ -693,8 +849,11 @@ impl Pass<'_> {
     /// A class's head read inside a group at `index`: `class` and its
     /// name, outside an object literal, the head starting at `class` or at
     /// the access modifier before it -- in Newspeak3 only where the token
-    /// before can end what stands before it, the modifier only where the
-    /// token before the modifier ends no operand.
+    /// before can end what stands before it or is a message's selector
+    /// whose argument the text lost, the modifier only where the token
+    /// before the modifier ends no operand. Only the class's skeleton read
+    /// on -- a header and a side in a row, which no expression is -- makes
+    /// the head evidence.
     pub(super) fn code_class_head(&mut self, index: usize) {
         if self.top().in_object {
             return;
@@ -721,7 +880,9 @@ impl Pass<'_> {
                 let before = kind_at(length - 1);
                 if is_access(before) && length >= floor + 2 && !ends_operand(kind_at(length - 2)) {
                     length - 1
-                } else if can_end_before(before) {
+                } else if can_end_before(before)
+                    || matches!(before, TokenKind::Keyword | TokenKind::BinarySelector)
+                {
                     length
                 } else {
                     return;

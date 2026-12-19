@@ -67,7 +67,8 @@ pub(crate) enum PlacedKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Placed {
     pub(crate) kind: PlacedKind,
-    /// A group's opener; a member's first token. Never a synthetic token.
+    /// A group's opener; a member's first token. A synthetic token only
+    /// for the module's class's instance side whose opener the text lost.
     pub(crate) start: usize,
     /// A group's closer; for a member, the next member's first token at
     /// its level, its side's closer, or the end of input where the pass
@@ -83,14 +84,10 @@ pub(crate) struct Repaired {
     /// One per dropped or synthetic token, in the order of the tokens they
     /// stand at.
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// For each of `diagnostics`, the index in `tokens` of the synthetic
+    /// closer it reports, `None` for a dropped token's.
+    pub(crate) synthetic_of: Vec<Option<usize>>,
     /// Sorted by `start`, an enclosing placement before those inside it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the parser reads the placements from Task 17.5 on"
-        )
-    )]
     pub(crate) placed: Vec<Placed>,
     /// The work the pass did: each token read, pushed and popped, each
     /// position the free-closer scan passed and each token a head test
@@ -129,6 +126,33 @@ pub(crate) fn repair(
     });
     let mut steps = 0;
     let free_closers = FreeClosers::count(tokens_before_end, &mut steps);
+    // Each position's first opener at or after it, the module's class's
+    // closer rule asks where the next group begins.
+    let mut next_opener = vec![tokens_before_end.len(); tokens_before_end.len() + 1];
+    for index in (0..tokens_before_end.len()).rev() {
+        steps += 1;
+        next_opener[index] = if Group::opened_by(tokens_before_end[index].kind).is_some() {
+            index
+        } else {
+            next_opener[index + 1]
+        };
+    }
+    let root = match start {
+        RepairStart::Module => RootGroups::find(
+            source,
+            tokens_before_end,
+            &free_closers,
+            dialect,
+            &mut steps,
+        ),
+        RepairStart::Side(_) => None,
+    };
+    let root_side_closer = match start {
+        RepairStart::Module if root.is_none() => {
+            RootGroups::side_closer(tokens_before_end, &free_closers, dialect, &mut steps)
+        }
+        _ => None,
+    };
     let bottom = match start {
         RepairStart::Module => Role::Root,
         RepairStart::Side(place) => Role::Side(place),
@@ -138,6 +162,9 @@ pub(crate) fn repair(
         free_closers,
         body: dialect.brackets().body.open,
         body_closer: dialect.brackets().body.close,
+        root,
+        next_opener,
+        root_side_closer,
         stack: vec![Entry::new(None, bottom, false, 0, false)],
         holders: vec![0],
         redirect: None,
@@ -146,6 +173,7 @@ pub(crate) fn repair(
         types: Vec::new(),
         instance_sides: Vec::new(),
         out: Vec::with_capacity(tokens.len()),
+        removed: Vec::new(),
         insertions: Vec::new(),
         placements: Vec::new(),
         diagnostics: Vec::new(),
@@ -166,6 +194,232 @@ pub(crate) fn repair(
     pass.position = end_of_input;
     pass.end();
     pass.finish(end_token)
+}
+
+/// The groups of the module's class, read off the module's level from its
+/// end: the module holds one class, whose instance side is its last group
+/// of the body bracket, or the one before a `:` and the class side, and
+/// whose header is the group right before the instance side -- a
+/// superclass clause's groups, `Foo new: (1)`, stand before the header.
+/// So a token the head or the module's level holds that cannot stand
+/// there moves none of them. Found where the module's level is balanced:
+/// each group it opens is closed and no closer stands at it -- a surplus
+/// closer pairs every group before it wrongly, and rule 1 decides which
+/// one is surplus --; otherwise the header and the sides are found as a
+/// nested class's are.
+#[derive(Clone, Copy)]
+struct RootGroups {
+    /// The openers' indices in the input.
+    header: Option<usize>,
+    instance_side: usize,
+    class_side: Option<usize>,
+}
+
+impl RootGroups {
+    /// One walk over the module's level, jumping from each opener to its
+    /// partner.
+    fn find(
+        source: &str,
+        tokens: &[Token],
+        closers: &FreeClosers,
+        dialect: Dialect,
+        steps: &mut usize,
+    ) -> Option<RootGroups> {
+        let body = dialect.brackets().body.open;
+        // Each closed group of the body bracket, its opener and closer, and
+        // whether a `:` stands between it and the one before.
+        let mut groups: Vec<(usize, bool)> = Vec::new();
+        let mut colon = false;
+        let mut any_colon = false;
+        // Whether a token stands after the last group: then the module's
+        // level ends with no group of its class.
+        let mut after_last = false;
+        // How many types the walk stands in: a group inside one is the
+        // type's.
+        let mut angles = 0usize;
+        // Whether the token before is a `>` that closed no type, an
+        // operator whose argument a group after it is.
+        let mut operator_angle = false;
+        // Whether the token before closes a group the walk counted, after
+        // which a `>` is no operator.
+        let mut after_counted = false;
+        let mut position = 0;
+        while position < tokens.len() {
+            *steps += 1;
+            let kind = tokens[position].kind;
+            if Group::opened_by(kind).is_some() {
+                let closer = closers.partner(position)?;
+                // A group after a keyword or an operator is a superclass
+                // clause's argument.
+                let argument = operator_angle
+                    || position > 0
+                        && matches!(
+                            tokens[position - 1].kind,
+                            TokenKind::Keyword | TokenKind::BinarySelector
+                        )
+                    // In NewspeakNext's clause, `operand = {` is the
+                    // operator's argument: no header follows an `=`.
+                    || (dialect == Dialect::NewspeakNext
+                        && position > 1
+                        && tokens[position - 1].kind == TokenKind::Equals
+                        && tokens[position - 2].kind == TokenKind::Identifier);
+                let counted = kind == body && !argument && angles == 0;
+                if counted {
+                    groups.push((position, colon));
+                    colon = false;
+                    after_last = false;
+                } else {
+                    after_last = true;
+                }
+                operator_angle = false;
+                after_counted = counted;
+                position = closer + 1;
+                continue;
+            }
+            if Group::closed_by(kind).is_some() {
+                return None;
+            }
+            if kind == TokenKind::Colon {
+                colon = true;
+                any_colon = true;
+            }
+            operator_angle = kind == TokenKind::GreaterThan
+                && angles == 0
+                && !after_counted
+                && position > 0
+                && tokens[position - 1].kind != TokenKind::Colon;
+            after_counted = false;
+            match kind {
+                TokenKind::LessThan => angles += 1,
+                TokenKind::GreaterThan => angles = angles.saturating_sub(1),
+                TokenKind::BinarySelector => {
+                    let text = tokens[position].span.text(source);
+                    if text.bytes().all(|byte| byte == b'>') {
+                        angles = angles.saturating_sub(text.len());
+                    }
+                }
+                _ => {}
+            }
+            after_last = true;
+            position += 1;
+        }
+        if after_last {
+            return None;
+        }
+        let (last, before_last) = *groups.last()?;
+        // Three groups and no `:`, the first no parenthesized superclass
+        // receiver: the class side lost its colon.
+        if !any_colon
+            && groups.len() >= 3
+            && Self::no_expression(tokens, closers, groups[groups.len() - 3].0, steps)
+        {
+            return Some(RootGroups {
+                header: Some(groups[groups.len() - 3].0),
+                instance_side: groups[groups.len() - 2].0,
+                class_side: Some(last),
+            });
+        }
+        if before_last && groups.len() >= 2 {
+            let instance_side = groups[groups.len() - 2].0;
+            Some(RootGroups {
+                header: groups.len().checked_sub(3).map(|index| groups[index].0),
+                instance_side,
+                class_side: Some(last),
+            })
+        } else {
+            Some(RootGroups {
+                header: groups.len().checked_sub(2).map(|index| groups[index].0),
+                instance_side: last,
+                class_side: None,
+            })
+        }
+    }
+}
+
+impl RootGroups {
+    /// Where the module's level ends with a closer of no group, a `:` and
+    /// a group of the body bracket -- the module's class's class side --,
+    /// that closer: the instance side's own, every closer of it before
+    /// being surplus.
+    fn side_closer(
+        tokens: &[Token],
+        closers: &FreeClosers,
+        dialect: Dialect,
+        steps: &mut usize,
+    ) -> Option<usize> {
+        #[derive(Clone, Copy)]
+        enum Tail {
+            Other,
+            Closer(usize),
+            Colon(usize),
+            ClassSide(usize),
+        }
+        let body = dialect.brackets().body;
+        let mut tail = Tail::Other;
+        let mut position = 0;
+        while position < tokens.len() {
+            *steps += 1;
+            let kind = tokens[position].kind;
+            if Group::opened_by(kind).is_some() {
+                let closer = closers.partner(position)?;
+                tail = match tail {
+                    Tail::Colon(free) if kind == body.open => Tail::ClassSide(free),
+                    _ => Tail::Other,
+                };
+                position = closer + 1;
+                continue;
+            }
+            tail = match tail {
+                _ if kind == body.close => Tail::Closer(position),
+                Tail::Closer(free) if kind == TokenKind::Colon => Tail::Colon(free),
+                _ => Tail::Other,
+            };
+            position += 1;
+        }
+        match tail {
+            Tail::ClassSide(free) => Some(free),
+            _ => None,
+        }
+    }
+
+    /// Whether the group opened at `opener` holds no parenthesized
+    /// expression: it is empty, begins with `|`, or holds a `.` or a `^`
+    /// at its top level.
+    fn no_expression(
+        tokens: &[Token],
+        closers: &FreeClosers,
+        opener: usize,
+        steps: &mut usize,
+    ) -> bool {
+        let Some(closer) = closers.partner(opener) else {
+            return false;
+        };
+        if closer == opener + 1
+            || matches!(
+                tokens[opener + 1].kind,
+                TokenKind::Bar | TokenKind::DoubleBar
+            )
+        {
+            return true;
+        }
+        let mut position = opener + 1;
+        while position < closer {
+            *steps += 1;
+            let kind = tokens[position].kind;
+            if Group::opened_by(kind).is_some() {
+                let Some(partner) = closers.partner(position) else {
+                    return false;
+                };
+                position = partner + 1;
+                continue;
+            }
+            if matches!(kind, TokenKind::Dot | TokenKind::Caret) {
+                return true;
+            }
+            position += 1;
+        }
+        false
+    }
 }
 
 /// Each `(` group of `source`, a Newspeak3 module, by its opener's index
@@ -274,6 +528,13 @@ struct Entry {
     /// In a side, the position of the first token of the pattern of the
     /// member that started last, past its access modifier.
     pattern_start: Option<usize>,
+    /// In a side, the position right after the head of the method that
+    /// started last where the text lost its body's opener: a synthetic
+    /// one goes there.
+    body_missing_at: Option<usize>,
+    /// In a side, whether the member that started last is a method, whose
+    /// head holds no class's.
+    method_head: bool,
     /// The lexer index of the token that opened it.
     opener: Option<usize>,
     /// Its top level as read so far (rule 2's classification).
@@ -314,6 +575,8 @@ impl Entry {
             member: None,
             head_until: None,
             pattern_start: None,
+            body_missing_at: None,
+            method_head: false,
             opener: None,
             summary: Summary::new(),
             in_object: false,
@@ -333,8 +596,8 @@ struct TypeAnnotation {
     angles: usize,
 }
 
-/// A synthetic closer recorded at the index in the output it stands
-/// before.
+/// A synthetic token -- a closer, or the opener of the module's class's
+/// instance side -- recorded at the index in the output it stands before.
 struct Insertion {
     index: usize,
     kind: TokenKind,
@@ -352,6 +615,9 @@ enum End {
 struct Placement {
     kind: PlacedKind,
     start: usize,
+    /// For a group whose opener the text lost, the synthetic opener's
+    /// order among the insertions, which stands for `start`.
+    synthetic_start: Option<usize>,
     end: Option<End>,
 }
 
@@ -369,6 +635,15 @@ struct Pass<'tokens> {
     /// NewspeakNext, and its closer.
     body: TokenKind,
     body_closer: TokenKind,
+    /// The module's class's header, instance side and class side, where
+    /// the module's level ends with groups the text closes.
+    root: Option<RootGroups>,
+    /// For each position, the first opener at or after it.
+    next_opener: Vec<usize>,
+    /// The closer of the module's class's instance side, where the
+    /// module's level ends with a closer of no group before its class
+    /// side (`RootGroups::side_closer`).
+    root_side_closer: Option<usize>,
     stack: Vec<Entry>,
     /// For each group, the stack indices of its open entries, innermost
     /// last, so that a closer finds its group without a walk.
@@ -387,10 +662,15 @@ struct Pass<'tokens> {
     /// The type annotations open, innermost last.
     types: Vec<TypeAnnotation>,
     out: Vec<Token>,
+    /// The output indices of the openers found surplus after they were
+    /// written, in order: `finish` leaves them out.
+    removed: Vec<usize>,
     insertions: Vec<Insertion>,
     placements: Vec<Placement>,
     /// Each diagnostic with the index in the output it stands at.
-    diagnostics: Vec<(usize, Diagnostic)>,
+    /// Each with the output index it stands before and, for a synthetic
+    /// closer's, the closer's order among the insertions.
+    diagnostics: Vec<(usize, Option<usize>, Diagnostic)>,
     /// The index of the token being read.
     position: usize,
     /// The end of the input's span.
@@ -465,6 +745,8 @@ impl Pass<'_> {
         debug_assert!(self.redirect.is_none(), "a lift ends where it begins");
         self.steps += 1;
         let kind = self.kind(index);
+        self.implicit_root_side(index, kind);
+        self.missing_body_opener(index);
         self.note_inside(kind);
         self.note_summary(index, kind);
         self.member_evidence(index);
@@ -562,8 +844,10 @@ impl Pass<'_> {
                 let next = self.free_closers.next_non_closer(index + 1);
                 self.kind(next) == TokenKind::LeftBrace || self.heads.is_word(next, "extends")
             };
+        let return_word =
+            self.dialect() == Dialect::NewspeakNext && self.heads.is_word(index, "return");
         let top = self.top_mut();
-        top.summary.note(kind, out_index);
+        top.summary.note(kind, out_index, return_word);
         if object {
             top.object_pending = true;
         } else if kind == TokenKind::Dot {
@@ -654,7 +938,7 @@ impl Pass<'_> {
         let top = self.top();
         if !matches!(top.role, Role::Side(_))
             || top.class.is_some()
-            || top.lazy
+            || (top.lazy && self.dialect() == Dialect::Newspeak3)
             || top.head_until.is_some_and(|until| index <= until)
         {
             return;
@@ -665,6 +949,27 @@ impl Pass<'_> {
         else {
             return;
         };
+        let word = if self.heads.is_access(index) {
+            self.free_closers.next_non_closer(index + 1)
+        } else {
+            index
+        };
+        let method_head = match self.dialect() {
+            Dialect::Newspeak3 => self.heads.ends_method_head(until),
+            Dialect::NewspeakNext => self.heads.is_word(word, "method"),
+        };
+        // A NewspeakNext method or class head is certain: it ends the lazy
+        // slot whose `.` the text lost, as no initializer holds it.
+        if self.top().lazy {
+            if !method_head && self.kind(word) != TokenKind::Class {
+                return;
+            }
+            self.top_mut().lazy = false;
+        }
+        // A method's head followed by what only its body begins with: the
+        // text lost the body's opener.
+        let body_missing_at =
+            (method_head && self.heads.begins_only_a_body(until + 1)).then_some(until + 1);
         let start = self.out.len();
         if let Some(member) = self.top().member {
             self.placements[member].end = Some(End::Out(start));
@@ -687,6 +992,8 @@ impl Pass<'_> {
         top.member = Some(member);
         top.head_until = Some(until);
         top.pattern_start = Some(pattern_start);
+        top.body_missing_at = body_missing_at;
+        top.method_head = method_head;
     }
 
     /// Records a placement starting at the output's index `start`.
@@ -694,6 +1001,7 @@ impl Pass<'_> {
         self.placements.push(Placement {
             kind,
             start,
+            synthetic_start: None,
             end: None,
         });
         self.placements.len() - 1
@@ -729,7 +1037,9 @@ impl Pass<'_> {
             ClassState::AwaitClassSide { colon: false } => kind == TokenKind::Colon && next == body,
             ClassState::AwaitClassSide { colon: true } => kind == body,
         };
-        if !keep {
+        // The module holds one class: a token that cannot continue the
+        // module's class's skeleton is no end of it.
+        if !keep && !pending.top_level {
             top.class = None;
         }
     }
@@ -742,7 +1052,10 @@ impl Pass<'_> {
             self.code_level_token(index, kind);
             return;
         }
+        let in_head =
+            self.top().method_head && self.top().head_until.is_some_and(|until| index <= until);
         if kind == TokenKind::Class
+            && !in_head
             && crate::parser::is_name(self.kind(self.free_closers.next_non_closer(index + 1)))
             && role != Role::Side(SidePlace::Class)
         {
@@ -833,13 +1146,29 @@ impl Pass<'_> {
             && kind == self.body
             && self.types.is_empty()
             && self.top().code_class.is_some_and(|class| {
+                // Newspeak3's header follows the class's `=`: without one,
+                // `class new name` is a statement.
                 class.phase == CodeClassPhase::Head
+                    && (self.dialect() != Dialect::Newspeak3 || class.pending.equals > 0)
                     && self.header_opener(index, class.pending.equals, class.pending.head)
             });
         let top = self.top();
         let mut role = Role::Code;
         let mut top_level = false;
-        if top.role.is_member_level() && kind == self.body && self.types.is_empty() {
+        if top.role == Role::Root
+            && kind == self.body
+            && self.types.is_empty()
+            && let Some(root) = self.root
+        {
+            top_level = true;
+            if root.header == Some(index) {
+                role = Role::Header;
+            } else if root.instance_side == index {
+                role = Role::Side(SidePlace::Instance);
+            } else if root.class_side == Some(index) {
+                role = Role::Side(SidePlace::Class);
+            }
+        } else if top.role.is_member_level() && kind == self.body && self.types.is_empty() {
             match top.class {
                 Some(Pending {
                     state: ClassState::Head,
@@ -1036,8 +1365,13 @@ impl Pass<'_> {
         };
         match self.dialect() {
             Dialect::Newspeak3 => kind == TokenKind::Equals,
+            // The word `method` with no pattern after it begins no head.
             Dialect::NewspeakNext => {
-                crate::parser::is_name(kind)
+                (crate::parser::is_name(kind)
+                    && !self
+                        .out
+                        .last()
+                        .is_some_and(|token| token.span.text(self.heads.source) == "method"))
                     || matches!(kind, TokenKind::GreaterThan | TokenKind::RightBracket)
             }
         }
@@ -1182,14 +1516,59 @@ impl Pass<'_> {
                 self.emit(index);
             } else {
                 self.drop_closer(index, "it closes no open group");
+                // The module's class awaiting its header: the header lost
+                // its opener, and the group after it is the instance side
+                // -- unless two groups follow, its header and its side.
+                let body_closer = self.body_closer;
+                let next = self
+                    .next_opener
+                    .get(index + 1)
+                    .copied()
+                    .unwrap_or(index + 1);
+                let two_groups = self.kind(next) == self.body
+                    && self
+                        .free_closers
+                        .partner(next)
+                        .is_some_and(|closer| self.kind(closer + 1) == self.body);
+                if kind == body_closer
+                    && !two_groups
+                    && let Some(pending) = &mut self.top_mut().class
+                    && pending.top_level
+                    && pending.state == ClassState::Head
+                {
+                    pending.state = ClassState::AwaitInstanceSide;
+                }
             }
             return;
         };
+        if let Some(free) = self.root_side_closer
+            && index < free
+            && kind == self.body_closer
+            && self.stack[target].role == Role::Side(SidePlace::Instance)
+            && self.stack[target].top_level
+        {
+            // The module's class's instance side ends at the closer before
+            // its class side.
+            let rule = self.rule_of(&self.stack[target]);
+            self.drop_closer_under(index, "the instance side cannot end here", rule);
+            return;
+        }
+        if self.surplus_opener(target, index) {
+            // The closer closes the group below the one whose opener was
+            // surplus.
+            self.close(index);
+            return;
+        }
         let skeleton = matches!(
             self.stack[target].role,
             Role::Header | Role::Side(_) | Role::Body
         );
-        if skeleton && self.surplus(index) {
+        // The module's class's header ends at its closer where its
+        // instance side lost its opener.
+        let root_header = self.root_side_closer.is_some()
+            && self.stack[target].role == Role::Header
+            && self.stack[target].top_level;
+        if skeleton && !root_header && self.surplus(index) {
             let top = self.stack.len() - 1;
             let early = target != top || !self.may_end(target, index + 1);
             if early {
@@ -1207,8 +1586,221 @@ impl Pass<'_> {
         }
         let entry = self.pop(end);
         self.emit(index);
+        let closer = self.out.len() - 1;
+        let height = self.stack.len();
+        let parent_opener = self.top().out_index;
         self.after_close(&entry, end, index + 1);
         self.run_redirect();
+        // A `(` group holding statements is a body: no statement goes on
+        // after its closer in the group it stood in, unless a lift left it.
+        if self.dialect() == Dialect::Newspeak3
+            && entry.group == Some(Group::Parenthesis)
+            && entry.summary.statements()
+            && self.stack.len() == height
+            && self.top().out_index == parent_opener
+        {
+            self.top_mut().summary.head_floor = Some(closer);
+        }
+    }
+
+    /// The surplus opener: where the text leaves a group open (`missing`),
+    /// a group of the body bracket the closer at `index` would close that
+    /// no expression and no body can be -- one right after the `.` that
+    /// ends a return statement, which nothing follows; at a member level, any that
+    /// begins no body, no class's skeleton and no lazy slot's value; in
+    /// Newspeak3's code, a `(` group holding statements or a return, not
+    /// after an `=` a head's body may follow; in NewspeakNext's, a `{`
+    /// after a literal -- inside a group of the same bracket is no group:
+    /// its opener is the surplus one, deleted, and the closer at `index`
+    /// closes the group below.
+    fn surplus_opener(&mut self, target: usize, index: usize) -> bool {
+        let top = self.stack.len() - 1;
+        let body = Group::opened_by(self.body);
+        if target != top
+            || top == 0
+            || self.stack[top].group != body
+            || self.stack[top].role != Role::Code
+            || self.stack[top].in_type
+            || self.stack[top].in_object
+        {
+            return false;
+        }
+        let entry = &self.stack[top];
+        let parent = &self.stack[top - 1];
+        let before = entry
+            .out_index
+            .checked_sub(1)
+            .map(|before| self.out[before]);
+        // Nothing follows a return statement in its group.
+        let after_return =
+            entry.out_index > 0 && parent.summary.return_ended == Some(entry.out_index - 1);
+        let impossible = after_return
+            || match self.dialect() {
+                Dialect::Newspeak3 => {
+                    // After an `=`, or a return type's `>` touching it, the
+                    // group may be a head's body.
+                    let after_equals = before.is_some_and(|before| {
+                        let text = before.span.text(self.heads.source);
+                        before.kind == TokenKind::Equals
+                            || (before.kind == TokenKind::BinarySelector
+                                && text.starts_with('>')
+                                && text.ends_with('='))
+                    });
+                    if parent.role.is_member_level() {
+                        parent.class.is_none() && !parent.lazy && !after_equals
+                    } else {
+                        parent
+                            .code_class
+                            .is_none_or(|class| class.phase == CodeClassPhase::Head)
+                            && entry.summary.statements()
+                            && !after_equals
+                    }
+                }
+                // A closure holds anything; but no `{` follows an operand
+                // in code -- but a class's and a method's head's and the
+                // words before an object literal's or a factory's --, and
+                // at a member level one begins a body, a class's skeleton
+                // or a lazy slot's value only.
+                Dialect::NewspeakNext => {
+                    if parent.role.is_member_level() {
+                        // A where clause's group stands in a member's head.
+                        let in_head = entry
+                            .opener
+                            .zip(parent.head_until)
+                            .is_some_and(|(opener, until)| opener <= until);
+                        parent.class.is_none() && !parent.lazy && !in_head
+                    } else {
+                        parent.code_class.is_none()
+                            && entry.evidence_head.is_none()
+                            && before.is_some_and(|before| {
+                                let text = before.span.text(self.heads.source);
+                                evidence::ends_operand(before.kind)
+                                    && !matches!(
+                                        text,
+                                        "return" | "object" | "extends" | "with" | "method"
+                                    )
+                            })
+                    }
+                }
+            };
+        // The closer must close the group below in its stead.
+        if !impossible || parent.group != body || self.missing(index) == 0 {
+            return false;
+        }
+        let entry = self.pop(End::Out(self.out.len()));
+        self.record_class(&entry);
+        let opener = self.out[entry.out_index];
+        let spelling = opener.span.text(self.heads.source).to_string();
+        self.removed.push(entry.out_index);
+        self.diagnostics.push((
+            entry.out_index,
+            None,
+            Diagnostic::refusal(
+                opener.span,
+                format!("unexpected `{spelling}`: no expression and no body begins here"),
+                self.rule_of(&entry),
+            ),
+        ));
+        true
+    }
+
+    /// The module's class's instance side that lost its opener: where the
+    /// module's level ends with the side's own closer before the class
+    /// side (`root_side_closer`), the first token after the header that
+    /// opens no side begins the side.
+    fn implicit_root_side(&mut self, index: usize, kind: TokenKind) {
+        let Some(free) = self.root_side_closer else {
+            return;
+        };
+        let top = self.top();
+        if index > free
+            || top.role != Role::Root
+            || kind == self.body
+            || kind == TokenKind::Colon
+            || (is_bracket_closer(kind) && index != free)
+            || !matches!(
+                top.class,
+                Some(Pending {
+                    state: ClassState::AwaitInstanceSide,
+                    top_level: true,
+                    ..
+                })
+            )
+        {
+            return;
+        }
+        self.top_mut().class = None;
+        let token = self.token(index);
+        let rule = self.dialect().bracket_rule("syntax.instance-side");
+        let out_index = self.out.len();
+        let recorded = self.insertions.len();
+        self.insertions.push(Insertion {
+            index: out_index,
+            kind: self.body,
+        });
+        self.diagnostics.push((
+            out_index,
+            Some(recorded),
+            Diagnostic::refusal(
+                token.span,
+                format!(
+                    "expected `{}` to open the instance side",
+                    if self.body == TokenKind::LeftParenthesis {
+                        "("
+                    } else {
+                        "{"
+                    }
+                ),
+                rule,
+            ),
+        ));
+        let group = Group::opened_by(self.body).expect("the body bracket");
+        self.push(
+            group,
+            Role::Side(SidePlace::Instance),
+            true,
+            out_index,
+            index,
+        );
+        if let Some(placed) = self.top().placed {
+            self.placements[placed].synthetic_start = Some(recorded);
+        }
+    }
+
+    /// The body of the method whose head ended right before `index` and
+    /// whose opener the text lost: a synthetic opener begins it.
+    fn missing_body_opener(&mut self, index: usize) {
+        let top = self.top();
+        if !matches!(top.role, Role::Side(_)) || top.body_missing_at != Some(index) {
+            return;
+        }
+        self.top_mut().body_missing_at = None;
+        let token = self.token(index);
+        let out_index = self.out.len();
+        let recorded = self.insertions.len();
+        self.insertions.push(Insertion {
+            index: out_index,
+            kind: self.body,
+        });
+        let spelling = if self.body == TokenKind::LeftParenthesis {
+            "("
+        } else {
+            "{"
+        };
+        self.diagnostics.push((
+            out_index,
+            Some(recorded),
+            Diagnostic::refusal(
+                token.span,
+                format!("expected `{spelling}` to begin the method's body"),
+                self.dialect().bracket_rule("syntax.method"),
+            ),
+        ));
+        let group = Group::opened_by(self.body).expect("the body bracket");
+        self.push(group, Role::Body, false, out_index, index);
+        if let Some(placed) = self.top().placed {
+            self.placements[placed].synthetic_start = Some(recorded);
+        }
     }
 
     /// Records a `(` group popped without a closer, for the tests.
@@ -1235,6 +1827,30 @@ impl Pass<'_> {
         if !self.complete(target) {
             return false;
         }
+        // No side ends inside the head of its member read last, which
+        // reads past the closers between its tokens.
+        if matches!(self.stack[target].role, Role::Side(_))
+            && self.stack[target]
+                .head_until
+                .is_some_and(|until| index < until)
+        {
+            return false;
+        }
+        // A class side right after it is the class's whose instance side
+        // closed last at this level, not the side's own class's.
+        if matches!(self.stack[target].role, Role::Side(_))
+            && matches!(
+                self.stack[target].class,
+                Some(Pending {
+                    state: ClassState::AwaitClassSide { colon: false },
+                    ..
+                })
+            )
+            && self.kind(index) == TokenKind::Colon
+            && self.kind(self.free_closers.next_non_closer(index + 1)) == self.body
+        {
+            return false;
+        }
         if self.follows_end(target, index) {
             return true;
         }
@@ -1246,14 +1862,23 @@ impl Pass<'_> {
     }
 
     /// Whether the group at stack index `target`, the top, may end where
-    /// the pass stands: a side holds no class's head without its header
+    /// the pass stands: a side ends after no access modifier and holds no
+    /// class's head without its header
     /// and its instance side, and no body ends after a `^`, an operator, a
     /// keyword or an assignment that lack what follows.
     fn complete(&self, target: usize) -> bool {
         let entry = &self.stack[target];
         if matches!(entry.role, Role::Side(_)) {
-            // A class whose head was read lacks its header or its
-            // instance side.
+            // An access modifier stands before a member, and a class whose
+            // head was read lacks its header or its instance side.
+            if self.out.len() > entry.out_index + 1
+                && matches!(
+                    self.out[self.out.len() - 1].kind,
+                    TokenKind::Public | TokenKind::Protected | TokenKind::Private
+                )
+            {
+                return false;
+            }
             return !matches!(
                 entry.class,
                 Some(Pending {
@@ -1261,6 +1886,11 @@ impl Pass<'_> {
                     ..
                 })
             );
+        }
+        // A header's slot section, or a type in it, still open.
+        if entry.role == Role::Header {
+            return entry.summary.section != evidence::Section::Open
+                && !self.types.last().is_some_and(|open| open.height > target);
         }
         if entry.role != Role::Body {
             return true;
@@ -1410,7 +2040,8 @@ impl Pass<'_> {
         let redirected = self.redirect.as_ref().map(|redirect| redirect.before);
         let noun = self.group_noun(self.top());
         let rule = self.rule_of(self.top());
-        let end = End::Synthetic(self.insertions.len());
+        let recorded = self.insertions.len();
+        let end = End::Synthetic(recorded);
         let entry = self.pop(end);
         let group = entry.group.expect("the bottom is never closed");
         let index = redirected.unwrap_or(self.out.len());
@@ -1432,8 +2063,11 @@ impl Pass<'_> {
         } else {
             self.current_span()
         };
-        self.diagnostics
-            .push((index, Diagnostic::refusal(span, message, rule)));
+        self.diagnostics.push((
+            index,
+            Some(recorded),
+            Diagnostic::refusal(span, message, rule),
+        ));
         self.after_close(&entry, end, self.position);
     }
 
@@ -1450,6 +2084,7 @@ impl Pass<'_> {
         let message = format!("unexpected `{spelling}`: {reason}");
         self.diagnostics.push((
             self.out.len(),
+            None,
             Diagnostic::refusal(token.span, message, rule),
         ));
     }
@@ -1492,18 +2127,32 @@ impl Pass<'_> {
         let mut order: Vec<usize> = (0..self.insertions.len()).collect();
         order.sort_by_key(|recorded| self.insertions[*recorded].index);
         let mut merged_insertion = vec![0; self.insertions.len()];
+        // The removed openers before each output index.
+        let mut removed_before = Vec::with_capacity(self.out.len() + 1);
+        let mut removed = 0;
+        let mut is_removed = vec![false; self.out.len()];
+        for index in &self.removed {
+            is_removed[*index] = true;
+        }
+        for flag in &is_removed {
+            removed_before.push(removed);
+            removed += usize::from(*flag);
+        }
+        removed_before.push(removed);
         for (rank, recorded) in order.iter().enumerate() {
-            merged_insertion[*recorded] = self.insertions[*recorded].index + rank;
+            let index = self.insertions[*recorded].index;
+            merged_insertion[*recorded] = index + rank - removed_before[index.min(self.out.len())];
         }
         // Each output token's place: its index plus the insertions at or
-        // before it.
+        // before it, less the removed openers before it; a removed one's
+        // is the next kept token's.
         let mut merged_out = Vec::with_capacity(self.out.len());
         let mut before = 0;
-        for index in 0..self.out.len() {
+        for (index, removed) in removed_before.iter().enumerate().take(self.out.len()) {
             while before < order.len() && self.insertions[order[before]].index <= index {
                 before += 1;
             }
-            merged_out.push(index + before);
+            merged_out.push(index + before - removed);
         }
         let translate = |end: End| match end {
             End::Out(index) => {
@@ -1519,7 +2168,11 @@ impl Pass<'_> {
             .iter()
             .map(|placement| Placed {
                 kind: placement.kind,
-                start: merged_out[placement.start],
+                start: placement
+                    .synthetic_start
+                    .map_or(merged_out[placement.start], |recorded| {
+                        merged_insertion[recorded]
+                    }),
                 end: translate(placement.end.unwrap_or(End::Out(self.out.len() - 1))),
             })
             .collect();
@@ -1529,17 +2182,22 @@ impl Pass<'_> {
         let mut insertions = self.insertions.iter().peekable();
         for (index, token) in self.out.iter().enumerate() {
             while let Some(insertion) = insertions.next_if(|insertion| insertion.index == index) {
-                let end = index
-                    .checked_sub(1)
-                    .map_or(0, |before| self.out[before].span.end);
+                let end = tokens.last().map_or(0, |before: &Token| before.span.end);
                 tokens.push(Token {
                     kind: insertion.kind,
                     span: Span::new(end, end),
                 });
             }
-            tokens.push(*token);
+            if !is_removed[index] {
+                tokens.push(*token);
+            }
         }
-        self.diagnostics.sort_by_key(|(index, _)| *index);
+        self.diagnostics.sort_by_key(|(index, _, _)| *index);
+        let synthetic_of = self
+            .diagnostics
+            .iter()
+            .map(|(_, recorded, _)| recorded.map(|recorded| merged_insertion[recorded]))
+            .collect();
         #[cfg(test)]
         let evidence = self
             .evidence
@@ -1554,8 +2212,9 @@ impl Pass<'_> {
             diagnostics: self
                 .diagnostics
                 .into_iter()
-                .map(|(_, diagnostic)| diagnostic)
+                .map(|(_, _, diagnostic)| diagnostic)
                 .collect(),
+            synthetic_of,
             placed,
             #[cfg(test)]
             steps: self.steps,
@@ -1568,6 +2227,9 @@ impl Pass<'_> {
 
     /// What a group is called in a diagnostic.
     fn group_noun(&self, entry: &Entry) -> &'static str {
+        if self.reads_as_body(entry) {
+            return role_noun(Role::Body);
+        }
         let (block, tuple) = match self.dialect() {
             Dialect::Newspeak3 => (Group::Bracket, Group::Brace),
             Dialect::NewspeakNext => (Group::Brace, Group::Bracket),
@@ -1586,9 +2248,26 @@ impl Pass<'_> {
         }
     }
 
+    /// Whether a Newspeak3 code group is a method's body its diagnostics
+    /// name as one: a `(` right after an `=` whose content no
+    /// parenthesized expression holds (rule 2's certain content), as the
+    /// open methods of a run are before the pass lifts each.
+    fn reads_as_body(&self, entry: &Entry) -> bool {
+        self.dialect() == Dialect::Newspeak3
+            && entry.role == Role::Code
+            && entry.group == Some(Group::Parenthesis)
+            && !entry.in_type
+            && entry.summary.certain()
+            && entry.out_index > 0
+            && self.out[entry.out_index - 1].kind == TokenKind::Equals
+    }
+
     /// The production rule of the group an entry is.
     fn rule_of(&self, entry: &Entry) -> &'static str {
         let dialect = self.dialect();
+        if self.reads_as_body(entry) {
+            return dialect.bracket_rule("syntax.method");
+        }
         match entry.role {
             Role::Root => "syntax.compilation-unit",
             Role::Side(SidePlace::Instance) => dialect.bracket_rule("syntax.instance-side"),

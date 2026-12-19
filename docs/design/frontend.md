@@ -1119,20 +1119,32 @@ them.
 
 - `ns_syntax::parse` answers `Err` on any error-severity diagnostic; a lexer
   error stops it before the parser runs. Everything that compiles uses it,
-  so nothing compiled ever sees a recovered module.
+  so nothing compiled ever sees a recovered module. Its recovery is the
+  parser's own, the rules below, which decide its diagnostics after the
+  first.
 - `ns_syntax::parse_for_editor` always answers an `EditorParse`: `tokens`,
-  the lexer's, before the parser splits any; `module`, recovered where the
-  source has errors, its comments attached as `parse` attaches them;
-  `comments`, every comment in source order, consecutive `///` lines as
-  one ("Comments"), for the folds; and `diagnostics`, the lexer's, then
-  the parser's. A lexer error does not stop the parse: the lexer answers a
-  complete token stream beside its errors, an unterminated string or
-  comment running to the end of the file. A source longer than a span can
+  the lexer's, before the parser splits any; `module`; `comments`, every
+  comment in source order, consecutive `///` lines as one ("Comments"),
+  for the folds; and `diagnostics`. A source longer than a span can
   address answers a root class with an empty name and nothing in it, and
-  the one `source_too_long` diagnostic. On a source without errors both
-  entries answer the same module, which `ns-analyzer`'s
-  `the_editor_parse_agrees_with_parse` checks over every corpus module,
-  golden and the kernel.
+  the one `source_too_long` diagnostic. A source `parse` accepts answers
+  `parse`'s module and no error (`accepted_for_editor`), which
+  `ns-analyzer`'s `the_editor_parse_agrees_with_parse` checks over every
+  corpus module, golden and the kernel. Any other source is read in two
+  passes: the bracket-repair pass R over the lexer's tokens -- a lexer
+  error does not stop it, since the lexer answers a complete token stream
+  beside its errors, an unterminated string or comment running to the end
+  of the file -- then the parser in its editor mode over R's tokens and
+  placements (`Parser::reading_repaired_stream`), its comments attached by
+  the walk over those tokens (`attach::attach_comments`). Its diagnostics
+  are the lexer's, then R's and the parser's merged by start offset, R's
+  first at one offset; a closer R wrote that the parser passed as one it
+  had closed already, or that a real closer of the group's kind ended,
+  takes its diagnostic with it, and where R and the parser report nothing
+  for a refused source the refusals of the parser's plain read are
+  added, so that the source still has an error (decision 16).
+  `ns_syntax::editor_edits` answers the edits the editor made, by gap in
+  the lexer's tokens, which the measuring run compares.
 
 Every diagnostic either entry answers names the rule of the book that
 refuses its text (`Diagnostic::rule`): the lexer's a rule of the lexical
@@ -1152,6 +1164,161 @@ position, the first the one whose token comes first. `parse_for_editor`
 answers every diagnostic the lexer and the parser met, in the order
 they met them, the conditions of a source that fails to derive among
 them, since an editor shows each where it stands.
+
+**Contract A: what the editor promises.** The editor's parse is held to
+promises, each a test; only a breach of one is a defect. A disagreement
+with the minimal repair below is no defect as such.
+
+1. *Decision 16* ([formal-model.md](formal-model.md)): an accepted text
+   gets `parse`'s module and no error, a refused text at least one error.
+2. *No invented declarations*: every declaration of the editor's module
+   -- a class, a method and each selector part, a slot, a lazy slot, a
+   parameter, a temporary, a block parameter -- has a name whose span
+   spells it in the text.
+3. *A single damage keeps every member outside its reach in its place.*
+   Let `M` be a module `parse` accepts and `D` a text one edit from it: a
+   token deleted, or a token of Σ = `)` `]` `}` `(` `[` `{` `.` `|` `>`
+   `=` and an expression inserted. The damaged member is the innermost
+   member whose span holds the deleted token or both sides of the
+   insertion's gap; for a gap between members of a side, the class whose
+   side it is where that class is a member; otherwise none, and the
+   damage hits the top-level class's skeleton, or what stands before the
+   class -- its language id included, a damage to which reaches every
+   member -- or after it. The reach is the damaged member and every
+   member inside it; the header's slots for a damage to the top-level
+   class's head, clause or header; a side's members for a damage to its
+   opener, or to the class side's `:`; and, where `D` leaves a group open
+   that `M` closes, the members after the damage in its side up to the
+   first certain head where the innermost such group lies in a method or
+   a lazy slot, every member after the damage otherwise. A certain head is
+   every NewspeakNext member, every nested class, and a Newspeak3 method
+   whose body is empty, begins with temporaries, or holds a `.` or a
+   return at its top level. And an origin is a module `parse` accepts
+   that one edit turns into `D`: a member whose place differs between two
+   origins of the same `D` is in reach, since the editor cannot know
+   which the user had; origins outside the test's domain are not seen.
+   For every `D` that `parse` refuses, every other member of `M` is a
+   member of the editor's module at its place below the root class --
+   class path, side or `header`, kind and name.
+4. *Linear time*, in counted steps: R's and the parser's.
+5. *The stack*: the editor's stack per level is at most `parse`'s.
+6. *The fixed cases*: the shapes the reviews of 2026-12-17 found and the
+   user decided, and the readings the reference's tests pin, each with
+   its members written out.
+
+`recovery.rs`'s `every_single_damage_keeps_every_member_outside_its_reach`
+holds promises 1 to 3 over every single damage of every module of the
+default domain -- with `NS_NEXT_RECOVERY_EXHAUSTIVE=1` of every
+well-formed module the tests write as well -- grouping the damages by
+text, checking the domain's origins first and, where those break the
+promise, the neighbouring origins, every text one edit of Σ from `D`
+that `parse` accepts (`common/promises.rs`, `members_promised`,
+`neighbouring_origins`; `promises_helpers.rs` holds the helpers to
+hand-written cases). `the_fixed_cases_recover_as_pinned` holds promise 6,
+`repair/tests.rs`'s `the_pass_is_linear` and the parser's step tests
+promise 4, and the depth-128 shapes promise 5.
+
+**R, the bracket-repair pass** (`parser/repair.rs`). R reads the lexer's
+tokens once, left to right, with a stack of its own and no recursion,
+each token pushed and popped once, each pattern walked back once, each
+side-level head decided once. It answers the tokens to parse -- the
+lexer's, less the closers it drops, plus zero-width synthetic tokens --
+one diagnostic for each token it dropped or wrote, and its placements. It
+decides the skeleton and nothing else: a class's header, instance side
+and class side and which closer may end each, where a class side begins,
+each method body's end, which bounds its member, and the end of input.
+Every other repair inside a member is the parser's.
+
+- *Groups* are `( )`, `[ ]`, `{ }` and an interpolation; a type's `< >`
+  is none. A backward scan before the pass counts, for each position, the
+  closers after it that close a group opened before it
+  (`free_closers.rs`): `missing` -- the groups open that the text never
+  closes -- decides every closing R does, so that a head inside a group
+  the text closes later stays a statement.
+- *Closers* (rule 1). A closer of no open group is dropped at a side's or
+  a header's level and left to the parser inside a member. A closer of a
+  header, a side or a body that the text after it can spare is dropped
+  where its group cannot end yet -- a side after an access modifier, with
+  a class's head unfinished or inside its last member's head, a header
+  with its slot section or a type open, a body after a `^`, an operator,
+  a keyword, a `:`, a `::=`, an `=` or a `<` -- or where what follows
+  cannot follow the group (rule 3); of two closers, the later. A group of
+  the body bracket that no expression and no body can be -- after the
+  `.` ending a return, at a member level beginning no body, class or lazy
+  slot, in Newspeak3's code a `(` holding statements not after a head's
+  `=`, in NewspeakNext's a `{` after an operand -- is a surplus opener:
+  the opener is dropped, and the closer closes the group below.
+- *Member evidence* (rule 2). A head no statement can hold is certain: in
+  NewspeakNext by its tokens, `[access] method pattern [-> type] [where]
+  {`, `class Name`, a lazy slot's `name =`; in Newspeak3 bottom up, a `(`
+  group after a pattern's `=` that is empty, begins with `|`, holds a
+  `.`, a return at a statement's start or a certain head, the pattern the
+  shortest suffix before the `=` that can follow what stands before it --
+  a joined `||=` or `||>` one selector. At a certain head the groups above
+  the innermost entry that can hold a member close before it, where the
+  text never closes them. A method's head followed by what only a body
+  begins -- a literal, a `^`, NewspeakNext's `return` -- gets a synthetic
+  body opener.
+- *The skeleton* (rule 3, §6). A header's opener is the first opener of
+  the body bracket after the class head outside every group opened since
+  `class`. After the header's closer comes the instance side; after a
+  side's, a class side's `:` and opener, the end of input, or for a nested
+  class the enclosing side's closer or a member's head. A `:` and an
+  opener begin the class side of the innermost class whose instance side
+  is open; a class side holds methods only, so a class head or a lazy
+  slot there closes it. Where the module's level ends with a closer of no
+  group, a `:` and a group, the module's class's instance side lost its
+  opener, and a synthetic one begins it after the header.
+- *The end of input* (rule 4) closes every open group.
+
+R places every header, side and method body it opens, from its opener to
+its closer, and every member at a side's level, from its first token to
+the token that ends its reach -- the next member's first token or the
+side's closer. Its diagnostics name the group and what the closer stands
+before -- `expected `)` to close the method's body before the next
+member` -- or the closer it dropped, `unexpected `)`: the instance side
+cannot end here`, under the group's production rule.
+
+**The parser's local repair** (`Parser::reading_repaired_stream`), the
+editor's mode of the one parser; `parse` and `parse_code_body` never set
+it.
+
+- *Bounds.* A placed header's, side's or body's content is read with its
+  closer standing as the end of input, and a placed member with the
+  token ending its reach so standing (`push_bound`, the token's kind
+  replaced by `EndOfInput` for the one call); what a member's parse leaves
+  before its bound is skipped with one diagnostic, and a token at a
+  side's level that starts no placed member likewise, up to the next.
+- *Closers.* The parser keeps the closers its open groups expect
+  (`open_closers`). A production expecting its closer that meets a bound,
+  the end of input or a closer an enclosing group expects inserts a
+  zero-width closer before it, with the production's own refusal
+  (`repair_closer`); one that meets a closer no group expects skips it,
+  `unexpected `]`: it closes no open group`. A zero-width closer R wrote
+  for a group the parser closed already is passed silently, and a real
+  closer of the group's kind ends a group R's zero-width closer bounds.
+- *Off in this mode*: rule 1's statement re-look below, its speculative
+  member parses, its memo and its budget, and a skip stopping at a member
+  start that is no placed member's first token.
+
+**The measuring instrument.** `tests/common/reference_repair.rs` computes
+a minimal repair: the edits of Σ -- an insertion costing 1, a deletion 2,
+the closers that close the groups open at the end of input nothing --
+after which `parse` accepts, of least cost and, among those, the latest;
+its members by place are the reading the measuring run
+(`recovery_measurement.rs`, `NS_NEXT_RECOVERY_MEASURE=1`) compares the
+editor's with. No test fails on a disagreement with it.
+Over every single damage of the default domain's 208 modules, 55,975
+damaged texts the reference repairs within its bound of two, the editor's
+members equal the reference's in 44,741 and its edits in 13,129, and of
+the members that differ, 1,125 texts differ only where the reference's
+lie outside the reach; over a sample of 2,000 generated programs (seed
+17), 262,497 repaired texts, the members equal in 254,020 and the edits
+in 59,981, 542 differing outside the reach.
+
+The rules below are the parser's own recovery, `parse`'s after its first
+diagnostic and, but for rule 1's re-look, the editor's within R's
+placements.
 
 **Resynchronisation.** Two means:
 
@@ -1359,23 +1526,26 @@ interpolation the text ends in to the end of input and reports it
 missing at each level open (`r[syntax.next.interpolation]`), never more
 than one diagnostic a level.
 
-**Left as it is.** An unfinished body whose next line is a valid expression
-is read as that expression: in `first = ( x foo. bar = ( 2 )` followed by
-`baz = ( ^3 )`, `bar = ( 2 )` is a comparison, so `bar` is no method and
-the missing `)` is reported at `baz`. It is a valid parse; a heuristic over
-indentation or lines is rejected. (With `bar = ( ^2 )` the `^` is an error
-inside a member, and rule 1 keeps `bar`.) Half a keyword pattern, `foo:`
-above `bar = ( … )`, is the valid method `foo: bar`. A half-typed send whose
-selector reads, with the member after it, as a member is that member: `^1 +`
-or `^dict at:` above `second = ( ^2 )` makes the method `+ second` or
-`at: second` -- the source is ambiguous, and
-`a_half_typed_send_before_a_member_starts_the_member_with_its_selector`
-pins the reading. A nested class missing its `)` takes the members after it
-as its own, since nothing but indentation could say otherwise; they
-survive, with their spans. An editor folds such a file worse, never
-wrongly. The recovery's known limits are
-[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md), [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
-[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) and [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md).
+**Readings that follow from the rules.** Each is a consequence of R's
+rules and the parser's local repair, none a special case in code. An
+unfinished body whose next line is a valid expression is read as that
+expression: in `first = ( x foo. bar = ( 2 )` above `baz = ( ^3 )`,
+`bar = ( 2 )` is a comparison, no certain head, so the body ends before
+`baz`; with `bar = ( ^2 )` the return makes `bar` a certain head, and the
+body ends before it. A half-typed send whose selector reads, with the
+member after it, as a certain head is that head: `^1 +` or `^dict at:`
+above `second = ( ^2 )` makes the method `+ second` or `at: second`. A
+nested class missing its closer takes the members after it, since the
+closer may stand after any of them. Where the text has one closer too
+many and either of two closers may be the surplus one -- a side's own
+closer and a later one -- R takes the later; its reading of the class
+side after it may differ from the user's, as with the one surplus closer
+inside `class Deep = () ( ) dm = ( ^4 ) )`, which ends `Deep` early. No
+count over the text decides it: ending the group there leaves every end
+of the module's side possible that dropping the closer leaves, one
+deletion either way, and telling them apart asks whether dropping a
+later closer makes a module `parse` accepts. An editor folds such a file
+worse, never wrongly.
 
 `crates/ns-syntax/tests/recovery.rs` holds one test per typical in-progress
 edit -- half a method, a statement after `^`, an unclosed block, a nested

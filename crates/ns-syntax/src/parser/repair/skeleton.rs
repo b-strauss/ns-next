@@ -181,7 +181,11 @@ impl<'tokens> Heads<'tokens> {
 
     /// The position of the slot's name in the lazy slot's prefix at
     /// `index` (`lazy_prefix_at`).
-    fn lazy_prefix_name(&self, index: usize, next: impl Fn(usize) -> usize) -> Option<usize> {
+    pub(super) fn lazy_prefix_name(
+        &self,
+        index: usize,
+        next: impl Fn(usize) -> usize,
+    ) -> Option<usize> {
         if self.is_access(index) {
             let lazy = next(index);
             let name = next(lazy);
@@ -243,8 +247,14 @@ impl<'tokens> Heads<'tokens> {
                 // `[access] method pattern … {` (`r[syntax.next.method]`):
                 // without the word no method begins.
                 if self.is_word(position, "method") {
-                    self.method_head_at(next(position), closers, steps)
-                        .map(|opener| opener.saturating_sub(1))
+                    match self.method_head_at(next(position), closers, steps) {
+                        Some(opener) => Some(opener.saturating_sub(1)),
+                        // A head whose body lost its opener.
+                        None => self
+                            .pattern_end(next(position), closers, steps)
+                            .filter(|end| self.begins_only_a_body(*end))
+                            .map(|end| end - 1),
+                    }
                 } else {
                     None
                 }
@@ -256,6 +266,30 @@ impl<'tokens> Heads<'tokens> {
             *slot = Some(head);
         }
         head
+    }
+
+    /// Whether the head that ends at `until` is Newspeak3's method's, at
+    /// its `=` or a return type's `>` touching it.
+    pub(super) fn ends_method_head(&self, until: usize) -> bool {
+        let token = self.tokens[until];
+        let text = token.span.text(self.source);
+        token.kind == TokenKind::Equals
+            || (token.kind == TokenKind::BinarySelector
+                && text.starts_with('>')
+                && text.ends_with('='))
+    }
+
+    /// Whether the token at `index`, right after a method's head, can only
+    /// begin its body's first statement: a return -- `^`, NewspeakNext's
+    /// `return` -- or a literal, which no head goes on with.
+    pub(super) fn begins_only_a_body(&self, index: usize) -> bool {
+        match self.kind(index) {
+            TokenKind::Number | TokenKind::String | TokenKind::Symbol | TokenKind::StringHead => {
+                true
+            }
+            TokenKind::Caret => self.dialect == Dialect::Newspeak3,
+            _ => self.dialect == Dialect::NewspeakNext && self.is_word(index, "return"),
+        }
     }
 
     /// The parts of the head of the class whose name is at `name`

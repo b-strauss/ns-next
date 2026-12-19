@@ -86,25 +86,6 @@ pub fn parse_but_for_object_literal_gaps(source: &str) -> Option<Module> {
         .then_some(parsed.module)
 }
 
-/// The editor's bracket-repair pass over `source`'s tokens, its lexer's
-/// refusals left aside: the tokens the editor's parse reads and one
-/// diagnostic per closer the pass dropped or wrote.
-///
-/// The measuring run compares the pass with the minimal-cost repair of
-/// the editor recovery's definition through it; nothing else calls it.
-#[doc(hidden)]
-pub fn bracket_repair(source: &str) -> (Vec<Token>, Vec<Diagnostic>) {
-    let dialect = lexer::dialect_of(source);
-    let (tokens, _) = lexer::Lexer::new(source, dialect).run();
-    let repaired = parser::repair::repair(
-        source,
-        &tokens,
-        dialect,
-        parser::repair::RepairStart::Module,
-    );
-    (repaired.tokens, repaired.diagnostics)
-}
-
 /// What [`parse`] reads before it decides: the module, the parser's tokens
 /// and diagnostics, the lexer's comments and the parser's exclusions from
 /// the clean attachment.
@@ -191,10 +172,17 @@ pub struct EditorParse {
 /// Parse `source` for an editor, which shows a file while it is typed: a
 /// lexer error does not stop the parse, and the module is answered even
 /// when the source has errors, its comments attached as [`parse`] attaches
-/// them. Its diagnostics are every one the lexer and the parser met, each
-/// in the order it was met, the conditions on a tree among them where the
-/// recovered module fails to derive. Nothing compiles such a module;
-/// [`parse`] is the entry for that.
+/// them. Nothing compiles such a module; [`parse`] is the entry for that.
+///
+/// A source [`parse`] accepts is answered as [`accepted_for_editor`]
+/// answers it: `parse`'s module and no error. Any other is read by the
+/// bracket-repair pass, R, which places the class skeleton and the members
+/// and writes and drops only the closers its decisions need, and then by
+/// the parser over R's tokens, which reads each placed group and member
+/// with its end as the end of input and repairs where it refuses inside
+/// them (`docs/design/frontend.md`, "Recovery"). Its tokens are the
+/// lexer's; its diagnostics the lexer's, then R's and the parser's merged
+/// by where they stand, R's first at one place.
 pub fn parse_for_editor(source: &str) -> EditorParse {
     if let Some(diagnostic) = source_too_long(source.len()) {
         return EditorParse {
@@ -206,25 +194,227 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
     }
     let dialect = lexer::dialect_of(source);
     let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    let mut parser = parser::Parser::in_dialect(source, lexed.tokens.clone(), dialect);
-    let mut module = parser.parse_module();
-    let exclusions = parser.take_exclusions();
-    let (tokens, parser_diagnostics) = parser.into_parts();
-    // A recovered tree's nodes need not span their children, which the
-    // clean path's extents rest on: a source with an error takes the walk.
-    if has_error(&lexed.diagnostics) || has_error(&parser_diagnostics) {
-        attach::attach_comments(&mut module, &tokens, &lexed.comments, source);
-    } else {
-        attach::attach_clean_comments(&mut module, &tokens, &lexed.comments, source, &exclusions);
-    }
+    let refusals = match accepted_of(source, &lexed, dialect) {
+        Ok(accepted) => return accepted,
+        Err(refusals) => refusals,
+    };
+    let repaired = repaired_parse(source, &lexed.tokens, dialect);
+    let mut module = repaired.module;
+    attach::attach_comments(&mut module, &repaired.tokens, &lexed.comments, source);
     let mut diagnostics = lexed.diagnostics;
-    diagnostics.extend(parser_diagnostics);
+    diagnostics.extend(merged_by_start(
+        repaired.repair_diagnostics,
+        repaired.parser_diagnostics,
+    ));
+    // Where the text is ambiguous and R's skeleton follows a reading that
+    // derives while the grammar's ordered choice takes one that does not,
+    // the repaired parse finds no error: the refusals of the read without
+    // R stand, so that a text `parse` refuses always shows an error.
+    if !has_error(&diagnostics) {
+        diagnostics.extend(refusals);
+    }
     EditorParse {
         tokens: lexed.tokens,
         module,
         comments: lexed.comments,
         diagnostics,
     }
+}
+
+/// The editor's answer for a source [`parse`] accepts -- the lexer's
+/// tokens read by the parser with no speculation of the recovery's -- or
+/// `None` for a source with any error, the lexer's included.
+pub fn accepted_for_editor(source: &str) -> Option<EditorParse> {
+    if source_too_long(source.len()).is_some() {
+        return None;
+    }
+    let dialect = lexer::dialect_of(source);
+    let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
+    accepted_of(source, &lexed, dialect).ok()
+}
+
+/// [`accepted_for_editor`] over the lexer's answer, or the parser's
+/// diagnostics where it refuses the source -- none where the lexer does.
+fn accepted_of(
+    source: &str,
+    lexed: &lexer::Lexed,
+    dialect: ast::Dialect,
+) -> Result<EditorParse, Vec<Diagnostic>> {
+    if has_error(&lexed.diagnostics) {
+        return Err(Vec::new());
+    }
+    // The editor's mode with no placements reads a source as `parse` does
+    // but for the statements' re-look, which only an error starts: on a
+    // source with an error it stops at the first refusal's cost, never
+    // spending the recovery's budget.
+    let mut parser = parser::Parser::in_dialect(source, lexed.tokens.clone(), dialect)
+        .keeping_dropped_failures()
+        .reading_repaired_stream(&[]);
+    let mut module = parser.parse_module();
+    let exclusions = parser.take_exclusions();
+    let (tokens, parser_diagnostics) = parser.into_parts();
+    if has_error(&parser_diagnostics) {
+        return Err(parser_diagnostics);
+    }
+    attach::attach_clean_comments(&mut module, &tokens, &lexed.comments, source, &exclusions);
+    let mut diagnostics = lexed.diagnostics.clone();
+    diagnostics.extend(parser_diagnostics);
+    Ok(EditorParse {
+        tokens: lexed.tokens.clone(),
+        module,
+        comments: lexed.comments.clone(),
+        diagnostics,
+    })
+}
+
+/// What the editor's parse of a refused source reads: R's diagnostics, and
+/// the parser's module, tokens, diagnostics and skipped closers.
+struct RepairedParse {
+    module: Module,
+    tokens: Vec<Token>,
+    repair_diagnostics: Vec<Diagnostic>,
+    parser_diagnostics: Vec<Diagnostic>,
+    skipped_closers: Vec<parser::SkippedCloser>,
+}
+
+/// R over the lexer's `tokens`, then the parser over R's tokens in the
+/// editor's mode.
+fn repaired_parse(source: &str, tokens: &[Token], dialect: ast::Dialect) -> RepairedParse {
+    let repaired =
+        parser::repair::repair(source, tokens, dialect, parser::repair::RepairStart::Module);
+    let mut parser = parser::Parser::in_dialect(source, repaired.tokens, dialect)
+        .reading_repaired_stream(&repaired.placed);
+    let module = parser.parse_module();
+    let skipped_closers = parser.skipped_closers().to_vec();
+    let (tokens, parser_diagnostics) = parser.into_parts();
+    // A closer R wrote that the parser passed closed a group the parser
+    // had closed already, reporting it, or that its own closer ended
+    // (`Parser::push_group_bound`): R's diagnostic for it says nothing
+    // true.
+    let passed: std::collections::HashSet<usize> = skipped_closers
+        .iter()
+        .filter(|skipped| skipped.span.start == skipped.span.end)
+        .filter_map(|skipped| skipped.repaired)
+        .collect();
+    let repair_diagnostics = repaired
+        .diagnostics
+        .into_iter()
+        .zip(repaired.synthetic_of)
+        .filter(|(_, synthetic)| synthetic.is_none_or(|index| !passed.contains(&index)))
+        .map(|(diagnostic, _)| diagnostic)
+        .collect();
+    RepairedParse {
+        module,
+        tokens,
+        repair_diagnostics,
+        parser_diagnostics,
+        skipped_closers,
+    }
+}
+
+/// `first` and `second`, each in its order, merged by where each
+/// diagnostic starts, `first`'s before `second`'s at one place.
+fn merged_by_start(first: Vec<Diagnostic>, second: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let mut merged = Vec::with_capacity(first.len() + second.len());
+    let mut second = second.into_iter().peekable();
+    for diagnostic in first {
+        while let Some(next) = second.next_if(|next| next.span.start < diagnostic.span.start) {
+            merged.push(next);
+        }
+        merged.push(diagnostic);
+    }
+    merged.extend(second);
+    merged
+}
+
+/// An edit the editor's recovery makes, a gap counted in the lexer's
+/// tokens: a closer inserted before the token at `gap`, or the token at
+/// `gap` deleted.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorEdit {
+    Insert { gap: usize, kind: TokenKind },
+    Delete { gap: usize },
+}
+
+/// The editor's edits on `source`, gaps counted in the lexer's tokens:
+/// R's synthetic and dropped closers and the parser's inserted and
+/// skipped ones, by gap, at one gap the insertions in their order before
+/// the deletion. None for a source [`parse`] accepts.
+///
+/// The measuring run compares them with the minimal-cost repair of the
+/// editor recovery's definition; nothing else calls it.
+#[doc(hidden)]
+pub fn editor_edits(source: &str) -> Vec<EditorEdit> {
+    if source_too_long(source.len()).is_some() {
+        return Vec::new();
+    }
+    let dialect = lexer::dialect_of(source);
+    let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
+    if accepted_of(source, &lexed, dialect).is_ok() {
+        return Vec::new();
+    }
+    let lexer_tokens: Vec<Token> = lexed
+        .tokens
+        .iter()
+        .copied()
+        .filter(|token| token.kind != TokenKind::EndOfInput)
+        .collect();
+    let repaired = repaired_parse(source, &lexed.tokens, dialect);
+    let mut edits = Vec::new();
+    // A zero-width token is an insertion before the first lexer token not
+    // yet met; a lexer token the walk passes without meeting it was
+    // dropped. A piece of a token the parser split starts inside a lexer
+    // token already met.
+    let mut next = 0;
+    // A closer of R's the parser passed by stands for no edit: the group
+    // it closed was closed earlier, by the parser's own insertion.
+    let passed: std::collections::HashSet<usize> = repaired
+        .skipped_closers
+        .iter()
+        .filter(|skipped| skipped.span.start == skipped.span.end)
+        .map(|skipped| skipped.index)
+        .collect();
+    for (_, token) in repaired
+        .tokens
+        .iter()
+        .enumerate()
+        .filter(|(index, token)| token.kind != TokenKind::EndOfInput && !passed.contains(index))
+    {
+        if token.span.start == token.span.end {
+            edits.push(EditorEdit::Insert {
+                gap: next,
+                kind: token.kind,
+            });
+            continue;
+        }
+        while next < lexer_tokens.len() && lexer_tokens[next].span.start < token.span.start {
+            if lexer_tokens[next].span.end <= token.span.start {
+                edits.push(EditorEdit::Delete { gap: next });
+            }
+            next += 1;
+        }
+        if next < lexer_tokens.len() && lexer_tokens[next].span.start == token.span.start {
+            next += 1;
+        }
+    }
+    edits.extend((next..lexer_tokens.len()).map(|gap| EditorEdit::Delete { gap }));
+    for skipped in &repaired.skipped_closers {
+        if skipped.span.start == skipped.span.end {
+            continue;
+        }
+        if let Some(gap) = lexer_tokens
+            .iter()
+            .position(|token| token.span.start == skipped.span.start)
+        {
+            edits.push(EditorEdit::Delete { gap });
+        }
+    }
+    edits.sort_by_key(|edit| match edit {
+        EditorEdit::Insert { gap, .. } => (*gap, false),
+        EditorEdit::Delete { gap } => (*gap, true),
+    });
+    edits
 }
 
 /// The module of a source too long to lex: a root class with no name and
