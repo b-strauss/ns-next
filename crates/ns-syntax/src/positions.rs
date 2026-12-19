@@ -29,10 +29,17 @@ impl Module {
         module
     }
 
-    /// Every offset at or after `from` moves by `delta`: each span's start
-    /// and end, a delimiter's, a selector's and an attached comment's, the
-    /// two ends of a span each on its own, so that a node holding `from`
-    /// grows or shrinks by `delta`. A block comment's column, which counts
+    /// Every position past `from` moves by `delta`: each span's start and
+    /// end, a delimiter's, a selector's and an attached comment's, the two
+    /// ends of a span each on its own. A start moves where it is at or
+    /// after `from`, an end only where it is past `from`, and a span of no
+    /// width at `from` moves whole, as a start would: so a node that holds
+    /// `from` strictly inside it grows or shrinks by `delta`, and a node
+    /// that ends at `from` stays as it is. The incremental entry shifts
+    /// from the end of the region it read again, which may be empty -- an
+    /// insertion right after a member, or right after a side's opener --
+    /// and the member or the opener that ends there does not take in the
+    /// text inserted after it. A block comment's column, which counts
     /// from its line's start, stays: the language server's incremental
     /// entry removes the comments before it moves a module and attaches
     /// them afresh after (`Module::clear_comments`,
@@ -112,26 +119,38 @@ struct Shift {
 
 impl Shift {
     fn offset(&self, offset: &mut u32) {
-        if *offset >= self.from {
-            let moved = i64::from(*offset) + self.delta;
-            debug_assert!(
-                u32::try_from(moved).is_ok(),
-                "an offset moves to {moved}, outside a span's range"
-            );
-            *offset = u32::try_from(moved.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX);
-        }
+        let moved = i64::from(*offset) + self.delta;
+        debug_assert!(
+            u32::try_from(moved).is_ok(),
+            "an offset moves to {moved}, outside a span's range"
+        );
+        *offset = u32::try_from(moved.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX);
     }
 }
 
 impl Positions for Shift {
     fn span(&mut self, span: &mut Span) {
-        self.offset(&mut span.start);
-        self.offset(&mut span.end);
+        let Span { start, end } = span;
+        let moves_whole = *start == *end && *start >= self.from;
+        if *start >= self.from {
+            self.offset(start);
+        }
+        if *end > self.from || moves_whole {
+            self.offset(end);
+        }
     }
 
     fn comments(&mut self, comments: &mut Vec<AttachedComment>) {
-        for comment in comments {
-            self.span(&mut comment.span);
+        for AttachedComment {
+            kind: _,
+            lines: _,
+            column: _,
+            anchor: _,
+            placement: _,
+            span,
+        } in comments
+        {
+            self.span(span);
         }
     }
 }
@@ -176,10 +195,15 @@ fn walk<V: Positions>(module: &mut Module, visitor: &mut V) {
     } = module;
     visitor.span(span);
     if let Some(identifier) = language_id {
-        visitor.span(&mut identifier.span);
+        walk_identifier(identifier, visitor);
     }
-    if let Some(category) = category {
-        visitor.span(&mut category.span);
+    if let Some(Category {
+        value: _,
+        text: _,
+        span,
+    }) = category
+    {
+        visitor.span(span);
     }
     visitor.comments(comments);
     let mut pending = vec![Pending::Class(root_class)];
@@ -197,13 +221,15 @@ fn walk<V: Positions>(module: &mut Module, visitor: &mut V) {
                 } = clause;
                 match receiver {
                     SuperclassReceiver::Name { prefix, name } => {
-                        if let Some(SuperclassPrefix::Outer(outer)) = prefix {
-                            visitor.span(&mut outer.span);
+                        match prefix {
+                            Some(SuperclassPrefix::Outer(outer)) => walk_identifier(outer, visitor),
+                            Some(SuperclassPrefix::SelfPrefix | SuperclassPrefix::SuperPrefix)
+                            | None => {}
                         }
-                        visitor.span(&mut name.span);
+                        walk_identifier(name, visitor);
                     }
                     SuperclassReceiver::Parenthesized { expression, name } => {
-                        visitor.span(&mut name.span);
+                        walk_identifier(name, visitor);
                         pending.push(Pending::Expression(expression));
                     }
                 }
@@ -214,14 +240,18 @@ fn walk<V: Positions>(module: &mut Module, visitor: &mut V) {
             }
             Pending::Slot(slot) => {
                 let SlotDeclaration {
+                    access: _,
                     name,
                     type_annotation,
+                    mutability: _,
                     initializer,
+                    lazy: _,
+                    access_before_lazy: _,
+                    simultaneous: _,
                     comments,
                     span,
-                    ..
                 } = slot;
-                visitor.span(&mut name.span);
+                walk_identifier(name, visitor);
                 walk_annotation(type_annotation, visitor);
                 visitor.comments(comments);
                 visitor.span(span);
@@ -229,6 +259,7 @@ fn walk<V: Positions>(module: &mut Module, visitor: &mut V) {
             }
             Pending::Method(method) => {
                 let MethodDeclaration {
+                    access: _,
                     pattern,
                     return_type,
                     where_clause,
@@ -236,7 +267,6 @@ fn walk<V: Positions>(module: &mut Module, visitor: &mut V) {
                     body_delimiters,
                     comments,
                     span,
-                    ..
                 } = method;
                 walk_pattern(pattern, visitor);
                 walk_annotation(return_type, visitor);
@@ -276,12 +306,13 @@ fn walk<V: Positions>(module: &mut Module, visitor: &mut V) {
             Pending::Expression(expression) => walk_expression(expression, visitor, &mut pending),
             Pending::Message(message) => {
                 let MessageSend {
+                    selector: _,
                     arguments,
+                    eventual: _,
                     type_arguments,
                     comments,
                     selector_spans,
                     span,
-                    ..
                 } = message;
                 walk_arguments(type_arguments, visitor);
                 visitor.comments(comments);
@@ -318,6 +349,7 @@ fn walk_class<'tree, V: Positions>(
 ) {
     visitor.class(class);
     let ClassDeclaration {
+        access: _,
         name,
         type_parameters,
         factory,
@@ -329,9 +361,8 @@ fn walk_class<'tree, V: Positions>(
         class_side,
         comments,
         span,
-        ..
     } = class;
-    visitor.span(&mut name.span);
+    walk_identifier(name, visitor);
     walk_type_parameters(type_parameters, visitor);
     if let Some(pattern) = factory {
         walk_pattern(pattern, visitor);
@@ -385,22 +416,19 @@ fn walk_expression<'tree, V: Positions>(
         kind,
         parentheses,
         type_arguments,
+        synthesized: _,
         comments,
         span,
-        ..
     } = expression;
-    for parenthesis in parentheses.iter_mut() {
-        walk_delimiters(&mut parenthesis.delimiters, visitor);
+    for Parenthesis { delimiters } in parentheses.iter_mut() {
+        walk_delimiters(delimiters, visitor);
     }
     walk_arguments(type_arguments, visitor);
     visitor.comments(comments);
     visitor.span(span);
     match kind {
-        ExpressionKind::Identifier(identifier) => visitor.span(&mut identifier.span),
-        ExpressionKind::Literal(Literal::Pattern(pattern)) => {
-            walk_pattern_literal(pattern, visitor, pending)
-        }
-        ExpressionKind::Literal(literal) => walk_literal(literal, visitor),
+        ExpressionKind::Identifier(identifier) => walk_identifier(identifier, visitor),
+        ExpressionKind::Literal(literal) => walk_literal(literal, visitor, pending),
         ExpressionKind::Send(send) => {
             let Send {
                 receiver,
@@ -428,7 +456,7 @@ fn walk_expression<'tree, V: Positions>(
             value,
             span,
         } => {
-            visitor.span(&mut target.span);
+            walk_identifier(target, visitor);
             visitor.span(span);
             pending.push(Pending::Expression(value));
         }
@@ -442,7 +470,11 @@ fn walk_expression<'tree, V: Positions>(
             visitor.span(span);
             for part in parts {
                 match part {
-                    InterpolationPart::Text { span, .. } => visitor.span(span),
+                    InterpolationPart::Text {
+                        value: _,
+                        text: _,
+                        span,
+                    } => visitor.span(span),
                     InterpolationPart::Expression(expression) => {
                         pending.push(Pending::Expression(expression));
                     }
@@ -466,16 +498,27 @@ fn walk_expression<'tree, V: Positions>(
     }
 }
 
-fn walk_literal<V: Positions>(literal: &mut Literal, visitor: &mut V) {
+fn walk_literal<'tree, V: Positions>(
+    literal: &'tree mut Literal,
+    visitor: &mut V,
+    pending: &mut Vec<Pending<'tree>>,
+) {
     match literal {
-        Literal::Integer { span, .. }
-        | Literal::Float { span, .. }
-        | Literal::String { span, .. }
-        | Literal::Symbol { span, .. }
-        | Literal::Boolean { span, .. }
+        Literal::Integer { text: _, span }
+        | Literal::Float { text: _, span }
+        | Literal::String {
+            value: _,
+            text: _,
+            span,
+        }
+        | Literal::Symbol {
+            value: _,
+            text: _,
+            span,
+        }
+        | Literal::Boolean { value: _, span }
         | Literal::Nil { span } => visitor.span(span),
-        // A pattern's expressions are `walk_pattern_literal`'s.
-        Literal::Pattern(pattern) => visitor.span(&mut pattern.span),
+        Literal::Pattern(pattern) => walk_pattern_literal(pattern, visitor, pending),
     }
 }
 
@@ -502,10 +545,18 @@ fn walk_pattern_literal<'tree, V: Positions>(
         pending: &mut Vec<Pending<'tree>>,
     ) {
         match literal {
-            PatternLiteral::Integer { span, .. }
-            | PatternLiteral::Float { span, .. }
-            | PatternLiteral::String { span, .. }
-            | PatternLiteral::Symbol { span, .. } => visitor.span(span),
+            PatternLiteral::Integer { text: _, span }
+            | PatternLiteral::Float { text: _, span }
+            | PatternLiteral::String {
+                value: _,
+                text: _,
+                span,
+            }
+            | PatternLiteral::Symbol {
+                value: _,
+                text: _,
+                span,
+            } => visitor.span(span),
             PatternLiteral::Tuple(tuple) => pending.push(Pending::Expression(tuple)),
         }
     }
@@ -513,13 +564,13 @@ fn walk_pattern_literal<'tree, V: Positions>(
         PatternBody::Wildcard(span) => visitor.span(span),
         PatternBody::Literal(value) => literal(value, visitor, pending),
         PatternBody::Keywords(keywords) => {
-            for keyword in keywords {
-                visitor.span(&mut keyword.keyword.span);
-                match &mut keyword.value {
+            for PatternKeyword { keyword, value } in keywords {
+                walk_identifier(keyword, visitor);
+                match value {
                     None => {}
                     Some(PatternValue::Wildcard(span)) => visitor.span(span),
                     Some(PatternValue::Literal(value)) => literal(value, visitor, pending),
-                    Some(PatternValue::Binding(name)) => visitor.span(&mut name.span),
+                    Some(PatternValue::Binding(name)) => walk_identifier(name, visitor),
                     Some(PatternValue::Nested(nested)) => {
                         walk_pattern_literal(nested, visitor, pending)
                     }
@@ -535,14 +586,14 @@ fn walk_pattern<V: Positions>(pattern: &mut MessagePattern, visitor: &mut V) {
             selector,
             type_parameters,
         } => {
-            visitor.span(&mut selector.span);
+            walk_identifier(selector, visitor);
             walk_type_parameters(type_parameters, visitor);
         }
         MessagePattern::Binary {
             selector,
             parameter,
         } => {
-            visitor.span(&mut selector.span);
+            walk_identifier(selector, visitor);
             walk_parameter(parameter, visitor);
         }
         MessagePattern::Keyword {
@@ -550,33 +601,52 @@ fn walk_pattern<V: Positions>(pattern: &mut MessagePattern, visitor: &mut V) {
             type_arguments,
         } => {
             walk_arguments(type_arguments, visitor);
-            for part in parts {
-                visitor.span(&mut part.keyword.span);
-                walk_parameter(&mut part.parameter, visitor);
+            for KeywordPart { keyword, parameter } in parts {
+                walk_identifier(keyword, visitor);
+                walk_parameter(parameter, visitor);
             }
         }
     }
 }
 
+fn walk_identifier<V: Positions>(identifier: &mut Identifier, visitor: &mut V) {
+    let Identifier { name: _, span } = identifier;
+    visitor.span(span);
+}
+
 fn walk_parameter<V: Positions>(parameter: &mut Parameter, visitor: &mut V) {
-    visitor.span(&mut parameter.name.span);
-    walk_annotation(&mut parameter.type_annotation, visitor);
+    let Parameter {
+        name,
+        type_annotation,
+    } = parameter;
+    walk_identifier(name, visitor);
+    walk_annotation(type_annotation, visitor);
 }
 
 fn walk_annotation<V: Positions>(annotation: &mut Option<TypeAnnotation>, visitor: &mut V) {
-    if let Some(annotation) = annotation {
-        visitor.span(&mut annotation.span);
-        walk_delimiters(&mut annotation.delimiters, visitor);
-        walk_type(&mut annotation.expression, visitor);
+    if let Some(TypeAnnotation {
+        expression,
+        delimiters,
+        span,
+    }) = annotation
+    {
+        visitor.span(span);
+        walk_delimiters(delimiters, visitor);
+        walk_type(expression, visitor);
     }
 }
 
 /// A type expression's positions; its nesting is bounded by the parser's
 /// depth limit, so the recursion is too.
 fn walk_type<V: Positions>(expression: &mut TypeExpression, visitor: &mut V) {
-    visitor.span(&mut expression.span);
-    visitor.comments(&mut expression.comments);
-    match &mut expression.kind {
+    let TypeExpression {
+        kind,
+        comments,
+        span,
+    } = expression;
+    visitor.span(span);
+    visitor.comments(comments);
+    match kind {
         TypeExpressionKind::Primary(primary) => walk_primary(primary, visitor),
         TypeExpressionKind::Term { factor, operators } => {
             walk_type(factor, visitor);
@@ -584,11 +654,16 @@ fn walk_type<V: Positions>(expression: &mut TypeExpression, visitor: &mut V) {
                 .iter_mut()
                 .for_each(|operator| walk_primary(operator, visitor));
         }
-        TypeExpressionKind::Combined { operands, .. } => operands
+        TypeExpressionKind::Combined {
+            operands,
+            operators: _,
+        } => operands
             .iter_mut()
             .for_each(|operand| walk_type(operand, visitor)),
         TypeExpressionKind::Block {
-            parameters, result, ..
+            parameters,
+            colons_in_keywords: _,
+            result,
         } => {
             parameters
                 .iter_mut()
@@ -605,26 +680,31 @@ fn walk_type<V: Positions>(expression: &mut TypeExpression, visitor: &mut V) {
 }
 
 fn walk_primary<V: Positions>(primary: &mut TypePrimary, visitor: &mut V) {
-    visitor.span(&mut primary.name.span);
-    walk_arguments(&mut primary.arguments, visitor);
+    let TypePrimary { name, arguments } = primary;
+    walk_identifier(name, visitor);
+    walk_arguments(arguments, visitor);
 }
 
 fn walk_arguments<V: Positions>(arguments: &mut Option<TypeArguments>, visitor: &mut V) {
-    if let Some(arguments) = arguments {
-        visitor.span(&mut arguments.span);
+    if let Some(TypeArguments { arguments, span }) = arguments {
+        visitor.span(span);
         arguments
-            .arguments
             .iter_mut()
             .for_each(|argument| walk_type(argument, visitor));
     }
 }
 
 fn walk_type_parameters<V: Positions>(parameters: &mut Option<TypeParameters>, visitor: &mut V) {
-    if let Some(parameters) = parameters {
-        visitor.span(&mut parameters.span);
-        for parameter in &mut parameters.parameters {
-            visitor.span(&mut parameter.name.span);
-            if let Some(bound) = &mut parameter.bound {
+    if let Some(TypeParameters {
+        form: _,
+        parameters,
+        span,
+    }) = parameters
+    {
+        visitor.span(span);
+        for TypeParameter { name, bound } in parameters {
+            walk_identifier(name, visitor);
+            if let Some(bound) = bound {
                 walk_type(bound, visitor);
             }
         }
@@ -632,15 +712,22 @@ fn walk_type_parameters<V: Positions>(parameters: &mut Option<TypeParameters>, v
 }
 
 fn walk_where_clause<V: Positions>(clause: &mut Option<WhereClause>, visitor: &mut V) {
-    if let Some(clause) = clause {
-        visitor.span(&mut clause.span);
-        for entry in &mut clause.entries {
-            visitor.span(&mut entry.name.span);
-            visitor.span(&mut entry.span);
-            if let Some(bound) = &mut entry.bound {
+    if let Some(WhereClause { entries, span }) = clause {
+        visitor.span(span);
+        for WhereEntry {
+            name,
+            bound,
+            setter_keyword: _,
+            inference,
+            span,
+        } in entries
+        {
+            walk_identifier(name, visitor);
+            visitor.span(span);
+            if let Some(bound) = bound {
                 walk_type(bound, visitor);
             }
-            walk_inference(&mut entry.inference, visitor);
+            walk_inference(inference, visitor);
         }
     }
 }
@@ -648,10 +735,10 @@ fn walk_where_clause<V: Positions>(clause: &mut Option<WhereClause>, visitor: &m
 fn walk_inference<V: Positions>(inference: &mut InferenceExpression, visitor: &mut V) {
     match inference {
         InferenceExpression::Message {
+            selector: _,
             selector_spans,
             argument,
             span,
-            ..
         } => {
             selector_spans
                 .iter_mut()
@@ -659,7 +746,11 @@ fn walk_inference<V: Positions>(inference: &mut InferenceExpression, visitor: &m
             visitor.span(span);
             walk_inference(argument, visitor);
         }
-        InferenceExpression::Argument { argument, span, .. } => {
+        InferenceExpression::Argument {
+            index: _,
+            argument,
+            span,
+        } => {
             visitor.span(span);
             if let Some(argument) = argument {
                 walk_inference(argument, visitor);
@@ -674,8 +765,9 @@ fn walk_inference<V: Positions>(inference: &mut InferenceExpression, visitor: &m
 }
 
 fn walk_delimiters<V: Positions>(delimiters: &mut Delimiters, visitor: &mut V) {
-    visitor.span(&mut delimiters.open);
-    if let Some(close) = &mut delimiters.close {
+    let Delimiters { open, close } = delimiters;
+    visitor.span(open);
+    if let Some(close) = close {
         visitor.span(close);
     }
 }

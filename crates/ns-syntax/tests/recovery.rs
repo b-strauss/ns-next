@@ -3855,29 +3855,10 @@ const NESTED_SHAPES: [&str; 6] = [
 /// the closer is missing. `None` where the side has no member.
 fn instance_side_region(source: &str) -> Option<ns_syntax::Span> {
     let module = ns_syntax::parse_for_editor(source).module;
-    let side = &module.root_class.instance_side;
-    let start = match side.members.first()? {
-        ns_syntax::ast::Member::Class(class) => class.span.start,
-        ns_syntax::ast::Member::LazySlot(slot) => slot.span.start,
-        ns_syntax::ast::Member::Method(method) => method.span.start,
-    };
-    let closer = side
-        .members_delimiters
-        .and_then(|delimiters| delimiters.close)
-        .filter(|close| close.start < close.end)
-        .map_or(u32::MAX, |close| close.start);
     let (tokens, _) =
         ns_syntax::lexer::Lexer::new(source, ns_syntax::lexer::dialect_of(source)).run();
-    let end = tokens
-        .iter()
-        .filter(|token| {
-            token.kind != ns_syntax::TokenKind::EndOfInput
-                && token.span.start >= start
-                && token.span.end <= closer
-        })
-        .map(|token| token.span.end)
-        .max()?;
-    Some(ns_syntax::Span::new(start, end))
+    let side = common::regions::sides(&module).into_iter().next()?;
+    common::regions::region_of(&side, &tokens)
 }
 
 /// Every shape of Task 17.1's stack measurement, 128 levels deep, closed

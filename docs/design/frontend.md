@@ -581,10 +581,12 @@ line, at the end of a line, or inline). A printer writes it back from these
 alone ([formatting.md](formatting.md), rule 21). A comment above a member leads it
 (`Before`), one after code on its line trails that code's construct
 (`After`), and one after the last element before a closer dangles in the
-container (`Inner(n)`, after the container's `n`-th own token). The
-anchors count the parser's final tokens, `3 -4` as three, and leave out
-the tokens of an empty slot section, empty temporaries and an empty class
-side, which a reprint drops. The class comment
+container (`Inner(n)`, after the container's `n`-th own token). In a
+module `parse` accepts, the anchors count the parser's final tokens,
+`3 -4` as three, and leave out the tokens of an empty slot section,
+empty temporaries and an empty class side, which a reprint drops; in the
+editor's module of a source `parse` refuses, they count the lexer's
+tokens (`attach::attach_comments`; "Two entries", below). The class comment
 (`ClassDeclaration::class_comment`) is the first comment in a class header,
 before any slot or initializer expression, in either form; a `///` after the
 header's `(` on its line is a remark there, not the class comment.
@@ -1211,13 +1213,25 @@ shape's region on 1 MiB. `crates/ns-syntax/tests/regions.rs` holds it to
 `parse`'s members on every side of every well-formed module of the
 sources (3,870 regions), to an error inside the region on every single
 damage inside a member of the domain's construct modules that `parse`
-refuses and to none where it accepts the damaged text, and holds every
+refuses and to none and `parse`'s members where it accepts the damaged
+text, and holds every
 condition on a tree (`Diagnostic::is_condition`) to lying inside one
 member, so that a region of whole members finds each its members break.
-`Module::shift_offsets_from` moves every offset at or after one by a
-delta, and `Module::clear_comments` removes every attached comment, both
-by the one walk over a module's positions that `without_positions` takes
-(`positions.rs`); `ns_syntax::attach_comments_for_editor` attaches a
+Both entries take decision 16 from one implementation: `editor_read`,
+generic over the reading, makes the plain first read (`plain_read`: the
+bracket scan, the read stopping at its first failure, the debug checks
+that hold it to the read to the end and its splits to the lexer's
+tokens), then R and the parser (`repaired_read`), then the plain read to
+the end where neither refused, for a module and for a side's members
+alike. `Module::shift_offsets_from` moves every span's start at or after
+one offset and every end past it by a delta, a span of no width at the
+offset whole, so that a member or an opener that ends where an empty
+region starts -- an insertion between two touching members, or right
+after a side's opener -- does not take in the text inserted; and
+`Module::clear_comments` removes every attached comment, both by the one
+walk over a module's positions that `without_positions` takes
+(`positions.rs`), which destructures every node whole, so that a
+position a new field holds fails to compile until the walk visits it; `ns_syntax::attach_comments_for_editor` attaches a
 module's comments afresh over the lexer's tokens, as `parse_for_editor`
 attaches a refused source's.
 
@@ -1340,11 +1354,11 @@ closer, openers or closers alone, and 10,000 random tokens.
 `repair/tests.rs`'s
 `editor_work_per_token_stays_below_the_bound_on_every_damage` holds
 promise 4 -- the first read where the brackets balance, R, the parser
-over R's tokens and the read to the end where the parser finds no error
--- over every single deletion of a closer or a `.` in every module of
+over R's tokens and the read to the end where neither R nor the parser
+finds an error, counted by the entry's own `editor_read` -- over every single deletion of a closer or a `.` in every module of
 the goldens and the corpus and over the adversarial shapes on which
 `the_pass_is_linear` holds R's own steps, 130,160 texts: at most 7.50
-steps per token on a shape and 7.33 on a deletion, below
+steps per token on a shape and 6.96 on a deletion, below
 `EDITOR_STEPS_PER_TOKEN`, the measured maximum rounded up to a power of
 two. It takes a minute without debug assertions, so it runs in the
 nextest profile `release-checks` (`.config/nextest.toml`), which

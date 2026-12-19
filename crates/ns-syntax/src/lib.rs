@@ -195,43 +195,43 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
         };
     }
     let dialect = lexer::dialect_of(source);
-    let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    let mut lexed = match accepted_of(source, lexed, dialect, FirstRead::Stopping) {
-        Ok(accepted) => return accepted,
-        Err((_, lexed)) => lexed,
-    };
-    let repaired = repaired_parse(source, &lexed.tokens, dialect);
-    let mut module = repaired.read;
-    attach::attach_comments(&mut module, &lexed.tokens, &lexed.comments, source);
-    let mut diagnostics = lexed.diagnostics.clone();
-    diagnostics.extend(merged_by_start(
-        repaired.repair_diagnostics,
-        repaired.parser_diagnostics,
-    ));
-    // Where the text is ambiguous and R's skeleton follows a reading that
-    // derives while the grammar's ordered choice takes one that does not,
-    // the repaired parse finds no error: the refusals of the read without
-    // R, read to the end now, stand, so that a text `parse` refuses always
-    // shows an error. The first read stopped at its first failure, since
-    // only this rare case needs its refusals.
-    if !has_error(&diagnostics) {
-        match accepted_of(source, lexed, dialect, FirstRead::ToTheEnd) {
-            // The stopping read refuses only what the read to the end
-            // refuses (`Parser::stopping_at_first_failure`); were it ever
-            // otherwise, the source's accepted answer is still the one
-            // decision 16 gives.
-            Ok(accepted) => return accepted,
-            Err((refusals, given_back)) => {
-                diagnostics.extend(refusals);
-                lexed = given_back;
+    let lexer::Lexed {
+        tokens,
+        comments,
+        diagnostics: lexer_diagnostics,
+    } = lexer::Lexer::new(source, dialect).run_keeping_comments();
+    let read = editor_read(
+        source,
+        tokens,
+        dialect,
+        EditorReading {
+            lexer_refused: has_error(&lexer_diagnostics),
+            start: parser::repair::RepairStart::Module,
+            depth: 0,
+        },
+        &mut 0,
+        |parser| parser.parse_module(),
+        |parser| parser.parse_module(),
+    );
+    match read {
+        EditorRead::Accepted(accepted) => {
+            accepted_answer(source, accepted, comments, lexer_diagnostics)
+        }
+        EditorRead::Repaired {
+            read: mut module,
+            tokens,
+            diagnostics: repaired_diagnostics,
+        } => {
+            attach::attach_comments(&mut module, &tokens, &comments, source);
+            let mut diagnostics = lexer_diagnostics;
+            diagnostics.extend(repaired_diagnostics);
+            EditorParse {
+                tokens,
+                module,
+                comments,
+                diagnostics,
             }
         }
-    }
-    EditorParse {
-        tokens: lexed.tokens,
-        module,
-        comments: lexed.comments,
-        diagnostics,
     }
 }
 
@@ -303,75 +303,14 @@ fn accepted_of(
     dialect: ast::Dialect,
     read: FirstRead,
 ) -> Result<EditorParse, (Vec<Diagnostic>, lexer::Lexed)> {
-    if has_error(&lexed.diagnostics) {
-        return Err((Vec::new(), lexed));
-    }
-    // A source whose brackets do not balance is refused, so that the
-    // editor reads it with the repair pass at once, without a first read
-    // up to its first failure.
-    if read == FirstRead::Stopping && !brackets_balance(&lexed.tokens) {
-        // A debug build reads it to the end, which refuses exactly what
-        // `parse` refuses, in the editor's stack.
-        #[cfg(debug_assertions)]
-        let lexed = match accepted_of(source, lexed, dialect, FirstRead::ToTheEnd) {
-            Ok(_) => panic!("a source whose brackets do not balance is refused"),
-            Err((_, lexed)) => lexed,
-        };
-        return Err((Vec::new(), lexed));
-    }
-    // A read without the statements' re-look reads a source as `parse`
-    // does, but for that re-look, which only an error starts: on a source
-    // with an error it reads on as `parse` does, never spending the
-    // recovery's budget. It is not the editor's mode, whose closer
-    // bookkeeping was a measurable part of a clean source's read; and it
-    // reads the lexer's own tokens, not a copy, its splits undone after to
-    // give them back, since most sources need none and the copy was
-    // measurable too.
     let lexer::Lexed {
         tokens,
         comments,
         diagnostics: lexer_diagnostics,
     } = lexed;
-    #[cfg(debug_assertions)]
-    let given = tokens.clone();
-    let mut parser = parser::Parser::in_dialect(source, tokens, dialect)
-        .keeping_dropped_failures()
-        .without_relook();
-    if read == FirstRead::Stopping {
-        parser = parser.stopping_at_first_failure();
-    }
-    let mut module = parser.parse_module();
-    let exclusions = parser.take_exclusions();
-    let (tokens, parser_diagnostics, splits) = parser.into_parts_and_splits();
-    // A debug build holds the stopping read to the read to the end: the
-    // same answer whether the source is accepted, and the same module
-    // where it is.
-    #[cfg(debug_assertions)]
-    if read == FirstRead::Stopping {
-        let mut to_the_end = parser::Parser::in_dialect(source, given.clone(), dialect)
-            .keeping_dropped_failures()
-            .without_relook();
-        let whole = to_the_end.parse_module();
-        let (_, whole_diagnostics) = to_the_end.into_parts();
-        debug_assert_eq!(
-            has_error(&parser_diagnostics),
-            has_error(&whole_diagnostics),
-            "the stopping read refuses exactly what the read to the end refuses"
-        );
-        debug_assert!(
-            has_error(&whole_diagnostics) || whole == module,
-            "where the source is accepted, the stopping read is the read to the end"
-        );
-    }
-    if has_error(&parser_diagnostics) {
-        let tokens = parser::unsplit(tokens, splits);
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            tokens == given,
-            "the parser's splits undo to the lexer's tokens"
-        );
+    if has_error(&lexer_diagnostics) {
         return Err((
-            parser_diagnostics,
+            Vec::new(),
             lexer::Lexed {
                 tokens,
                 comments,
@@ -379,25 +318,277 @@ fn accepted_of(
             },
         ));
     }
+    match plain_read(source, tokens, dialect, 0, read, &mut 0, |parser| {
+        parser.parse_module()
+    }) {
+        Ok(accepted) => Ok(accepted_answer(
+            source,
+            accepted,
+            comments,
+            lexer_diagnostics,
+        )),
+        Err((refusals, tokens)) => Err((
+            refusals,
+            lexer::Lexed {
+                tokens,
+                comments,
+                diagnostics: lexer_diagnostics,
+            },
+        )),
+    }
+}
+
+/// The editor's answer for a source its plain read accepted: the module,
+/// its comments attached as [`parse`] attaches them, and the lexer's
+/// tokens, the read's splits undone.
+fn accepted_answer(
+    source: &str,
+    accepted: PlainRead<Module>,
+    comments: Vec<Comment>,
+    lexer_diagnostics: Vec<Diagnostic>,
+) -> EditorParse {
+    let PlainRead {
+        read: mut module,
+        tokens,
+        splits,
+        diagnostics: parser_diagnostics,
+        exclusions,
+    } = accepted;
     attach::attach_clean_comments(&mut module, &tokens, &comments, source, &exclusions);
     let tokens = if splits.is_empty() {
         tokens
     } else {
-        parser::unsplit(tokens.clone(), splits)
+        parser::unsplit(tokens, splits)
     };
-    #[cfg(debug_assertions)]
-    debug_assert!(
-        tokens == given,
-        "the parser's splits undo to the lexer's tokens"
-    );
     let mut diagnostics = lexer_diagnostics;
     diagnostics.extend(parser_diagnostics);
-    Ok(EditorParse {
+    EditorParse {
         tokens,
         module,
         comments,
         diagnostics,
+    }
+}
+
+/// What a plain read the editor's first read accepted answers: the
+/// reading, the parser's tokens and the splits that undo them to the
+/// lexer's, its diagnostics, none an error, and its exclusions from the
+/// clean attachment.
+struct PlainRead<Read> {
+    read: Read,
+    tokens: Vec<Token>,
+    splits: Vec<parser::Split>,
+    diagnostics: Vec<Diagnostic>,
+    exclusions: attach::Exclusions,
+}
+
+/// The editor's plain read of `tokens` with `parse`, which reads a module
+/// or a side's members, its depth guard at `depth`: the parser without the
+/// statements' re-look (`Parser::without_relook`), stopping at its first
+/// failure where `read` says so. Its answer where it accepts them, or its
+/// refusals -- none where it stops, or where the brackets do not balance,
+/// which refuses them without a read -- and the tokens given back, the
+/// splits undone.
+///
+/// The one first read decision 16 rests on in both of the editor's
+/// entries, [`parse_for_editor`] and [`parse_members_for_editor`]. A read
+/// without the statements' re-look reads as `parse` does, but for that
+/// re-look, which only an error starts: on a source with an error it reads
+/// on as `parse` does, never spending the recovery's budget. It is not the
+/// editor's mode, whose closer bookkeeping was a measurable part of a
+/// clean source's read; and it reads the lexer's own tokens, not a copy,
+/// its splits undone after to give them back, since most sources need
+/// none and the copy was measurable too.
+fn plain_read<Read: PartialEq>(
+    source: &str,
+    tokens: Vec<Token>,
+    dialect: ast::Dialect,
+    depth: u32,
+    read: FirstRead,
+    steps: &mut usize,
+    parse: impl Fn(&mut parser::Parser) -> Read,
+) -> Result<PlainRead<Read>, (Vec<Diagnostic>, Vec<Token>)> {
+    let reader = |tokens: Vec<Token>, read: FirstRead| {
+        let parser = parser::Parser::in_dialect(source, tokens, dialect)
+            .keeping_dropped_failures()
+            .without_relook()
+            .at_depth(depth);
+        match read {
+            FirstRead::Stopping => parser.stopping_at_first_failure(),
+            FirstRead::ToTheEnd => parser,
+        }
+    };
+    // Tokens whose brackets do not balance are refused, so that the
+    // editor reads them with the repair pass at once, without a first
+    // read up to its first failure.
+    if read == FirstRead::Stopping && !brackets_balance(&tokens) {
+        // A debug build reads them to the end, which refuses exactly what
+        // `parse` refuses, in the editor's stack.
+        #[cfg(debug_assertions)]
+        {
+            let mut parser = reader(tokens.clone(), FirstRead::ToTheEnd);
+            drop(parse(&mut parser));
+            let (_, diagnostics) = parser.into_parts();
+            assert!(
+                has_error(&diagnostics),
+                "tokens whose brackets do not balance are refused"
+            );
+        }
+        return Err((Vec::new(), tokens));
+    }
+    #[cfg(debug_assertions)]
+    let given = tokens.clone();
+    let mut parser = reader(tokens, read);
+    let reading = parse(&mut parser);
+    *steps += parser.steps();
+    let exclusions = parser.take_exclusions();
+    let (tokens, diagnostics, splits) = parser.into_parts_and_splits();
+    // A debug build holds the stopping read to the read to the end: the
+    // same answer whether the tokens are accepted, and the same reading
+    // where they are.
+    #[cfg(debug_assertions)]
+    if read == FirstRead::Stopping {
+        let mut to_the_end = reader(given.clone(), FirstRead::ToTheEnd);
+        let whole = parse(&mut to_the_end);
+        let (_, whole_diagnostics) = to_the_end.into_parts();
+        debug_assert_eq!(
+            has_error(&diagnostics),
+            has_error(&whole_diagnostics),
+            "the stopping read refuses exactly what the read to the end refuses"
+        );
+        debug_assert!(
+            has_error(&whole_diagnostics) || whole == reading,
+            "where the tokens are accepted, the stopping read is the read to the end"
+        );
+    }
+    if has_error(&diagnostics) {
+        let tokens = parser::unsplit(tokens, splits);
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            tokens == given,
+            "the parser's splits undo to the lexer's tokens"
+        );
+        return Err((diagnostics, tokens));
+    }
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        parser::unsplit(tokens.clone(), splits.clone()) == given,
+        "the parser's splits undo to the lexer's tokens"
+    );
+    Ok(PlainRead {
+        read: reading,
+        tokens,
+        splits,
+        diagnostics,
+        exclusions,
     })
+}
+
+/// Where the editor's read of some tokens starts and what it knows of
+/// them before it reads.
+#[derive(Clone, Copy)]
+struct EditorReading {
+    /// Whether the lexer refused the text: then no plain read accepts it,
+    /// and it is read by R and the parser at once.
+    lexer_refused: bool,
+    start: parser::repair::RepairStart,
+    /// The depth guard's level at the start (`Parser::at_depth`).
+    depth: u32,
+}
+
+/// What [`editor_read`] answers.
+enum EditorRead<Read> {
+    /// The plain read accepted the tokens.
+    Accepted(PlainRead<Read>),
+    /// R and the parser read them: the reading, the lexer's tokens given
+    /// back, and R's and the parser's diagnostics merged by where they
+    /// start, the plain read's refusals after them where neither refused.
+    Repaired {
+        read: Read,
+        tokens: Vec<Token>,
+        diagnostics: Vec<Diagnostic>,
+    },
+}
+
+/// The editor's read of `tokens`, which keeps decision 16 in both of its
+/// entries ([`parse_for_editor`] and [`parse_members_for_editor`]): the
+/// plain read with `plain`, stopping at its first failure, whose reading
+/// is the answer where it accepts; otherwise R, started at
+/// `reading.start`, and the parser over R's tokens in its editor mode,
+/// reading with `placed`; and where neither reports an error, the plain
+/// read's refusals, read to the end this once.
+fn editor_read<Read: PartialEq>(
+    source: &str,
+    tokens: Vec<Token>,
+    dialect: ast::Dialect,
+    reading: EditorReading,
+    steps: &mut usize,
+    plain: impl Fn(&mut parser::Parser) -> Read,
+    placed: impl FnOnce(&mut parser::Parser) -> Read,
+) -> EditorRead<Read> {
+    let tokens = if reading.lexer_refused {
+        tokens
+    } else {
+        match plain_read(
+            source,
+            tokens,
+            dialect,
+            reading.depth,
+            FirstRead::Stopping,
+            steps,
+            &plain,
+        ) {
+            Ok(accepted) => return EditorRead::Accepted(accepted),
+            Err((_, given_back)) => given_back,
+        }
+    };
+    let repaired = repaired_read(
+        source,
+        &tokens,
+        dialect,
+        reading.start,
+        reading.depth,
+        placed,
+    );
+    #[cfg(test)]
+    {
+        *steps += repaired.steps;
+    }
+    let mut diagnostics = merged_by_start(repaired.repair_diagnostics, repaired.parser_diagnostics);
+    // Where the text is ambiguous and R's skeleton follows a reading that
+    // derives while the grammar's ordered choice takes one that does not,
+    // the repaired read finds no error: the refusals of the plain read,
+    // read to the end now, stand, so that refused tokens always show an
+    // error. The first read stopped at its first failure, since only this
+    // rare case needs its refusals.
+    let tokens = if reading.lexer_refused || has_error(&diagnostics) {
+        tokens
+    } else {
+        match plain_read(
+            source,
+            tokens,
+            dialect,
+            reading.depth,
+            FirstRead::ToTheEnd,
+            steps,
+            &plain,
+        ) {
+            // The stopping read refuses only what the read to the end
+            // refuses (`Parser::stopping_at_first_failure`); were it ever
+            // otherwise, the accepted answer is still the one decision 16
+            // gives.
+            Ok(accepted) => return EditorRead::Accepted(accepted),
+            Err((refusals, given_back)) => {
+                diagnostics.extend(refusals);
+                given_back
+            }
+        }
+    };
+    EditorRead::Repaired {
+        read: repaired.read,
+        tokens,
+        diagnostics,
+    }
 }
 
 /// What [`parse_members_for_editor`] answers: the members a region holds
@@ -486,152 +677,36 @@ fn members_for_editor(
         span: Span::new(region.end, region.end),
     });
     let mut steps = 0;
-    let region_tokens = match members_accepted(
+    let read = editor_read(
         source,
         region_tokens,
         dialect,
-        place,
-        depth,
-        FirstRead::Stopping,
+        EditorReading {
+            lexer_refused: false,
+            start: parser::repair::RepairStart::Side(place),
+            depth,
+        },
         &mut steps,
-    ) {
-        Ok(parse) => {
-            return MembersRead {
-                parse,
-                #[cfg(test)]
-                steps,
-            };
-        }
-        Err((_, given_back)) => given_back,
-    };
-    let repaired = repaired_read(
-        source,
-        &region_tokens,
-        dialect,
-        parser::repair::RepairStart::Side(place),
-        depth,
+        |parser| parser.parse_side_members(place),
         |parser| parser.parse_placed_side_members(place),
     );
-    #[cfg(test)]
-    {
-        steps += repaired.steps;
-    }
-    let mut diagnostics = merged_by_start(repaired.repair_diagnostics, repaired.parser_diagnostics);
-    // As in `parse_for_editor`: where R's placements follow a reading the
-    // member loop does not take, the loop's refusals stand.
-    if !has_error(&diagnostics) {
-        match members_accepted(
-            source,
-            region_tokens,
-            dialect,
-            place,
-            depth,
-            FirstRead::ToTheEnd,
-            &mut steps,
-        ) {
-            // The stopping read refuses only what the read to the end
-            // refuses; were it ever otherwise, the loop's reading is
-            // still the answer decision 16 gives.
-            Ok(parse) => {
-                return MembersRead {
-                    parse,
-                    #[cfg(test)]
-                    steps,
-                };
-            }
-            Err((refusals, _)) => diagnostics.extend(refusals),
-        }
-    }
-    MembersRead {
-        parse: MembersParse {
-            members: repaired.read,
+    let parse = match read {
+        EditorRead::Accepted(accepted) => MembersParse {
+            members: accepted.read,
+            diagnostics: accepted.diagnostics,
+        },
+        EditorRead::Repaired {
+            read, diagnostics, ..
+        } => MembersParse {
+            members: read,
             diagnostics,
         },
+    };
+    MembersRead {
+        parse,
         #[cfg(test)]
         steps,
     }
-}
-
-/// The side's member loop over a region's `tokens`, as [`accepted_of`]
-/// reads a module: its members and diagnostics where it accepts them, or
-/// its refusals -- none where `read` stops, or where the brackets do not
-/// balance -- and the tokens given back.
-///
-/// The bracket scan holds for a region as for a module: members the loop
-/// accepts are the members of a module `parse` accepts, the class around
-/// them written in balanced brackets, so their tokens balance.
-fn members_accepted(
-    source: &str,
-    tokens: Vec<Token>,
-    dialect: ast::Dialect,
-    place: ast::SidePlace,
-    depth: u32,
-    read: FirstRead,
-    steps: &mut usize,
-) -> Result<MembersParse, (Vec<Diagnostic>, Vec<Token>)> {
-    if read == FirstRead::Stopping && !brackets_balance(&tokens) {
-        // A debug build reads it to the end, which refuses it.
-        #[cfg(debug_assertions)]
-        let tokens = {
-            let mut parser = parser::Parser::in_dialect(source, tokens.clone(), dialect)
-                .keeping_dropped_failures()
-                .without_relook()
-                .at_depth(depth);
-            drop(parser.parse_side_members(place));
-            let (_, diagnostics) = parser.into_parts();
-            assert!(
-                has_error(&diagnostics),
-                "members whose brackets do not balance are refused"
-            );
-            tokens
-        };
-        return Err((Vec::new(), tokens));
-    }
-    #[cfg(debug_assertions)]
-    let given = tokens.clone();
-    let mut parser = parser::Parser::in_dialect(source, tokens, dialect)
-        .keeping_dropped_failures()
-        .without_relook()
-        .at_depth(depth);
-    if read == FirstRead::Stopping {
-        parser = parser.stopping_at_first_failure();
-    }
-    let members = parser.parse_side_members(place);
-    *steps += parser.steps();
-    let (tokens, diagnostics, splits) = parser.into_parts_and_splits();
-    // A debug build holds the stopping read to the read to the end, as
-    // `accepted_of` does.
-    #[cfg(debug_assertions)]
-    if read == FirstRead::Stopping {
-        let mut to_the_end = parser::Parser::in_dialect(source, given.clone(), dialect)
-            .keeping_dropped_failures()
-            .without_relook()
-            .at_depth(depth);
-        let whole = to_the_end.parse_side_members(place);
-        let (_, whole_diagnostics) = to_the_end.into_parts();
-        debug_assert_eq!(
-            has_error(&diagnostics),
-            has_error(&whole_diagnostics),
-            "the stopping read refuses exactly what the read to the end refuses"
-        );
-        debug_assert!(
-            has_error(&whole_diagnostics) || whole == members,
-            "where the members are accepted, the stopping read is the read to the end"
-        );
-    }
-    if has_error(&diagnostics) {
-        let tokens = parser::unsplit(tokens, splits);
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            tokens == given,
-            "the parser's splits undo to the lexer's tokens"
-        );
-        return Err((diagnostics, tokens));
-    }
-    Ok(MembersParse {
-        members,
-        diagnostics,
-    })
 }
 
 /// What the editor's parse of a refused source reads: R's diagnostics, and

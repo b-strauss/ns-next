@@ -13,3 +13,4 @@
 pub mod domain;
 pub mod promises;
 pub mod reference_repair;
+pub mod regions;

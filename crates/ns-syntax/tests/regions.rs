@@ -9,83 +9,10 @@ use std::path::Path;
 
 use common::domain::{CONSTRUCTS, MODULES, SOURCE_DIRECTORIES, modules_under, single_damages};
 use common::reference_repair::EditKind;
+use common::regions::{member_span, region_of, sides};
 use indoc::indoc;
-use ns_syntax::ast::{ClassBody, ClassDeclaration, Member, SidePlace};
+use ns_syntax::ast::{Member, SidePlace};
 use ns_syntax::{Module, Span, Token, TokenKind};
-
-/// A side of a class at any depth: where it stands, how deep its class
-/// is nested, its members and the offset its closer starts at.
-struct Side {
-    place: SidePlace,
-    depth: u32,
-    members: Vec<Member>,
-    closer: u32,
-}
-
-/// Every side of every class of `module`, nested classes at every depth
-/// included, whose closer the text writes.
-fn sides(module: &Module) -> Vec<Side> {
-    let mut found = Vec::new();
-    let mut pending: Vec<(&ClassDeclaration, u32)> = vec![(&module.root_class, 0)];
-    while let Some((class, depth)) = pending.pop() {
-        let mut take = |place: SidePlace, side: &ClassBody, closer: Option<Span>| {
-            if let Some(closer) = closer {
-                found.push(Side {
-                    place,
-                    depth,
-                    members: side.members.clone(),
-                    closer: closer.start,
-                });
-            }
-        };
-        let instance = &class.instance_side;
-        take(
-            SidePlace::Instance,
-            instance,
-            instance
-                .members_delimiters
-                .and_then(|delimiters| delimiters.close),
-        );
-        if let Some(class_side) = &class.class_side {
-            take(
-                SidePlace::Class,
-                class_side,
-                class_side
-                    .delimiters
-                    .and_then(|delimiters| delimiters.close),
-            );
-        }
-        for side in std::iter::once(instance).chain(class.class_side.as_ref()) {
-            for member in &side.members {
-                if let Member::Class(nested) = member {
-                    pending.push((nested, depth + 1));
-                }
-            }
-        }
-    }
-    found
-}
-
-fn member_span(member: &Member) -> Span {
-    match member {
-        Member::Class(class) => class.span,
-        Member::LazySlot(slot) => slot.span,
-        Member::Method(method) => method.span,
-    }
-}
-
-/// The region of a side's members: from its first member's first token
-/// to the end of the last token before its closer, a lazy slot's `.`
-/// included. `None` for a side without a member.
-fn region_of(side: &Side, tokens: &[Token]) -> Option<Span> {
-    let start = member_span(side.members.first()?).start;
-    let end = tokens
-        .iter()
-        .filter(|token| token.kind != TokenKind::EndOfInput && token.span.end <= side.closer)
-        .map(|token| token.span.end)
-        .max()?;
-    Some(Span::new(start, end))
-}
 
 fn lexed(source: &str) -> Vec<Token> {
     ns_syntax::lex(source).expect("the source lexes")
@@ -189,6 +116,7 @@ fn a_region_of_whole_members_reads_as_parse_reads_them() {
 #[test]
 fn a_region_with_a_damaged_member_reports_an_error_inside_it() {
     let mut damaged_regions = 0;
+    let mut accepted_regions = 0;
     for source in MODULES.iter().chain(CONSTRUCTS.iter()) {
         let Some(module) = parsed_without_comments(source) else {
             continue;
@@ -255,7 +183,28 @@ fn a_region_with_a_damaged_member_reports_an_error_inside_it() {
                     .count();
                 match &accepted {
                     None => assert!(errors > 0, "{text}: no error in the region"),
-                    Some(_) => assert_eq!(errors, 0, "{text}: accepted, yet an error"),
+                    Some(accepted) => {
+                        assert_eq!(errors, 0, "{text}: accepted, yet an error");
+                        // The side of `parse`'s module whose members start
+                        // where the region does, the edit lying after.
+                        let parsed = common::regions::sides(accepted)
+                            .into_iter()
+                            .find(|parsed| {
+                                parsed.place == side.place
+                                    && parsed.depth == side.depth
+                                    && parsed
+                                        .members
+                                        .first()
+                                        .map(|member| member_span(member).start)
+                                        == Some(region.start)
+                            })
+                            .unwrap_or_else(|| panic!("{text}: parse has no side at {region:?}"));
+                        assert!(
+                            parse.members == parsed.members,
+                            "{text}: the members differ from parse's"
+                        );
+                        accepted_regions += 1;
+                    }
                 }
                 for diagnostic in &parse.diagnostics {
                     assert!(
@@ -269,8 +218,12 @@ fn a_region_with_a_damaged_member_reports_an_error_inside_it() {
             }
         }
     }
-    println!("{damaged_regions} damaged regions");
+    println!("{damaged_regions} damaged regions, {accepted_regions} accepted");
     assert!(damaged_regions > 1_000, "{damaged_regions} damaged regions");
+    assert!(
+        accepted_regions > 100,
+        "{accepted_regions} accepted regions"
+    );
 }
 
 /// A class side's region reads methods, and refuses what a class side
@@ -362,15 +315,17 @@ fn spans_written(module: &Module) -> Vec<(u32, u32)> {
     spans
 }
 
-/// A module shifted from an offset: every offset before it unchanged,
-/// every one at or after it moved by the delta, the rest of the tree
-/// unchanged; shifting by zero changes nothing, and shifting back
-/// restores it.
+/// A module shifted from an offset: every start at or after it and every
+/// end past it moved by the delta, a span of no width at it moved whole,
+/// every other offset unchanged and the rest of the tree unchanged;
+/// shifting by zero changes nothing, and shifting back restores it. Over
+/// two modules written for it, with what `parse` refuses beside what it
+/// accepts, and every well-formed module.
 // spec: syntax.class-body
 // spec: syntax.next.class-body
 #[test]
 fn shifting_by_zero_changes_nothing_and_by_delta_moves_every_span_after() {
-    let sources = [
+    let written = [
         indoc! {"
             (* :module: com.acme.Shapes@1.0.0 *)
             class Shapes = (
@@ -400,46 +355,132 @@ fn shifting_by_zero_changes_nothing_and_by_delta_moves_every_span_after() {
             }
         "},
     ];
-    for source in sources {
+    let mut modules: Vec<(String, String)> = written
+        .iter()
+        .map(|source| ((*source).to_string(), (*source).to_string()))
+        .collect();
+    modules.extend(well_formed_modules());
+    for (label, source) in &modules {
         let module = ns_syntax::parse_for_editor(source).module;
         let original = spans_written(&module);
-        assert!(original.len() > 20, "{source}");
+        assert!(!original.is_empty(), "{label}");
         let mut unchanged = module.clone();
         unchanged.shift_offsets_from(0, 0);
-        assert!(unchanged == module, "{source}: a shift by zero changed it");
+        assert!(unchanged == module, "{label}: a shift by zero changed it");
+        let erased = module.without_positions();
         for from in [0, 1, source.len() / 3, source.len() / 2, source.len()] {
             let from = u32::try_from(from).expect("an offset");
             for delta in [7_i64, 1] {
                 let mut shifted = module.clone();
                 shifted.shift_offsets_from(from, delta);
                 assert!(
-                    shifted.without_positions() == module.without_positions(),
-                    "{source}: a shift changed more than positions"
+                    shifted.without_positions() == erased,
+                    "{label}: a shift changed more than positions"
                 );
                 let moved = spans_written(&shifted);
                 assert_eq!(moved.len(), original.len());
-                let offset = |old: u32| {
-                    if old >= from {
-                        u32::try_from(i64::from(old) + delta).expect("an offset")
-                    } else {
-                        old
-                    }
-                };
+                let offset = |old: u32| u32::try_from(i64::from(old) + delta).expect("an offset");
                 for (old, new) in original.iter().zip(&moved) {
-                    assert_eq!(
-                        *new,
-                        (offset(old.0), offset(old.1)),
-                        "{source}: from {from} by {delta}"
-                    );
+                    let whole = old.0 == old.1 && old.0 >= from;
+                    let start = if old.0 >= from { offset(old.0) } else { old.0 };
+                    let end = if old.1 > from || whole {
+                        offset(old.1)
+                    } else {
+                        old.1
+                    };
+                    assert_eq!(*new, (start, end), "{label}: from {from} by {delta}");
                 }
                 let back_from = u32::try_from(i64::from(from) + delta).expect("an offset");
                 shifted.shift_offsets_from(back_from, -delta);
                 assert!(
                     shifted == module,
-                    "{source}: shifting from {from} by {delta} and back changed it"
+                    "{label}: shifting from {from} by {delta} and back changed it"
                 );
             }
         }
+    }
+}
+
+/// A region of no width -- text inserted between two members that touch,
+/// or right after a side's opener -- shifted from: the member or the
+/// opener that ends there keeps its span, and the member that starts
+/// there moves, so that neither takes in the text inserted.
+// spec: syntax.class-body
+// spec: syntax.next.class-body
+#[test]
+fn a_shift_from_an_empty_region_stretches_nothing_that_ends_there() {
+    let cases = [
+        // Two methods that touch, the region between them.
+        ("class A = () (m=(^1)n=(^2))", "(^1)", "n="),
+        // Right after the instance side's opener.
+        ("class A = () (m = ( ^1 ))", "() (", "m ="),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {method m {return 1}method n {return 2}}
+            "},
+            "{return 1}",
+            "method n",
+        ),
+        (
+            indoc! {"
+                NewspeakNext
+                class A {} {method m {return 1}}
+            "},
+            "{} {",
+            "method m",
+        ),
+    ];
+    for (source, before, after) in cases {
+        let from = source
+            .find(after)
+            .expect("the next member stands in the source");
+        assert_eq!(
+            source[..from]
+                .rfind(before)
+                .map(|index| index + before.len()),
+            Some(from),
+            "{source}: the two touch"
+        );
+        let from = u32::try_from(from).expect("an offset");
+        let module = ns_syntax::parse(source).expect("the source parses");
+        let mut shifted = module.clone();
+        shifted.shift_offsets_from(from, 5);
+        let side = &module.root_class.instance_side;
+        let shifted_side = &shifted.root_class.instance_side;
+        let opener = side.members_delimiters.expect("the side's delimiters").open;
+        let shifted_opener = shifted_side
+            .members_delimiters
+            .expect("the side's delimiters")
+            .open;
+        if opener.end == from {
+            assert_eq!(shifted_opener, opener, "{source}: the opener stretched");
+        }
+        for (member, moved) in side.members.iter().zip(&shifted_side.members) {
+            let span = member_span(member);
+            let moved = member_span(moved);
+            if span.end <= from {
+                assert_eq!(moved, span, "{source}: a member before stretched");
+            } else {
+                assert_eq!(
+                    moved,
+                    Span::new(span.start + 5, span.end + 5),
+                    "{source}: a member after stayed"
+                );
+            }
+        }
+        assert!(
+            side.members
+                .iter()
+                .any(|member| member_span(member).end == from)
+                || opener.end == from,
+            "{source}: something ends at the region"
+        );
+        assert_eq!(
+            shifted.root_class.span,
+            Span::new(module.root_class.span.start, module.root_class.span.end + 5),
+            "{source}: the class holding the region grows"
+        );
     }
 }
 

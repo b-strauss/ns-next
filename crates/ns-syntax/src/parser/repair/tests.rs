@@ -1472,12 +1472,13 @@ fn the_pass_is_linear() {
 /// lexer's: its first read, which stops at the first failure and is
 /// skipped where the brackets do not balance, R's steps, the parser's
 /// over R's tokens and, where neither reports an error, the read to the
-/// end (promise 4, `docs/design/frontend.md`, "Recovery"). Measured by
+/// end (promise 4, `docs/design/frontend.md`, "Recovery"), counted by the
+/// entry's own `crate::editor_read`. Measured by
 /// `editor_work_per_token_stays_below_the_bound_on_every_damage` over
 /// every single deletion of a closer or a `.` in every module under
 /// `goldens/` and `corpus/` and over the adversarial shapes, 130,160
 /// texts: at most 7.50 steps per token on a shape, whose walks back stop
-/// at a touching `> =`, and at most 7.33 on a deletion, rounded up to a
+/// at a touching `> =`, and at most 6.96 on a deletion, rounded up to a
 /// power of two.
 const EDITOR_STEPS_PER_TOKEN: usize = 8;
 
@@ -1502,39 +1503,24 @@ const REGION_STEPS_PER_TOKEN: usize = 16;
 /// `EDITOR_STEPS_PER_TOKEN` counts them, and the lexer's tokens, the end
 /// of input among them.
 fn editor_steps(source: &str) -> (usize, usize) {
-    let (tokens, repaired) = run(source);
     let dialect = dialect_of(source);
-    let read_to_the_end = |stopping: bool| {
-        let mut parser = crate::parser::Parser::in_dialect(source, tokens.clone(), dialect)
-            .keeping_dropped_failures()
-            .without_relook();
-        if stopping {
-            parser = parser.stopping_at_first_failure();
-        }
-        drop(parser.parse_module());
-        let steps = parser.steps;
-        let (_, diagnostics) = parser.into_parts();
-        (steps, crate::has_error(&diagnostics))
-    };
+    let (tokens, diagnostics) = Lexer::new(source, dialect).run();
+    let token_count = tokens.len();
     let mut steps = 0;
-    if crate::brackets_balance(&tokens) {
-        let (first, refused) = read_to_the_end(true);
-        steps += first;
-        if !refused {
-            return (steps, tokens.len());
-        }
-    }
-    let mut parser = crate::parser::Parser::in_dialect(source, repaired.tokens, dialect)
-        .reading_repaired_stream(&repaired.placed);
-    drop(parser.parse_module());
-    steps += repaired.steps + parser.steps;
-    let (_, diagnostics) = parser.into_parts();
-    // R's diagnostics may be withdrawn for a closer the parser passed, so
-    // the fallback is counted wherever the parser reports no error.
-    if !crate::has_error(&diagnostics) {
-        steps += read_to_the_end(false).0;
-    }
-    (steps, tokens.len())
+    drop(crate::editor_read(
+        source,
+        tokens,
+        dialect,
+        crate::EditorReading {
+            lexer_refused: crate::has_error(&diagnostics),
+            start: RepairStart::Module,
+            depth: 0,
+        },
+        &mut steps,
+        |parser| parser.parse_module(),
+        |parser| parser.parse_module(),
+    ));
+    (steps, token_count)
 }
 
 /// The steps the region entry (`crate::parse_members_for_editor`) takes
@@ -1542,7 +1528,9 @@ fn editor_steps(source: &str) -> (usize, usize) {
 /// editor's parse reads them -- from the first member's first token to
 /// the last token before the side's closer, or to the text's end where
 /// the closer is missing -- and the region's tokens, its end of input
-/// among them; `None` where the side has no member.
+/// among them; `None` where the side has no member. The integration
+/// tests compute the same region in `tests/common/regions.rs`, which a
+/// unit test cannot reach.
 fn region_steps(source: &str) -> Option<(usize, usize)> {
     let dialect = dialect_of(source);
     let (tokens, _) = Lexer::new(source, dialect).run();
