@@ -37,13 +37,17 @@
 # The hints' behaviour oracle (`ns-analyzer`'s `hinted_goldens`) checks that
 # applying every hint keeps every golden's outcome; it runs every golden
 # twice more, so it runs for every commit that touches `crates/ns-analyzer`,
-# its runs of the benchmarks left to the benchmarks-verify profile.
+# its runs of the benchmarks left to the benchmarks-verify profile. The
+# incremental entry's shapes (`ns-analyzer`'s `incremental_shapes`) run with
+# it: every comment and whitespace shape at every position of modules of
+# comments beside code, held to the whole module's attachment, a few seconds
+# a module, which only an analyzer change can make fail.
 
 [profile.default]
 # Eighteen of this machine's 24 cores, so that a run leaves the rest to the
 # rest of the machine; every other profile inherits it.
 test-threads = 18
-default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/) | test(=parser::repair::tests::editor_work_per_token_stays_below_the_bound_on_every_damage))"
+default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/) | test(=parser::repair::tests::editor_work_per_token_stays_below_the_bound_on_every_damage))"
 
 # The default profile and the editor's work per token over every single
 # deletion of a closer or a `.` in the goldens and the corpus, a minute
@@ -52,7 +56,7 @@ default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(
 # profile `release-checks`, in the CI on every pull request that changes
 # the runtime and on every push to `master`.
 [profile.release-checks]
-default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/))"
+default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/))"
 
 # The default profile as the CI workflow runs it (`.github/workflows/tests.yml`,
 # through `NEXTEST_PROFILE`): every test run past a failure, so that a run
@@ -76,7 +80,7 @@ default-filter = "binary(golden_round_trips)"
 default-filter = "test(/^golden_with_a_two_entry_global_cache::/)"
 
 [profile.hints]
-default-filter = "binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchmarks\\//)"
+default-filter = "(binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchmarks\\//)) | binary(incremental_shapes)"
 
 # The suite under a stress mode or without the JIT (`cargo xtask gates
 # stress`, which runs eighteen of them at once, so the gate's time is the
@@ -102,7 +106,7 @@ default-filter = "binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchmar
 # generates from `default` the same way, without the listed tests that
 # reach no platform-dependent code.
 [profile.stress]
-default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/)) and not (package(ns-syntax) | package(ns-assembler) | package(ns-memory))"
+default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/)) and not (package(ns-syntax) | package(ns-assembler) | package(ns-memory))"
 
 [[profile.stress.overrides]]
 filter = '''

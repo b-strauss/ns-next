@@ -362,11 +362,13 @@ part (c) of the editor's recovery).
   of its own: two kept tokens whose whitespace and comments between them
   changed, and the last token and the text's end, are a change between
   them where either text holds a comment there. A change of whitespace
-  alone between two kept tokens moves what follows and no comment's
-  anchor or placement, which read no further than the tokens around the
-  comment and the whitespace between; a block comment's column, which
-  reads its line back to its start, is the one thing such a change can
-  move, and is checked (below).
+  alone between two kept tokens, of any length, moves what follows and
+  no comment's anchor or placement, which read no further than the tokens
+  around the comment and the whitespace between; a block comment's
+  column, which reads every byte before it on its line, is what such a
+  change can move -- a line break added, removed or moved, or the line
+  indented again, even where no offset after it moves --, and it is
+  checked (below).
 - *The safe region.* Each change is widened in the kept module to the
   innermost side -- an instance side's members' group or a class side's,
   at any depth -- that holds it without touching its opener or closer,
@@ -405,14 +407,16 @@ part (c) of the editor's recovery).
   closer; one the next quote ends inside the side is read --, where
   the regions of two sides overlap otherwise than one inside the other,
   where a block comment the regions do not hold would change its
-  column, which counts from its line's start -- a change ends at a kept
-  token, where a region ends or the tokens start to move otherwise, and
-  the comments it can move stand after it on its line, a region's end or
-  whitespace alone changed earlier on the line, a line indented again
-  among them --, where the regions hold more than 80 per cent of the old
-  tokens (`REGION_SHARE_PERCENT`, below), where a region's tokens, old or
-  new, close a group they did not open or close one with another group's
-  closer (an interpolation counted as a group), where a class side a
+  column, which counts from its line's start -- the bytes that differ
+  between the texts lie in the regions and in the gaps between two kept
+  tokens whose whitespace differs, in length or not, each such stretch
+  ending at a kept token, and the comments a byte in it can move stand
+  between that token and the end of its line, in both texts alike, since
+  the bytes between are the same --, where the regions hold more than
+  80 per cent of the old tokens (`REGION_SHARE_PERCENT`, below), where
+  a region's tokens, old or new, close a group they did not open or close
+  one with another group's closer (an interpolation counted as a group),
+  where a class side a
   region reads into becomes empty or stops being so -- an empty class
   side's `: ( )` is no node's tokens, which changes where the comments
   around its class go --, and where neither the lexer nor any region's
@@ -456,15 +460,15 @@ part (c) of the editor's recovery).
   within its time as the server drops one per change, a change in a
   method in the middle of the core library's `Kernel.ns` (368 KB, 12,438
   tokens), with history against `parse_for_editor` alone: an accepted
-  change 2.37 ms against 2.42; a method's closer deleted 0.55 against
-  3.13 to 3.23; ` +` before it, which the bracket scan does not refuse,
-  0.97 to 1.01 against 3.48 to 3.58; `class Foo = (` typed before it
-  0.55 against 3.05; a `///` comment before it edited and its closer
-  deleted 0.51 to 0.53 against 2.69 to 2.73; and the method removed and
-  typed back a character at a time, 86 texts, 0.55 ms a text against
-  2.35. On `MirrorsFactory.ns` (105 KB) the refused changes take 0.12 to
-  0.27 ms against 0.62 to 0.76, on a NewspeakNext golden of 3.7 KB
-  0.016 to 0.021 against 0.049 to 0.051. A region that holds most of the
+  change 2.36 ms against 2.38 to 2.40; a method's closer deleted 0.56
+  against 3.18 to 3.21; ` +` before it, which the bracket scan does not
+  refuse, 0.99 to 1.00 against 3.50 to 3.58; `class Foo = (` typed
+  before it 0.55 against 3.05 to 3.10; a `///` comment before it edited
+  and its closer deleted 0.51 against 2.68; and the method removed and
+  typed back a character at a time, 86 texts, 0.55 to 0.56 ms a text
+  against 2.36. On `MirrorsFactory.ns` (105 KB) the refused changes take
+  0.13 to 0.28 ms against 0.62 to 0.77, on a NewspeakNext golden of 3.7
+  KB 0.016 to 0.022 against 0.049 to 0.052. A region that holds most of the
   module costs its read as much as the pure entry's read of the whole,
   and the history's work besides: on a module of 20,000 additions, a
   method holding a share of them and methods of 100 the rest, its closer
@@ -473,15 +477,16 @@ part (c) of the editor's recovery).
   at 90 and 95 when read: past 80 per cent the pure entry answers. A
   fallback costs the pure entry and a small fixed cost of the history --
   the byte comparison, the prefix and the suffix, Myers' diff where it
-  runs and locating the changes -- about 0.04 to 0.05 ms, 2 per cent, on
-  every class of `Kernel.ns` nested in one, that class's header damaged
-  (2.29 against 2.25), and 1 to 2 µs, 2 to 4 per cent, on the NewspeakNext
-  golden with a string opened (0.051 to 0.052 against 0.050); on the
+  runs and locating the changes -- about 0.05 ms, 2 per cent, on every
+  class of `Kernel.ns` nested in one, that class's header damaged (2.29
+  to 2.30 against 2.24 to 2.25), and 1 to 2 µs, 2 to 4 per cent, on the
+  NewspeakNext golden with a string opened (0.051 against 0.050); on the
   method of 20,000 additions holding all of them, its closer deleted
   with up to 70 other edits, and on 40 and 70 additions changed with a
-  `)` too many, which a region closes without opening, the two lie
-  within 3 per cent of each other either way (4.62 to 5.53 ms against
-  4.61 to 5.51).
+  `)` too many, which a region closes without opening, the history lies
+  between 4 per cent below and 5 per cent above the pure entry (4.61 to
+  5.73 ms against 4.63 to 5.43), the closer deleted alone 1 to 5 per
+  cent above.
 - *Tests.* `crates/ns-analyzer/tests/incremental.rs` holds it over every
   well-formed module of `goldens/language/syntax` and the formal model's
   syntax fixtures, both dialects: every fifth single deletion and Σ
@@ -512,6 +517,21 @@ part (c) of the editor's recovery).
   a changed language id, two edits in one change, and an edit in the
   instance side with one in the class side's first method, the class
   side's span held to the pure entry's.
+  `crates/ns-analyzer/tests/incremental_shapes.rs`, in the `analyzer`
+  group (the nextest profile `hints`, a few seconds), enumerates rather
+  than draws: at every token a line or block comment written against it
+  on either side and the token deleted, at every comment a line break, a
+  space or a tab at every position on its line before it, the line break
+  before its line removed, replaced by a space or moved past its
+  indentation -- the two that move a column and no offset --, a blank
+  line before it, a line break directly before or after it and its text
+  edited, and over the whole text every space to a tab or removed, every
+  tab to spaces and every line ending to the others, each alone and with
+  each of two drawn damages elsewhere, over modules of block, doc and
+  line comments beside code, of NewspeakNext's interpolations beside
+  comments and of tabs, each also with CRLF, and two goldens; every answer
+  read from the history (14,100) is held to the whole module's attachment
+  and to the give-back.
   `the_diff_keeps_a_longest_common_subsequence_within_the_cap` holds the
   diff to an oracle, and `protocol.rs`'s
   `a_document_changed_while_typed_keeps_its_members_from_the_last_valid_version`
@@ -1680,7 +1700,8 @@ The release profile unwinds (`Cargo.toml` deliberately does not set
 ### Testing
 
 `cargo nextest run -p ns-analyzer`, and for the hints' behaviour oracle
-`cargo nextest run -p ns-analyzer --profile hints` ("Hints"). Besides the
+and the incremental entry's shapes `cargo nextest run -p ns-analyzer
+--profile hints` ("Hints", "Incremental recovery"). Besides the
 language server's tests, the
 crate's suite holds the command-line tests (`command_line.rs`: the usage, exit
 status 2 for no command or an unknown one, `lsp` taking no argument) and the
@@ -2817,7 +2838,8 @@ The server's own tests are described under its section, above ("Testing").
   debugger's three tasks above do.
 
 **Gates.** There is one suite: `cargo nextest run --workspace` runs
-`ns-analyzer`'s tests, the hints' behaviour oracle aside ("Hints"), before
+`ns-analyzer`'s tests, the hints' behaviour oracle and the incremental
+entry's shapes aside ("Hints", "Incremental recovery"), before
 every commit and under every stress mode, like every other crate's (`CLAUDE.md`, "Working in this repository"). Besides the
 language server's, they are the tests of `disasm` and `inspect`, which guard
 the compiler's output (the disassembly snapshots) and the image format (an
@@ -2829,8 +2851,9 @@ plugin's `check` on every commit (Gradle reruns its tests only when the
 plugin, a source they read or, for the lexer comparison, the Rust sources
 `dump-tokens` runs or the build settings changed, and, for the debugger's
 three tasks, the runtime's sources or the build settings),
-the hints' behaviour oracle for a commit touching `crates/ns-analyzer/`
-("Hints"), and `verifyPlugin buildPlugin`, which downloads several IDEs, on
+the hints' behaviour oracle and the incremental entry's shapes for a
+commit touching `crates/ns-analyzer/` ("Hints", "Incremental recovery"),
+and `verifyPlugin buildPlugin`, which downloads several IDEs, on
 a pull request that changes `editors/jetbrains/`, in the CI. A change to
 `crates/ns-syntax/src/lexer.rs` must be mirrored in `NewspeakLexer.kt` in the
 same commit, or the comparison fails.

@@ -389,11 +389,15 @@ struct Reads {
 /// what was attached, and a column that changes would need the comment
 /// attached afresh. Its anchor and its placement read no further than the
 /// tokens around it, which are kept with the whitespace and comments
-/// between them, but its column reads its line back to its start, so any
-/// change earlier on its line -- a region's, or whitespace alone between
-/// two kept tokens -- can move it. A change ends at a kept token, where a
-/// region ends or a shift starts, and the comments it can move stand
-/// between that token and the end of its line.
+/// between them, but its column reads every byte before it on its line,
+/// so any byte that differs there, in the old text or the new, can move
+/// it. The bytes that differ lie in the regions and in the gaps between
+/// two kept tokens whose whitespace differs -- in length or not, a line
+/// break added, removed or moved among them --, the kept tokens and every
+/// other gap being the same bytes in both; each such stretch ends at a
+/// kept token, and the comments a byte in it can move stand between that
+/// token and the end of its line, in both texts, since what lies between
+/// them is the same bytes.
 fn keeps_block_comment_columns(
     regions: &[Region],
     old: Tokens<'_>,
@@ -411,7 +415,7 @@ fn keeps_block_comment_columns(
     // Each region's span in the new text, whose comments are attached
     // afresh.
     let mut region_spans = Vec::with_capacity(regions.len());
-    let mut change_ends = Vec::with_capacity(regions.len() + forwards.len());
+    let mut change_ends = Vec::with_capacity(regions.len() + diff.whitespace_changed.len());
     for region in regions {
         let (Some(before), Some(after)) = (
             region
@@ -430,7 +434,11 @@ fn keeps_block_comment_columns(
     let destination = |&(from, delta): &(u32, i64)| {
         usize::try_from(i64::from(from) + delta).expect("a shift lands inside the new text")
     };
-    change_ends.extend(forwards.iter().map(destination));
+    change_ends.extend(
+        diff.whitespace_changed
+            .iter()
+            .map(|&index| new.tokens[index].span.start as usize),
+    );
     change_ends.sort_unstable();
     change_ends.dedup();
     let mut checked_up_to = 0;
@@ -809,15 +817,15 @@ impl<'text> Comparison<'text> {
 }
 
 impl Comparison<'_> {
-    /// Whether the whitespace and comments before the old token at
-    /// `old_index` and the new one at `new_index` -- after the last token
-    /// where the index is the count -- differ and hold a comment in either
-    /// text: a comment inserted, removed or changed is a change of its own.
-    /// A change of whitespace alone between two kept tokens moves what
-    /// follows and no comment's anchor or placement, which read no further
-    /// than the tokens around the comment; a block comment's column, which
-    /// counts from its line's start, `keeps_block_comment_columns` checks.
-    fn comments_changed_before(&self, old_index: usize, new_index: usize) -> bool {
+    /// How the whitespace and comments before the old token at `old_index`
+    /// and the new one at `new_index` -- after the last token where the
+    /// index is the count -- changed: a comment inserted, removed or changed
+    /// is a change of its own. A change of whitespace alone between two
+    /// kept tokens moves what follows and no comment's anchor or placement,
+    /// which read no further than the tokens around the comment; a block
+    /// comment's column, which reads its line back to its start, may move,
+    /// which `keeps_block_comment_columns` checks.
+    fn gap_change(&self, old_index: usize, new_index: usize) -> GapChange {
         let gap = |tokens: Tokens<'_>, index: usize| {
             let start = index
                 .checked_sub(1)
@@ -833,19 +841,36 @@ impl Comparison<'_> {
         let (old_length, new_length) = (self.old.text.len(), self.new.text.len());
         // A gap at one place in the bytes the texts share is the same.
         if (old_start, old_end) == (new_start, new_end) && old_end <= self.common_start {
-            return false;
+            return GapChange::Same;
         }
         if old_length - old_start == new_length - new_start
             && old_length - old_end == new_length - new_end
             && old_start >= old_length - self.common_end
         {
-            return false;
+            return GapChange::Same;
         }
         let old_gap = &self.old.text[old_start..old_end];
         let new_gap = &self.new.text[new_start..new_end];
         let holds_a_comment = |gap: &str| gap.chars().any(|character| !character.is_whitespace());
-        old_gap != new_gap && (holds_a_comment(old_gap) || holds_a_comment(new_gap))
+        if old_gap == new_gap {
+            GapChange::Same
+        } else if holds_a_comment(old_gap) || holds_a_comment(new_gap) {
+            GapChange::Comments
+        } else {
+            GapChange::Whitespace
+        }
     }
+}
+
+/// How the whitespace and comments between two kept tokens changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GapChange {
+    /// The same bytes.
+    Same,
+    /// Whitespace alone, in length or not.
+    Whitespace,
+    /// A comment inserted, removed or changed.
+    Comments,
 }
 
 /// How many bytes two byte strings share at their start, compared a chunk
@@ -904,6 +929,10 @@ struct Hunk {
 /// the new token it stays as ([`TokenDiff::new_of`]).
 struct TokenDiff {
     hunks: Vec<Hunk>,
+    /// The new tokens kept whose whitespace before them, after a kept
+    /// token, differs from the old one's, in length or not: where a block
+    /// comment's column may move.
+    whitespace_changed: Vec<usize>,
     /// The old tokens before `moving.start`, the prefix, stay, and from
     /// `moving.end` on, the suffix, each moves as far as the first of them
     /// that lies outside the regions.
@@ -1006,6 +1035,7 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
         matched.push((old_count - suffix, new_count - suffix));
     }
     let mut hunks = Vec::new();
+    let mut whitespace_changed = Vec::new();
     let mut next = (prefix, prefix);
     for &(old_index, new_index) in &matched {
         if next != (old_index, new_index) {
@@ -1013,14 +1043,18 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
                 old: next.0..old_index,
                 new: next.1..new_index,
             });
-        } else if comparison.comments_changed_before(old_index, new_index) {
-            // The same tokens, but a comment between them and the tokens
-            // before changed: a change between the two, whose comments
-            // are attached afresh.
-            hunks.push(Hunk {
-                old: old_index..old_index,
-                new: new_index..new_index,
-            });
+        } else {
+            match comparison.gap_change(old_index, new_index) {
+                // The same tokens, but a comment between them and the
+                // tokens before changed: a change between the two, whose
+                // comments are attached afresh.
+                GapChange::Comments => hunks.push(Hunk {
+                    old: old_index..old_index,
+                    new: new_index..new_index,
+                }),
+                GapChange::Whitespace => whitespace_changed.push(new_index),
+                GapChange::Same => {}
+            }
         }
         if let Some(slot) = old_index
             .checked_sub(prefix)
@@ -1033,7 +1067,9 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
     if suffix > 0 {
         next = (old_count, new_count);
     }
-    if next == (old_count, new_count) && comparison.comments_changed_before(old_count, new_count) {
+    if next == (old_count, new_count)
+        && comparison.gap_change(old_count, new_count) == GapChange::Comments
+    {
         // A comment after the last token changed.
         hunks.push(Hunk {
             old: old_count..old_count,
@@ -1048,6 +1084,7 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
     }
     TokenDiff {
         hunks,
+        whitespace_changed,
         moving: prefix..old_count - suffix,
         middle,
         old_count,

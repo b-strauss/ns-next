@@ -156,7 +156,8 @@ job a mode and one without the JIT (`.github/workflows/stress.yml`).
 # golden under both lowerings, the doctests, the specification's book, the
 # parser corpus and the plugin's check
 cargo xtask gates commit
-# a commit touching crates/ns-analyzer: the hints' behaviour oracle
+# a commit touching crates/ns-analyzer: the hints' behaviour oracle and
+# the incremental entry's shapes
 cargo xtask gates analyzer
 # every golden through build then load
 cargo xtask gates images

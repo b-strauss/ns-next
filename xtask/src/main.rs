@@ -56,7 +56,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
   commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
-  analyzer             the hints' behaviour oracle (profile hints)
+  analyzer             the hints' behaviour oracle and the incremental entry's shapes (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
   memory               ns-memory's clippy for Linux, macOS and Windows on ARM
@@ -707,7 +707,7 @@ fn group(name: &str) -> Option<Vec<Part>> {
             ]),
         ],
         "analyzer" => steps(vec![Step::cargo(
-            "hints oracle",
+            "hints oracle and incremental shapes",
             &["nextest", "run", "-p", "ns-analyzer", "--profile", "hints"],
         )]),
         "images" => steps(vec![Step::cargo(
