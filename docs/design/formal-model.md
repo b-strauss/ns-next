@@ -2490,6 +2490,11 @@ theorem dialectOfText_agrees
 theorem parseText_languageId (parsed : parseText text = .parsed result)
     (accepted : result.Accepted tree) :
     dialectOfLanguageId (languageIdOf tree) = some (dialectOfText text)
+theorem parseText_accepted_balanced
+    (parsed : parseText text = .parsed result)
+    (accepted : result.Accepted tree) :
+    ∃ pieces, Segments (dialectOfText text) text (.ok pieces) ∧
+      ∀ pair : BracketPair, tokensProfile pair (tokensOf text pieces) = (0, 0)
 ```
 
 `parseText` lexes and parses a module in the dialect its lexer decides
@@ -2497,6 +2502,12 @@ before its first token, as `ns-syntax` does, and `dialectOfText_agrees`
 proves that dialect the one the module's language id selects wherever
 the text lexes; of an accepted tree, `parseText_languageId` says it of
 the language id the tree holds, `dialectOfLanguageId` reading its text.
+`parseText_accepted_balanced` says that an accepted module's tokens
+balance in each pair of brackets, from `Derives.balanced` and
+`Valid.balanced`, the input a valid derivation reads having its
+frontier's profile; `parse_for_editor` sends a source whose tokens do
+not balance to the bracket-repair pass without a first read on it
+(`frontend.md`, "Recovery").
 A module's text is accepted with a tree exactly where its one
 segmentation's terminals have that valid tree in that dialect, refused
 by the lexer exactly where its segmentation is that refusal, and refused

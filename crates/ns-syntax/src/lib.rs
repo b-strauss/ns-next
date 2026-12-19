@@ -247,6 +247,41 @@ pub fn accepted_for_editor(source: &str) -> Option<EditorParse> {
     accepted_of(source, lexed, dialect, FirstRead::Stopping).ok()
 }
 
+/// Whether `tokens` balance in each pair of brackets -- parentheses,
+/// square brackets and braces, each pair counted on its own -- closing
+/// every bracket they open and none they did not open. Every module
+/// `parse` accepts does: the formal model proves it of the reference
+/// parser (`parseText_accepted_balanced` in
+/// `formal-model/FormalModel/Grammar/Composition.lean`), whose tokens the
+/// lexer's are held to kind by kind by the lexer's differential run, an
+/// interpolation's `\(` and `)` pieces of its string's tokens there as
+/// here. So a source whose tokens do not balance is refused without a
+/// read: one pass over the tokens, which the editor's parse of a source
+/// `parse` accepts pays for and the parse of one with a closer missing
+/// gains a read by.
+fn brackets_balance(tokens: &[Token]) -> bool {
+    let mut open = [0usize; 3];
+    for token in tokens {
+        let (pair, opens) = match token.kind {
+            TokenKind::LeftParenthesis => (0, true),
+            TokenKind::RightParenthesis => (0, false),
+            TokenKind::LeftBracket => (1, true),
+            TokenKind::RightBracket => (1, false),
+            TokenKind::LeftBrace => (2, true),
+            TokenKind::RightBrace => (2, false),
+            _ => continue,
+        };
+        if opens {
+            open[pair] += 1;
+        } else if open[pair] == 0 {
+            return false;
+        } else {
+            open[pair] -= 1;
+        }
+    }
+    open == [0; 3]
+}
+
 /// How the editor's first read of a source reads one it refuses.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FirstRead {
@@ -269,6 +304,19 @@ fn accepted_of(
     read: FirstRead,
 ) -> Result<EditorParse, (Vec<Diagnostic>, lexer::Lexed)> {
     if has_error(&lexed.diagnostics) {
+        return Err((Vec::new(), lexed));
+    }
+    // A source whose brackets do not balance is refused, so that the
+    // editor reads it with the repair pass at once, without a first read
+    // up to its first failure.
+    if read == FirstRead::Stopping && !brackets_balance(&lexed.tokens) {
+        // A debug build reads it to the end, which refuses exactly what
+        // `parse` refuses, in the editor's stack.
+        #[cfg(debug_assertions)]
+        let lexed = match accepted_of(source, lexed, dialect, FirstRead::ToTheEnd) {
+            Ok(_) => panic!("a source whose brackets do not balance is refused"),
+            Err((_, lexed)) => lexed,
+        };
         return Err((Vec::new(), lexed));
     }
     // A read without the statements' re-look reads a source as `parse`

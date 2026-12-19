@@ -322,4 +322,43 @@ theorem parseText_languageId {text : String} {result : ParseResult} {tree : Deri
   obtain ⟨_, segments, valid⟩ := (parseText_spec.1 tree).1 ⟨result, parsed, accepted⟩
   exact Valid.languageId_selects segments valid
 
+/-- The tokens a valid derivation reads are balanced in each pair of
+brackets: the frontier is (`Derives.balanced`), the input it is read
+from has the frontier's profile but for a split's pieces, which are
+never brackets (`consumeAll_carries`), and the end of input after it is
+no bracket. -/
+theorem Valid.balanced {dialect : Dialect} {start : Nonterminal}
+    {tokens : List GrammarToken} {tree : DerivationTree}
+    (valid : Valid dialect start tokens tree) (pair : BracketPair) :
+    tokensProfile pair tokens = (0, 0) := by
+  obtain ⟨-, last, endKind, derivation, -, -⟩ := valid
+  obtain ⟨consumed, suffix, pieces, tokensIs, lastIs, -, profiles⟩ :=
+    consumeAll_carries tree.frontier derivation.consumes
+  have suffixFree : BracketFree suffix := by
+    intro piece member
+    have inLast : piece ∈ [last] := lastIs ▸ List.mem_append_right _ member
+    rw [List.mem_singleton] at inLast
+    subst inLast
+    rw [endKind]
+    rfl
+  rw [tokensIs, tokensProfile_append, profiles pair, derivation.balanced,
+    tokensProfile_bracketFree suffixFree]
+  rfl
+
+/-- A module's text the reference parser accepts lexes into tokens
+balanced in each pair of brackets -- parentheses, square brackets and
+braces, in either dialect -- closing every bracket they open and none
+they did not open. An interpolation's `\(` and `)` are pieces of its
+string's tokens, never brackets. So a text whose tokens are not
+balanced is refused, which lets the editor read it with the
+bracket-repair pass at once (`docs/design/frontend.md`, "Recovery"). -/
+-- spec: syntax.compilation-unit
+theorem parseText_accepted_balanced {text : String} {result : ParseResult}
+    {tree : DerivationTree}
+    (parsed : parseText text = .parsed result) (accepted : result.Accepted tree) :
+    ∃ pieces, Segments (dialectOfText text) text (.ok pieces) ∧
+      ∀ pair : BracketPair, tokensProfile pair (tokensOf text pieces) = (0, 0) := by
+  obtain ⟨pieces, segments, valid⟩ := (parseText_spec.1 tree).1 ⟨result, parsed, accepted⟩
+  exact ⟨pieces, segments, valid.balanced⟩
+
 end FormalModel.Grammar

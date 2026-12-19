@@ -1141,7 +1141,14 @@ them.
   reads on from its checkpoint, and no failure inside a lookahead -- a
   speculation always undone (`Parser::begin_lookahead`) -- stops it, so
   that it refuses exactly what a read to the end refuses, which a debug
-  build checks at every call. Any other source is read in two more
+  build checks at every call. Before it, one pass over the tokens checks
+  that they balance in each pair of brackets, parentheses, square
+  brackets and braces each counted on its own (`brackets_balance`): every
+  module the reference parser accepts lexes into such tokens, as the
+  formal model proves (`parseText_accepted_balanced`, an interpolation's
+  `\(` and `)` pieces of its string's tokens), so a source whose tokens do
+  not balance is refused without the first read, which a debug build
+  checks by reading it to the end. Any other source is read in two more
   passes: the bracket-repair pass R over the lexer's tokens -- a lexer
   error does not stop it, since the lexer answers a complete token stream
   beside its errors, an unterminated string or comment running to the end
@@ -1167,16 +1174,16 @@ performance cores, the sides alternating, six rounds for a clean text
 and three for a damaged one; each figure the median over the runs, its
 spread the runs' range. `parse` over every module under `corpus/`,
 `goldens/`, the core library and `benchmarks/` (977 sources, 8.3 MB)
-takes 131.6 ms (131.1 to 134.9) against 130.9 (129.7 to 133.6), within
+takes 131.6 ms (130.9 to 132.4) against 131.1 (130.2 to 132.2), within
 the spread the layouts give one tree. `parse_for_editor` over the same
-sources, every one of which `parse` accepts, takes 127.4 ms (126.7 to
-128.0) against 130.5 (129.8 to 131.8). Over a seeded sample of 500 of
-those modules each with one closer deleted (53 MB, a whole module each),
-it takes 1,309 ms (1,306 to 1,321) against 910 (880 to 916): the lexer
-takes 87 ms of it, the first read, up to the deleted closer, about
-290, and R and the parser over R's tokens about 930, where ecd532dc
-read the source once with the old recovery's speculation. Only a
-source with an error pays for R and the second read.
+sources, every one of which `parse` accepts, takes 128.5 ms (127.7 to
+129.9) against 130.5 (129.1 to 131.6), the bracket scan about 1 ms of
+it. Over a seeded sample of 500 of those modules each with one closer
+deleted (53 MB, a whole module each), it takes 1,065 ms (1,059 to 1,072)
+against 910 (907 to 924): the lexer takes 87 ms of it, and R and the
+parser over R's tokens the rest, where ecd532dc read the source once
+with the old recovery's speculation. Only a source with an error pays
+for R and the second read.
 
 Every diagnostic either entry answers names the rule of the book that
 refuses its text (`Diagnostic::rule`): the lexer's a rule of the lexical

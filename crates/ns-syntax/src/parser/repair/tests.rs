@@ -2258,3 +2258,53 @@ fn the_stopping_read_refuses_exactly_what_the_read_to_the_end_refuses() {
         &disagreements[..disagreements.len().min(10)]
     );
 }
+
+/// The editor's bracket scan never sends a source `parse` accepts to the
+/// repair pass: every module of the goldens and the corpus balances, and
+/// each with any one closer deleted balances no longer and is refused
+/// (`parseText_accepted_balanced` in the formal model).
+// spec: syntax.compilation-unit
+#[test]
+fn a_source_whose_brackets_do_not_balance_is_refused() {
+    let mut modules = modules_under(&repository().join("goldens"));
+    modules.extend(modules_under(&repository().join("corpus")));
+    let mut deletions = 0;
+    for path in &modules {
+        let source = std::fs::read_to_string(path).expect("the source reads");
+        let (tokens, _) = Lexer::new(&source, dialect_of(&source)).run();
+        if crate::parse(&source).is_ok() {
+            assert!(
+                crate::brackets_balance(&tokens),
+                "{} is accepted, so its brackets balance",
+                path.display()
+            );
+        }
+        if !path.starts_with(repository().join("goldens")) {
+            continue;
+        }
+        for token in &tokens {
+            if !matches!(
+                token.kind,
+                TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace
+            ) {
+                continue;
+            }
+            let start = token.span.start as usize;
+            let end = token.span.end as usize;
+            let damaged = format!("{} {}", &source[..start], &source[end..]);
+            let (damaged_tokens, _) = Lexer::new(&damaged, dialect_of(&damaged)).run();
+            assert!(
+                !crate::brackets_balance(&damaged_tokens),
+                "{} without the closer at {start}",
+                path.display()
+            );
+            assert!(
+                crate::parse(&damaged).is_err(),
+                "{} without the closer at {start}",
+                path.display()
+            );
+            deletions += 1;
+        }
+    }
+    assert!(deletions > 1_000, "only {deletions} closers were deleted");
+}
