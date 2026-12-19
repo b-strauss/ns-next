@@ -1506,7 +1506,12 @@ impl Pass<'_> {
             merged_out.push(index + before);
         }
         let translate = |end: End| match end {
-            End::Out(index) => merged_out[index.min(merged_out.len() - 1)],
+            End::Out(index) => {
+                // An end is recorded at most at the output's length then,
+                // which the end-of-input token pushed above now stands at.
+                debug_assert!(index < merged_out.len(), "a placement ends past the output");
+                merged_out[index]
+            }
             End::Synthetic(recorded) => merged_insertion[recorded],
         };
         let mut placed: Vec<Placed> = self
