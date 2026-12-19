@@ -28,7 +28,7 @@ use lsp_types::{
 };
 use ns_syntax::{Severity, Span};
 
-use crate::analysis::{Analysis, analyze_at};
+use crate::analysis::{Analysis, analyze_with_history};
 use crate::breakable::{self, Breakable};
 use crate::code_actions;
 use crate::document_symbols;
@@ -37,6 +37,7 @@ use crate::expression_at;
 use crate::file_uri::file_path_of;
 use crate::folding;
 use crate::hover;
+use crate::incremental::AcceptedVersion;
 use crate::method_names;
 use crate::semantic_tokens;
 
@@ -59,14 +60,26 @@ struct Document {
     /// The edit applying every hint, computed by the first code-action
     /// request that needs it: each round of it parses the text afresh.
     whole_file_edit: OnceCell<Option<(Span, String)>>,
+    /// The last version of the document `parse` accepted, this one or an
+    /// earlier one, from which a change is read (`incremental.rs`); `None`
+    /// for a document opened or read from disk with errors and changed
+    /// into no accepted version since.
+    last_accepted: Option<AcceptedVersion>,
 }
 
 impl Document {
     /// `path` is the file the document's URI names, if any: the module
     /// metadata's check tells the binary's own core library by it.
-    fn new(text: String, version: i32, path: Option<&std::path::Path>) -> Document {
+    /// `previous` is the last accepted version of the document this one
+    /// changes, `None` for one opened or read from disk.
+    fn new(
+        text: String,
+        version: i32,
+        path: Option<&std::path::Path>,
+        previous: Option<AcceptedVersion>,
+    ) -> Document {
         let line_index = LineIndex::new(&text);
-        let analysis = analyze_at(&text, path);
+        let (analysis, last_accepted) = analyze_with_history(&text, path, previous);
         Document {
             text,
             version,
@@ -74,6 +87,7 @@ impl Document {
             breakable_lines: OnceCell::new(),
             line_index,
             analysis,
+            last_accepted,
         }
     }
 }
@@ -454,7 +468,7 @@ fn document_on_disk(uri: &Uri) -> Option<Document> {
     if text.starts_with('\u{feff}') {
         text.drain(..'\u{feff}'.len_utf8());
     }
-    Some(Document::new(text, 0, Some(&path)))
+    Some(Document::new(text, 0, Some(&path), None))
 }
 
 /// Whether a file of `length` bytes, a regular file or not, may be read as a
@@ -595,6 +609,7 @@ fn apply(
                     params.text_document.text,
                     params.text_document.version,
                     file_path_of(&uri).as_deref(),
+                    None,
                 ),
             );
             Ok(Some(uri))
@@ -606,12 +621,18 @@ fn apply(
             let Some(change) = params.content_changes.into_iter().last() else {
                 return Ok(None);
             };
+            // The change is read from the document's last accepted version,
+            // which the new document keeps unless the change is accepted.
+            let previous = documents
+                .remove(uri.as_str())
+                .and_then(|document| document.last_accepted);
             documents.insert(
                 uri.as_str().to_string(),
                 Document::new(
                     change.text,
                     params.text_document.version,
                     file_path_of(&uri).as_deref(),
+                    previous,
                 ),
             );
             Ok(Some(uri))

@@ -567,6 +567,61 @@ fn an_open_document_wins_over_the_file_on_disk() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// A document typed from a valid version into a half-written class keeps
+/// the members after the class where they were: the change is read from
+/// the last version `parse` accepted, so the methods after the class's
+/// head stay the module class's, where the document read alone would give
+/// them to the new class.
+// spec: syntax.class-body
+#[test]
+fn a_document_changed_while_typed_keeps_its_members_from_the_last_valid_version() {
+    const URI: &str = "file:///typed/Module.ns";
+    let valid = indoc! {"
+        class Module = () (
+          first = ( 1 )
+          second = ( 2 )
+          third = ( 3 )
+        ) : ()
+    "};
+    let typed = indoc! {"
+        class Module = () (
+          first = ( 1 )
+          class Foo = (
+          second = ( 2 )
+          third = ( 3 )
+        ) : ()
+    "};
+    let (client, server_thread) = initialized_server();
+    open_document(&client, URI, valid);
+    notify(
+        &client,
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": URI, "version": 2 }, "contentChanges": [{ "text": typed }] }),
+    );
+    let published = next_diagnostics(&client);
+    assert!(
+        !published["diagnostics"]
+            .as_array()
+            .expect("the diagnostics")
+            .is_empty(),
+        "the half-written class is an error"
+    );
+    let symbols = request(
+        &client,
+        2,
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": URI } }),
+    );
+    let children: Vec<&str> = symbols[0]["children"]
+        .as_array()
+        .expect("the module class's children")
+        .iter()
+        .map(|child| child["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(children, ["new", "first", "Foo", "second", "third"]);
+    shut_down(&client, server_thread);
+}
+
 /// A file that cannot be read, or a URI that names no file, has no
 /// symbols, as before: the answer is empty, not an error.
 #[test]

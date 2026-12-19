@@ -49,8 +49,28 @@ impl Module {
     /// a caller's bug: a debug build panics, and a release build stops it
     /// at the bound.
     pub fn shift_offsets_from(&mut self, from: u32, delta: i64) {
-        if delta != 0 {
-            walk(self, &mut Shift { from, delta });
+        self.shift_offsets(&[(from, delta)]);
+    }
+
+    /// Every position moved by several shifts at once, each `(from,
+    /// delta)` moving the positions from its `from` on, up to the next
+    /// shift's, by its `delta`, offsets of this module as it is: a start by
+    /// the last shift whose `from` it is at or after, an end by the last
+    /// whose `from` it is past, and a span of no width as its start, as
+    /// [`Module::shift_offsets_from`] moves them for one shift. The `from`s
+    /// rise strictly. One walk, however many shifts: the language server's
+    /// incremental entry moves a module read from an older text to every
+    /// place where the newer text's tokens stand further or nearer -- after
+    /// each region it read again, and after each run of whitespace or
+    /// comments that changed -- and a walk per place would make its work
+    /// grow with their number times the module's size.
+    pub fn shift_offsets(&mut self, shifts: &[(u32, i64)]) {
+        debug_assert!(
+            shifts.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "the shifts' offsets rise strictly"
+        );
+        if shifts.iter().any(|&(_, delta)| delta != 0) {
+            walk(self, &mut Shift { shifts });
         }
     }
 
@@ -111,15 +131,29 @@ impl Positions for Eraser {
     }
 }
 
-/// `Module::shift_offsets_from`'s walk.
-struct Shift {
-    from: u32,
-    delta: i64,
+/// `Module::shift_offsets`'s walk.
+struct Shift<'shifts> {
+    shifts: &'shifts [(u32, i64)],
 }
 
-impl Shift {
-    fn offset(&self, offset: &mut u32) {
-        let moved = i64::from(*offset) + self.delta;
+impl Shift<'_> {
+    /// The delta of the last shift whose `from` is at or before `offset`,
+    /// or strictly before it where `at_from` is false; 0 before the first.
+    fn delta_at(&self, offset: u32, at_from: bool) -> i64 {
+        let applying = self.shifts.partition_point(|&(from, _)| {
+            if at_from {
+                from <= offset
+            } else {
+                from < offset
+            }
+        });
+        applying
+            .checked_sub(1)
+            .map_or(0, |last| self.shifts[last].1)
+    }
+
+    fn offset(offset: &mut u32, delta: i64) {
+        let moved = i64::from(*offset) + delta;
         debug_assert!(
             u32::try_from(moved).is_ok(),
             "an offset moves to {moved}, outside a span's range"
@@ -128,16 +162,18 @@ impl Shift {
     }
 }
 
-impl Positions for Shift {
+impl Positions for Shift<'_> {
     fn span(&mut self, span: &mut Span) {
         let Span { start, end } = span;
-        let moves_whole = *start == *end && *start >= self.from;
-        if *start >= self.from {
-            self.offset(start);
-        }
-        if *end > self.from || moves_whole {
-            self.offset(end);
-        }
+        let start_delta = self.delta_at(*start, true);
+        // A span of no width moves whole, as its start does.
+        let end_delta = if *start == *end {
+            start_delta
+        } else {
+            self.delta_at(*end, false)
+        };
+        Shift::offset(start, start_delta);
+        Shift::offset(end, end_delta);
     }
 
     fn comments(&mut self, comments: &mut Vec<AttachedComment>) {

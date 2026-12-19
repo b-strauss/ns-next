@@ -186,20 +186,44 @@ pub struct EditorParse {
 /// lexer's; its diagnostics the lexer's, then R's and the parser's merged
 /// by where they stand, R's first at one place.
 pub fn parse_for_editor(source: &str) -> EditorParse {
-    if let Some(diagnostic) = source_too_long(source.len()) {
-        return EditorParse {
+    match lexed_for_editor(source) {
+        Some(lexed) => parse_for_editor_lexed(source, lexed),
+        None => EditorParse {
             tokens: Vec::new(),
             module: empty_module(),
             comments: Vec::new(),
-            diagnostics: vec![diagnostic],
-        };
+            diagnostics: source_too_long(source.len()).into_iter().collect(),
+        },
     }
+}
+
+/// The lexer's answer for `source`, in the dialect it decides before the
+/// first token, as the editor's entries read it; `None` for a source
+/// longer than a span can address, which [`parse_for_editor`] answers with
+/// its one diagnostic. The language server's incremental entry lexes a
+/// text once and hands the answer to [`accepted_for_editor_lexed`], then
+/// to [`parse_for_editor_lexed`] where it falls back, so that a refused
+/// text is not lexed twice.
+pub fn lexed_for_editor(source: &str) -> Option<lexer::Lexed> {
+    if source_too_long(source.len()).is_some() {
+        return None;
+    }
+    Some(lexer::Lexer::new(source, lexer::dialect_of(source)).run_keeping_comments())
+}
+
+/// [`parse_for_editor`] over `lexed`, [`lexed_for_editor`]'s answer for
+/// `source`.
+pub fn parse_for_editor_lexed(source: &str, lexed: lexer::Lexed) -> EditorParse {
+    debug_assert!(
+        source_too_long(source.len()).is_none(),
+        "a source too long for a span has no lexer's answer"
+    );
     let dialect = lexer::dialect_of(source);
     let lexer::Lexed {
         tokens,
         comments,
         diagnostics: lexer_diagnostics,
-    } = lexer::Lexer::new(source, dialect).run_keeping_comments();
+    } = lexed;
     let read = editor_read(
         source,
         tokens,
@@ -239,12 +263,22 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
 /// tokens read by the parser with no speculation of the recovery's -- or
 /// `None` for a source with any error, the lexer's included.
 pub fn accepted_for_editor(source: &str) -> Option<EditorParse> {
-    if source_too_long(source.len()).is_some() {
-        return None;
-    }
-    let dialect = lexer::dialect_of(source);
-    let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    accepted_of(source, lexed, dialect, FirstRead::Stopping).ok()
+    accepted_for_editor_lexed(source, lexed_for_editor(source)?).ok()
+}
+
+/// [`accepted_for_editor`] over `lexed`, [`lexed_for_editor`]'s answer for
+/// `source`, which it gives back where the source has an error.
+pub fn accepted_for_editor_lexed(
+    source: &str,
+    lexed: lexer::Lexed,
+) -> Result<EditorParse, lexer::Lexed> {
+    accepted_of(
+        source,
+        lexed,
+        lexer::dialect_of(source),
+        FirstRead::Stopping,
+    )
+    .map_err(|(_, lexed)| lexed)
 }
 
 /// Whether `tokens` balance in each pair of brackets -- parentheses,

@@ -401,6 +401,43 @@ fn shifting_by_zero_changes_nothing_and_by_delta_moves_every_span_after() {
     }
 }
 
+/// Several shifts in one walk move every span as the shifts made one
+/// after another from the first do, each `from` moved by the shifts before
+/// it: a start by the last shift it is at or after, an end by the last it
+/// is past, and a span of no width as its start. Over every well-formed
+/// module, with shifts at three offsets of each, of either sign, two of
+/// them at once or apart.
+// spec: syntax.class-body
+// spec: syntax.next.class-body
+#[test]
+fn several_shifts_in_one_walk_are_the_shifts_one_after_another() {
+    for (label, source) in well_formed_modules() {
+        let module = ns_syntax::parse_for_editor(&source).module;
+        let length = source.len();
+        let offsets = [length / 4, length / 2, 3 * length / 4]
+            .map(|offset| u32::try_from(offset).expect("an offset"));
+        if offsets.windows(2).any(|pair| pair[0] >= pair[1]) {
+            continue;
+        }
+        for deltas in [[5_i64, 2, 9], [3, -2, 4], [0, 6, 6]] {
+            let shifts: Vec<(u32, i64)> = offsets.iter().copied().zip(deltas).collect();
+            let mut at_once = module.clone();
+            at_once.shift_offsets(&shifts);
+            let mut in_turn = module.clone();
+            let mut moved = 0_i64;
+            for &(from, delta) in &shifts {
+                let from_now = u32::try_from(i64::from(from) + moved).expect("an offset");
+                in_turn.shift_offsets_from(from_now, delta - moved);
+                moved = delta;
+            }
+            assert!(
+                at_once == in_turn,
+                "{label}: the shifts {shifts:?} at once and in turn differ"
+            );
+        }
+    }
+}
+
 /// A region of no width -- text inserted between two members that touch,
 /// or right after a side's opener -- shifted from: the member or the
 /// opener that ends there keeps its span, and the member that starts

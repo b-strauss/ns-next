@@ -1169,7 +1169,14 @@ them.
   the end this once, are added, so that the source still has an error
   (decision 16).
   `ns_syntax::editor_edits` answers the edits the editor made, by gap in
-  the lexer's tokens, which the measuring run compares.
+  the lexer's tokens, which the measuring run compares. Both entries also
+  take a text the caller lexed already: `ns_syntax::lexed_for_editor`
+  answers the lexer's tokens, comments and diagnostics in the dialect the
+  text decides, `None` for a source too long for a span, and
+  `accepted_for_editor_lexed` and `parse_for_editor_lexed` read them as
+  `accepted_for_editor` and `parse_for_editor` read a text, the former
+  giving them back where the text is refused, so that the language
+  server's incremental entry lexes each text once.
 
 Beside them, the language server's incremental path reads only the
 members an edit touched ([editor-support.md](editor-support.md)) with
@@ -1234,7 +1241,13 @@ walk over a module's positions that `without_positions` takes
 position a new field holds fails to compile until the walk visits it;
 `ns_syntax::attach_comments_for_editor` attaches a
 module's comments afresh over the lexer's tokens, as `parse_for_editor`
-attaches a refused source's.
+attaches a refused source's. `Module::shift_offsets`
+makes several such shifts in one walk, each moving the positions from
+its offset up to the next one's, a start, an end and a span of no width
+each as the one shift moves them: the incremental entry moves a module
+to every place where the newer text's tokens stand further or nearer,
+and a walk per place would grow with their number times the module
+(`several_shifts_in_one_walk_are_the_shifts_one_after_another`).
 
 **What the editor's parse costs.** Measured 2026-12-19 on the release
 builds of a timing harness over `ns-syntax` alone, at this section's

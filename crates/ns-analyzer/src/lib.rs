@@ -30,6 +30,7 @@ pub mod file_uri;
 pub mod folding;
 pub mod hints;
 pub mod hover;
+pub mod incremental;
 pub mod method_names;
 pub mod module_metadata;
 pub mod radix_sign;

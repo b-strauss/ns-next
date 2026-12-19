@@ -246,7 +246,10 @@ Modules:
   `Hash`/`Eq` only ever read the string. A `semanticTokens/full` or
   `foldingRange` request for a URI the server never opened, or has since
   closed, answers an empty set rather than an error; a `documentSymbol`
-  request for one reads the file from disk ("Structure").
+  request for one reads the file from disk ("Structure"). Each open
+  document keeps its last accepted version, which a `didChange` hands to
+  the next version's analysis and a `didOpen` and a document read from
+  disk start without ("Incremental recovery").
 - `file_uri.rs` — the file a `file` URI names: the scheme checked, the path
   percent-decoded as a whole (so `file:///c%3A/…` is a drive), and on Windows
   a drive letter (`file:///C:/…` → `C:\…`), a host (`file://server/share/…`
@@ -264,8 +267,10 @@ Modules:
 - `documents.rs` — the open text per URI with its version, and a line index
   converting a `Span`'s byte offsets to LSP positions in UTF-16 code units,
   the one encoding every LSP client must accept.
-- `analysis.rs` — run once per document version and cached:
-  `ns_syntax::parse_for_editor`, then the resolver entry below on its module
+- `analysis.rs` — run once per document version and cached: the
+  incremental entry's parse ("Incremental recovery"), which is
+  `ns_syntax::parse_for_editor`'s wherever the document has no accepted
+  version to read from, then the resolver entry below on its module
   whether or not it was recovered, then the classification over the editor
   parse's tokens and the folds over its module and comments, and the hints
   of a source that parses without error ("Hints"). Its
@@ -273,6 +278,10 @@ Modules:
   then the resolver's, then the doc-tag warnings and the module
   metadata's findings -- so a lexer error does not hide a parser error
   after it.
+- `incremental.rs` — the incremental entry, `parse_with_history`: a
+  refused document read from its last accepted version, the members a
+  change touched read again and every other kept ("Incremental
+  recovery").
 - `module_metadata.rs` — the `:module:` metadata (§4.3;
   [modules.md](modules.md), decisions 2, 7 and 9), "Module metadata"
   below.
@@ -307,6 +316,131 @@ and sends the client a `window/logMessage` of type `Error` -- the client's
 log for the server, not a `window/showMessage` popup, since the defect is
 the client's, not the user's text -- and keeps serving the documents already
 open.
+
+### Incremental recovery
+
+A document is mostly refused while it is typed, and the editor's parse
+of a refused text alone cannot know what the user had: `m = ( ^1` above
+`n = ( ^2 )` may be a method that lost its closer or one that swallows
+`n`, and `class Foo = (` typed between two methods takes every member
+after it ([frontend.md](frontend.md), "Recovery", contract A). The
+user's last valid text is the evidence: the server keeps, per open
+document, the last version `parse` accepted -- its text, the lexer's
+tokens and `parse`'s module (`incremental::AcceptedVersion`) -- and reads
+a refused change from it (`incremental::parse_with_history`, decided
+with the user 2026-12-18 as part (c) of the editor's recovery).
+
+- *An accepted text* answers `accepted_for_editor`'s parse, `parse`'s
+  module and no error, and becomes the version kept: the resolver hands
+  the module back unchanged, so the version holds the parse's own
+  module, not a copy.
+- *A refused text* is compared with the kept version token by token,
+  each token by its kind, its spelling and whether it touches the token
+  before it -- the parser reads `::`, and a `||` with the special
+  characters touching it, otherwise than tokens apart -- so that any
+  other change of whitespace or comments only moves what follows. The
+  comparison is Myers' diff over the tokens between the common prefix
+  and suffix, its edit distance capped at 64 (`EDIT_DISTANCE_CAP`), past
+  which the one range between the prefix and the suffix stands in for
+  the changes (ruled 2026-12-18): so several edits delivered as one
+  change keep the members between them. Tokens that stand at one place in
+  the bytes both texts share are compared without their spelling.
+- *The safe region.* Each changed range is widened in the kept module to
+  the innermost side -- an instance side's members' group or a class
+  side's, at any depth -- that holds it without touching its opener or
+  closer, then to the members of that side it overlaps, each member's
+  tokens reaching to the next member's first, so that a lazy slot's `.`
+  is its own; or, for tokens inserted between two members, to the gap
+  between them, from the end of the member before (or the side's opener)
+  to the start of the member after (or the side's closer). A change
+  inside a nested class's side widens to that side; one to the nested
+  class's head or header, to the nested class as a member. Regions of
+  one side that overlap or touch merge; a region inside another's
+  tokens is dropped. Each region's new tokens are read with
+  `ns_syntax::parse_members_for_editor`, at the side's depth, and the
+  module is the kept one with each region's members replaced by the
+  read's and every other position moved to the new text's
+  (`Module::shift_offsets`, one walk for every place where the tokens
+  moved), its comments removed and attached afresh over the new text's
+  tokens (`Module::clear_comments`, `attach_comments_for_editor`); its
+  tokens and comments are the new text's lexer's, its diagnostics the
+  lexer's, then each region's.
+- *Every fallback.* The answer is `parse_for_editor`'s where there is no
+  kept version (a document opened or read from disk with errors, and
+  changed into no accepted text since), where the language id's dialect
+  changed, where no change was found in the tokens (a lexer error in a
+  comment), where a change stands outside every side of the module's
+  class (the language id, the class's head or header, a side's opener or
+  closer, the class side's `:`, what stands after the class) -- which a
+  change that rewrites the lexing of the rest, an opened string or
+  comment, always does, its range running past the side's closer --,
+  where the regions of two sides overlap otherwise than one inside the
+  other, where a region's tokens, old or new, close a group they did not
+  open or close one with another group's closer (an interpolation
+  counted as a group), and where neither the lexer nor any region's read
+  reports an error. A region may leave groups open: its read closes them
+  at the region's end, which is what keeps the members after a
+  `class Foo = (` typed between two methods in their class.
+  *Ambiguity decided in Task 17.8*: the plan asked for regions balanced
+  in both texts, which refuses that text and the test the plan pins for
+  it; the check refuses only what reaches out of the region -- a closer
+  of a group opened before it, which would end a group of the text
+  around it that the region's read cannot see.
+- *Decision 16* holds: an accepted text gets `parse`'s module and no
+  error; a refused one an error, the lexer's or a region's, and where
+  neither reports one the fallback's. Members the region's reads accept,
+  where the lexer refuses nothing, are those of a text `parse` accepts
+  around them, so a refused text whose regions all read clean is one the
+  change reaches beyond.
+- *Two answers for one text.* The same refused text answers differently
+  with a history and without, since the history is evidence the text
+  alone lacks: `class Foo = (` between two methods keeps them in their
+  class from the history and gives them to `Foo` without it. Each answer
+  keeps its own promises; the pure entry's are contract A's. So
+  everything that must be a function of the text alone uses the pure
+  entry: `dump-syntax` and the formal model's differential run, and a
+  `documentSymbol` request for a document read from disk.
+- *Cost.* The text is lexed once: `ns_syntax::lexed_for_editor`, then
+  `accepted_for_editor_lexed`, which gives the lexer's answer back where
+  the text is refused, then the regions or `parse_for_editor_lexed`. The
+  answer's module is the kept version's own, lent rather than copied --
+  a copy of a large module costs about as much as reading it -- and
+  `AcceptedVersion::give_back` undoes the change once the analysis is
+  done: the shifts back, each region's old members put back, the new
+  comments removed; a version whose module a panic kept is dropped.
+  Measured 2026-12-19 on a release build, the medians of 40 runs, on the
+  core library's `Kernel.ns` (368 KB, 12,438 tokens), a change in a
+  method in the middle of the file read with history against
+  `parse_for_editor` alone: an accepted change 2.00 ms against 2.08; a
+  method's closer deleted 1.69 against 2.79; ` +` before it, which the
+  bracket scan does not refuse, 2.08 against 3.02; `class Foo = (` typed
+  before it 1.48 against 2.22; and the method removed and typed back a
+  character at a time, 86 texts, 1.54 ms a text against 2.31. On
+  `MirrorsFactory.ns` (105 KB) the refused changes take 0.44 to 0.62 ms
+  against 0.62 to 0.80. What remains is the lexer, the bracket scan or
+  the first read up to its failure, the attachment of the comments over
+  the whole text and the two walks that move the module and move it
+  back. A change that falls back pays the diff before the pure entry's
+  read: 0.061 ms against 0.056 on a 3.7 KB module.
+- *Tests.* `crates/ns-analyzer/tests/incremental.rs` holds it over every
+  well-formed module of `goldens/language/syntax` and the formal model's
+  syntax fixtures, both dialects: every fifth single deletion and Σ
+  insertion inside a member, a member removed and typed back a character
+  at a time, and a member deleted from its end, the history carried
+  step by step; at each step an accepted text answers `parse`'s module,
+  a refused one an error and, read from the history, every member the
+  changed tokens do not overlap at its place, equal to the kept member
+  moved and with its text, and the module given back the kept version's
+  again (52,000 refused steps, 42,000 read from the history, 31,000
+  members checked kept); every refused text of those scripts answers the
+  pure entry's module without a history; and the fixed cases: a class
+  head typed between methods, the fallbacks for a header, a delimiter, a
+  nested class's opener, an opened string, comment or interpolation and
+  a changed language id, and two edits in one change.
+  `the_diff_keeps_a_longest_common_subsequence_within_the_cap` holds the
+  diff to an oracle, and `protocol.rs`'s
+  `a_document_changed_while_typed_keeps_its_members_from_the_last_valid_version`
+  the server's keeping of the version across a `didChange`.
 
 ### The resolver entry
 
