@@ -657,8 +657,8 @@ pub struct MembersParse {
 /// parser reads each placed member in its editor mode, and where neither
 /// reports an error the member loop's refusals, read to the end this
 /// once, are added, so that a region the loop refuses always shows one.
-/// Its comments are not attached: [`attach_comments_for_editor`] attaches
-/// a whole module's.
+/// Its comments are not attached: [`attach_read_members_comments`]
+/// attaches those the region holds.
 pub fn parse_members_for_editor(
     source: &str,
     tokens: &[Token],
@@ -680,6 +680,29 @@ pub fn attach_comments_for_editor(
     source: &str,
 ) {
     attach::attach_comments(module, tokens, comments, source);
+}
+
+/// Attaches the comments of `side` -- a side of a module whose other nodes
+/// hold the comments [`attach_comments_for_editor`] gave the whole module --
+/// after the members `read`, each a run of member indices and the span of
+/// `source` [`parse_members_for_editor`] read them from, replaced what
+/// stood there: the comments in each span placed among the read members,
+/// the members beside them and the side, and the side's `Inner` comments
+/// after the first span counted afresh, so that the module holds what
+/// [`attach_comments_for_editor`] would attach to it. The read members hold
+/// no comment and no node holds one lying in a span; a class side is empty
+/// after the read exactly where it was before. Its work grows with the
+/// read members and the side, not with the module: the language server's
+/// incremental entry keeps every other member with its comments
+/// (`docs/design/editor-support.md`, "Incremental recovery").
+pub fn attach_read_members_comments(
+    side: &mut ast::ClassBody,
+    read: &[(std::ops::Range<usize>, Span)],
+    tokens: &[Token],
+    comments: &[Comment],
+    source: &str,
+) {
+    attach::attach_read_members(side, read, tokens, comments, source);
 }
 
 /// [`parse_members_for_editor`]'s answer, and in a test the steps it took.

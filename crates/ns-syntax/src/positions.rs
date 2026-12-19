@@ -41,9 +41,9 @@ impl Module {
     /// and the member or the opener that ends there does not take in the
     /// text inserted after it. A block comment's column, which counts
     /// from its line's start, stays: the language server's incremental
-    /// entry removes the comments before it moves a module and attaches
-    /// them afresh after (`Module::clear_comments`,
-    /// `crate::attach_comments_for_editor`).
+    /// entry moves a comment only where its line keeps what stands before
+    /// it, and attaches afresh the comments of the text it read again
+    /// (`crate::attach_read_members_comments`).
     ///
     /// An offset that `delta` would move below zero or past `u32::MAX` is
     /// a caller's bug: a debug build panics, and a release build stops it
@@ -64,13 +64,27 @@ impl Module {
     /// each region it read again, and after each run of whitespace or
     /// comments that changed -- and a walk per place would make its work
     /// grow with their number times the module's size.
+    ///
+    /// A member that ends before the first shift that moves anything is
+    /// not walked: every position of a member stands before the next
+    /// member's start, or before its side's closer for the last, members
+    /// standing in source order in every module the parser answers. So the
+    /// work grows with what stands after the first change, and the
+    /// incremental entry, which moves a module from its first change on,
+    /// pays nothing for the members before it.
     pub fn shift_offsets(&mut self, shifts: &[(u32, i64)]) {
         debug_assert!(
             shifts.windows(2).all(|pair| pair[0].0 < pair[1].0),
             "the shifts' offsets rise strictly"
         );
-        if shifts.iter().any(|&(_, delta)| delta != 0) {
-            walk(self, &mut Shift { shifts });
+        if let Some(&(first_moving, _)) = shifts.iter().find(|&&(_, delta)| delta != 0) {
+            walk(
+                self,
+                &mut Shift {
+                    shifts,
+                    first_moving,
+                },
+            );
         }
     }
 
@@ -90,6 +104,11 @@ trait Positions {
     fn class(&mut self, _class: &mut ClassDeclaration) {}
     fn side(&mut self, _side: &mut ClassBody) {}
     fn body(&mut self, _body: &mut CodeBody) {}
+    /// Whether a member every position of which stands before `bound` is
+    /// left out of the walk.
+    fn skips_member_before(&self, _bound: u32) -> bool {
+        false
+    }
 }
 
 const NOWHERE: Span = Span { start: 0, end: 0 };
@@ -134,6 +153,9 @@ impl Positions for Eraser {
 /// `Module::shift_offsets`'s walk.
 struct Shift<'shifts> {
     shifts: &'shifts [(u32, i64)],
+    /// The `from` of the first shift that moves anything: no position
+    /// before it moves.
+    first_moving: u32,
 }
 
 impl Shift<'_> {
@@ -163,6 +185,12 @@ impl Shift<'_> {
 }
 
 impl Positions for Shift<'_> {
+    fn skips_member_before(&self, bound: u32) -> bool {
+        // An end at `first_moving` stays and a start there moves: strictly
+        // before, so that a span of no width at the bound moves.
+        bound < self.first_moving
+    }
+
     fn span(&mut self, span: &mut Span) {
         let Span { start, end } = span;
         let start_delta = self.delta_at(*start, true);
@@ -429,6 +457,18 @@ fn walk_side<'tree, V: Positions>(
         comments,
         span,
     } = side;
+    // Each member's bound, the start of what follows it, read before the
+    // walk moves the closer.
+    let closer = members_delimiters
+        .or(*delimiters)
+        .and_then(|delimiters| delimiters.close)
+        .map(|close| close.start);
+    let mut bounds: Vec<Option<u32>> = members
+        .iter()
+        .skip(1)
+        .map(|member| Some(member_start(member)))
+        .collect();
+    bounds.push(closer);
     walk_optional_delimiters(delimiters, visitor);
     walk_optional_delimiters(members_delimiters, visitor);
     walk_optional_delimiters(slot_delimiters, visitor);
@@ -436,11 +476,26 @@ fn walk_side<'tree, V: Positions>(
     visitor.span(span);
     pending.extend(header_slots.iter_mut().map(Pending::Slot));
     pending.extend(initializer_expressions.iter_mut().map(Pending::Statement));
-    pending.extend(members.iter_mut().map(|member| match member {
-        Member::Class(class) => Pending::Class(class),
-        Member::LazySlot(slot) => Pending::Slot(slot),
-        Member::Method(method) => Pending::Method(method),
-    }));
+    pending.extend(
+        members
+            .iter_mut()
+            .zip(bounds)
+            .filter(|(_, bound)| !bound.is_some_and(|bound| visitor.skips_member_before(bound)))
+            .map(|(member, _)| match member {
+                Member::Class(class) => Pending::Class(class),
+                Member::LazySlot(slot) => Pending::Slot(slot),
+                Member::Method(method) => Pending::Method(method),
+            }),
+    );
+}
+
+/// Where a member's span starts, its first token's start.
+fn member_start(member: &Member) -> u32 {
+    match member {
+        Member::Class(class) => class.span.start,
+        Member::LazySlot(slot) => slot.span.start,
+        Member::Method(method) => method.span.start,
+    }
 }
 
 fn walk_expression<'tree, V: Positions>(

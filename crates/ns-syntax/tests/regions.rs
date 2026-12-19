@@ -320,7 +320,9 @@ fn spans_written(module: &Module) -> Vec<(u32, u32)> {
 /// every other offset unchanged and the rest of the tree unchanged;
 /// shifting by zero changes nothing, and shifting back restores it. Over
 /// two modules written for it, with what `parse` refuses beside what it
-/// accepts, and every well-formed module.
+/// accepts, every well-formed module, and each with the token in its
+/// middle deleted, as the editor recovers it -- the walk leaves out the
+/// members before the first shift, which holds of recovered members too.
 // spec: syntax.class-body
 // spec: syntax.next.class-body
 #[test]
@@ -360,6 +362,20 @@ fn shifting_by_zero_changes_nothing_and_by_delta_moves_every_span_after() {
         .map(|source| ((*source).to_string(), (*source).to_string()))
         .collect();
     modules.extend(well_formed_modules());
+    let damaged: Vec<(String, String)> = modules
+        .iter()
+        .filter_map(|(label, source)| {
+            let dialect = ns_syntax::lexer::dialect_of(source);
+            let tokens = ns_syntax::lexer::Lexer::new(source, dialect)
+                .run_keeping_comments()
+                .tokens;
+            let middle = tokens.get(tokens.len() / 2)?;
+            let (start, end) = (middle.span.start as usize, middle.span.end as usize);
+            let text = format!("{} {}", &source[..start], &source[end..]);
+            Some((format!("{label}, its middle token deleted"), text))
+        })
+        .collect();
+    modules.extend(damaged);
     for (label, source) in &modules {
         let module = ns_syntax::parse_for_editor(source).module;
         let original = spans_written(&module);

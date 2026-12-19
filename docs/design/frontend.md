@@ -1241,12 +1241,21 @@ walk over a module's positions that `without_positions` takes
 position a new field holds fails to compile until the walk visits it;
 `ns_syntax::attach_comments_for_editor` attaches a
 module's comments afresh over the lexer's tokens, as `parse_for_editor`
-attaches a refused source's. `Module::shift_offsets`
+attaches a refused source's, and
+`ns_syntax::attach_read_members_comments` only the comments in a side's
+regions, among the members read there, the members beside them and the
+side, the side's `Inner` comments after the first region counted
+afresh, every other member keeping its own: the incremental entry
+attaches what the whole module's walk would attach at a cost that grows
+with the regions, not with the module ([editor-support.md](editor-support.md),
+"Incremental recovery"). `Module::shift_offsets`
 makes several such shifts in one walk, each moving the positions from
 its offset up to the next one's, a start, an end and a span of no width
-each as the one shift moves them: the incremental entry moves a module
-to every place where the newer text's tokens stand further or nearer,
-and a walk per place would grow with their number times the module
+each as the one shift moves them, and leaves out every member that ends
+before the first shift that moves anything: the incremental entry moves
+a module to every place where the newer text's tokens stand further or
+nearer, and a walk per place would grow with their number times the
+module, a walk of the whole with the members before the change
 (`several_shifts_in_one_walk_are_the_shifts_one_after_another`).
 
 **What the editor's parse costs.** Measured 2026-12-19 on the release

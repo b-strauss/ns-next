@@ -326,66 +326,89 @@ of a refused text alone cannot know what the user had: `m = ( ^1` above
 after it ([frontend.md](frontend.md), "Recovery", contract A). The
 user's last valid text is the evidence: the server keeps, per open
 document, the last version `parse` accepted -- its text, the lexer's
-tokens and `parse`'s module (`incremental::AcceptedVersion`) -- and reads
-a refused change from it (`incremental::parse_with_history`, decided
-with the user 2026-12-18 as part (c) of the editor's recovery).
+tokens and `parse`'s module with its comments
+(`incremental::AcceptedVersion`) -- and reads a refused change from it
+(`incremental::parse_with_history`, decided with the user 2026-12-18 as
+part (c) of the editor's recovery).
 
 - *An accepted text* answers `accepted_for_editor`'s parse, `parse`'s
   module and no error, and becomes the version kept: the resolver hands
   the module back unchanged, so the version holds the parse's own
   module, not a copy.
-- *A refused text* is compared with the kept version token by token,
-  each token by its kind, its spelling and whether it touches the token
-  before it -- the parser reads `::`, and a `||` with the special
-  characters touching it, otherwise than tokens apart -- so that any
-  other change of whitespace or comments only moves what follows. The
-  comparison is Myers' diff over the tokens between the common prefix
-  and suffix, its edit distance capped at 64 (`EDIT_DISTANCE_CAP`), past
-  which the one range between the prefix and the suffix stands in for
-  the changes (ruled 2026-12-18): so several edits delivered as one
-  change keep the members between them. Tokens that stand at one place in
-  the bytes both texts share are compared without their spelling.
-- *The safe region.* Each changed range is widened in the kept module to
-  the innermost side -- an instance side's members' group or a class
-  side's, at any depth -- that holds it without touching its opener or
-  closer, then to the members of that side it overlaps, each member's
-  tokens reaching to the next member's first, so that a lazy slot's `.`
-  is its own; or, for tokens inserted between two members, to the gap
-  between them, from the end of the member before (or the side's opener)
-  to the start of the member after (or the side's closer). A change
-  inside a nested class's side widens to that side; one to the nested
-  class's head or header, to the nested class as a member. Regions of
-  one side that overlap or touch merge; a region inside another's
-  tokens is dropped. Each region's new tokens are read with
-  `ns_syntax::parse_members_for_editor`, at the side's depth, and the
-  module is the kept one with each region's members replaced by the
-  read's and every other position moved to the new text's
-  (`Module::shift_offsets`, one walk for every place where the tokens
-  moved), its comments removed and attached afresh over the new text's
-  tokens (`Module::clear_comments`, `attach_comments_for_editor`); its
-  tokens and comments are the new text's lexer's, its diagnostics the
-  lexer's, then each region's.
+- *The changes.* A refused text is compared with the kept version token
+  by token, each token by its kind, its spelling and whether it touches
+  the token before it -- the parser reads `::`, and a `||` with the
+  special characters touching it, otherwise than tokens apart. The
+  common prefix and suffix are the tokens inside the bytes both texts
+  share at their ends -- the prefix's last four compared, since the lexer
+  may read a token otherwise by the characters after it, and the suffix
+  compared whole, since a string opened earlier swallows it -- so that
+  `public` typed before a member starting with `public` is a change
+  where its bytes are. Between them Myers' diff finds the changes, its
+  edit distance capped at 64 (`EDIT_DISTANCE_CAP`) and its token
+  comparisons at twice the tokens it compares besides the cap's square
+  (`DIFF_WORK_PER_TOKEN`), since on tokens that repeat (`1 + 1 + …`)
+  every diagonal's snake runs long; past either cap the one range
+  between the prefix and the suffix stands in for the changes (ruled
+  2026-12-18): so several edits delivered as one change keep the members
+  between them. Where that one range already lies in a single member
+  that is no class, or in the gap between two members, the diff does not
+  run, since finer changes give no smaller region. Two kept tokens whose
+  whitespace and comments between them changed are a change between
+  them where either text holds a comment there; a change of whitespace
+  alone only moves what follows, since a comment's rule reads no further
+  than the tokens around it and its own line.
+- *The safe region.* Each change is widened in the kept module to the
+  innermost side -- an instance side's members' group or a class side's,
+  at any depth -- that holds it without touching its opener or closer,
+  then to the members of that side it overlaps, each member's tokens
+  reaching to the next member's first, so that a lazy slot's `.` is its
+  own; or, for tokens inserted between two members, to the gap between
+  them, from the end of the member before (or the side's opener) to the
+  start of the member after (or the side's closer). A change inside a
+  nested class's side widens to that side; one to the nested class's
+  head or header, to the nested class as a member. Regions of one side
+  that overlap or touch merge; a region inside another's tokens is
+  dropped. Each region's new tokens are read with
+  `ns_syntax::parse_members_for_editor`, at the side's depth.
+- *The answer* is the kept module with each region's old members taken
+  out, every other position from the first change on moved to the new
+  text's (`Module::shift_offsets`, one walk for every place where the
+  tokens moved, leaving out the members before the first), and the
+  reads put in. A class side whose members a region starts at starts at
+  the token after its opener, as `parse_class_side_body` starts it. Every
+  member kept keeps its comments; only the comments lying in the
+  regions' spans are placed, among the read members, the members beside
+  them and their side, and the side's `Inner` comments after the first
+  region are counted afresh (`ns_syntax::attach_read_members_comments`),
+  so that the module holds what `attach_comments_for_editor` would
+  attach to the whole of it. Its tokens and comments are the new text's
+  lexer's, its diagnostics the lexer's, then each region's.
 - *Every fallback.* The answer is `parse_for_editor`'s where there is no
   kept version (a document opened or read from disk with errors, and
   changed into no accepted text since), where the language id's dialect
   changed, where no change was found in the tokens (a lexer error in a
   comment), where a change stands outside every side of the module's
   class (the language id, the class's head or header, a side's opener or
-  closer, the class side's `:`, what stands after the class) -- which a
-  change that rewrites the lexing of the rest, an opened string or
-  comment, always does, its range running past the side's closer --,
-  where the regions of two sides overlap otherwise than one inside the
-  other, where a region's tokens, old or new, close a group they did not
-  open or close one with another group's closer (an interpolation
-  counted as a group), and where neither the lexer nor any region's read
-  reports an error. A region may leave groups open: its read closes them
-  at the region's end, which is what keeps the members after a
-  `class Foo = (` typed between two methods in their class.
-  *Ambiguity decided in Task 17.8*: the plan asked for regions balanced
-  in both texts, which refuses that text and the test the plan pins for
-  it; the check refuses only what reaches out of the region -- a closer
-  of a group opened before it, which would end a group of the text
-  around it that the region's read cannot see.
+  closer, the class side's `:`, what stands after the class, a comment
+  among them) -- as a change that rewrites the lexing of the rest, an
+  opened string or comment, does where its range runs past the side's
+  closer; one the next quote ends inside the side is read --, where
+  the regions of two sides overlap otherwise than one inside the other,
+  where a block comment after a region on the line
+  the region ends on would change its column, which counts from its
+  line's start, where the regions hold more than 80 per cent of the old
+  tokens (`REGION_SHARE_PERCENT`, below), where a region's tokens, old or
+  new, close a group they did not open or close one with another group's
+  closer (an interpolation counted as a group), where a class side a
+  region reads into becomes empty or stops being so -- an empty class
+  side's `: ( )` is no node's tokens, which changes where the comments
+  around its class go --, and where neither the lexer nor any region's
+  read reports an error. A region may leave groups open: its read closes
+  them at the region's end, which is what keeps the members after a
+  `class Foo = (` typed between two methods in their class; a closer of
+  a group opened before the region would end a group of the text around
+  it, which the region's read cannot see.
 - *Decision 16* holds: an accepted text gets `parse`'s module and no
   error; a refused one an error, the lexer's or a region's, and where
   neither reports one the fallback's. Members the region's reads accept,
@@ -406,37 +429,66 @@ with the user 2026-12-18 as part (c) of the editor's recovery).
   answer's module is the kept version's own, lent rather than copied --
   a copy of a large module costs about as much as reading it -- and
   `AcceptedVersion::give_back` undoes the change once the analysis is
-  done: the shifts back, each region's old members put back, the new
-  comments removed; a version whose module a panic kept is dropped.
-  Measured 2026-12-19 on a release build, the medians of 40 runs, on the
-  core library's `Kernel.ns` (368 KB, 12,438 tokens), a change in a
-  method in the middle of the file read with history against
-  `parse_for_editor` alone: an accepted change 2.00 ms against 2.08; a
-  method's closer deleted 1.69 against 2.79; ` +` before it, which the
-  bracket scan does not refuse, 2.08 against 3.02; `class Foo = (` typed
-  before it 1.48 against 2.22; and the method removed and typed back a
-  character at a time, 86 texts, 1.54 ms a text against 2.31. On
-  `MirrorsFactory.ns` (105 KB) the refused changes take 0.44 to 0.62 ms
-  against 0.62 to 0.80. What remains is the lexer, the bracket scan or
-  the first read up to its failure, the attachment of the comments over
-  the whole text and the two walks that move the module and move it
-  back. A change that falls back pays the diff before the pure entry's
-  read: 0.061 ms against 0.056 on a 3.7 KB module.
+  done: the read members taken out and dropped, the shift back, the
+  comment lists of the members beside the regions and of their sides and
+  a class side's start put back as they were, the old members put back;
+  a version whose module a panic kept is dropped. Besides the lexer, the
+  bracket scan or the first read up to its failure, and the diff, what
+  the history's answer costs grows with the regions -- their read, the
+  attachment of their comments -- and with what stands after the first
+  change -- the two walks that move it and move it back, which leave out
+  every member before --, never with the members before the first
+  change. Measured 2026-12-19 on a release build, the medians of 21
+  runs, each answer's tree dropped within its time as the server drops
+  one per change, a change in a method in the middle of the core
+  library's `Kernel.ns` (368 KB, 12,438 tokens), with history against
+  `parse_for_editor` alone: an accepted change 2.45 ms against 2.48; a
+  method's closer deleted 0.68 against 3.20; ` +` before it, which the
+  bracket scan does not refuse, 1.10 against 3.62; `class Foo = (` typed
+  before it 0.66 against 3.14; a `///` comment before it edited and its
+  closer deleted 0.68 against 3.07; and the method removed and typed back
+  a character at a time, 86 texts, 0.62 ms a text against 2.50. On
+  `MirrorsFactory.ns` (105 KB) the refused changes take 0.15 to 0.29 ms
+  against 0.61 to 0.76, on a NewspeakNext golden of 3.7 KB 0.018 to
+  0.023 against 0.051 to 0.054. A region that holds most of the module
+  costs its read as much as the pure entry's read of the whole, and the
+  history's work besides: on a module of 20,000 additions, a method
+  holding a share of them and methods of 100 the rest, its closer
+  deleted, the history takes 0.48 of the pure entry's time at 30 per
+  cent, 0.63 at 50, 0.76 at 60, 0.79 at 70, 0.93 at 80, and 1.01 to 1.04
+  at 90 and 95 when read: past 80 per cent the pure entry answers. A
+  fallback pays the lexer once and the diff before the pure entry's
+  read, within the runs' noise of a few per cent: the method of 20,000
+  additions holding all of them, its closer deleted with up to 70 other
+  edits, 5.46 to 6.21 ms against 5.54 to 6.17; 40 and 70 additions
+  changed with a `)` too many, which a region closes without opening,
+  5.51 and 5.84 against 5.59 and 5.76; every class of `Kernel.ns`
+  nested in one, that class's header damaged, 2.37 against 2.24; a
+  string opened in the NewspeakNext golden 0.056 against 0.054. The
+  diff on those 40,000 tokens takes 0.22 ms.
 - *Tests.* `crates/ns-analyzer/tests/incremental.rs` holds it over every
   well-formed module of `goldens/language/syntax` and the formal model's
   syntax fixtures, both dialects: every fifth single deletion and Σ
   insertion inside a member, a member removed and typed back a character
-  at a time, and a member deleted from its end, the history carried
-  step by step; at each step an accepted text answers `parse`'s module,
-  a refused one an error and, read from the history, every member the
-  changed tokens do not overlap at its place, equal to the kept member
-  moved and with its text, and the module given back the kept version's
-  again (52,000 refused steps, 42,000 read from the history, 31,000
-  members checked kept); every refused text of those scripts answers the
-  pure entry's module without a history; and the fixed cases: a class
-  head typed between methods, the fallbacks for a header, a delimiter, a
+  at a time, a member deleted from its end, the history carried step by
+  step, and 24 texts a module with two or three damages each drawn from
+  a seed, tokens deleted and inserted inside members and members, class
+  heads, comments and line breaks inserted at member boundaries. At
+  each step an accepted text answers `parse`'s module, a refused one an
+  error and, read from the history, every member the changed bytes do
+  not overlap at its index, equal to the kept member moved and with its
+  text, the whole answer's spans in order inside their sides and its
+  names spelling themselves (promise 2), its comments as
+  `attach_comments_for_editor` attaches them over the whole module, and
+  the module given back `parse`'s of the kept text, comments and all
+  (54,000 refused steps, 27,000 read from the history, 28,000 members
+  checked kept); every refused text of those scripts answers the pure
+  entry's module without a history; and the fixed cases: a class head
+  typed between methods, the fallbacks for a header, a delimiter, a
   nested class's opener, an opened string, comment or interpolation and
-  a changed language id, and two edits in one change.
+  a changed language id, two edits in one change, and an edit in the
+  instance side with one in the class side's first method, the class
+  side's span held to the pure entry's.
   `the_diff_keeps_a_longest_common_subsequence_within_the_cap` holds the
   diff to an oracle, and `protocol.rs`'s
   `a_document_changed_while_typed_keeps_its_members_from_the_last_valid_version`

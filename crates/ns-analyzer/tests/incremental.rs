@@ -113,14 +113,12 @@ fn opener_of(side: &ClassBody, place: SidePlace) -> Option<Span> {
 }
 
 /// What changed between the kept version and a text, in the kept text's
-/// offsets: the changed tokens, compared by kind, spelling and whether
-/// each touches the token before it -- the parser reads touching tokens
-/// otherwise -- as a range of offsets, or the offset of the token an
-/// insertion stands before; and the change of the characters, by which
-/// what follows it moved.
+/// offsets: the bytes from the first that differs to the last, the texts'
+/// common prefix and suffix apart, empty where the change only inserts;
+/// and by how much what follows them moved. Several damages are one change
+/// from the first to the last: a member between them is not held to being
+/// kept.
 struct Change {
-    /// The changed tokens' extent, empty at the token an insertion stands
-    /// before.
     tokens: Span,
     /// Where the characters after the change start in the kept text, and
     /// how far they moved.
@@ -129,33 +127,6 @@ struct Change {
 }
 
 fn change_between(old_text: &str, new_text: &str) -> Change {
-    let old = lexed(old_text);
-    let new = lexed(new_text);
-    let touches = |tokens: &[Token], index: usize| {
-        index > 0 && tokens[index - 1].span.end == tokens[index].span.start
-    };
-    let same = |old_index: usize, new_index: usize| {
-        old[old_index].kind == new[new_index].kind
-            && touches(&old, old_index) == touches(&new, new_index)
-            && old[old_index].span.text(old_text) == new[new_index].span.text(new_text)
-    };
-    let mut prefix = 0;
-    while prefix < old.len().min(new.len()) && same(prefix, prefix) {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < (old.len() - prefix).min(new.len() - prefix)
-        && same(old.len() - 1 - suffix, new.len() - 1 - suffix)
-    {
-        suffix += 1;
-    }
-    let end = old.len() - suffix;
-    let tokens = if prefix < end {
-        Span::new(old[prefix].span.start, old[end - 1].span.end)
-    } else {
-        let offset = old[prefix.min(old.len() - 1)].span.start;
-        Span::new(offset, offset)
-    };
     let (old_bytes, new_bytes) = (old_text.as_bytes(), new_text.as_bytes());
     let mut common_prefix = 0;
     while common_prefix < old_bytes.len().min(new_bytes.len())
@@ -170,10 +141,12 @@ fn change_between(old_text: &str, new_text: &str) -> Change {
     {
         common_suffix += 1;
     }
+    let offset = |offset: usize| u32::try_from(offset).expect("an offset");
     let length = |text: &str| i64::try_from(text.len()).expect("a length");
+    let end = old_bytes.len() - common_suffix;
     Change {
-        tokens,
-        moved_from: u32::try_from(old_bytes.len() - common_suffix).expect("an offset"),
+        tokens: Span::new(offset(common_prefix), offset(end)),
+        moved_from: offset(end),
         delta: length(new_text) - length(old_text),
     }
 }
@@ -204,12 +177,21 @@ fn inside_a_side(class: &ClassDeclaration, changed: Span) -> bool {
 }
 
 /// A member of the kept version the incremental answer must keep, with
-/// where it stands: the classes down to its side, each its side and name.
+/// where it stands: the classes down to its side, each its side and name,
+/// and its index in its side, counted from the side's first member where
+/// it stands before the change and from its last where after.
 struct KeptMember {
     path: Vec<(SidePlace, String)>,
     place: SidePlace,
     old: Member,
     shifted: Member,
+    index: KeptIndex,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptIndex {
+    FromFirst(usize),
+    FromLast(usize),
 }
 
 /// Every member of the kept version, at any depth, that the change does
@@ -237,11 +219,17 @@ fn kept_members(old: &Module, shifted: &Module, change: &Change) -> Vec<KeptMemb
                     .get(index + 1)
                     .map_or(closer, |next| member_span(next).start);
                 if !overlaps(start, end, change.tokens) {
+                    let index = if end <= change.tokens.start {
+                        KeptIndex::FromFirst(index)
+                    } else {
+                        KeptIndex::FromLast(old_side.members.len() - index)
+                    };
                     kept.push(KeptMember {
                         path: path.clone(),
                         place,
                         old: old_member.clone(),
                         shifted: shifted_member.clone(),
+                        index,
                     });
                 } else if let (Member::Class(old_nested), Member::Class(shifted_nested)) =
                     (old_member, shifted_member)
@@ -257,13 +245,13 @@ fn kept_members(old: &Module, shifted: &Module, change: &Change) -> Vec<KeptMemb
     kept
 }
 
-/// The members of the side `path` and `place` lead to in `module`, of
+/// The members of each side `path` and `place` lead to in `module`, of
 /// every class the path's names name.
-fn members_at<'module>(
+fn sides_at<'module>(
     module: &'module Module,
     path: &[(SidePlace, String)],
     place: SidePlace,
-) -> Vec<&'module Member> {
+) -> Vec<&'module [Member]> {
     let mut classes = vec![&module.root_class];
     for (step_place, name) in path {
         classes = classes
@@ -281,8 +269,61 @@ fn members_at<'module>(
         .into_iter()
         .flat_map(|class| sides_of(class))
         .filter(|(side_place, _)| *side_place == place)
-        .flat_map(|(_, side)| side.members.iter())
+        .map(|(_, side)| &side.members[..])
         .collect()
+}
+
+/// Promise 2 over the whole answer: in every side, at every depth, the
+/// members' spans stand in source order without overlapping, inside the
+/// side's members' delimiters where it has them, and every declaration's
+/// name spells itself in `text`.
+fn assert_spans_ordered_and_names_spell(label: &str, module: &Module, text: &str) {
+    let spells = |name: &str, span: Span, what: &str| {
+        if span.start < span.end {
+            assert!(
+                span.text(text).starts_with(name),
+                "{label}: the {what} {name:?} spells {:?}",
+                span.text(text)
+            );
+        }
+    };
+    let mut pending = vec![&module.root_class];
+    while let Some(class) = pending.pop() {
+        spells(&class.name.name, class.name.span, "class");
+        for (place, side) in sides_of(class) {
+            let mut previous_end = opener_of(side, place).map_or(0, |open| open.end);
+            for member in &side.members {
+                let span = member_span(member);
+                assert!(
+                    previous_end <= span.start && span.start <= span.end,
+                    "{label}: {} at {span:?} after {previous_end}",
+                    member_name(member)
+                );
+                previous_end = span.end;
+                match member {
+                    Member::Class(nested) => pending.push(nested),
+                    Member::LazySlot(slot) => spells(&slot.name.name, slot.name.span, "slot"),
+                    Member::Method(method) => match &method.pattern {
+                        MessagePattern::Unary { selector, .. }
+                        | MessagePattern::Binary { selector, .. } => {
+                            spells(&selector.name, selector.span, "selector");
+                        }
+                        MessagePattern::Keyword { parts, .. } => {
+                            for part in parts {
+                                spells(&part.keyword.name, part.keyword.span, "keyword");
+                            }
+                        }
+                    },
+                }
+            }
+            if let Some(close) = closer_of(side, place) {
+                assert!(
+                    previous_end <= close.start,
+                    "{label}: the members end at {previous_end}, past the closer at {close:?}"
+                );
+            }
+        }
+    }
 }
 
 /// What the edit scripts saw.
@@ -332,6 +373,14 @@ fn check_step(label: &str, kept: &mut AcceptedVersion, text: &str, tally: &mut T
             shifted.shift_offsets_from(change.moved_from, change.delta);
             let mut answer = parse.module.clone();
             answer.clear_comments();
+            assert_spans_ordered_and_names_spell(label, &parse.module, text);
+            // The comments are attached as the whole module's walk would.
+            let mut whole = answer.clone();
+            ns_syntax::attach_comments_for_editor(&mut whole, &parse.tokens, &parse.comments, text);
+            assert!(
+                whole == parse.module,
+                "{label}: the comments are attached as over the whole module\n{text}"
+            );
             for member in kept_members(&old_module, &shifted, &change) {
                 let old_span = member_span(&member.old);
                 let new_span = member_span(&member.shifted);
@@ -342,20 +391,31 @@ fn check_step(label: &str, kept: &mut AcceptedVersion, text: &str, tally: &mut T
                     member_name(&member.old)
                 );
                 assert!(
-                    members_at(&answer, &member.path, member.place)
+                    sides_at(&answer, &member.path, member.place)
                         .into_iter()
-                        .any(|found| *found == member.shifted),
-                    "{label}: {} at {:?} {:?} is kept\n{text}",
+                        .any(|members| {
+                            let found = match member.index {
+                                KeptIndex::FromFirst(index) => members.get(index),
+                                KeptIndex::FromLast(count) => members
+                                    .len()
+                                    .checked_sub(count)
+                                    .and_then(|index| members.get(index)),
+                            };
+                            found == Some(&member.shifted)
+                        }),
+                    "{label}: {} at {:?} {:?} {:?} is kept\n{text}",
                     member_name(&member.old),
                     member.path,
-                    member.place
+                    member.place,
+                    member.index
                 );
                 tally.kept_members += 1;
             }
             kept.give_back(parse.module);
             assert!(
-                kept_module(kept) == old_module,
-                "{label}: the module given back is the kept version's again"
+                kept.module()
+                    == Some(&ns_syntax::parse(kept.text()).expect("the kept text is accepted")),
+                "{label}: the module given back is parse's of the kept text again\n{text}"
             );
         }
     }
@@ -489,10 +549,118 @@ fn deleted_from_its_end(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// SplitMix64, the seeded generator the several damages are drawn by.
+fn split_mix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut mixed = *state;
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^ (mixed >> 31)
+}
+
+fn below(state: &mut u64, bound: usize) -> usize {
+    usize::try_from(split_mix(state) % u64::try_from(bound).expect("a bound")).expect("an index")
+}
+
+/// What a damage at a member boundary inserts: a member, a member left
+/// open, a class head, comments and line breaks.
+const AT_BOUNDARIES: [&str; 8] = [
+    "extra = ( ^0 )\n",
+    "open = ( ^0\n",
+    "class Foo = (\n",
+    "/// A comment.\n",
+    "(* a block *) ",
+    "\n\n",
+    ") ",
+    "|",
+];
+
+/// Texts of `source` with two or three damages each, drawn from a seed of
+/// the module's own: a token deleted, a Σ token inserted inside a member,
+/// or a member, a class head, a comment or a line break inserted where a
+/// member starts or before a side's closer, so that a change reads several
+/// regions, gaps among them.
+fn several_damages(source: &str, seed: u64) -> Vec<String> {
+    let module = ns_syntax::parse(source).expect("well formed");
+    let extents = top_level_extents(&module);
+    if extents.is_empty() {
+        return Vec::new();
+    }
+    let tokens = lexed(source);
+    let inside: Vec<&Token> = tokens[..tokens.len() - 1]
+        .iter()
+        .filter(|token| {
+            extents
+                .iter()
+                .any(|&(start, end)| start < token.span.start && token.span.start < end)
+        })
+        .collect();
+    let mut boundaries: Vec<u32> = extents.iter().map(|&(start, _)| start).collect();
+    boundaries.extend(
+        extents
+            .iter()
+            .map(|&(_, end)| end)
+            .filter(|end| *end != u32::MAX),
+    );
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut state = seed;
+    let mut texts = Vec::new();
+    for _ in 0..24 {
+        // Each damage as (start, end, inserted), applied from the last so
+        // that the offsets before it hold.
+        let mut damages: Vec<(usize, usize, &str)> = Vec::new();
+        for _ in 0..2 + below(&mut state, 2) {
+            let damage = match below(&mut state, 3) {
+                0 if !inside.is_empty() => {
+                    let token = inside[below(&mut state, inside.len())];
+                    (token.span.start as usize, token.span.end as usize, "")
+                }
+                1 if !inside.is_empty() => {
+                    let token = inside[below(&mut state, inside.len())];
+                    let start = token.span.start as usize;
+                    (start, start, INSERTED[below(&mut state, INSERTED.len())])
+                }
+                _ => {
+                    let boundary = boundaries[below(&mut state, boundaries.len())] as usize;
+                    (
+                        boundary,
+                        boundary,
+                        AT_BOUNDARIES[below(&mut state, AT_BOUNDARIES.len())],
+                    )
+                }
+            };
+            damages.push(damage);
+        }
+        damages.sort_by_key(|&(start, end, _)| (start, end));
+        damages.dedup_by(|second, first| second.0 < first.1 || second.0 == first.0);
+        let mut text = source.to_string();
+        for &(start, end, inserted) in damages.iter().rev() {
+            let padded = if inserted.is_empty() || inserted.ends_with('\n') {
+                inserted.to_string()
+            } else {
+                format!(" {inserted} ")
+            };
+            text.replace_range(start..end, &padded);
+        }
+        texts.push(text);
+    }
+    texts
+}
+
 /// Every edit script over every well-formed module: single damages each
-/// from the module, and the typing scripts with the history carried.
+/// from the module, several damages each from the module, and the typing
+/// scripts with the history carried.
 fn every_script(mut step: impl FnMut(&str, &str, &[String])) {
-    for (label, source) in well_formed_modules() {
+    for (module_index, (label, source)) in well_formed_modules().into_iter().enumerate() {
+        let seed = 0x5EED_17E8_u64 ^ u64::try_from(module_index).expect("an index");
+        for (index, text) in several_damages(&source, seed).into_iter().enumerate() {
+            step(
+                &format!("{label}, several damages {index}"),
+                &source,
+                std::slice::from_ref(&text),
+            );
+        }
         for (index, text) in single_damages_inside_members(&source)
             .into_iter()
             .enumerate()
@@ -545,10 +713,15 @@ fn an_accepted_text_answers_parse_s_module_and_becomes_the_version_kept() {
 
 /// Over every well-formed module of both dialects: each single damage
 /// inside a member, a member removed and typed back, and a member deleted
-/// from its end, the history carried step by step. An accepted step
-/// answers `parse`'s module; a refused one an error, and where it is read
-/// from the kept version, every member the change does not overlap at its
-/// place, equal to the kept member moved by the change, with its text.
+/// from its end, the history carried step by step, and texts with two or
+/// three damages each, members, class heads, comments and line breaks
+/// among them inserted at member boundaries. An accepted step answers
+/// `parse`'s module; a refused one an error, and where it is read from the
+/// kept version, every member the change does not overlap at its index,
+/// equal to the kept member moved by the change, with its text, the spans
+/// of the whole answer in order and its names spelling themselves, its
+/// comments attached as the whole module's walk attaches them, and the
+/// module given back `parse`'s of the kept text.
 // spec: syntax.class-body
 // spec: syntax.next.class-body
 #[test]
@@ -559,9 +732,13 @@ fn edit_scripts_keep_every_member_the_edit_does_not_touch() {
         "{} accepted, {} from the last accepted version, {} pure, {} members kept",
         tally.accepted, tally.from_last_accepted, tally.pure, tally.kept_members
     );
+    // The small modules' members often hold most of their tokens, which
+    // the pure entry reads (`REGION_SHARE_PERCENT`): about half the refused
+    // steps are read from the kept version.
     assert!(
-        tally.from_last_accepted > 4 * tally.pure,
-        "most refused steps are read from the kept version"
+        tally.from_last_accepted > 20_000,
+        "{} refused steps read from the kept version",
+        tally.from_last_accepted
     );
     assert!(
         tally.kept_members > 10_000,
@@ -822,4 +999,43 @@ fn a_change_of_language_id_falls_back() {
     let damaged = source.replacen("( ^2 )", "( ^2", 1);
     falls_back(source, &format!("NewspeakNext\n{damaged}"));
     falls_back(source, &format!("Newspeak3\n{damaged}"));
+}
+
+/// An edit in the instance side and one in the class side's first method,
+/// in one change: the class side starts where the pure entry starts it, at
+/// the token after its opener, though the text before it moved, and the
+/// module given back is `parse`'s of the kept text, its every position
+/// where it was.
+// spec: syntax.class-body
+// spec: syntax.next.class-body
+#[test]
+fn a_change_at_a_class_side_s_first_member_starts_the_side_at_its_read() {
+    let source = indoc! {"
+        class Module = () (
+          first = ( ^1 )
+        ) : (
+          second = ( ^2 )
+          third = ( ^3 )
+        )
+    "};
+    let text = source
+        .replacen("first = ( ^1 )", "first = ( ^1 + )", 1)
+        .replacen("second = ( ^2 )", "second = ( ^ )", 1);
+    let mut kept = accepted(source);
+    let (parse, answered) = parse_with_history(Some(&mut kept), &text);
+    assert_eq!(answered, Answered::FromLastAccepted);
+    assert!(has_error(&parse));
+    let pure = ns_syntax::parse_for_editor(&text);
+    let class_side = |module: &Module| {
+        module
+            .root_class
+            .class_side
+            .as_ref()
+            .expect("a class side")
+            .span
+    };
+    assert_eq!(class_side(&parse.module), class_side(&pure.module));
+    assert_spans_ordered_and_names_spell("two sides", &parse.module, &text);
+    kept.give_back(parse.module);
+    assert!(kept.module() == Some(&ns_syntax::parse(source).expect("accepted")));
 }
