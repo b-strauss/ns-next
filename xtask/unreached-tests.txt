@@ -1883,6 +1883,7 @@ ns-syntax parser::repair::tests::a_group_of_another_bracket_in_a_header_is_no_in
 ns-syntax parser::repair::tests::a_head_both_readings_allow_is_no_evidence
 ns-syntax parser::repair::tests::a_head_whose_groups_close_later_stays_a_statement
 ns-syntax parser::repair::tests::a_header_that_lost_its_closer_ends_before_the_group_holding_a_head
+ns-syntax parser::repair::tests::a_literal_nested_in_a_literal_holds_its_own_members
 ns-syntax parser::repair::tests::a_member_reaches_to_the_next_member_or_its_sides_closer
 ns-syntax parser::repair::tests::a_newspeak3_class_after_an_open_method_is_lifted_at_its_second_group
 ns-syntax parser::repair::tests::a_newspeak_next_head_begins_with_method_or_class
@@ -1890,11 +1891,13 @@ ns-syntax parser::repair::tests::a_newspeak_next_member_head_begins_with_its_wor
 ns-syntax parser::repair::tests::a_pass_started_in_a_side_reads_its_members
 ns-syntax parser::repair::tests::a_run_of_open_methods_closes_each_before_the_next
 ns-syntax parser::repair::tests::a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus
+ns-syntax parser::repair::tests::a_source_whose_brackets_do_not_balance_is_refused
 ns-syntax parser::repair::tests::a_stray_closer_after_a_sides_closer_is_the_surplus_one
 ns-syntax parser::repair::tests::a_synthetic_closer_is_zero_width_at_the_end_of_the_token_before
 ns-syntax parser::repair::tests::an_interpolation_left_open_closes_at_the_end
 ns-syntax parser::repair::tests::an_open_method_closes_before_the_certain_head_after_it
 ns-syntax parser::repair::tests::each_synthetic_or_dropped_token_has_one_diagnostic
+ns-syntax parser::repair::tests::editor_work_per_token_stays_below_the_bound
 ns-syntax parser::repair::tests::every_placement_nests_in_order
 ns-syntax parser::repair::tests::on_a_well_formed_module_every_evidence_is_a_member_and_nothing_changes
 ns-syntax parser::repair::tests::on_a_well_formed_module_the_placements_are_parses_members
@@ -1903,6 +1906,7 @@ ns-syntax parser::repair::tests::the_end_of_input_closes_every_open_group
 ns-syntax parser::repair::tests::the_head_starts_at_the_shortest_pattern_after_an_end
 ns-syntax parser::repair::tests::the_pass_is_linear
 ns-syntax parser::repair::tests::the_placed_groups_pair_as_a_stack
+ns-syntax parser::repair::tests::the_stopping_read_refuses_exactly_what_the_read_to_the_end_refuses
 ns-syntax parser::tests::a_double_quoted_string_produces_a_string_literal
 ns-syntax parser::tests::a_module_spelling_colon_equals_does_not_parse
 ns-syntax parser::tests::a_setter_keyword_after_a_receiver_is_refused
@@ -2335,6 +2339,8 @@ ns-syntax::recovery a_half_typed_method_inside_an_object_literal_stays_the_liter
 ns-syntax::recovery a_half_typed_method_keeps_the_members_after_it
 ns-syntax::recovery a_half_typed_newspeak_next_method_keeps_the_members_after_it
 ns-syntax::recovery a_half_typed_send_before_a_member_starts_the_member_with_its_selector
+ns-syntax::recovery a_header_left_open_before_an_object_literal_keeps_the_members_after_it
+ns-syntax::recovery a_keyword_message_of_eight_thousand_parts_keeps_the_members_after_it
 ns-syntax::recovery a_lazy_slot_after_an_unclosed_parenthesis_continues_its_statement
 ns-syntax::recovery a_lazy_slot_without_its_dot_ends_at_its_initializer
 ns-syntax::recovery a_line_comment_block_is_one_comment_with_its_text
@@ -2375,6 +2381,8 @@ ns-syntax::recovery an_unterminated_interpolation_at_the_end_of_a_newspeak_next_
 ns-syntax::recovery an_unterminated_interpolation_in_a_multi_line_string_keeps_the_class
 ns-syntax::recovery comments_beside_a_repaired_closer_attach_to_their_member
 ns-syntax::recovery deeply_nested_lookalike_members_parse_in_bounded_time
+ns-syntax::recovery degenerate_sources_answer_a_module_and_invent_nothing
+ns-syntax::recovery every_depth_128_shape_recovers_on_a_one_mebibyte_stack
 ns-syntax::recovery every_lexer_error_still_answers_a_module
 ns-syntax::recovery every_single_damage_keeps_every_member_outside_its_reach
 ns-syntax::recovery five_unclosed_methods_keep_the_member_after_the_message_they_continue
@@ -2383,10 +2391,13 @@ ns-syntax::recovery half_a_keyword_pattern_above_a_method_is_a_keyword_method
 ns-syntax::recovery junk_between_statements_is_skipped_to_the_next_statement
 ns-syntax::recovery junk_in_a_parenthesis_is_skipped_to_its_close
 ns-syntax::recovery lexer_errors_answer_the_members_before_them
+ns-syntax::recovery more_than_128_consecutive_unclosed_methods_keep_every_method
+ns-syntax::recovery multi_damage_fuzzing_keeps_decision_16_and_declares_nothing
 ns-syntax::recovery nested_classes_behind_unended_statements_past_the_depth_guard_parse_in_linear_time
 ns-syntax::recovery no_repair_crosses_a_member_bound
 ns-syntax::recovery parse_names_an_object_literals_gap_once
 ns-syntax::recovery parse_names_the_refusal_before_the_recovery
+ns-syntax::recovery the_editor_parse_is_linear_on_long_damaged_inputs
 ns-syntax::recovery the_exhaustive_domains_shapes_keep_the_members_after_them
 ns-syntax::recovery the_fixed_cases_recover_as_pinned
 ns-syntax::recovery the_parser_closes_a_group_whose_enclosing_groups_closer_it_meets
