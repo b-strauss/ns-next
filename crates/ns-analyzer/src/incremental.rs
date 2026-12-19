@@ -219,12 +219,6 @@ pub const EDIT_DISTANCE_CAP: usize = 64;
 /// the distance.
 pub const DIFF_WORK_PER_TOKEN: usize = 2;
 
-/// How many tokens at the end of the bytes the texts share are compared
-/// rather than taken as the same: the lexer decides where a token ends by
-/// the characters after it, a few at most, so that only the last tokens
-/// before a change may be read otherwise.
-const LEXER_LOOKAHEAD_TOKENS: usize = 4;
-
 /// The share of the old tokens, in percent, past which the regions are not
 /// read and the pure entry answers: measured on a module whose one method
 /// holds nearly every token and on a module whose one nested class holds
@@ -277,7 +271,14 @@ fn from_last_accepted(
         return Err(lexed);
     }
     match read_regions(previous, module, text, dialect, &lexed) {
-        Some((regions, reads, diff)) => Ok(spliced(previous, text, lexed, regions, reads, &diff)),
+        Some(Reads {
+            regions,
+            reads,
+            diff,
+            shifts,
+        }) => Ok(spliced(
+            previous, text, lexed, regions, reads, &diff, shifts,
+        )),
         None => Err(lexed),
     }
 }
@@ -291,7 +292,7 @@ fn read_regions(
     text: &str,
     dialect: ns_syntax::ast::Dialect,
     lexed: &Lexed,
-) -> Option<(Vec<Region>, Vec<MembersParse>, TokenDiff)> {
+) -> Option<Reads> {
     let tokens = &lexed.tokens;
     let old = Tokens {
         text: &previous.text,
@@ -322,13 +323,14 @@ fn read_regions(
         regions.push(locate(module, &previous.tokens, hunk)?);
     }
     let regions = merged(regions)?;
-    if !keeps_block_comment_columns(&regions, old, new, &diff, &lexed.comments) {
-        return None;
-    }
     // Regions that hold most of the module cost their read as much as the
     // pure entry's read of the whole, and the history's work besides.
     let region_tokens: usize = regions.iter().map(|region| region.tokens.len()).sum();
     if region_tokens * 100 > previous.tokens.len() * REGION_SHARE_PERCENT {
+        return None;
+    }
+    let shifts = shifts(&diff, &regions, old, new);
+    if !keeps_block_comment_columns(&regions, old, new, &diff, &shifts.0, &lexed.comments) {
         return None;
     }
     let mut reads = Vec::with_capacity(regions.len());
@@ -337,8 +339,8 @@ fn read_regions(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error);
     for region in &regions {
-        let before = diff.new_of_old[region.tokens.start.checked_sub(1)?]?;
-        let after = diff.new_of_old[region.tokens.end]?;
+        let before = diff.new_of(region.tokens.start.checked_sub(1)?)?;
+        let after = diff.new_of(region.tokens.end)?;
         if !closes_only_what_it_opens(&previous.tokens[region.tokens.clone()])
             || !closes_only_what_it_opens(&tokens[before + 1..after])
         {
@@ -365,19 +367,39 @@ fn read_regions(
     if !refused || !keeps_class_sides_empty(module, &regions, &reads) {
         return None;
     }
-    Some((regions, reads, diff))
+    Some(Reads {
+        regions,
+        reads,
+        diff,
+        shifts,
+    })
 }
 
-/// Whether every block comment that stands after a region on the line the
-/// region ends on keeps its column, which counts from its line's start: the
-/// comments a region does not hold keep what was attached, and a column that
-/// changes would need the comment attached afresh, which the members beside
-/// a region do not give it.
+/// The regions a change touched, their reads, the diff they come from and
+/// the shifts that move the module to the new text and back.
+struct Reads {
+    regions: Vec<Region>,
+    reads: Vec<MembersParse>,
+    diff: TokenDiff,
+    shifts: (Shifts, Shifts),
+}
+
+/// Whether every block comment the regions do not hold keeps its column,
+/// which counts from its line's start: a comment outside the regions keeps
+/// what was attached, and a column that changes would need the comment
+/// attached afresh. Its anchor and its placement read no further than the
+/// tokens around it, which are kept with the whitespace and comments
+/// between them, but its column reads its line back to its start, so any
+/// change earlier on its line -- a region's, or whitespace alone between
+/// two kept tokens -- can move it. A change ends at a kept token, where a
+/// region ends or a shift starts, and the comments it can move stand
+/// between that token and the end of its line.
 fn keeps_block_comment_columns(
     regions: &[Region],
     old: Tokens<'_>,
     new: Tokens<'_>,
     diff: &TokenDiff,
+    forwards: &Shifts,
     comments: &[ns_syntax::Comment],
 ) -> bool {
     let line_start = |text: &str, offset: usize| {
@@ -385,27 +407,65 @@ fn keeps_block_comment_columns(
             .rfind(['\n', '\r'])
             .map_or(0, |index| index + 1)
     };
-    regions.iter().all(|region| {
-        let Some(after) = diff.new_of_old[region.tokens.end] else {
+    let column = |text: &str, offset: usize| text[line_start(text, offset)..offset].chars().count();
+    // Each region's span in the new text, whose comments are attached
+    // afresh.
+    let mut region_spans = Vec::with_capacity(regions.len());
+    let mut change_ends = Vec::with_capacity(regions.len() + forwards.len());
+    for region in regions {
+        let (Some(before), Some(after)) = (
+            region
+                .tokens
+                .start
+                .checked_sub(1)
+                .and_then(|index| diff.new_of(index)),
+            diff.new_of(region.tokens.end),
+        ) else {
             return false;
         };
-        let new_end = new.tokens[after].span.start as usize;
-        let line_end = new.text[new_end..]
+        region_spans
+            .push(new.tokens[before].span.end as usize..new.tokens[after].span.start as usize);
+        change_ends.push(new.tokens[after].span.start as usize);
+    }
+    let destination = |&(from, delta): &(u32, i64)| {
+        usize::try_from(i64::from(from) + delta).expect("a shift lands inside the new text")
+    };
+    change_ends.extend(forwards.iter().map(destination));
+    change_ends.sort_unstable();
+    change_ends.dedup();
+    let mut checked_up_to = 0;
+    for end in change_ends {
+        let line_end = new.text[end..]
             .find(['\n', '\r'])
-            .map_or(new.text.len(), |index| new_end + index);
-        let first = comments.partition_point(|comment| (comment.span.start as usize) < new_end);
-        let block_on_line = comments[first..]
+            .map_or(new.text.len(), |index| end + index);
+        let first = comments
+            .partition_point(|comment| (comment.span.start as usize) < end.max(checked_up_to));
+        for comment in comments[first..]
             .iter()
             .take_while(|comment| (comment.span.start as usize) < line_end)
-            .any(|comment| comment.kind == ns_syntax::CommentKind::Block);
-        if !block_on_line {
-            return true;
+        {
+            let start = comment.span.start as usize;
+            if comment.kind != ns_syntax::CommentKind::Block
+                || region_spans.iter().any(|span| span.contains(&start))
+            {
+                continue;
+            }
+            // The old comment stands where the last shift before it moved
+            // it from.
+            let shift = forwards.partition_point(|shift| destination(shift) <= start);
+            let delta = shift.checked_sub(1).map_or(0, |index| forwards[index].1);
+            let Ok(old_start) = usize::try_from(i64::try_from(start).unwrap_or(i64::MAX) - delta)
+            else {
+                return false;
+            };
+            if old_start > old.text.len() || column(old.text, old_start) != column(new.text, start)
+            {
+                return false;
+            }
         }
-        let old_end = old.tokens[region.tokens.end].span.start as usize;
-        let old_line = &old.text[line_start(old.text, old_end)..old_end];
-        let new_line = &new.text[line_start(new.text, new_end)..new_end];
-        old_line.chars().count() == new_line.chars().count()
-    })
+        checked_up_to = checked_up_to.max(line_end);
+    }
+    true
 }
 
 /// Whether every class side a region reads members into holds members
@@ -465,21 +525,13 @@ fn spliced(
     regions: Vec<Region>,
     reads: Vec<MembersParse>,
     diff: &TokenDiff,
+    (shifts, shifts_back): (Shifts, Shifts),
 ) -> EditorParse {
     let Lexed {
         tokens,
         comments,
         diagnostics: lexer_diagnostics,
     } = lexed;
-    let old = Tokens {
-        text: &previous.text,
-        tokens: &previous.tokens,
-    };
-    let new = Tokens {
-        text,
-        tokens: &tokens,
-    };
-    let (shifts, shifts_back) = shifts(diff, &regions, old, new);
     let mut module = previous
         .module
         .take()
@@ -560,7 +612,8 @@ fn spliced(
     // read's first token or the closer.
     for (index, region) in regions.iter().enumerate() {
         if region.starts_class_side {
-            let opener = diff.new_of_old[region.tokens.start - 1]
+            let opener = diff
+                .new_of(region.tokens.start - 1)
                 .expect("a region's opener is a kept token");
             let start = tokens[opener + 1].span.start;
             let (side, _) = side_and_start(&mut module, &regions, index, &counts, &old_counts);
@@ -586,8 +639,8 @@ fn spliced(
         for (other, region) in regions.iter().enumerate().skip(index) {
             if region.side_name() == name {
                 let (_, start) = side_and_start(&mut module, &regions, other, &counts, &old_counts);
-                let before = diff.new_of_old[region.tokens.start - 1].expect("a kept token");
-                let after = diff.new_of_old[region.tokens.end].expect("a kept token");
+                let before = diff.new_of(region.tokens.start - 1).expect("a kept token");
+                let after = diff.new_of(region.tokens.end).expect("a kept token");
                 read.push((
                     start..start + read_counts[other],
                     Span::new(tokens[before].span.end, tokens[after].span.start),
@@ -705,11 +758,9 @@ struct Comparison<'text> {
 impl<'text> Comparison<'text> {
     fn new(old: Tokens<'text>, new: Tokens<'text>) -> Comparison<'text> {
         let (old_bytes, new_bytes) = (old.text.as_bytes(), new.text.as_bytes());
-        let common_start = common_length(old_bytes.iter(), new_bytes.iter());
-        let common_end = common_length(
-            old_bytes[common_start..].iter().rev(),
-            new_bytes[common_start..].iter().rev(),
-        );
+        let common_start = common_prefix_length(old_bytes, new_bytes);
+        let common_end =
+            common_suffix_length(&old_bytes[common_start..], &new_bytes[common_start..]);
         Comparison {
             old,
             new,
@@ -718,16 +769,28 @@ impl<'text> Comparison<'text> {
         }
     }
 
-    /// Whether the old token at `old_index` is the new one at `new_index`:
-    /// the same kind, the same spelling, and touching the token before it
-    /// in both or in neither. The parser reads tokens that touch otherwise
-    /// than tokens apart -- `::`, a `||` and the special characters after
-    /// it -- so a token that comes to touch its neighbour, or to stand
-    /// apart from it, changed; any other change of the whitespace and
-    /// comments between two tokens only moves what follows. Two tokens at
-    /// one place in the bytes the texts share have one spelling, which is
-    /// then not compared: most tokens stand there.
+    /// Whether the old token at `old_index` may be the new one at
+    /// `new_index`: the same kind, the same spelling, and touching the token
+    /// before it in both or in neither. The parser reads tokens that touch
+    /// otherwise than tokens apart -- `::`, a `||` and the special
+    /// characters after it -- so a token that comes to touch its neighbour,
+    /// or to stand apart from it, changed. Two tokens at one place in the
+    /// bytes the texts share have one spelling, which is then not compared.
     fn same(&self, old_index: usize, new_index: usize) -> bool {
+        self.same_place(old_index, new_index) || {
+            let (old, new) = (self.old.tokens[old_index], self.new.tokens[new_index]);
+            old.kind == new.kind
+                && self.old.touches_previous(old_index) == self.new.touches_previous(new_index)
+                && old.span.text(self.old.text) == new.span.text(self.new.text)
+        }
+    }
+
+    /// Whether the old token at `old_index` and the new one at `new_index`
+    /// are one token at one place in the bytes the texts share: the same
+    /// kind and touching the token before it in both or in neither, at the
+    /// same offset inside the shared start or the same distance from the
+    /// end inside the shared end.
+    fn same_place(&self, old_index: usize, new_index: usize) -> bool {
         let (old, new) = (self.old.tokens[old_index], self.new.tokens[new_index]);
         if old.kind != new.kind
             || self.old.touches_previous(old_index) != self.new.touches_previous(new_index)
@@ -741,25 +804,29 @@ impl<'text> Comparison<'text> {
         let in_common_end = old_length - old_start == new_length - new_start
             && old_length - old_end == new_length - new_end
             && old_start >= old_length - self.common_end;
-        in_common_start
-            || in_common_end
-            || old.span.text(self.old.text) == new.span.text(self.new.text)
+        in_common_start || in_common_end
     }
 }
 
 impl Comparison<'_> {
     /// Whether the whitespace and comments before the old token at
-    /// `old_index` and the new one at `new_index` differ and hold a comment
-    /// in either text: a change of whitespace alone between two kept tokens
-    /// only moves what follows, and moves no comment elsewhere, since a
-    /// comment's rule reads no further than the tokens around it and its
-    /// own line.
+    /// `old_index` and the new one at `new_index` -- after the last token
+    /// where the index is the count -- differ and hold a comment in either
+    /// text: a comment inserted, removed or changed is a change of its own.
+    /// A change of whitespace alone between two kept tokens moves what
+    /// follows and no comment's anchor or placement, which read no further
+    /// than the tokens around the comment; a block comment's column, which
+    /// counts from its line's start, `keeps_block_comment_columns` checks.
     fn comments_changed_before(&self, old_index: usize, new_index: usize) -> bool {
         let gap = |tokens: Tokens<'_>, index: usize| {
             let start = index
                 .checked_sub(1)
                 .map_or(0, |previous| tokens.tokens[previous].span.end as usize);
-            (start, tokens.tokens[index].span.start as usize)
+            let end = tokens
+                .tokens
+                .get(index)
+                .map_or(tokens.text.len(), |token| token.span.start as usize);
+            (start, end)
         };
         let (old_start, old_end) = gap(self.old, old_index);
         let (new_start, new_end) = gap(self.new, new_index);
@@ -781,16 +848,49 @@ impl Comparison<'_> {
     }
 }
 
-/// How many elements two sequences share at their start.
-fn common_length<'byte>(
-    first: impl Iterator<Item = &'byte u8>,
-    second: impl Iterator<Item = &'byte u8>,
-) -> usize {
-    first
-        .zip(second)
-        .take_while(|(first, second)| first == second)
-        .count()
+/// How many bytes two byte strings share at their start, compared a chunk
+/// at a time, so that the unchanged text costs a slice comparison per
+/// chunk rather than a step per byte.
+fn common_prefix_length(first: &[u8], second: &[u8]) -> usize {
+    let length = first.len().min(second.len());
+    let mut shared = 0;
+    while shared + COMPARED_CHUNK <= length
+        && first[shared..shared + COMPARED_CHUNK] == second[shared..shared + COMPARED_CHUNK]
+    {
+        shared += COMPARED_CHUNK;
+    }
+    shared
+        + first[shared..length]
+            .iter()
+            .zip(&second[shared..length])
+            .take_while(|(first, second)| first == second)
+            .count()
 }
+
+/// How many bytes two byte strings share at their end, as
+/// [`common_prefix_length`] compares them.
+fn common_suffix_length(first: &[u8], second: &[u8]) -> usize {
+    let length = first.len().min(second.len());
+    let (first_end, second_end) = (first.len(), second.len());
+    let mut shared = 0;
+    while shared + COMPARED_CHUNK <= length
+        && first[first_end - shared - COMPARED_CHUNK..first_end - shared]
+            == second[second_end - shared - COMPARED_CHUNK..second_end - shared]
+    {
+        shared += COMPARED_CHUNK;
+    }
+    shared
+        + first[..first_end - shared]
+            .iter()
+            .rev()
+            .zip(second[..second_end - shared].iter().rev())
+            .take(length - shared)
+            .take_while(|(first, second)| first == second)
+            .count()
+}
+
+/// The bytes [`common_prefix_length`] compares at once.
+const COMPARED_CHUNK: usize = 256;
 
 /// A change between two token sequences: the old tokens `old` replaced by
 /// the new tokens `new`, one of them possibly empty.
@@ -801,14 +901,36 @@ struct Hunk {
 }
 
 /// The changes between the old and the new tokens, and for each old token
-/// the new token it stays as, `None` for a token a change replaced.
+/// the new token it stays as ([`TokenDiff::new_of`]).
 struct TokenDiff {
     hunks: Vec<Hunk>,
-    new_of_old: Vec<Option<usize>>,
-    /// The old tokens before `moving.start` stay, and from `moving.end`
-    /// on, the suffix, each moves as far as the first of them that lies
-    /// outside the regions.
+    /// The old tokens before `moving.start`, the prefix, stay, and from
+    /// `moving.end` on, the suffix, each moves as far as the first of them
+    /// that lies outside the regions.
     moving: Range<usize>,
+    /// For each old token of `moving`, the new token it stays as, `None`
+    /// for a token a change replaced: the prefix and the suffix are kept
+    /// without a row each, so that the diff's memory grows with the
+    /// tokens between them.
+    middle: Vec<Option<usize>>,
+    old_count: usize,
+    new_count: usize,
+}
+
+impl TokenDiff {
+    /// The new token the old token at `old_index` stays as, `None` for a
+    /// token a change replaced or an index past the old tokens.
+    fn new_of(&self, old_index: usize) -> Option<usize> {
+        if old_index < self.moving.start {
+            Some(old_index)
+        } else if old_index < self.moving.end {
+            self.middle[old_index - self.moving.start]
+        } else if old_index < self.old_count {
+            Some(old_index + self.new_count - self.old_count)
+        } else {
+            None
+        }
+    }
 }
 
 /// The changes from `old` to `new`, by Myers' diff over the tokens between
@@ -822,49 +944,53 @@ struct TokenDiff {
 fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> bool) -> TokenDiff {
     let comparison = Comparison::new(old, new);
     let (old_count, new_count) = (old.tokens.len(), new.tokens.len());
-    // The prefix and the suffix are the tokens inside the bytes the texts
-    // share at their ends: a token past them that compares equal may stand
-    // for another -- `public` typed before a member that starts with
-    // `public` -- and the change is placed where its bytes are.
-    let shared_end = old.text.len() - comparison.common_end;
-    // The tokens that end inside the shared start are the same in both, but
-    // for the last few, which the lexer may have read differently by
-    // looking past their end: those are compared.
-    let mut prefix = old
-        .tokens
-        .partition_point(|token| token.span.end as usize <= comparison.common_start)
-        .min(new_count);
-    let mut verified = prefix.saturating_sub(LEXER_LOOKAHEAD_TOKENS);
-    while verified < prefix && comparison.same(verified, verified) {
-        verified += 1;
+    // The prefix and the suffix are the tokens that stand at one place in
+    // the bytes the texts share, the prefix's from the start and the
+    // suffix's from the end: a token of the same spelling elsewhere may
+    // stand for another -- `public` typed before a member that starts with
+    // `public`, or the `(` after a comment `(* c *)` written against it --
+    // and the change is placed where its bytes are. Each is compared, and
+    // the comparison stops at the first that differs: the lexer may read
+    // a token at one place otherwise by what follows it, and what it reads
+    // at the end depends on everything before -- a string opened earlier
+    // swallows it.
+    // Between two tokens at one place the touching is the same, so it is
+    // compared only for the first token of the prefix, which has none
+    // before it, and the first of the suffix.
+    let mut prefix = 0;
+    while prefix < old_count.min(new_count) && {
+        let (old_token, new_token) = (old.tokens[prefix], new.tokens[prefix]);
+        old_token.kind == new_token.kind
+            && old_token.span == new_token.span
+            && old_token.span.end as usize <= comparison.common_start
+    } {
+        prefix += 1;
     }
-    prefix = verified;
-    let suffix_candidate = (old_count
-        - old
-            .tokens
-            .partition_point(|token| (token.span.start as usize) < shared_end))
-    .min(old_count - prefix)
-    .min(new_count - prefix);
-    // The suffix is compared whole: what the lexer reads there depends on
-    // everything before it -- a string opened earlier swallows it.
+    let shared_end = old.text.len() - comparison.common_end;
+    let new_shift = new.text.len().wrapping_sub(old.text.len());
     let mut suffix = 0;
-    while suffix < suffix_candidate
-        && comparison.same(old_count - 1 - suffix, new_count - 1 - suffix)
-    {
+    while suffix < (old_count - prefix).min(new_count - prefix) && {
+        let (old_token, new_token) = (
+            old.tokens[old_count - 1 - suffix],
+            new.tokens[new_count - 1 - suffix],
+        );
+        old_token.kind == new_token.kind
+            && old_token.span.start as usize >= shared_end
+            && (old_token.span.start as usize).wrapping_add(new_shift)
+                == new_token.span.start as usize
+            && (old_token.span.end as usize).wrapping_add(new_shift) == new_token.span.end as usize
+    } {
         suffix += 1;
+    }
+    if suffix > 0 && !comparison.same_place(old_count - suffix, new_count - suffix) {
+        suffix -= 1;
     }
     let middle_old = prefix..old_count - suffix;
     let middle_new = prefix..new_count - suffix;
-    let mut new_of_old = vec![None; old_count];
-    for (index, slot) in new_of_old[..prefix].iter_mut().enumerate() {
-        *slot = Some(index);
-    }
-    for back in 0..suffix {
-        new_of_old[old_count - 1 - back] = Some(new_count - 1 - back);
-    }
+    let mut middle = vec![None; middle_old.len()];
     // The pairs to look between: those Myers' diff keeps in the middle and
-    // the first of the suffix, the gaps before the rest lying in the bytes
-    // the texts share.
+    // the first of the suffix, the gaps between the prefix's tokens and
+    // between the suffix's lying at one place in the bytes the texts share.
     let mut matched: Vec<(usize, usize)> = Vec::new();
     let whole = Hunk {
         old: middle_old.clone(),
@@ -896,11 +1022,23 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
                 new: new_index..new_index,
             });
         }
-        new_of_old[old_index] = Some(new_index);
+        if let Some(slot) = old_index
+            .checked_sub(prefix)
+            .and_then(|row| middle.get_mut(row))
+        {
+            *slot = Some(new_index);
+        }
         next = (old_index + 1, new_index + 1);
     }
     if suffix > 0 {
         next = (old_count, new_count);
+    }
+    if next == (old_count, new_count) && comparison.comments_changed_before(old_count, new_count) {
+        // A comment after the last token changed.
+        hunks.push(Hunk {
+            old: old_count..old_count,
+            new: new_count..new_count,
+        });
     }
     if next != (old_count, new_count) {
         hunks.push(Hunk {
@@ -910,8 +1048,10 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
     }
     TokenDiff {
         hunks,
-        new_of_old,
         moving: prefix..old_count - suffix,
+        middle,
+        old_count,
+        new_count,
     }
 }
 
@@ -926,6 +1066,12 @@ fn myers(
     let old_count = isize::try_from(old_range.len()).ok()?;
     let new_count = isize::try_from(new_range.len()).ok()?;
     let cap = isize::try_from(EDIT_DISTANCE_CAP).ok()?;
+    // The distance is at least the difference of the lengths: a change
+    // that rewrites the lexing of the rest -- a string or a comment opened
+    // -- passes the cap at once.
+    if (old_count - new_count).abs() > cap {
+        return None;
+    }
     let width = usize::try_from(2 * cap + 3).ok()?;
     // `furthest[diagonal + cap + 1]`: the furthest old index reached on the
     // diagonal `old - new`.
@@ -1241,7 +1387,7 @@ fn shifts(
     let mut regions = regions.iter().peekable();
     // The prefix stays and the suffix moves as its first token outside the
     // regions: the tokens between are those that may move otherwise.
-    for (old_index, new_index) in diff.new_of_old.iter().enumerate().skip(diff.moving.start) {
+    for (old_index, old_token) in old.tokens.iter().enumerate().skip(diff.moving.start) {
         while regions
             .peek()
             .is_some_and(|region| region.tokens.end <= old_index)
@@ -1255,10 +1401,10 @@ fn shifts(
             continue;
         }
         // Outside the regions every token is kept: a change lies in one.
-        let Some(new_index) = *new_index else {
+        let Some(new_index) = diff.new_of(old_index) else {
             continue;
         };
-        let from = old.tokens[old_index].span.start;
+        let from = old_token.span.start;
         let destination = new.tokens[new_index].span.start;
         let delta = i64::from(destination) - i64::from(from);
         if delta != moved {
@@ -1364,12 +1510,10 @@ mod tests {
             };
             let diff = token_diff(old, new, |_| true);
             let comparison = Comparison::new(old, new);
-            let kept: Vec<(usize, usize)> = diff
-                .new_of_old
-                .iter()
-                .enumerate()
-                .filter_map(|(old_index, new_index)| {
-                    new_index.map(|new_index| (old_index, new_index))
+            let kept: Vec<(usize, usize)> = (0..old_tokens.len())
+                .filter_map(|old_index| {
+                    diff.new_of(old_index)
+                        .map(|new_index| (old_index, new_index))
                 })
                 .collect();
             assert!(kept.windows(2).all(|pair| pair[0].1 < pair[1].1));

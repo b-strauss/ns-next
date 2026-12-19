@@ -339,12 +339,15 @@ part (c) of the editor's recovery).
   by token, each token by its kind, its spelling and whether it touches
   the token before it -- the parser reads `::`, and a `||` with the
   special characters touching it, otherwise than tokens apart. The
-  common prefix and suffix are the tokens inside the bytes both texts
-  share at their ends -- the prefix's last four compared, since the lexer
-  may read a token otherwise by the characters after it, and the suffix
-  compared whole, since a string opened earlier swallows it -- so that
-  `public` typed before a member starting with `public` is a change
-  where its bytes are. Between them Myers' diff finds the changes, its
+  common prefix and suffix are the tokens that stand at one place in the
+  bytes both texts share at their ends, the prefix's at the same offset
+  and the suffix's at the same distance from the end, each compared and
+  both ending at the first that differs, since the lexer may read a token
+  otherwise by what follows it and a string opened earlier swallows the
+  rest: a token of the same spelling elsewhere may stand for another --
+  `public` typed before a member starting with `public`, or the `(`
+  after a comment `(* c *)` written against it -- and the change is
+  placed where its bytes are. Between them Myers' diff finds the changes, its
   edit distance capped at 64 (`EDIT_DISTANCE_CAP`) and its token
   comparisons at twice the tokens it compares besides the cap's square
   (`DIFF_WORK_PER_TOKEN`), since on tokens that repeat (`1 + 1 + …`)
@@ -353,11 +356,17 @@ part (c) of the editor's recovery).
   2026-12-18): so several edits delivered as one change keep the members
   between them. Where that one range already lies in a single member
   that is no class, or in the gap between two members, the diff does not
-  run, since finer changes give no smaller region. Two kept tokens whose
-  whitespace and comments between them changed are a change between
-  them where either text holds a comment there; a change of whitespace
-  alone only moves what follows, since a comment's rule reads no further
-  than the tokens around it and its own line.
+  run, since finer changes give no smaller region, and none where the
+  lengths differ by more than the cap, which a string or a comment
+  opened makes them. A comment inserted, removed or changed is a change
+  of its own: two kept tokens whose whitespace and comments between them
+  changed, and the last token and the text's end, are a change between
+  them where either text holds a comment there. A change of whitespace
+  alone between two kept tokens moves what follows and no comment's
+  anchor or placement, which read no further than the tokens around the
+  comment and the whitespace between; a block comment's column, which
+  reads its line back to its start, is the one thing such a change can
+  move, and is checked (below).
 - *The safe region.* Each change is widened in the kept module to the
   innermost side -- an instance side's members' group or a class side's,
   at any depth -- that holds it without touching its opener or closer,
@@ -395,9 +404,12 @@ part (c) of the editor's recovery).
   opened string or comment, does where its range runs past the side's
   closer; one the next quote ends inside the side is read --, where
   the regions of two sides overlap otherwise than one inside the other,
-  where a block comment after a region on the line
-  the region ends on would change its column, which counts from its
-  line's start, where the regions hold more than 80 per cent of the old
+  where a block comment the regions do not hold would change its
+  column, which counts from its line's start -- a change ends at a kept
+  token, where a region ends or the tokens start to move otherwise, and
+  the comments it can move stand after it on its line, a region's end or
+  whitespace alone changed earlier on the line, a line indented again
+  among them --, where the regions hold more than 80 per cent of the old
   tokens (`REGION_SHARE_PERCENT`, below), where a region's tokens, old or
   new, close a group they did not open or close one with another group's
   closer (an interpolation counted as a group), where a class side a
@@ -438,42 +450,53 @@ part (c) of the editor's recovery).
   attachment of their comments -- and with what stands after the first
   change -- the two walks that move it and move it back, which leave out
   every member before --, never with the members before the first
-  change. Measured 2026-12-19 on a release build, the medians of 21
-  runs, each answer's tree dropped within its time as the server drops
-  one per change, a change in a method in the middle of the core
-  library's `Kernel.ns` (368 KB, 12,438 tokens), with history against
-  `parse_for_editor` alone: an accepted change 2.45 ms against 2.48; a
-  method's closer deleted 0.68 against 3.20; ` +` before it, which the
-  bracket scan does not refuse, 1.10 against 3.62; `class Foo = (` typed
-  before it 0.66 against 3.14; a `///` comment before it edited and its
-  closer deleted 0.68 against 3.07; and the method removed and typed back
-  a character at a time, 86 texts, 0.62 ms a text against 2.50. On
-  `MirrorsFactory.ns` (105 KB) the refused changes take 0.15 to 0.29 ms
-  against 0.61 to 0.76, on a NewspeakNext golden of 3.7 KB 0.018 to
-  0.023 against 0.051 to 0.054. A region that holds most of the module
-  costs its read as much as the pure entry's read of the whole, and the
-  history's work besides: on a module of 20,000 additions, a method
-  holding a share of them and methods of 100 the rest, its closer
+  change; the diff's prefix and suffix are compared at a slice
+  comparison per 256 bytes and a step per token. Measured 2026-12-19 on
+  a release build, the medians of 41 runs, each answer's tree dropped
+  within its time as the server drops one per change, a change in a
+  method in the middle of the core library's `Kernel.ns` (368 KB, 12,438
+  tokens), with history against `parse_for_editor` alone: an accepted
+  change 2.37 ms against 2.42; a method's closer deleted 0.55 against
+  3.13 to 3.23; ` +` before it, which the bracket scan does not refuse,
+  0.97 to 1.01 against 3.48 to 3.58; `class Foo = (` typed before it
+  0.55 against 3.05; a `///` comment before it edited and its closer
+  deleted 0.51 to 0.53 against 2.69 to 2.73; and the method removed and
+  typed back a character at a time, 86 texts, 0.55 ms a text against
+  2.35. On `MirrorsFactory.ns` (105 KB) the refused changes take 0.12 to
+  0.27 ms against 0.62 to 0.76, on a NewspeakNext golden of 3.7 KB
+  0.016 to 0.021 against 0.049 to 0.051. A region that holds most of the
+  module costs its read as much as the pure entry's read of the whole,
+  and the history's work besides: on a module of 20,000 additions, a
+  method holding a share of them and methods of 100 the rest, its closer
   deleted, the history takes 0.48 of the pure entry's time at 30 per
   cent, 0.63 at 50, 0.76 at 60, 0.79 at 70, 0.93 at 80, and 1.01 to 1.04
   at 90 and 95 when read: past 80 per cent the pure entry answers. A
-  fallback pays the lexer once and the diff before the pure entry's
-  read, within the runs' noise of a few per cent: the method of 20,000
-  additions holding all of them, its closer deleted with up to 70 other
-  edits, 5.46 to 6.21 ms against 5.54 to 6.17; 40 and 70 additions
-  changed with a `)` too many, which a region closes without opening,
-  5.51 and 5.84 against 5.59 and 5.76; every class of `Kernel.ns`
-  nested in one, that class's header damaged, 2.37 against 2.24; a
-  string opened in the NewspeakNext golden 0.056 against 0.054. The
-  diff on those 40,000 tokens takes 0.22 ms.
+  fallback costs the pure entry and a small fixed cost of the history --
+  the byte comparison, the prefix and the suffix, Myers' diff where it
+  runs and locating the changes -- about 0.04 to 0.05 ms, 2 per cent, on
+  every class of `Kernel.ns` nested in one, that class's header damaged
+  (2.29 against 2.25), and 1 to 2 µs, 2 to 4 per cent, on the NewspeakNext
+  golden with a string opened (0.051 to 0.052 against 0.050); on the
+  method of 20,000 additions holding all of them, its closer deleted
+  with up to 70 other edits, and on 40 and 70 additions changed with a
+  `)` too many, which a region closes without opening, the two lie
+  within 3 per cent of each other either way (4.62 to 5.53 ms against
+  4.61 to 5.51).
 - *Tests.* `crates/ns-analyzer/tests/incremental.rs` holds it over every
   well-formed module of `goldens/language/syntax` and the formal model's
   syntax fixtures, both dialects: every fifth single deletion and Σ
   insertion inside a member, a member removed and typed back a character
   at a time, a member deleted from its end, the history carried step by
-  step, and 24 texts a module with two or three damages each drawn from
-  a seed, tokens deleted and inserted inside members and members, class
-  heads, comments and line breaks inserted at member boundaries. At
+  step, 24 texts a module with two or three damages each drawn from a
+  seed, tokens deleted and inserted inside members and members, class
+  heads, comments and line breaks inserted at member boundaries, and 48
+  texts a module with a token deleted inside a member and one or two
+  damages more written without spaces around them: a comment against a
+  token's start or end, a token deleted or inserted against its
+  neighbours, and whitespace alone changed on a line that holds a
+  comment, before it or in the line's indentation; the modules include
+  two of block comments beside code, one a dialect. A member a change
+  touches without a space between counts as changed. At
   each step an accepted text answers `parse`'s module, a refused one an
   error and, read from the history, every member the changed bytes do
   not overlap at its index, equal to the kept member moved and with its
@@ -481,7 +504,7 @@ part (c) of the editor's recovery).
   names spelling themselves (promise 2), its comments as
   `attach_comments_for_editor` attaches them over the whole module, and
   the module given back `parse`'s of the kept text, comments and all
-  (54,000 refused steps, 27,000 read from the history, 28,000 members
+  (58,000 refused steps, 28,800 read from the history, 30,000 members
   checked kept); every refused text of those scripts answers the pure
   entry's module without a history; and the fixed cases: a class head
   typed between methods, the fallbacks for a header, a delimiter, a

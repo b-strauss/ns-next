@@ -34,8 +34,65 @@ fn well_formed_modules() -> Vec<(String, String)> {
             }
         }
     }
+    for (index, source) in BLOCK_COMMENTS_BESIDE_CODE.iter().enumerate() {
+        assert!(ns_syntax::parse(source).is_ok(), "the module is accepted");
+        modules.push((
+            format!("block comments beside code {index}"),
+            (*source).to_string(),
+        ));
+    }
     modules
 }
+
+/// Modules whose block comments stand beside code, before and after
+/// tokens on their lines and against them, in both dialects: their
+/// columns and their placement are what a change elsewhere on their lines
+/// may move.
+const BLOCK_COMMENTS_BESIDE_CODE: [&str; 2] = [
+    indoc! {"
+        class Beside = (
+          | (* a slot *) first = 1. second (* after *) = 2. |
+        ) (
+          a = ( ^1 + (* one *) 2 )
+          (* before b *) b = ( ^(first)(* touching *) + second )
+          c: x = ( (* c *)^x (* end *) )
+          d = (
+            | t (* t *) |
+            t:: 3. (* three *)
+            ^t (* t *) + (* plus *) 4
+          )
+          class Inner = ( (* inner *) ) (
+            e = ( ^'e' (* e *) )
+            (* f *) f = ( ^#f )
+          )
+        ) : (
+          (* class side *) g = ( ^7 (* seven *) )
+          h = (* h *)( ^8 )
+        )
+    "},
+    indoc! {"
+        NewspeakNext
+        class BesideNext {
+          | (* a slot *) first = 1. second (* after *) = 2. |
+        } {
+          method a { return 1 + (* one *) 2. }
+          (* before b *) method b { return (first)(* touching *) + second. }
+          method c: x { (* c *)return x (* end *). }
+          method d {
+            | t (* t *) |
+            t:: 3. (* three *)
+            return t (* t *) + (* plus *) 4.
+          }
+          class Inner { (* inner *) } {
+            method e { return 'e' (* e *). }
+            (* f *) method f { return #f. }
+          }
+        } : {
+          (* class side *) method g { return 7 (* seven *). }
+          method h (* h *){ return 8. }
+        }
+    "},
+];
 
 /// Σ, the tokens a single damage inserts.
 const INSERTED: [&str; 11] = [")", "]", "}", "(", "[", "{", ".", "|", ">", "=", "nil"];
@@ -144,8 +201,28 @@ fn change_between(old_text: &str, new_text: &str) -> Change {
     let offset = |offset: usize| u32::try_from(offset).expect("an offset");
     let length = |text: &str| i64::try_from(text.len()).expect("a length");
     let end = old_bytes.len() - common_suffix;
+    let new_end = new_bytes.len() - common_suffix;
+    // A token beside the change that touches what stands against it, in
+    // either text, may be read otherwise -- `::`, `||` -- and is changed
+    // with it.
+    let touching = |bytes: &[u8], offset: usize| {
+        offset > 0
+            && offset < bytes.len()
+            && !bytes[offset - 1].is_ascii_whitespace()
+            && !bytes[offset].is_ascii_whitespace()
+    };
+    let start = if touching(old_bytes, common_prefix) || touching(new_bytes, common_prefix) {
+        common_prefix - 1
+    } else {
+        common_prefix
+    };
+    let touched_end = if touching(old_bytes, end) || touching(new_bytes, new_end) {
+        end + 1
+    } else {
+        end
+    };
     Change {
-        tokens: Span::new(offset(common_prefix), offset(end)),
+        tokens: Span::new(offset(start), offset(touched_end)),
         moved_from: offset(end),
         delta: length(new_text) - length(old_text),
     }
@@ -651,9 +728,128 @@ fn several_damages(source: &str, seed: u64) -> Vec<String> {
 /// Every edit script over every well-formed module: single damages each
 /// from the module, several damages each from the module, and the typing
 /// scripts with the history carried.
+/// Comments a damage writes against a token, with nothing between.
+const TOUCHING_COMMENTS: [&str; 4] = ["(* c *)", "(*c*)", "(* (* nested *) *)", "/// d\n"];
+
+/// Texts with one to three damages each drawn from `seed`, none padded with
+/// spaces: a comment written against a token's start or end, a token
+/// deleted or inserted against its neighbours, and whitespace alone
+/// changed on a line that holds a comment -- before the comment, or the
+/// line indented again -- each text with a token deleted inside a member
+/// besides, so that most are refused and read from the history.
+fn unpadded_damages(source: &str, seed: u64) -> Vec<String> {
+    let module = ns_syntax::parse(source).expect("well formed");
+    let extents = top_level_extents(&module);
+    if extents.is_empty() {
+        return Vec::new();
+    }
+    let dialect = ns_syntax::lexer::dialect_of(source);
+    let lexed = ns_syntax::lexer::Lexer::new(source, dialect).run_keeping_comments();
+    let tokens = &lexed.tokens[..lexed.tokens.len() - 1];
+    let inside: Vec<&Token> = tokens
+        .iter()
+        .filter(|token| {
+            extents
+                .iter()
+                .any(|&(start, end)| start < token.span.start && token.span.start < end)
+        })
+        .collect();
+    if inside.is_empty() {
+        return Vec::new();
+    }
+    let line_start = |offset: usize| {
+        source[..offset]
+            .rfind(['\n', '\r'])
+            .map_or(0, |index| index + 1)
+    };
+    let mut state = seed ^ 0x0A0B_0C0D;
+    let mut texts = Vec::new();
+    for _ in 0..48 {
+        let mut damages: Vec<(usize, usize, String)> = Vec::new();
+        let deleted = inside[below(&mut state, inside.len())];
+        damages.push((
+            deleted.span.start as usize,
+            deleted.span.end as usize,
+            String::new(),
+        ));
+        for _ in 0..1 + below(&mut state, 2) {
+            let damage = match below(&mut state, 4) {
+                0 => {
+                    let token = tokens[below(&mut state, tokens.len())];
+                    let comment = TOUCHING_COMMENTS[below(&mut state, TOUCHING_COMMENTS.len())];
+                    let offset = if below(&mut state, 2) == 0 {
+                        token.span.start
+                    } else {
+                        token.span.end
+                    } as usize;
+                    (offset, offset, comment.to_string())
+                }
+                1 => {
+                    let token = inside[below(&mut state, inside.len())];
+                    let offset = if below(&mut state, 2) == 0 {
+                        token.span.start
+                    } else {
+                        token.span.end
+                    } as usize;
+                    (
+                        offset,
+                        offset,
+                        INSERTED[below(&mut state, INSERTED.len())].to_string(),
+                    )
+                }
+                _ if !lexed.comments.is_empty() => {
+                    let comment = lexed.comments[below(&mut state, lexed.comments.len())];
+                    let start = comment.span.start as usize;
+                    let line = line_start(start);
+                    // A gap on the comment's line before it, or the line's
+                    // indentation: one or two spaces more, or one less.
+                    let gaps: Vec<usize> = std::iter::once(line)
+                        .chain(
+                            tokens
+                                .iter()
+                                .map(|token| token.span.end as usize)
+                                .filter(|end| (line..start).contains(end)),
+                        )
+                        .collect();
+                    let offset = gaps[below(&mut state, gaps.len())];
+                    if source[offset..].starts_with(' ') && below(&mut state, 2) == 0 {
+                        (offset, offset + 1, String::new())
+                    } else {
+                        (offset, offset, " ".repeat(1 + below(&mut state, 2)))
+                    }
+                }
+                _ => {
+                    let token = inside[below(&mut state, inside.len())];
+                    (
+                        token.span.start as usize,
+                        token.span.end as usize,
+                        String::new(),
+                    )
+                }
+            };
+            damages.push(damage);
+        }
+        damages.sort_by_key(|(start, end, _)| (*start, *end));
+        damages.dedup_by(|second, first| second.0 < first.1 || second.0 == first.0);
+        let mut text = source.to_string();
+        for (start, end, inserted) in damages.iter().rev() {
+            text.replace_range(*start..*end, inserted);
+        }
+        texts.push(text);
+    }
+    texts
+}
+
 fn every_script(mut step: impl FnMut(&str, &str, &[String])) {
     for (module_index, (label, source)) in well_formed_modules().into_iter().enumerate() {
         let seed = 0x5EED_17E8_u64 ^ u64::try_from(module_index).expect("an index");
+        for (index, text) in unpadded_damages(&source, seed).into_iter().enumerate() {
+            step(
+                &format!("{label}, unpadded damages {index}"),
+                &source,
+                std::slice::from_ref(&text),
+            );
+        }
         for (index, text) in several_damages(&source, seed).into_iter().enumerate() {
             step(
                 &format!("{label}, several damages {index}"),
