@@ -67,7 +67,17 @@ const INTERPOLATIONS: &str = indoc! {r"
 "};
 
 /// Tabs for indentation and between tokens.
-const TABS: &str = "class Tabs = (\n\t| x = 1. (* x *) |\n) (\n\ta = ( ^1\t(* one *) )\n\tb = (\t^2 (* two *)\t)\n\t/// doc c\n\tc = ( ^3 )\n\td = ( ^4 ) (* d *)\n)\n";
+const TABS: &str = indoc! {"
+    class Tabs = (
+    \t| x = 1. (* x *) |
+    ) (
+    \ta = ( ^1\t(* one *) )
+    \tb = (\t^2 (* two *)\t)
+    \t/// doc c
+    \tc = ( ^3 )
+    \td = ( ^4 ) (* d *)
+    )
+"};
 
 /// A change: the bytes `start..end` replaced by `inserted`.
 type Edit = (usize, usize, String);
@@ -397,18 +407,48 @@ fn every_shape_of_the_newspeak_next_dialect() {
 
 /// A line break replaced by a space before a block comment's line, and
 /// the line break moved past the indentation, keep every offset after
-/// them and move the comment's column: the answer keeps no stale column.
+/// them and move the comment's column: the pure entry answers, since a
+/// kept comment's column would be stale. `b` damaged alone moves no
+/// column and is read from the history.
 // spec: lex.comment.block
 #[test]
 fn a_line_break_of_the_same_length_moved_keeps_no_stale_column() {
-    let kept_text = "class M = (\n) (\n  a = ( ^1 + (* c *) 2 )\n  b = ( ^2 )\n)\n";
-    for text in [
-        "class M = (\n) (   a = ( ^1 + (* c *) 2 )\n  b = ( ^2 + )\n)\n",
-        "class M = (\n) (  \na = ( ^1 + (* c *) 2 )\n  b = ( ^2 + )\n)\n",
+    let kept_text = indoc! {"
+        class M = (
+        ) (
+          a = ( ^1 + (* c *) 2 )
+          b = ( ^2 )
+        )
+    "};
+    let space_for_the_line_break = indoc! {"
+        class M = (
+        ) (   a = ( ^1 + (* c *) 2 )
+          b = ( ^2 + )
+        )
+    "};
+    let line_break_past_the_indentation = indoc! {"
+        class M = (
+        ) (\x20\x20
+        a = ( ^1 + (* c *) 2 )
+          b = ( ^2 + )
+        )
+    "};
+    let column_kept = indoc! {"
+        class M = (
+        ) (
+          a = ( ^1 + (* c *) 2 )
+          b = ( ^2 + )
+        )
+    "};
+    for (text, expected) in [
+        (space_for_the_line_break, Answered::Pure),
+        (line_break_past_the_indentation, Answered::Pure),
+        (column_kept, Answered::FromLastAccepted),
     ] {
         let (accepted, _) = parse_with_history(None, kept_text);
         let mut kept = AcceptedVersion::copied_from(kept_text, &accepted);
         let (parse, answered) = parse_with_history(Some(&mut kept), text);
+        assert_eq!(answered, expected, "the answer to {text:?}");
         let mut whole = parse.module.clone();
         whole.clear_comments();
         ns_syntax::attach_comments_for_editor(&mut whole, &parse.tokens, &parse.comments, text);
@@ -418,6 +458,10 @@ fn a_line_break_of_the_same_length_moved_keeps_no_stale_column() {
         );
         if answered == Answered::FromLastAccepted {
             kept.give_back(parse.module);
+            assert!(
+                kept.module() == Some(&ns_syntax::parse(kept_text).expect("accepted")),
+                "the module given back is the kept one"
+            );
         }
     }
 }

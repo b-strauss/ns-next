@@ -416,11 +416,10 @@ part (c) of the editor's recovery).
   80 per cent of the old tokens (`REGION_SHARE_PERCENT`, below), where
   a region's tokens, old or new, close a group they did not open or close
   one with another group's closer (an interpolation counted as a group),
-  where a class side a
-  region reads into becomes empty or stops being so -- an empty class
-  side's `: ( )` is no node's tokens, which changes where the comments
-  around its class go --, and where neither the lexer nor any region's
-  read reports an error. A region may leave groups open: its read closes
+  where a class side a region reads into becomes empty or stops being so
+  -- an empty class side's `: ( )` is no node's tokens, which changes
+  where the comments around its class go --, and where neither the lexer
+  nor any region's read reports an error. A region may leave groups open: its read closes
   them at the region's end, which is what keeps the members after a
   `class Foo = (` typed between two methods in their class; a closer of
   a group opened before the region would end a group of the text around
@@ -467,9 +466,9 @@ part (c) of the editor's recovery).
   and its closer deleted 0.51 against 2.68; and the method removed and
   typed back a character at a time, 86 texts, 0.55 to 0.56 ms a text
   against 2.36. On `MirrorsFactory.ns` (105 KB) the refused changes take
-  0.13 to 0.28 ms against 0.62 to 0.77, on a NewspeakNext golden of 3.7
-  KB 0.016 to 0.022 against 0.049 to 0.052. A region that holds most of the
-  module costs its read as much as the pure entry's read of the whole,
+  0.13 to 0.28 ms against 0.62 to 0.77, on a NewspeakNext golden of
+  3.7 KB 0.016 to 0.022 against 0.049 to 0.052. A region that holds most
+  of the module costs its read as much as the pure entry's read of the whole,
   and the history's work besides: on a module of 20,000 additions, a
   method holding a share of them and methods of 100 the rest, its closer
   deleted, the history takes 0.48 of the pure entry's time at 30 per
@@ -484,9 +483,13 @@ part (c) of the editor's recovery).
   method of 20,000 additions holding all of them, its closer deleted
   with up to 70 other edits, and on 40 and 70 additions changed with a
   `)` too many, which a region closes without opening, the history lies
-  between 4 per cent below and 5 per cent above the pure entry (4.61 to
-  5.73 ms against 4.63 to 5.43), the closer deleted alone 1 to 5 per
-  cent above.
+  between 9 per cent below and 2 per cent above the pure entry over four
+  interleaved runs (4.92 to 9.14 ms against 4.92 to 9.02). The history's
+  work there is 2 to 50 µs whatever the number of edits: the diff keeps
+  a row only for each pair Myers' diff kept, so a diff Myers' diff did
+  not run on -- the whole middle lying in one member -- costs the scans
+  alone, where a row per middle token cost up to 0.26 ms on the
+  method's 40,000 tokens.
 - *Tests.* `crates/ns-analyzer/tests/incremental.rs` holds it over every
   well-formed module of `goldens/language/syntax` and the formal model's
   syntax fixtures, both dialects: every fifth single deletion and Σ
@@ -529,8 +532,8 @@ part (c) of the editor's recovery).
   tab to spaces and every line ending to the others, each alone and with
   each of two drawn damages elsewhere, over modules of block, doc and
   line comments beside code, of NewspeakNext's interpolations beside
-  comments and of tabs, each also with CRLF, and two goldens; every answer
-  read from the history (14,100) is held to the whole module's attachment
+  comments and of tabs, each also with CRLF, and two goldens; every
+  answer read from the history is held to the whole module's attachment
   and to the give-back.
   `the_diff_keeps_a_longest_common_subsequence_within_the_cap` holds the
   diff to an oracle, and `protocol.rs`'s

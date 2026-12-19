@@ -937,11 +937,12 @@ struct TokenDiff {
     /// `moving.end` on, the suffix, each moves as far as the first of them
     /// that lies outside the regions.
     moving: Range<usize>,
-    /// For each old token of `moving`, the new token it stays as, `None`
-    /// for a token a change replaced: the prefix and the suffix are kept
-    /// without a row each, so that the diff's memory grows with the
-    /// tokens between them.
-    middle: Vec<Option<usize>>,
+    /// The old tokens of `moving` Myers' diff kept, each with the new
+    /// token it stays as, in order; every other token of `moving` a change
+    /// replaced. The prefix and the suffix take no row, and the tokens
+    /// between them none unless the diff ran, so that the diff's memory,
+    /// and a fallback's, grows with what Myers' diff compared.
+    pairs: Vec<(usize, usize)>,
     old_count: usize,
     new_count: usize,
 }
@@ -953,7 +954,10 @@ impl TokenDiff {
         if old_index < self.moving.start {
             Some(old_index)
         } else if old_index < self.moving.end {
-            self.middle[old_index - self.moving.start]
+            self.pairs
+                .binary_search_by_key(&old_index, |&(old, _)| old)
+                .ok()
+                .map(|row| self.pairs[row].1)
         } else if old_index < self.old_count {
             Some(old_index + self.new_count - self.old_count)
         } else {
@@ -1016,28 +1020,25 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
     }
     let middle_old = prefix..old_count - suffix;
     let middle_new = prefix..new_count - suffix;
-    let mut middle = vec![None; middle_old.len()];
     // The pairs to look between: those Myers' diff keeps in the middle and
     // the first of the suffix, the gaps between the prefix's tokens and
     // between the suffix's lying at one place in the bytes the texts share.
-    let mut matched: Vec<(usize, usize)> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
     let whole = Hunk {
         old: middle_old.clone(),
         new: middle_new.clone(),
     };
     if (!whole.old.is_empty() || !whole.new.is_empty())
         && finer(&whole)
-        && let Some(pairs) = myers(&comparison, middle_old, middle_new)
+        && let Some(kept) = myers(&comparison, middle_old, middle_new)
     {
-        matched = pairs;
+        pairs = kept;
     }
-    if suffix > 0 {
-        matched.push((old_count - suffix, new_count - suffix));
-    }
+    let first_of_suffix = (suffix > 0).then_some((old_count - suffix, new_count - suffix));
     let mut hunks = Vec::new();
     let mut whitespace_changed = Vec::new();
     let mut next = (prefix, prefix);
-    for &(old_index, new_index) in &matched {
+    for &(old_index, new_index) in pairs.iter().chain(&first_of_suffix) {
         if next != (old_index, new_index) {
             hunks.push(Hunk {
                 old: next.0..old_index,
@@ -1055,12 +1056,6 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
                 GapChange::Whitespace => whitespace_changed.push(new_index),
                 GapChange::Same => {}
             }
-        }
-        if let Some(slot) = old_index
-            .checked_sub(prefix)
-            .and_then(|row| middle.get_mut(row))
-        {
-            *slot = Some(new_index);
         }
         next = (old_index + 1, new_index + 1);
     }
@@ -1086,7 +1081,7 @@ fn token_diff(old: Tokens<'_>, new: Tokens<'_>, finer: impl FnOnce(&Hunk) -> boo
         hunks,
         whitespace_changed,
         moving: prefix..old_count - suffix,
-        middle,
+        pairs,
         old_count,
         new_count,
     }
@@ -1423,8 +1418,14 @@ fn shifts(
     let mut moved = 0i64;
     let mut regions = regions.iter().peekable();
     // The prefix stays and the suffix moves as its first token outside the
-    // regions: the tokens between are those that may move otherwise.
-    for (old_index, old_token) in old.tokens.iter().enumerate().skip(diff.moving.start) {
+    // regions: the tokens Myers' diff kept between are those that may move
+    // otherwise.
+    for old_index in diff
+        .pairs
+        .iter()
+        .map(|&(old_index, _)| old_index)
+        .chain(diff.moving.end..diff.old_count)
+    {
         while regions
             .peek()
             .is_some_and(|region| region.tokens.end <= old_index)
@@ -1441,7 +1442,7 @@ fn shifts(
         let Some(new_index) = diff.new_of(old_index) else {
             continue;
         };
-        let from = old_token.span.start;
+        let from = old.tokens[old_index].span.start;
         let destination = new.tokens[new_index].span.start;
         let delta = i64::from(destination) - i64::from(from);
         if delta != moved {
