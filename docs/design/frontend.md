@@ -1251,8 +1251,9 @@ with the minimal repair below is no defect as such.
    For every `D` that `parse` refuses, every other member of `M` is a
    member of the editor's module at its place below the root class --
    class path, side or `header`, kind and name.
-4. *Linear time*, in counted steps: R's and the parser's together, at
-   most `EDITOR_STEPS_PER_TOKEN` (8) per token of the lexer's.
+4. *Linear time*, in counted steps: the first read's, R's, the
+   parser's over R's tokens and the fallback read's together, at most
+   `EDITOR_STEPS_PER_TOKEN` (8) per token of the lexer's.
 5. *The stack*: every depth-128 shape of both dialects fits a 1 MiB
    thread in a debug build, and the editor's stack per level is at most
    `parse`'s.
@@ -1280,17 +1281,27 @@ and without a diagnostic that describes a token as the start of a
 member; `degenerate_sources_answer_a_module_and_invent_nothing` holds
 them on sources with no module in them -- nothing, `class` alone, a lone
 closer, openers or closers alone, and 10,000 random tokens.
-`repair/tests.rs`'s `editor_work_per_token_stays_below_the_bound` holds
-promise 4 over every single deletion of a closer in every module of the
-goldens and the corpus and over the adversarial shapes on which
-`the_pass_is_linear` holds R's own steps, 74,757 texts: at most 7.50
-steps per token on a shape and 6.22 on a deletion, below
+`repair/tests.rs`'s
+`editor_work_per_token_stays_below_the_bound_on_every_damage` holds
+promise 4 -- the first read where the brackets balance, R, the parser
+over R's tokens and the read to the end where the parser finds no error
+-- over every single deletion of a closer or a `.` in every module of
+the goldens and the corpus and over the adversarial shapes on which
+`the_pass_is_linear` holds R's own steps, 130,160 texts: at most 7.50
+steps per token on a shape and 7.33 on a deletion, below
 `EDITOR_STEPS_PER_TOKEN`, the measured maximum rounded up to a power of
-two; and `recovery.rs`'s `the_editor_parse_is_linear_on_long_damaged_inputs`
-times runs of open methods, of groups and classes left open, and of
-closers no group expects inside members, four times a run taking less
-than eight times as long, which catches work the counted steps do not
-see. `every_depth_128_shape_recovers_on_a_one_mebibyte_stack` holds
+two. It takes a minute without debug assertions, so it runs in the
+nextest profile `release-checks` (`.config/nextest.toml`), which
+`cargo xtask gates release-checks` runs in the CI on every pull request
+that changes the runtime and on every push to `master`; the default
+profile runs `editor_work_per_token_stays_below_the_bound`, the shapes
+and every sixteenth deletion. `recovery.rs`'s
+`the_editor_parse_is_linear_on_long_damaged_inputs` times runs of open
+methods, of groups and classes left open, of closers no group expects
+inside members, and of valid methods and classes with factories before
+one refused member, whose brackets balance, so that the first read and
+its speculations read the whole run, four times a run taking less than
+eight times as long, which catches work the counted steps do not see. `every_depth_128_shape_recovers_on_a_one_mebibyte_stack` holds
 promise 5's 1 MiB, and the figures of rule 7 its comparison;
 `more_than_128_consecutive_unclosed_methods_keep_every_method` and
 `a_keyword_message_of_eight_thousand_parts_keeps_the_members_after_it`

@@ -1270,6 +1270,20 @@ fn a_synthetic_closer_is_zero_width_at_the_end_of_the_token_before() {
 /// the pass's steps and the editor's work per token are held on.
 fn adversarial_shapes() -> Vec<String> {
     let open_methods = format!("class A = () ( {}", "m = ( ^1 ".repeat(100_000));
+    // Methods and classes with factories whose brackets balance, before
+    // one refused member: the first read, its speculations included,
+    // reads them all.
+    let balanced_run = format!(
+        "class A = () ( {}z = ( ^1 + ) )",
+        "m: a <Integer> = ( ^a + 1 ) class C x: y = Object new ( | a = y. | ) ( n = ( ^a ) ) "
+            .repeat(5_000)
+    );
+    let next_balanced_run = format!(
+        "NewspeakNext\nclass A {{}} {{ {}method z {{ return 1 + }} }}",
+        "method m: a <Integer> { return a + 1 } \
+         class C x: y extends Object new { | a = y. | } { method n { return a } } "
+            .repeat(5_000)
+    );
     let nested_groups = format!("class A = () ( m = ( {}", "( ".repeat(10_000));
     let keyword_message = format!("class A = () ( m = ( ^x {}", "at: 1 ".repeat(8_000));
     let next_open_methods = format!(
@@ -1398,6 +1412,8 @@ fn adversarial_shapes() -> Vec<String> {
     walk_starts
         .into_iter()
         .chain([
+            balanced_run,
+            next_balanced_run,
             surplus_openers,
             next_surplus_openers,
             lost_body_openers,
@@ -1452,38 +1468,64 @@ fn the_pass_is_linear() {
     }
 }
 
-/// The most steps the editor's parse of a refused source takes per token
-/// of the lexer's: R's steps and the parser's over R's tokens together
-/// (promise 4, `docs/design/frontend.md`, "Recovery"). Measured by
-/// `editor_work_per_token_stays_below_the_bound` over every single
-/// deletion of a closer in every module under `goldens/` and `corpus/`
-/// and over the adversarial shapes, 74,757 texts: at most 7.50 steps per
-/// token, on a shape whose walks back stop at a touching `> =`, and at
-/// most 6.22 on a deletion, rounded up to a power of two.
+/// The most steps the editor's parse of a source takes per token of the
+/// lexer's: its first read, which stops at the first failure and is
+/// skipped where the brackets do not balance, R's steps, the parser's
+/// over R's tokens and, where neither reports an error, the read to the
+/// end (promise 4, `docs/design/frontend.md`, "Recovery"). Measured by
+/// `editor_work_per_token_stays_below_the_bound_on_every_damage` over
+/// every single deletion of a closer or a `.` in every module under
+/// `goldens/` and `corpus/` and over the adversarial shapes, 130,160
+/// texts: at most 7.50 steps per token on a shape, whose walks back stop
+/// at a touching `> =`, and at most 7.33 on a deletion, rounded up to a
+/// power of two.
 const EDITOR_STEPS_PER_TOKEN: usize = 8;
 
-/// The steps the editor's parse of `source` takes -- R's and the
-/// parser's in the editor's mode over R's tokens -- and the lexer's
-/// tokens, the end of input among them.
+/// The steps the editor's parse of `source` takes, as
+/// `EDITOR_STEPS_PER_TOKEN` counts them, and the lexer's tokens, the end
+/// of input among them.
 fn editor_steps(source: &str) -> (usize, usize) {
     let (tokens, repaired) = run(source);
     let dialect = dialect_of(source);
+    let read_to_the_end = |stopping: bool| {
+        let mut parser = crate::parser::Parser::in_dialect(source, tokens.clone(), dialect)
+            .keeping_dropped_failures()
+            .without_relook();
+        if stopping {
+            parser = parser.stopping_at_first_failure();
+        }
+        drop(parser.parse_module());
+        let steps = parser.steps;
+        let (_, diagnostics) = parser.into_parts();
+        (steps, crate::has_error(&diagnostics))
+    };
+    let mut steps = 0;
+    if crate::brackets_balance(&tokens) {
+        let (first, refused) = read_to_the_end(true);
+        steps += first;
+        if !refused {
+            return (steps, tokens.len());
+        }
+    }
     let mut parser = crate::parser::Parser::in_dialect(source, repaired.tokens, dialect)
         .reading_repaired_stream(&repaired.placed);
     drop(parser.parse_module());
-    (repaired.steps + parser.steps, tokens.len())
+    steps += repaired.steps + parser.steps;
+    let (_, diagnostics) = parser.into_parts();
+    // R's diagnostics may be withdrawn for a closer the parser passed, so
+    // the fallback is counted wherever the parser reports no error.
+    if !crate::has_error(&diagnostics) {
+        steps += read_to_the_end(false).0;
+    }
+    (steps, tokens.len())
 }
 
-/// The editor's work per token stays below `EDITOR_STEPS_PER_TOKEN` on
-/// every single deletion of a closer in every module of the goldens and
-/// the corpus, and on the adversarial shapes: its time is linear in the
-/// source, counted rather than timed.
-// spec: syntax.method
-// spec: syntax.class-body
-// spec: syntax.next.method
-// spec: syntax.next.class-body
-#[test]
-fn editor_work_per_token_stays_below_the_bound() {
+/// The editor's work per token on the adversarial shapes and on every
+/// single deletion of a closer or a `.` in the modules under `goldens/`
+/// and `corpus/` -- or on every `sample`th of them -- held below
+/// `EDITOR_STEPS_PER_TOKEN`: its time is linear in the source, counted
+/// rather than timed.
+fn check_editor_work(sample: usize) {
     let texts: Vec<(String, String)> = adversarial_shapes()
         .into_iter()
         .map(|source| {
@@ -1532,22 +1574,23 @@ fn editor_work_per_token_stays_below_the_bound() {
                     };
                     let dialect = dialect_of(source);
                     let (tokens, _) = Lexer::new(source, dialect).run();
-                    for token in &tokens {
-                        if !matches!(
+                    let deleted = tokens.iter().filter(|token| {
+                        matches!(
                             token.kind,
                             TokenKind::RightParenthesis
                                 | TokenKind::RightBracket
                                 | TokenKind::RightBrace
-                        ) {
-                            continue;
-                        }
+                                | TokenKind::Dot
+                        )
+                    });
+                    for token in deleted.step_by(sample) {
                         let start = token.span.start as usize;
                         let end = token.span.end as usize;
                         let damaged = format!("{} {}", &source[..start], &source[end..]);
                         let (steps, tokens) = editor_steps(&damaged);
                         checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         record(1, steps, tokens, &|| {
-                            format!("{path} without the closer at {start}")
+                            format!("{path} without the token at {start}")
                         });
                     }
                 }
@@ -1568,6 +1611,33 @@ fn editor_work_per_token_stays_below_the_bound() {
             "{steps} steps for {tokens} tokens: {label}"
         );
     }
+}
+
+/// The editor's work per token stays below `EDITOR_STEPS_PER_TOKEN` on
+/// the adversarial shapes and on every sixteenth deletion of a closer or
+/// a `.` in the modules under `goldens/` and `corpus/`; the profile
+/// `release-checks` runs every deletion
+/// (`editor_work_per_token_stays_below_the_bound_on_every_damage`).
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.method
+// spec: syntax.next.class-body
+#[test]
+fn editor_work_per_token_stays_below_the_bound() {
+    check_editor_work(16);
+}
+
+/// `editor_work_per_token_stays_below_the_bound` on every deletion, in
+/// the nextest profile `release-checks` only (`.config/nextest.toml`),
+/// which the CI runs without debug assertions on every pull request that
+/// changes the runtime and on every push to `master`.
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.method
+// spec: syntax.next.class-body
+#[test]
+fn editor_work_per_token_stays_below_the_bound_on_every_damage() {
+    check_editor_work(1);
 }
 
 /// The member placements of `source`, each named by the source's text

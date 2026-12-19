@@ -4011,15 +4011,21 @@ fn degenerate_sources_answer_a_module_and_invent_nothing() {
 
 /// Long damaged inputs -- runs of methods the text leaves open, of groups
 /// left open, of classes left open and of closers no group expects inside
-/// members -- in both dialects: the editor's parse of four times the run
-/// takes less than eight times as long, each at a length whose parse takes
-/// at least 20 ms in the build it runs in, a debug build included.
+/// members, and a run of valid methods and classes with factories before
+/// one refused member, whose brackets balance, so that the editor's first
+/// read, its speculations included, reads the whole run -- in both
+/// dialects: the editor's parse of four times the run takes less than
+/// eight times as long, each at a length whose parse takes at least 20 ms
+/// in the build it runs in, a debug build included.
 // spec: syntax.method
 // spec: syntax.next.method
 // spec: syntax.nesting-limit
 #[test]
 fn the_editor_parse_is_linear_on_long_damaged_inputs() {
     fn run(shape: usize, newspeak_next: bool, length: usize) -> String {
+        text_of(shape, newspeak_next, length, "1 +")
+    }
+    fn text_of(shape: usize, newspeak_next: bool, length: usize, last: &str) -> String {
         let unit = |index: usize| match (shape, newspeak_next) {
             (0, false) => format!("m{index} = ( ^1\n"),
             (0, true) => format!("method m{index} {{ return 1\n"),
@@ -4028,6 +4034,15 @@ fn the_editor_parse_is_linear_on_long_damaged_inputs() {
             (2, true) => format!("class B{index} {{}} {{\n"),
             (3, false) => format!("m{index} = ( ^x ] )\n"),
             (3, true) => format!("method m{index} {{ return x ) }}\n"),
+            (4, false) => format!(
+                "m{index}: a <Integer> = ( ^a + 1 )\n\
+                 class C{index} x: y = Object new (\n| a = y. |\n) (\nn = ( ^a )\n)\n"
+            ),
+            (4, true) => format!(
+                "method m{index}: a <Integer> {{ return a + 1 }}\n\
+                 class C{index} x: y extends Object new {{\n| a = y. |\n}} {{\n\
+                 method n {{ return a }}\n}}\n"
+            ),
             _ => panic!("no shape {shape}"),
         };
         let head = match (shape, newspeak_next) {
@@ -4040,7 +4055,20 @@ fn the_editor_parse_is_linear_on_long_damaged_inputs() {
         for index in 0..length {
             text.push_str(&unit(index));
         }
+        // The balanced shape ends in one refused member and the class's
+        // closer.
+        match (shape, newspeak_next) {
+            (4, false) => text.push_str(&format!("z = ( ^{last} )\n)\n")),
+            (4, true) => text.push_str(&format!("method z {{ return {last} }}\n}}\n")),
+            _ => {}
+        }
         text
+    }
+    for newspeak_next in [false, true] {
+        let valid = text_of(4, newspeak_next, 2, "1 + 2");
+        assert!(ns_syntax::parse(&valid).is_ok(), "{valid}");
+        let damaged = run(4, newspeak_next, 2);
+        assert!(ns_syntax::parse(&damaged).is_err(), "{damaged}");
     }
     /// The fastest of three editor parses of `text`, so that a pause of
     /// the machine's does not decide.
@@ -4058,7 +4086,7 @@ fn the_editor_parse_is_linear_on_long_damaged_inputs() {
         .stack_size(64 << 20)
         .spawn(|| {
             let mut measured = Vec::new();
-            for shape in 0..4 {
+            for shape in 0..5 {
                 for newspeak_next in [false, true] {
                     let mut length = 64;
                     let mut short = timed(&run(shape, newspeak_next, length));

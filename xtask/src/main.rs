@@ -63,7 +63,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   benchmarks           the benchmark programs verified at full size (profile benchmarks-verify)
   stress               the suite under the seventeen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
-  release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
+  release-checks       the suite without debug assertions (cargo and nextest profile release-checks, the editor's full work sweep included), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
   lean                 the formal model: its proofs built (lake build), then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the book's grammar and lexical blocks held to the model's, then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
@@ -773,6 +773,8 @@ fn group(name: &str) -> Option<Vec<Part>> {
                     "run",
                     "--workspace",
                     "--cargo-profile",
+                    "release-checks",
+                    "--profile",
                     "release-checks",
                 ],
             )
