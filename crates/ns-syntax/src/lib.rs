@@ -196,9 +196,9 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
     }
     let dialect = lexer::dialect_of(source);
     let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    let refusals = match accepted_of(source, &lexed, dialect) {
+    let (refusals, lexed) = match accepted_of(source, lexed, dialect) {
         Ok(accepted) => return accepted,
-        Err(refusals) => refusals,
+        Err(refused) => refused,
     };
     let repaired = repaired_parse(source, &lexed.tokens, dialect);
     let mut module = repaired.module;
@@ -232,39 +232,74 @@ pub fn accepted_for_editor(source: &str) -> Option<EditorParse> {
     }
     let dialect = lexer::dialect_of(source);
     let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    accepted_of(source, &lexed, dialect).ok()
+    accepted_of(source, lexed, dialect).ok()
 }
 
-/// [`accepted_for_editor`] over the lexer's answer, or the parser's
-/// diagnostics where it refuses the source -- none where the lexer does.
+/// [`accepted_for_editor`] over the lexer's answer, or, where the source
+/// is refused, the parser's diagnostics -- none where the lexer refuses
+/// it -- and the lexer's answer given back.
 fn accepted_of(
     source: &str,
-    lexed: &lexer::Lexed,
+    lexed: lexer::Lexed,
     dialect: ast::Dialect,
-) -> Result<EditorParse, Vec<Diagnostic>> {
+) -> Result<EditorParse, (Vec<Diagnostic>, lexer::Lexed)> {
     if has_error(&lexed.diagnostics) {
-        return Err(Vec::new());
+        return Err((Vec::new(), lexed));
     }
-    // The editor's mode with no placements reads a source as `parse` does
-    // but for the statements' re-look, which only an error starts: on a
-    // source with an error it stops at the first refusal's cost, never
-    // spending the recovery's budget.
-    let mut parser = parser::Parser::in_dialect(source, lexed.tokens.clone(), dialect)
+    // A read without the statements' re-look reads a source as `parse`
+    // does, but for that re-look, which only an error starts: on a source
+    // with an error it reads on as `parse` does, never spending the
+    // recovery's budget. It is not the editor's mode, whose closer
+    // bookkeeping was a measurable part of a clean source's read; and it
+    // reads the lexer's own tokens, not a copy, its splits undone after to
+    // give them back, since most sources need none and the copy was
+    // measurable too.
+    let lexer::Lexed {
+        tokens,
+        comments,
+        diagnostics: lexer_diagnostics,
+    } = lexed;
+    #[cfg(debug_assertions)]
+    let given = tokens.clone();
+    let mut parser = parser::Parser::in_dialect(source, tokens, dialect)
         .keeping_dropped_failures()
-        .reading_repaired_stream(&[]);
+        .without_relook();
     let mut module = parser.parse_module();
     let exclusions = parser.take_exclusions();
-    let (tokens, parser_diagnostics) = parser.into_parts();
+    let (tokens, parser_diagnostics, splits) = parser.into_parts_and_splits();
     if has_error(&parser_diagnostics) {
-        return Err(parser_diagnostics);
+        let tokens = parser::unsplit(tokens, splits);
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            tokens == given,
+            "the parser's splits undo to the lexer's tokens"
+        );
+        return Err((
+            parser_diagnostics,
+            lexer::Lexed {
+                tokens,
+                comments,
+                diagnostics: lexer_diagnostics,
+            },
+        ));
     }
-    attach::attach_clean_comments(&mut module, &tokens, &lexed.comments, source, &exclusions);
-    let mut diagnostics = lexed.diagnostics.clone();
+    attach::attach_clean_comments(&mut module, &tokens, &comments, source, &exclusions);
+    let tokens = if splits.is_empty() {
+        tokens
+    } else {
+        parser::unsplit(tokens.clone(), splits)
+    };
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        tokens == given,
+        "the parser's splits undo to the lexer's tokens"
+    );
+    let mut diagnostics = lexer_diagnostics;
     diagnostics.extend(parser_diagnostics);
     Ok(EditorParse {
-        tokens: lexed.tokens.clone(),
+        tokens,
         module,
-        comments: lexed.comments.clone(),
+        comments,
         diagnostics,
     })
 }
@@ -353,9 +388,10 @@ pub fn editor_edits(source: &str) -> Vec<EditorEdit> {
     }
     let dialect = lexer::dialect_of(source);
     let lexed = lexer::Lexer::new(source, dialect).run_keeping_comments();
-    if accepted_of(source, &lexed, dialect).is_ok() {
-        return Vec::new();
-    }
+    let lexed = match accepted_of(source, lexed, dialect) {
+        Ok(_) => return Vec::new(),
+        Err((_, lexed)) => lexed,
+    };
     let lexer_tokens: Vec<Token> = lexed
         .tokens
         .iter()

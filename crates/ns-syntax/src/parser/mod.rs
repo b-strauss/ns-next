@@ -130,6 +130,13 @@ pub struct Parser<'a> {
     /// the first derivation failure of the parse without recovery; left
     /// unset for `parse_for_editor`, which shows the member it recovered.
     keeps_dropped_failure: bool,
+    /// Whether the parse never looks at a statement again and finds no
+    /// member start inside what a production reads, as the editor's mode
+    /// does, without its placements and closer bookkeeping
+    /// (`Parser::without_relook`): the editor's first read of a source,
+    /// which answers `parse`'s module where the source has no error and
+    /// costs no recovery work where it has one.
+    reads_without_relook: bool,
     /// The dialect the source is written in (`r[syntax.dialect]`): a
     /// module's, which the lexer decided before its first token
     /// (`lexer::dialect_of`, `r[lex.next.dialect]`), or the one a code body
@@ -284,7 +291,7 @@ pub(crate) struct Checkpoint {
 /// tokens after it are the split's. Every change to the tokens is one, so
 /// the splits are undone newest first and each index is exact.
 #[derive(Clone, Copy)]
-struct Split {
+pub(crate) struct Split {
     index: usize,
     original: Token,
     inserted: usize,
@@ -312,6 +319,7 @@ impl<'a> Parser<'a> {
             splits: Vec::new(),
             plain_failures: Vec::new(),
             keeps_dropped_failure: false,
+            reads_without_relook: false,
             dialect: Dialect::Newspeak3,
             expression_rule: "syntax.compilation-unit",
             closer_rule: "syntax.code-body",
@@ -774,6 +782,20 @@ impl<'a> Parser<'a> {
     pub fn keeping_dropped_failures(mut self) -> Parser<'a> {
         self.keeps_dropped_failure = true;
         self
+    }
+
+    /// Makes the parse read without rule 1's re-look and without member
+    /// starts inside a production, as the editor's mode reads
+    /// (`Parser::reads_without_relook`).
+    pub(crate) fn without_relook(mut self) -> Parser<'a> {
+        self.reads_without_relook = true;
+        self
+    }
+
+    /// Whether the parse never looks at a statement again: the editor's
+    /// mode or a read `without_relook`.
+    pub(super) fn reads_without_relook(&self) -> bool {
+        self.reads_without_relook || self.editor.is_some()
     }
 
     /// The parser over a source written in `dialect`: for a module the
@@ -1450,8 +1472,28 @@ impl<'a> Parser<'a> {
         (self.tokens.into_vec(), self.diagnostics)
     }
 
+    /// `into_parts`, and the splits standing, oldest first, which
+    /// [`unsplit`] undoes to give the tokens the parser was given back:
+    /// every change the parser makes to its tokens is a split.
+    pub(crate) fn into_parts_and_splits(self) -> (Vec<Token>, Vec<Diagnostic>, Vec<Split>) {
+        (self.tokens.into_vec(), self.diagnostics, self.splits)
+    }
+
     // `parse_expression` and the full precedence ladder live in
     // `expression.rs`.
+}
+
+/// `tokens`, a parser's, with its `splits` undone, newest first: the
+/// tokens the parser was given (`Parser::into_parts_and_splits`).
+pub(crate) fn unsplit(tokens: Vec<Token>, splits: Vec<Split>) -> Vec<Token> {
+    if splits.is_empty() {
+        return tokens;
+    }
+    let mut tokens = Tokens::new(tokens);
+    for split in splits.into_iter().rev() {
+        tokens.undo_split(split.index, split.original, split.inserted);
+    }
+    tokens.into_vec()
 }
 
 /// The rule a NewspeakNext slot section is refused under where its

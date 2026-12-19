@@ -1265,13 +1265,10 @@ fn a_synthetic_closer_is_zero_width_at_the_end_of_the_token_before() {
     });
 }
 
-/// The pass's steps per token stay below a constant on the shapes that
-/// made earlier recoveries superlinear, and on those that make each
-/// closer ask what may follow it.
-// spec: syntax.method
-// spec: syntax.class-body
-#[test]
-fn the_pass_is_linear() {
+/// The shapes that made earlier recoveries superlinear, and those that
+/// make each closer ask what may follow it: long damaged inputs that
+/// the pass's steps and the editor's work per token are held on.
+fn adversarial_shapes() -> Vec<String> {
     let open_methods = format!("class A = () ( {}", "m = ( ^1 ".repeat(100_000));
     let nested_groups = format!("class A = () ( m = ( {}", "( ".repeat(10_000));
     let keyword_message = format!("class A = () ( m = ( ^x {}", "at: 1 ".repeat(8_000));
@@ -1398,35 +1395,47 @@ fn the_pass_is_linear() {
         "class A = () {}) : ( k = ( ^3 ) )",
         "m = ( ^1 ) ".repeat(20_000)
     );
-    for source in walk_starts.into_iter().chain([
-        surplus_openers,
-        next_surplus_openers,
-        lost_body_openers,
-        next_lost_body_openers,
-        lazy_evidence,
-        joined_bars,
-        root_side_lost,
-        evidence_at_end,
-        typed_patterns,
-        closed_later,
-        nested_open,
-        classes_in_methods,
-        modifiers_and_words,
-        names_and_braces,
-        patterns_without_brace,
-        next_classes_in_methods,
-        open_methods,
-        nested_groups,
-        keyword_message,
-        next_open_methods,
-        unclosed_types,
-        next_unclosed_types,
-        nested_classes,
-        next_nested_classes,
-        deep_classes,
-        touching_bars,
-        class_heads,
-    ]) {
+    walk_starts
+        .into_iter()
+        .chain([
+            surplus_openers,
+            next_surplus_openers,
+            lost_body_openers,
+            next_lost_body_openers,
+            lazy_evidence,
+            joined_bars,
+            root_side_lost,
+            evidence_at_end,
+            typed_patterns,
+            closed_later,
+            nested_open,
+            classes_in_methods,
+            modifiers_and_words,
+            names_and_braces,
+            patterns_without_brace,
+            next_classes_in_methods,
+            open_methods,
+            nested_groups,
+            keyword_message,
+            next_open_methods,
+            unclosed_types,
+            next_unclosed_types,
+            nested_classes,
+            next_nested_classes,
+            deep_classes,
+            touching_bars,
+            class_heads,
+        ])
+        .collect()
+}
+
+/// The pass's steps per token stay below a constant on the adversarial
+/// shapes.
+// spec: syntax.method
+// spec: syntax.class-body
+#[test]
+fn the_pass_is_linear() {
+    for source in adversarial_shapes() {
         let (tokens, repaired) = run(&source);
         println!(
             "{:.2} steps per token: {}",
@@ -1440,6 +1449,124 @@ fn the_pass_is_linear() {
             tokens.len()
         );
         assert!(placed_groups_pair(&repaired));
+    }
+}
+
+/// The most steps the editor's parse of a refused source takes per token
+/// of the lexer's: R's steps and the parser's over R's tokens together
+/// (promise 4, `docs/design/frontend.md`, "Recovery"). Measured by
+/// `editor_work_per_token_stays_below_the_bound` over every single
+/// deletion of a closer in every module under `goldens/` and `corpus/`
+/// and over the adversarial shapes, 74,757 texts: at most 7.50 steps per
+/// token, on a shape whose walks back stop at a touching `> =`, and at
+/// most 6.22 on a deletion, rounded up to a power of two.
+const EDITOR_STEPS_PER_TOKEN: usize = 8;
+
+/// The steps the editor's parse of `source` takes -- R's and the
+/// parser's in the editor's mode over R's tokens -- and the lexer's
+/// tokens, the end of input among them.
+fn editor_steps(source: &str) -> (usize, usize) {
+    let (tokens, repaired) = run(source);
+    let dialect = dialect_of(source);
+    let mut parser = crate::parser::Parser::in_dialect(source, repaired.tokens, dialect)
+        .reading_repaired_stream(&repaired.placed);
+    drop(parser.parse_module());
+    (repaired.steps + parser.steps, tokens.len())
+}
+
+/// The editor's work per token stays below `EDITOR_STEPS_PER_TOKEN` on
+/// every single deletion of a closer in every module of the goldens and
+/// the corpus, and on the adversarial shapes: its time is linear in the
+/// source, counted rather than timed.
+// spec: syntax.method
+// spec: syntax.class-body
+// spec: syntax.next.method
+// spec: syntax.next.class-body
+#[test]
+fn editor_work_per_token_stays_below_the_bound() {
+    let texts: Vec<(String, String)> = adversarial_shapes()
+        .into_iter()
+        .map(|source| {
+            let label = source[..source.len().min(60)].replace('\n', " ");
+            (label, source)
+        })
+        .collect();
+    let mut modules: Vec<(String, String)> = Vec::new();
+    for directory in ["goldens", "corpus"] {
+        for path in modules_under(&repository().join(directory)) {
+            let source = std::fs::read_to_string(&path).expect("the source reads");
+            let label = path
+                .strip_prefix(repository())
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            modules.push((label, source));
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    // The worst ratio seen among the shapes and among the deletions, as
+    // steps and tokens, with its text's label.
+    let worst = std::sync::Mutex::new([(0usize, 1usize, String::new()), (0, 1, String::new())]);
+    let checked = std::sync::atomic::AtomicUsize::new(0);
+    let record = |kind: usize, steps: usize, tokens: usize, label: &dyn Fn() -> String| {
+        let mut worst = worst.lock().expect("the worst ratio");
+        let (worst_steps, worst_tokens, _) = worst[kind];
+        if steps * worst_tokens > worst_steps * tokens {
+            worst[kind] = (steps, tokens, label());
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if let Some((label, source)) = texts.get(index) {
+                        let (steps, tokens) = editor_steps(source);
+                        checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        record(0, steps, tokens, &|| label.clone());
+                        continue;
+                    }
+                    let Some((path, source)) = modules.get(index - texts.len()) else {
+                        break;
+                    };
+                    let dialect = dialect_of(source);
+                    let (tokens, _) = Lexer::new(source, dialect).run();
+                    for token in &tokens {
+                        if !matches!(
+                            token.kind,
+                            TokenKind::RightParenthesis
+                                | TokenKind::RightBracket
+                                | TokenKind::RightBrace
+                        ) {
+                            continue;
+                        }
+                        let start = token.span.start as usize;
+                        let end = token.span.end as usize;
+                        let damaged = format!("{} {}", &source[..start], &source[end..]);
+                        let (steps, tokens) = editor_steps(&damaged);
+                        checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        record(1, steps, tokens, &|| {
+                            format!("{path} without the closer at {start}")
+                        });
+                    }
+                }
+            });
+        }
+    });
+    println!("{} texts", checked.into_inner());
+    for (kind, (steps, tokens, label)) in ["shapes", "deletions"]
+        .into_iter()
+        .zip(worst.into_inner().expect("the worst ratio"))
+    {
+        println!(
+            "{kind}: at most {:.2} steps per token: {label}",
+            steps as f64 / tokens as f64
+        );
+        assert!(
+            steps <= EDITOR_STEPS_PER_TOKEN * tokens,
+            "{steps} steps for {tokens} tokens: {label}"
+        );
     }
 }
 

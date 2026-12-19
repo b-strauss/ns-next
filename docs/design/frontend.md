@@ -1131,8 +1131,12 @@ them.
   the one `source_too_long` diagnostic. A source `parse` accepts answers
   `parse`'s module and no error (`accepted_for_editor`), which
   `ns-analyzer`'s `the_editor_parse_agrees_with_parse` checks over every
-  corpus module, golden and the kernel. Any other source is read in two
-  passes: the bracket-repair pass R over the lexer's tokens -- a lexer
+  corpus module, golden and the kernel: its first read is the plain
+  parser's, without the statements' re-look and the member starts inside
+  a production that only an error makes it look for
+  (`Parser::without_relook`), over the lexer's own tokens, whose splits
+  it undoes after (`parser::unsplit`). Any other source is read in two
+  more passes: the bracket-repair pass R over the lexer's tokens -- a lexer
   error does not stop it, since the lexer answers a complete token stream
   beside its errors, an unterminated string or comment running to the end
   of the file -- then the parser in its editor mode over R's tokens and
@@ -1146,6 +1150,26 @@ them.
   added, so that the source still has an error (decision 16).
   `ns_syntax::editor_edits` answers the edits the editor made, by gap in
   the lexer's tokens, which the measuring run compares.
+
+**What the editor's parse costs.** Measured 2026-12-19 on the release
+builds of a timing harness over `ns-syntax` alone, at this section's
+commit against ecd532dc, before the parser's local repair: three
+builds a side, varying the layout (the `measuring-performance` skill's
+pinned function alignment, and its builds b and c), each run on the
+performance cores, the sides alternating, six rounds for a clean text
+and three for a damaged one; each figure the median over the runs, its
+spread the runs' range. `parse` over every module under `corpus/`,
+`goldens/`, the core library and `benchmarks/` (977 sources, 8.3 MB)
+takes 138.9 ms (131.2 to 141.8) against 138.2 (131.3 to 146.3): level.
+`parse_for_editor` over the same sources, every one of which `parse`
+accepts, takes 133.5 ms (127.0 to 137.6) against 136.5 (130.4 to 141.4).
+Over a seeded sample of 500 of those modules each with one closer
+deleted (53 MB, a whole module each), it takes 1,524 ms (1,493 to 1,560)
+against 910 (905 to 947): a refused source is read three times -- the
+first read, which runs to the end as `parse` does, about 680 ms; R; and
+the parser over R's tokens, about as long as the first read -- where
+ecd532dc read it once with the old recovery's speculation. Only a
+source with an error pays for R and the second read.
 
 Every diagnostic either entry answers names the rule of the book that
 refuses its text (`Diagnostic::rule`): the lexer's a rule of the lexical
@@ -1213,8 +1237,11 @@ with the minimal repair below is no defect as such.
    For every `D` that `parse` refuses, every other member of `M` is a
    member of the editor's module at its place below the root class --
    class path, side or `header`, kind and name.
-4. *Linear time*, in counted steps: R's and the parser's.
-5. *The stack*: the editor's stack per level is at most `parse`'s.
+4. *Linear time*, in counted steps: R's and the parser's together, at
+   most `EDITOR_STEPS_PER_TOKEN` (8) per token of the lexer's.
+5. *The stack*: every depth-128 shape of both dialects fits a 1 MiB
+   thread in a debug build, and the editor's stack per level is at most
+   `parse`'s.
 6. *The fixed cases*: the shapes the reviews of 2026-12-17 found and the
    user decided, and the readings the reference's tests pin, each with
    its members written out.
@@ -1228,13 +1255,34 @@ promise, the neighbouring origins, every text one edit of Σ from `D`
 that `parse` accepts (`common/promises.rs`, `members_promised`,
 `neighbouring_origins`; `promises_helpers.rs` holds the helpers to
 hand-written cases). `the_fixed_cases_recover_as_pinned` holds promise 6.
-Promises 4 and 5 are held in full from Task 17.6 on, by the combined
-step bound of R and the parser and by the depth-128 shapes; until then
-`repair/tests.rs`'s `the_pass_is_linear` holds R's part of promise 4,
-`nested_classes_behind_unended_statements_past_the_depth_guard_parse_in_linear_time`
-the editor's time on deep shapes, and
-`a_run_of_unclosed_methods_far_past_the_depth_limit_parses_on_a_small_stack`
-part of promise 5.
+`multi_damage_fuzzing_keeps_decision_16_and_declares_nothing` holds
+promises 1 and 2 beyond a single damage: 2,000 texts a dialect from a
+seed fresh at every run, which the test prints and
+`NS_NEXT_RECOVERY_SEED` repeats, each the well-formed modules' with two
+to five damages -- tokens deleted, tokens of Σ inserted, and a quote, a
+comment's opener, an interpolation's or a character no token begins
+with, after which the lexer refuses the rest -- answered without a panic
+and without a diagnostic that describes a token as the start of a
+member; `degenerate_sources_answer_a_module_and_invent_nothing` holds
+them on sources with no module in them -- nothing, `class` alone, a lone
+closer, openers or closers alone, and 10,000 random tokens.
+`repair/tests.rs`'s `editor_work_per_token_stays_below_the_bound` holds
+promise 4 over every single deletion of a closer in every module of the
+goldens and the corpus and over the adversarial shapes on which
+`the_pass_is_linear` holds R's own steps, 74,757 texts: at most 7.50
+steps per token on a shape and 6.22 on a deletion, below
+`EDITOR_STEPS_PER_TOKEN`, the measured maximum rounded up to a power of
+two; and `recovery.rs`'s `the_editor_parse_is_linear_on_long_damaged_inputs`
+times runs of open methods, of groups and classes left open, and of
+closers no group expects inside members, four times a run taking less
+than eight times as long, which catches work the counted steps do not
+see. `every_depth_128_shape_recovers_on_a_one_mebibyte_stack` holds
+promise 5's 1 MiB, and the figures of rule 7 its comparison;
+`more_than_128_consecutive_unclosed_methods_keep_every_method` and
+`a_keyword_message_of_eight_thousand_parts_keeps_the_members_after_it`
+hold that a run of a thousand open methods keeps every one, one
+diagnostic each, and that a message no budget limits leaves every
+member after it.
 
 **R, the bracket-repair pass** (`parser/repair.rs`). R reads the lexer's
 tokens once, left to right, with a stack of its own and no recursion,
@@ -1362,7 +1410,7 @@ its members by place are the reading the measuring run
 editor's with. No test fails on a disagreement with it.
 Over every single damage of the default domain's 208 modules, 55,975
 damaged texts the reference repairs within its bound of two, the editor's
-members equal the reference's in 44,716 and its edits in 13,203, and of
+members equal the reference's in 44,696 and its edits in 13,203, and of
 the members that differ, 1,125 texts differ only where the reference's
 lie outside the reach; over a sample of 2,000 generated programs (seed
 17, from the directory the `lean` group last wrote, which draws fresh
@@ -1534,21 +1582,35 @@ placements.
    nested pattern literals, and the speculative member parses of rule 1.
    Past it the parser reports one diagnostic and skips to a structural
    token, so hostile input answers diagnostics, never a stack overflow.
-   A nested class inside a method the text left open is the costliest
-   level, each passing through the method's statement and its
-   speculative member parse as well: on x86-64 in a debug build from 7.0
-   to 7.9 KiB of the stack a level, in either dialect and for `parse` and
-   `parse_for_editor` alike, so that 128 such levels fit a 1 MiB thread,
-   taking at most 954 KiB; nested classes, parentheses,
-   blocks, closures, tuples and class headers left open take 3 to 4.2
-   KiB a level (each the smallest thread stack the text parses on,
-   bisected at 128 and 64 levels, in Windows' 64 KiB steps). The frames
+   On x86-64 Windows -- each figure the slope of the smallest thread
+   stack the text parses on, which Windows takes in 64 KiB steps, over
+   every depth from 2 to 128, good to about 0.05 KiB, where the smallest
+   stacks at 128 and 64 levels alone resolve one step between them -- a
+   nested class inside a method the text left open is `parse`'s
+   costliest level, each passing through the method's statement and its
+   speculative member parse as well: 7.7 KiB of the stack a level in a
+   debug build and 7.2 in a release build, in either dialect, so that 128
+   such levels fit a 1 MiB thread, taking at most 961 KiB. The editor
+   reads that text as nested classes, R closing each method before the
+   class after it, at 3.8 KiB a level and 3.7. Every other shape --
+   nested classes, parentheses, blocks, closures, tuples, classes in
+   closed methods and class headers left open, closed or with every
+   closer of their levels removed -- takes from 2.8 to 4.7 KiB a level in
+   either build and either entry. The editor's level is never larger
+   than `parse`'s by more than the measurement resolves, and smaller
+   where R's reading nests less: blocks and closures at 3.5 KiB against
+   4.7 in a release build, and NewspeakNext's class headers left open,
+   which R closes, at none. The frames
    the recursion passes through -- the class's head, its inheritance,
    its body, its sides -- keep what they do before and after it in
    frames of their own, marked `#[inline(never)]` so that the compiler
    does not fold them back, the head, the inheritance and the header's
    group are boxed, and a declaration is built boxed after its sides are
-   read.
+   read. The editor's own work keeps to frames of its own too -- a side
+   or a class side R placed, a method body's opener and closer and a
+   class side's closer in its mode -- and a side R did not place is read
+   by `parse`'s own frame, so that neither entry's level grows for the
+   other's.
 
    A chain of messages, `a b c + d …`, is not guarded: it is built in a
    loop, but each send holds the one before it as its receiver, so the

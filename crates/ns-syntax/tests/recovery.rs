@@ -3578,3 +3578,510 @@ fn the_exhaustive_domains_shapes_keep_the_members_after_them() {
         }
     }
 }
+
+/// Whether any of `diagnostics` is an error.
+fn has_error(diagnostics: &[ns_syntax::Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == ns_syntax::Severity::Error)
+}
+
+/// What breaks decision 16 or promise 2 in the editor's answer for
+/// `text`, if anything: an accepted text answered otherwise than `parse`
+/// answers it or with an error, a refused one without an error, a
+/// declaration whose name the text does not spell, or a diagnostic that
+/// describes a token as "the start of the next member" (issue 314).
+fn editor_breach(text: &str) -> Option<String> {
+    breach_in(text, &ns_syntax::parse_for_editor(text))
+}
+
+/// `editor_breach` of `editor`, the editor's answer for `text`.
+fn breach_in(text: &str, editor: &ns_syntax::EditorParse) -> Option<String> {
+    match ns_syntax::parse(text) {
+        Ok(module) => {
+            if has_error(&editor.diagnostics) {
+                return Some("an error for an accepted text".to_string());
+            }
+            if editor.module != module {
+                return Some("not parse's module for an accepted text".to_string());
+            }
+        }
+        Err(_) => {
+            if !has_error(&editor.diagnostics) {
+                return Some("no error for a refused text".to_string());
+            }
+        }
+    }
+    let invented = common::promises::invented_declarations(text, &editor.module);
+    if !invented.is_empty() {
+        return Some(format!("invented {invented:?}"));
+    }
+    editor
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message.contains("the start of the next member"))
+        .map(|diagnostic| format!("described as a member's start: {}", diagnostic.message))
+}
+
+/// The seed of a test's random texts: `NS_NEXT_RECOVERY_SEED`, which
+/// repeats a run, or the clock's, printed so that a failure can be.
+fn recovery_seed() -> u64 {
+    let seed = std::env::var("NS_NEXT_RECOVERY_SEED")
+        .ok()
+        .map(|seed| seed.parse().expect("NS_NEXT_RECOVERY_SEED is a number"))
+        .unwrap_or_else(|| {
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the clock is past the epoch");
+            u64::try_from(since.as_nanos() % u128::from(u64::MAX)).expect("the seed fits")
+        });
+    println!("seed {seed} (NS_NEXT_RECOVERY_SEED repeats it)");
+    seed
+}
+
+/// A number below `bound` from the generator's `state`.
+fn random_below(state: &mut u64, bound: usize) -> usize {
+    let bound = u64::try_from(bound).expect("a bound fits");
+    usize::try_from(common::domain::split_mix(state) % bound).expect("a number below the bound")
+}
+
+/// A damage the fuzzing makes at a gap of a module's tokens: the token
+/// there deleted, or a spelling inserted before it.
+#[derive(Clone, Copy)]
+enum Damage {
+    Delete,
+    Insert(&'static str),
+}
+
+/// The texts that make the lexer refuse what follows them: a string, a
+/// comment and an interpolation the text never ends, and a character no
+/// token begins with.
+const LEXER_DAMAGES: [&str; 3] = ["'", "(*", "\u{a7}"];
+
+/// `source` with `damages` made at the gaps of its tokens, the end of
+/// input left out: each insertion spaced from its neighbours, a deleted
+/// token replaced by a space, a token deleted twice deleted once.
+fn damaged_text(source: &str, tokens: &[ns_syntax::Token], damages: &[(usize, Damage)]) -> String {
+    let mut damages = damages.to_vec();
+    damages.sort_by_key(|(gap, damage)| (*gap, matches!(damage, Damage::Delete)));
+    let mut text = String::with_capacity(source.len() + 4 * damages.len());
+    let mut written = 0;
+    let mut damages = damages.into_iter().peekable();
+    for gap in 0..=tokens.len() {
+        let start = tokens
+            .get(gap)
+            .map_or(source.len(), |token| token.span.start as usize);
+        text.push_str(&source[written..start]);
+        written = start;
+        let mut deleted = false;
+        while let Some((_, damage)) = damages.next_if(|(damage_gap, _)| *damage_gap == gap) {
+            match damage {
+                Damage::Insert(spelling) => {
+                    text.push(' ');
+                    text.push_str(spelling);
+                    text.push(' ');
+                }
+                Damage::Delete => deleted = true,
+            }
+        }
+        if let Some(token) = tokens.get(gap) {
+            let end = token.span.end as usize;
+            if deleted {
+                text.push(' ');
+            } else {
+                text.push_str(&source[start..end]);
+            }
+            written = end;
+        }
+    }
+    text.push_str(&source[written..]);
+    text
+}
+
+/// Two to five damages at once, of every kind a typed text shows --
+/// tokens deleted, tokens of Σ inserted, and texts that make the lexer
+/// refuse the rest -- over the well-formed modules of both dialects, 2,000
+/// texts each from a fresh seed: the editor answers every one without a
+/// panic, keeps decision 16, declares nothing the text does not, and
+/// never describes a token as the start of a member (issue 314).
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn multi_damage_fuzzing_keeps_decision_16_and_declares_nothing() {
+    const TEXTS_PER_DIALECT: usize = 2_000;
+    let seed = recovery_seed();
+    let mut state = seed;
+    let mut failures = Vec::new();
+    let mut refused = 0;
+    for newspeak_next in [false, true] {
+        let mut modules: Vec<String> = well_formed_modules(newspeak_next)
+            .into_iter()
+            .map(|(_, source)| source)
+            .collect();
+        modules.extend(
+            common::domain::MODULES
+                .iter()
+                .chain(common::domain::CONSTRUCTS.iter())
+                .filter(|module| module.starts_with("NewspeakNext") == newspeak_next)
+                .map(|module| (*module).to_string()),
+        );
+        let lexer_damages: Vec<&'static str> = if newspeak_next {
+            LEXER_DAMAGES.iter().copied().chain(["'\\("]).collect()
+        } else {
+            LEXER_DAMAGES.to_vec()
+        };
+        for _ in 0..TEXTS_PER_DIALECT {
+            let module = &modules[random_below(&mut state, modules.len())];
+            let tokens: Vec<ns_syntax::Token> = ns_syntax::lex(module)
+                .expect("a well-formed module lexes")
+                .into_iter()
+                .filter(|token| token.kind != ns_syntax::TokenKind::EndOfInput)
+                .collect();
+            let count = 2 + random_below(&mut state, 4);
+            let damages: Vec<(usize, Damage)> = (0..count)
+                .map(|_| {
+                    let kind = random_below(&mut state, 8);
+                    let gap = random_below(&mut state, tokens.len() + 1);
+                    if kind < 3 && gap < tokens.len() {
+                        (gap, Damage::Delete)
+                    } else if kind < 7 {
+                        let inserted =
+                            common::reference_repair::Inserted::ALL[random_below(&mut state, 11)];
+                        (gap, Damage::Insert(inserted.spelling()))
+                    } else {
+                        let spelling = lexer_damages[random_below(&mut state, lexer_damages.len())];
+                        (gap, Damage::Insert(spelling))
+                    }
+                })
+                .collect();
+            let text = damaged_text(module, &tokens, &damages);
+            if ns_syntax::parse(&text).is_err() {
+                refused += 1;
+            }
+            let breach = std::panic::catch_unwind(|| editor_breach(&text))
+                .unwrap_or_else(|_| Some("a panic".to_string()));
+            if let Some(breach) = breach {
+                failures.push(format!("{breach}:\n{text}"));
+            }
+        }
+    }
+    println!(
+        "{} texts, {refused} refused, {} breaking a promise",
+        2 * TEXTS_PER_DIALECT,
+        failures.len()
+    );
+    failures.sort_by_key(String::len);
+    for failure in failures.iter().take(20) {
+        println!("{failure}\n");
+    }
+    assert!(
+        failures.is_empty(),
+        "seed {seed}: {} texts break a promise",
+        failures.len()
+    );
+}
+
+/// A shape of Task 17.1's stack measurement nested `depth` levels deep,
+/// with its closers or, `closed` false, with every closer of its levels
+/// removed: nested classes, parentheses, blocks or closures, tuples,
+/// classes each in a method the text leaves open, and class headers left
+/// open.
+fn nested_shape(shape: &str, newspeak_next: bool, depth: usize, closed: bool) -> String {
+    let (head, close) = if newspeak_next {
+        ("NewspeakNext\nclass A {} {\n", "}")
+    } else {
+        ("class A = () (\n", ")")
+    };
+    let in_method = |opener: &str, closer: &str| {
+        let body = format!(
+            "{}1{}",
+            opener.repeat(depth),
+            if closed {
+                closer.repeat(depth)
+            } else {
+                String::new()
+            }
+        );
+        match (newspeak_next, closed) {
+            (true, true) => format!("{head}method m {{ return {body} }}\n}}\n"),
+            (true, false) => format!("{head}method m {{ return {body}\n"),
+            (false, true) => format!("{head}m = ( ^{body} )\n)\n"),
+            (false, false) => format!("{head}m = ( ^{body}\n"),
+        }
+    };
+    let levels = |level: &dyn Fn(usize) -> String| {
+        let mut text = head.to_string();
+        for index in 1..depth {
+            text.push_str(&level(index));
+        }
+        if closed {
+            text.push_str(&format!("{close}\n").repeat(depth));
+        }
+        text
+    };
+    match (shape, newspeak_next) {
+        ("classes", true) => levels(&|index| format!("class B{index} {{}} {{\n")),
+        ("classes", false) => levels(&|index| format!("class B{index} = () (\n")),
+        ("parentheses", _) => in_method("(", ")"),
+        ("blocks", true) | ("tuples", false) => in_method("{", "}"),
+        ("blocks", false) | ("tuples", true) => in_method("[", "]"),
+        ("open methods", true) => levels(&|index| {
+            let closer = if closed { " }" } else { "" };
+            format!("class B{index} {{}} {{ method m {{ return 1{closer}\n")
+        }),
+        ("open methods", false) => levels(&|index| {
+            let closer = if closed { " )" } else { "" };
+            format!("class B{index} = () ( m = ( ^1{closer}\n")
+        }),
+        ("open headers", true) => levels(&|index| format!("class B{index} {{\n")),
+        ("open headers", false) => levels(&|index| format!("class B{index} = (\n")),
+        _ => panic!("no shape {shape}"),
+    }
+}
+
+/// The shapes of `nested_shape`.
+const NESTED_SHAPES: [&str; 6] = [
+    "classes",
+    "parentheses",
+    "blocks",
+    "tuples",
+    "open methods",
+    "open headers",
+];
+
+/// Every shape of Task 17.1's stack measurement, 128 levels deep, closed
+/// and with every closer of its levels removed, in both dialects: the
+/// editor answers each on a thread of 1 MiB, keeping decision 16 -- held
+/// to `parse`'s answer on the test's own thread -- and declaring nothing
+/// the text does not (promise 5; the stack per level of each, `parse`'s
+/// beside the editor's, is in `docs/design/frontend.md`, "Recovery",
+/// rule 7).
+// spec: syntax.nesting-limit
+#[test]
+fn every_depth_128_shape_recovers_on_a_one_mebibyte_stack() {
+    const STACK_BYTES: usize = 1 << 20;
+    for shape in NESTED_SHAPES {
+        for newspeak_next in [false, true] {
+            for closed in [true, false] {
+                let text = nested_shape(shape, newspeak_next, 128, closed);
+                let editor = std::thread::Builder::new()
+                    .stack_size(STACK_BYTES)
+                    .spawn({
+                        let text = text.clone();
+                        move || ns_syntax::parse_for_editor(&text)
+                    })
+                    .expect("spawn the parsing thread")
+                    .join()
+                    .expect("the editor answers on 1 MiB");
+                assert_eq!(
+                    breach_in(&text, &editor),
+                    None,
+                    "{shape}, NewspeakNext {newspeak_next}, closed {closed}"
+                );
+            }
+        }
+    }
+}
+
+/// A run of 1,000 methods the text leaves open, eight times the depth
+/// guard, before the side's closer: every method is kept, one diagnostic
+/// each, in both dialects (issue 311). The repair pass closes each body
+/// before the certain head after it, so nothing nests as deep as the run.
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn more_than_128_consecutive_unclosed_methods_keep_every_method() {
+    const METHODS: usize = 1_000;
+    for newspeak_next in [false, true] {
+        let methods: String = (0..METHODS)
+            .map(|index| {
+                if newspeak_next {
+                    format!("  method open{index} {{ return {index}\n")
+                } else {
+                    format!("  open{index} = ( ^{index}\n")
+                }
+            })
+            .collect();
+        let source = if newspeak_next {
+            format!("NewspeakNext\nclass A {{}} {{\n{methods}}} : {{}}\n")
+        } else {
+            format!("class A = () (\n{methods}) : ()\n")
+        };
+        let (module, messages) = recovered(&source);
+        let names = method_names(&module.root_class.instance_side);
+        let expected: Vec<String> = (0..METHODS).map(|index| format!("open{index}")).collect();
+        assert_eq!(names, expected, "NewspeakNext {newspeak_next}");
+        assert_eq!(
+            messages.len(),
+            METHODS,
+            "NewspeakNext {newspeak_next}: {:?}",
+            &messages[..messages.len().min(5)]
+        );
+    }
+}
+
+/// A keyword message of 8,000 parts holding an error, before a method the
+/// text leaves open, a statement between members and a method after it:
+/// every member is kept, the class side's too (issue 312). The editor's
+/// work has no budget the message could spend, and its skip at a side's
+/// level stops at every member R placed.
+// spec: syntax.method
+// spec: syntax.expression
+// spec: syntax.next.method
+#[test]
+fn a_keyword_message_of_eight_thousand_parts_keeps_the_members_after_it() {
+    let parts = "at: 1 ".repeat(8_000);
+    for newspeak_next in [false, true] {
+        let source = if newspeak_next {
+            formatdoc! {"
+                NewspeakNext
+                class A {{}} {{
+                  method m {{ return x {parts}+ }}
+                  method open {{ return 1
+                  method after {{ return 2 }}
+                  junk junk.
+                  method last {{ return 3 }}
+                }} : {{
+                  method k {{ return 4 }}
+                }}
+            "}
+        } else {
+            formatdoc! {"
+                class A = () (
+                  m = ( ^x {parts}+ )
+                  open = ( ^1
+                  after = ( ^2 )
+                  junk junk.
+                  last = ( ^3 )
+                ) : (
+                  k = ( ^4 )
+                )
+            "}
+        };
+        let (module, messages) = recovered(&source);
+        let root = &module.root_class;
+        assert_eq!(
+            method_names(&root.instance_side),
+            ["m", "open", "after", "last"],
+            "NewspeakNext {newspeak_next}: {messages:?}"
+        );
+        let class_side = root.class_side.as_ref().expect("the class side is kept");
+        assert_eq!(method_names(class_side), ["k"], "{messages:?}");
+        assert_eq!(editor_breach(&source), None);
+    }
+}
+
+/// Sources with no module in them, or junk only -- nothing, `class`
+/// alone, a lone closer, openers or closers only, and 10,000 random
+/// tokens, in both dialects: the editor answers a module, with an error,
+/// declaring nothing the text does not.
+// spec: syntax.compilation-unit
+// spec: syntax.class-declaration
+#[test]
+fn degenerate_sources_answer_a_module_and_invent_nothing() {
+    const VOCABULARY: [&str; 34] = [
+        "class", "A", "B", "=", "(", ")", "[", "]", "{", "}", "|", "||", ".", "^", ":", "::", "x",
+        "foo:", "1", "'s'", "+", "<", ">", "#sym", "lazy", "public", "private", "method", "return",
+        "->", "extends", ";", "::=", "object",
+    ];
+    let mut state = recovery_seed();
+    let random: Vec<String> = (0..2)
+        .map(|_| {
+            (0..10_000)
+                .map(|_| VOCABULARY[random_below(&mut state, VOCABULARY.len())])
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let bodies: Vec<&str> = ["", "class", "}", ")", "( ( (", ") ) )"]
+        .into_iter()
+        .chain(random.iter().map(String::as_str))
+        .collect();
+    for language_id in ["", "NewspeakNext\n"] {
+        for body in &bodies {
+            let source = format!("{language_id}{body}");
+            let editor = ns_syntax::parse_for_editor(&source);
+            assert!(ns_syntax::parse(&source).is_err(), "{source}");
+            assert!(has_error(&editor.diagnostics), "{source}");
+            let invented = common::promises::invented_declarations(&source, &editor.module);
+            assert!(invented.is_empty(), "{invented:?}: {source}");
+        }
+    }
+}
+
+/// Long damaged inputs -- runs of methods the text leaves open, of groups
+/// left open, of classes left open and of closers no group expects inside
+/// members -- in both dialects: the editor's parse of four times the run
+/// takes less than eight times as long, each at a length whose parse takes
+/// at least 20 ms in the build it runs in, a debug build included.
+// spec: syntax.method
+// spec: syntax.next.method
+// spec: syntax.nesting-limit
+#[test]
+fn the_editor_parse_is_linear_on_long_damaged_inputs() {
+    fn run(shape: usize, newspeak_next: bool, length: usize) -> String {
+        let unit = |index: usize| match (shape, newspeak_next) {
+            (0, false) => format!("m{index} = ( ^1\n"),
+            (0, true) => format!("method m{index} {{ return 1\n"),
+            (1, _) => "( [ ".to_string(),
+            (2, false) => format!("class B{index} = () (\n"),
+            (2, true) => format!("class B{index} {{}} {{\n"),
+            (3, false) => format!("m{index} = ( ^x ] )\n"),
+            (3, true) => format!("method m{index} {{ return x ) }}\n"),
+            _ => panic!("no shape {shape}"),
+        };
+        let head = match (shape, newspeak_next) {
+            (1, false) => "class A = () (\nm = ( ^",
+            (1, true) => "NewspeakNext\nclass A {} {\nmethod m { return ",
+            (_, false) => "class A = () (\n",
+            (_, true) => "NewspeakNext\nclass A {} {\n",
+        };
+        let mut text = head.to_string();
+        for index in 0..length {
+            text.push_str(&unit(index));
+        }
+        text
+    }
+    /// The fastest of three editor parses of `text`, so that a pause of
+    /// the machine's does not decide.
+    fn timed(text: &str) -> std::time::Duration {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                drop(ns_syntax::parse_for_editor(text));
+                start.elapsed()
+            })
+            .min()
+            .expect("three runs")
+    }
+    let measured = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut measured = Vec::new();
+            for shape in 0..4 {
+                for newspeak_next in [false, true] {
+                    let mut length = 64;
+                    let mut short = timed(&run(shape, newspeak_next, length));
+                    while short < std::time::Duration::from_millis(20) {
+                        length *= 2;
+                        short = timed(&run(shape, newspeak_next, length));
+                    }
+                    let long = timed(&run(shape, newspeak_next, 4 * length));
+                    measured.push((shape, newspeak_next, length, short, long));
+                }
+            }
+            measured
+        })
+        .expect("spawn the timing thread")
+        .join()
+        .expect("the timing thread ends");
+    for (shape, newspeak_next, length, short, long) in measured {
+        println!(
+            "shape {shape}, NewspeakNext {newspeak_next}: {length} {short:?}, four times {long:?}"
+        );
+        assert!(
+            long < short * 8,
+            "shape {shape}, NewspeakNext {newspeak_next}: {length} {short:?}, four times {long:?}"
+        );
+    }
+}

@@ -209,8 +209,9 @@ impl<'a> Parser<'a> {
     /// statement's first token: there is no statement.
     fn parse_statement(&mut self) -> Option<Expression> {
         // The editor's mode reads R's tokens within its placements and
-        // never looks at a statement again (`Parser::reading_repaired_stream`).
-        if self.in_editor_mode() {
+        // never looks at a statement again (`Parser::reading_repaired_stream`),
+        // nor does its first read (`Parser::without_relook`).
+        if self.reads_without_relook() {
             return Some(self.parse_expression());
         }
         let checkpoint = self.checkpoint();
@@ -845,34 +846,15 @@ impl<'a> Parser<'a> {
         );
         let editor_group = self.in_editor_mode() && open.is_some();
         if editor_group {
-            self.opened(brackets.body.close);
-            if let Some(end) = placed {
-                self.push_group_bound(end);
-            }
+            self.open_editor_method_body(placed);
         }
         let body = self.with_closer_rule(self.dialect.bracket_rule("syntax.method"), |parser| {
             parser.parse_code_body()
         });
-        if editor_group && placed.is_some() {
-            self.pop_bound();
-        }
         let close = if !self.in_editor_mode() {
             self.close_method_body()
         } else if editor_group {
-            let close = self.repair_closer(
-                brackets.body.close,
-                self.dialect.bracket_rule("syntax.method"),
-                &|found| {
-                    format!(
-                        "expected `{}` to end the method body, found {found}",
-                        brackets.body.close_text
-                    )
-                },
-                &[],
-                false,
-            );
-            self.closed();
-            close
+            self.close_editor_method_body(placed.is_some())
         } else {
             None
         };
@@ -890,6 +872,44 @@ impl<'a> Parser<'a> {
             comments: Vec::new(),
             span: start.merge(end),
         })
+    }
+
+    /// In the editor's mode, a method body's opener taken: its closer
+    /// expected, and the group R placed ending at `placed` bounding the
+    /// body. A frame of its own, so that the method's frame, which every
+    /// level of nested members recurses through, does not grow for it.
+    #[inline(never)]
+    fn open_editor_method_body(&mut self, placed: Option<usize>) {
+        self.opened(self.dialect.brackets().body.close);
+        if let Some(end) = placed {
+            self.push_group_bound(end);
+        }
+    }
+
+    /// In the editor's mode, a method body's closer after its code body:
+    /// the bound of the group R placed popped where `placed` says there
+    /// was one, then the closer taken or repaired. A frame of its own, as
+    /// `open_editor_method_body` is.
+    #[inline(never)]
+    fn close_editor_method_body(&mut self, placed: bool) -> Option<Token> {
+        if placed {
+            self.pop_bound();
+        }
+        let body = self.dialect.brackets().body;
+        let close = self.repair_closer(
+            body.close,
+            self.dialect.bracket_rule("syntax.method"),
+            &|found| {
+                format!(
+                    "expected `{}` to end the method body, found {found}",
+                    body.close_text
+                )
+            },
+            &[],
+            false,
+        );
+        self.closed();
+        close
     }
 
     /// A method body's `)` (`}` in NewspeakNext). When it is missing and a
@@ -1772,10 +1792,14 @@ impl<'a> Parser<'a> {
         }
         let placed = self.placed_group_end();
         let open = self.bump();
-        let members = if self.in_editor_mode() {
-            self.parse_side_body_for_editor(placed)
-        } else {
-            self.parse_side_body()
+        // The editor's mode expects the side's closer; a side R did not
+        // place -- an object literal's, or any in a source `parse`
+        // accepts -- is read as `parse` reads it, so that a level of nested
+        // classes takes no more stack in the editor than in `parse`.
+        self.opened(self.dialect.brackets().body.close);
+        let members = match placed {
+            Some(end) => self.parse_placed_side_body(end),
+            None => self.parse_side_body(),
         };
         self.finish_class_sides(header, open, members)
     }
@@ -1981,21 +2005,17 @@ impl<'a> Parser<'a> {
             };
             let open = self.expect(body.open, self.dialect.bracket_rule("syntax.class-side"));
             let editor_group = self.in_editor_mode() && open.is_some();
-            let mut side = if editor_group {
-                self.parse_class_side_body_for_editor(placed)
-            } else {
-                self.parse_class_side_body()
+            if editor_group {
+                self.opened(body.close);
+            }
+            // A class side R did not place is read as `parse` reads it,
+            // as `parse_class_sides` reads an instance side.
+            let mut side = match placed {
+                Some(end) => self.parse_placed_class_side_body(end),
+                None => self.parse_class_side_body(),
             };
             let close = if editor_group {
-                let close = self.repair_closer(
-                    body.close,
-                    self.dialect.bracket_rule("syntax.class-side"),
-                    &|found| format!("expected {:?}, found {found}", body.close),
-                    &[],
-                    false,
-                );
-                self.closed();
-                close
+                self.close_editor_class_side()
             } else {
                 self.expect(body.close, self.dialect.bracket_rule("syntax.class-side"))
             };
@@ -2314,6 +2334,7 @@ impl<'a> Parser<'a> {
     /// `( classDecl | lazySlotDecl | methodDecl )*`. Returns the members in
     /// source order. A `| .. |` slot section, a bare initializer expression or a
     /// class comment here is malformed (those belong to G1).
+    #[inline(never)]
     fn parse_side_body(&mut self) -> Vec<Member> {
         let mut members = Vec::new();
         let close = self.dialect.brackets().body.close;
@@ -2418,18 +2439,14 @@ impl<'a> Parser<'a> {
         members
     }
 
-    /// The instance side's members in the editor's mode, its opener
-    /// consumed: where R placed the side, ending at `placed`, its content
-    /// is read with its closer as the end of input and each placed member
-    /// with the end of its reach as the end of input; an object literal's
-    /// side, which R does not place, is read as `parse` reads it. The
-    /// side's closer is left to `finish_class_sides`.
-    fn parse_side_body_for_editor(&mut self, placed: Option<usize>) -> Vec<Member> {
-        let close = self.dialect.brackets().body.close;
-        self.opened(close);
-        let Some(end) = placed else {
-            return self.parse_side_body();
-        };
+    /// The members of an instance side R placed, ending at `end`, in the
+    /// editor's mode, its opener consumed and its closer expected: its
+    /// content is read with its closer as the end of input and each placed
+    /// member with the end of its reach as the end of input. The side's
+    /// closer is left to `finish_class_sides`. A frame of its own, as
+    /// `parse_side_body`'s is.
+    #[inline(never)]
+    fn parse_placed_side_body(&mut self, end: usize) -> Vec<Member> {
         self.push_bound(end);
         let rule = self.dialect.bracket_rule("syntax.instance-side");
         let mut members = Vec::new();
@@ -2483,15 +2500,29 @@ impl<'a> Parser<'a> {
         members
     }
 
-    /// The class side's body in the editor's mode, its opener consumed
-    /// and its open closer recorded, as `parse_side_body_for_editor` reads
-    /// an instance side: a class side holds methods only.
-    fn parse_class_side_body_for_editor(&mut self, placed: Option<usize>) -> ClassBody {
+    /// In the editor's mode, a class side's closer after its body, taken
+    /// or repaired. A frame of its own, so that `parse_class_side`'s does
+    /// not grow for it.
+    #[inline(never)]
+    fn close_editor_class_side(&mut self) -> Option<Token> {
         let close = self.dialect.brackets().body.close;
-        self.opened(close);
-        let Some(end) = placed else {
-            return self.parse_class_side_body();
-        };
+        let token = self.repair_closer(
+            close,
+            self.dialect.bracket_rule("syntax.class-side"),
+            &|found| format!("expected {close:?}, found {found}"),
+            &[],
+            false,
+        );
+        self.closed();
+        token
+    }
+
+    /// The body of a class side R placed, ending at `end`, in the editor's
+    /// mode, its opener consumed and its closer expected, as
+    /// `parse_placed_side_body` reads an instance side: a class side holds
+    /// methods only.
+    #[inline(never)]
+    fn parse_placed_class_side_body(&mut self, end: usize) -> ClassBody {
         let start = self.current().span;
         self.push_bound(end);
         let rule = self.dialect.bracket_rule("syntax.class-side");
@@ -2561,6 +2592,7 @@ impl<'a> Parser<'a> {
     /// **G3** — `classSideDecl` body (`NewspeakGrammar.ns:200`):
     /// `methodDecl*`. Methods only; the header's slots and initializer
     /// expressions stay empty.
+    #[inline(never)]
     fn parse_class_side_body(&mut self) -> ClassBody {
         let start = self.current().span;
         let mut members = Vec::new();
@@ -2807,7 +2839,7 @@ impl<'a> Parser<'a> {
     /// reads: R placed every member, and the next one's first token reads
     /// as the end of input.
     pub(super) fn at_member_start(&mut self) -> bool {
-        if self.in_editor_mode() {
+        if self.reads_without_relook() {
             return false;
         }
         self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head()
@@ -2823,10 +2855,11 @@ impl<'a> Parser<'a> {
     pub(super) fn skip_balanced(&mut self, stops: &[TokenKind]) -> bool {
         let start = self.position;
         let mut expected_closers: Vec<TokenKind> = Vec::new();
-        let editor = self.in_editor_mode();
+        let without_relook = self.reads_without_relook();
         loop {
             let kind = self.peek();
-            if kind == TokenKind::EndOfInput || (!editor && self.recovery_at_member_start()) {
+            if kind == TokenKind::EndOfInput || (!without_relook && self.recovery_at_member_start())
+            {
                 break;
             }
             match kind {
