@@ -1,1 +1,1 @@
-NewspeakNext class A {} { method m { ^4_0r1 } }
+NewspeakNext class A {} { method m { return 4_0r1 } }

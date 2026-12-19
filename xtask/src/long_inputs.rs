@@ -165,7 +165,7 @@ fn in_next_method(body: &str) -> String {
 /// A method of a NewspeakNext module whose parameter's type is
 /// `type_text`.
 fn next_typed_parameter(type_text: &str) -> String {
-    format!("{NEXT_HEADER}class A {{}} {{ method m: p <{type_text}> {{ ^p }} }}\n")
+    format!("{NEXT_HEADER}class A {{}} {{ method m: p <{type_text}> {{ return p }} }}\n")
 }
 
 /// How deep the deepest interpolation of the grammar's inputs nests: the
@@ -201,7 +201,7 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
         },
         GrammarInput {
             name: "chain-newspeaknext.ns".to_string(),
-            text: in_next_method(&chain),
+            text: in_next_method(&chain.replacen('^', "return ", 1)),
             accepted: true,
         },
     ];
@@ -242,7 +242,7 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
         }),
         ("interpolations-newspeaknext", 1, &|count| {
             in_next_method(&format!(
-                "^{}x{}",
+                "return {}x{}",
                 INTERPOLATION_HEAD.repeat(count),
                 INTERPOLATION_TAIL.repeat(count)
             ))
@@ -259,10 +259,18 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
             )
         }),
         ("closures-newspeaknext", 1, &|count| {
-            in_next_method(&format!("^{}1{}", "{".repeat(count), "}".repeat(count)))
+            in_next_method(&format!(
+                "return {}1{}",
+                "{".repeat(count),
+                "}".repeat(count)
+            ))
         }),
         ("tuples-newspeaknext", 1, &|count| {
-            in_next_method(&format!("^{}1{}", "[".repeat(count), "]".repeat(count)))
+            in_next_method(&format!(
+                "return {}1{}",
+                "[".repeat(count),
+                "]".repeat(count)
+            ))
         }),
         ("block-types-newspeaknext", 0, &|count| {
             next_typed_parameter(&format!("{}A{}", "{".repeat(count), "}".repeat(count)))
@@ -287,7 +295,7 @@ pub fn grammar_inputs() -> Vec<GrammarInput> {
     inputs.push(GrammarInput {
         name: format!("interpolations-newspeaknext-{DEEP_INTERPOLATIONS}.ns"),
         text: in_next_method(&format!(
-            "^{}x{}",
+            "return {}x{}",
             INTERPOLATION_HEAD.repeat(DEEP_INTERPOLATIONS),
             INTERPOLATION_TAIL.repeat(DEEP_INTERPOLATIONS)
         )),

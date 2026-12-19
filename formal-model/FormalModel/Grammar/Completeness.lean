@@ -1997,9 +1997,9 @@ section Parse
 none. -/
 theorem firstConditionWalk_unrefused (pending : List DerivationForest)
     (best : Option (Nat × RefusalRule)) (isNone : best = none)
-    (unrefused : ∀ forest ∈ pending, forest.unrefusedNodes = true) :
-    firstConditionWalk pending best = none := by
-  fun_induction firstConditionWalk pending best with
+    (unrefused : ∀ forest ∈ pending, forest.unrefusedNodes dialect = true) :
+    firstConditionWalk dialect pending best = none := by
+  fun_induction firstConditionWalk dialect pending best with
   | case1 best => exact isNone
   | case2 later best inductionHypothesis =>
     exact inductionHypothesis isNone fun forest member =>
@@ -2029,13 +2029,13 @@ mutual
 
 /-- A tree that breaks no condition breaks none by a node of its own. -/
 theorem DerivationTree.unrefusedNodes_of_unrefused :
-    (tree : DerivationTree) → (∀ refusal, ¬ Refuses tree refusal) → tree.unrefusedNodes = true
+    (tree : DerivationTree) → (∀ refusal, ¬ Refuses dialect tree refusal) → tree.unrefusedNodes dialect = true
   | .leaf _, _ => rfl
   | .node nonterminal alternative children, unrefused => by
     simp only [DerivationTree.unrefusedNodes, Bool.and_eq_true, List.isEmpty_iff]
     refine ⟨?_, DerivationForest.unrefusedNodes_of_unrefused children
       fun refusal refused => unrefused refusal (.within refused)⟩
-    cases rules : localRefusals nonterminal alternative children with
+    cases rules : localRefusals dialect nonterminal alternative children with
     | nil => rfl
     | cons rule _ =>
       exact absurd (.here (rules ▸ List.mem_cons_self ..)) (unrefused ⟨rule⟩)
@@ -2043,8 +2043,8 @@ theorem DerivationTree.unrefusedNodes_of_unrefused :
 /-- A forest that breaks no condition breaks none by a node of its
 own. -/
 theorem DerivationForest.unrefusedNodes_of_unrefused :
-    (children : DerivationForest) → (∀ refusal, ¬ RefusesAmong children refusal) →
-      children.unrefusedNodes = true
+    (children : DerivationForest) → (∀ refusal, ¬ RefusesAmong dialect children refusal) →
+      children.unrefusedNodes dialect = true
   | .nil, _ => rfl
   | .cons head tail, unrefused => by
     simp only [DerivationForest.unrefusedNodes, Bool.and_eq_true]
@@ -2057,8 +2057,8 @@ end
 
 /-- A well-formed tree has no first condition, and nests within the
 limit. -/
-theorem WellFormed.firstCondition_none {tree : DerivationTree} (wellFormed : WellFormed tree) :
-    firstCondition tree = none ∧ nestingDepth tree ≤ nestingLimit := by
+theorem WellFormed.firstCondition_none {tree : DerivationTree} (wellFormed : WellFormed dialect tree) :
+    firstCondition dialect tree = none ∧ nestingDepth tree ≤ nestingLimit := by
   cases wellFormed with
   | intro unrefused =>
     refine ⟨?_, Nat.le_of_not_lt fun deep => unrefused _ (.tooDeep deep)⟩

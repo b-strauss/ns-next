@@ -62,6 +62,13 @@ object NewspeakTokenTypes {
      */
     @JvmField val DOC_COMMENT = NewspeakTokenType("DocComment", null)
 
-    /** `newspeak-spec.pdf` §4.1, as `crates/ns-syntax/src/parser/mod.rs`'s `RESERVED_WORDS`. */
+    /** `newspeak-spec.pdf` §4.1, as `crates/ns-syntax/src/parser/mod.rs`'s `reserved_words`. */
     val RESERVED_WORDS: Set<String> = setOf("self", "super", "outer", "true", "false", "nil")
+
+    /** NewspeakNext's, the six and `return` (`lex.next.reserved-words`). */
+    private val NEXT_RESERVED_WORDS: Set<String> = RESERVED_WORDS + "return"
+
+    /** The words reserved in [dialect], as `crates/ns-syntax/src/parser/mod.rs`'s `reserved_words`. */
+    fun reservedWords(dialect: NewspeakDialect): Set<String> =
+        if (dialect == NewspeakDialect.NEWSPEAK_NEXT) NEXT_RESERVED_WORDS else RESERVED_WORDS
 }

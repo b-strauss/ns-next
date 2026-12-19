@@ -1407,7 +1407,7 @@ theorem parse_evaluates {dialect : Dialect} {start : Nonterminal} {tokens : List
     {tree : DerivationTree} {rest : List GrammarToken}
     (accepted : parse dialect start tokens = .success tree rest) :
     ∃ last restPosition, rest = [last] ∧ last.kind = .endOfInput ∧
-      restPosition.input tokens.toArray = [last] ∧ firstCondition tree = none ∧
+      restPosition.input tokens.toArray = [last] ∧ firstCondition dialect tree = none ∧
       EvaluatesNode (grammarTable dialect) tokens.toArray dialect start ⟨[], 0⟩ 0
         (.success tree restPosition) := by
   have evaluated := parseNonterminal_evaluates dialect start tokens
@@ -1426,7 +1426,7 @@ theorem parse_evaluates {dialect : Dialect} {start : Nonterminal} {tokens : List
     · dsimp only at accepted
       by_cases isEnd : (last.kind == .endOfInput) = true
       · rw [ite_eq_left isEnd] at accepted
-        cases noCondition : firstCondition parsedTree with
+        cases noCondition : firstCondition dialect parsedTree with
         | some rule => rw [noCondition] at accepted; cases accepted
         | none =>
           rw [noCondition] at accepted

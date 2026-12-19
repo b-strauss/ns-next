@@ -76,6 +76,8 @@ inductive LeafFits : Terminal → Fragment → Prop where
   | expectedBar (text : String) : LeafFits .expectedBar (.token .bar text)
   | nameButNotWith {kind : TokenKind} (text : String) (isName : NameKind kind) :
       LeafFits .nameButNotWith (.token kind text)
+  | nameButNotReservedNext {kind : TokenKind} (text : String) (isName : NameKind kind) :
+      LeafFits .nameButNotReservedNext (.token kind text)
 
 /-- What a derived node of `nonterminal` means: the fragment of its
 shape, which the nodes above it read it as. The object literal's node,
@@ -181,6 +183,10 @@ inductive Fits : Nonterminal → Fragment → Prop where
   | unaryMessage (message : MessageSend) : Fits .unaryMessage (.message message)
   | binaryMessage (message : MessageSend) : Fits .binaryMessage (.message message)
   | keywordMessage (message : MessageSend) : Fits .keywordMessage (.message message)
+  | implicitKeywordMessage (message : MessageSend) :
+      Fits .implicitKeywordMessage (.message message)
+  | implicitGenericKeyword (name : String) (typeArguments : List TypeExpression) :
+      Fits .implicitGenericKeyword (.genericKeyword name typeArguments)
   | binaryOperator (text : String) : Fits .binaryOperator (.text text)
   | doubleBarSelector (text : String) : Fits .doubleBarSelector (.text text)
   | specialToken (text : String) : Fits .specialToken (.text text)
@@ -253,9 +259,10 @@ theorem Matches.leafFits {terminal : Terminal} {input after : List GrammarToken}
       simp only [Terminal.accepts, beq_iff_eq] at accepted
       rw [accepted]
       exact .kind _ _
-    | name | nameButNotReserved | nameButNotWith =>
+    | name | nameButNotReserved | nameButNotWith | nameButNotReservedNext =>
       simp only [Terminal.accepts, TokenCondition.isNameButNotReserved,
-        TokenCondition.isNameButNotWith, TokenCondition.isName,
+        TokenCondition.isNameButNotWith, TokenCondition.isNameButNotReservedNext,
+        TokenCondition.isName,
         Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at accepted
       first
         | (rcases accepted with ((((kind | kind) | kind) | kind) | kind) <;> rw [kind] <;>
@@ -802,6 +809,43 @@ theorem fits_genericKeywordMessage {fragments : List Fragment}
     simp [keywordGroups_expression, empty, keywordArgument_expression, Function.comp_def, equal]
     constructor
 
+/-- A keyword message sent to the implicit receiver in NewspeakNext
+reads as a keyword message does. -/
+theorem fits_implicitKeywordMessagePlain {fragments : List Fragment}
+    (matched : FragmentsMatch ([.optional [.token .eventualSendOperator]] ++ Item.keywordPart ++
+      [.many Item.keywordPart]) fragments) :
+    Fits .implicitKeywordMessage (buildNode reading .implicitKeywordMessage 1 fragments) := by
+  have fits := fits_keywordMessage (reading := reading) matched
+  have same :
+      buildNode reading .implicitKeywordMessage 1 fragments =
+        buildNode reading .keywordMessage 1 fragments :=
+    rfl
+  rw [same]
+  generalize buildNode reading .keywordMessage 1 fragments = fragment at fits ⊢
+  cases fits
+  constructor
+
+/-- A generic keyword message sent to the implicit receiver in
+NewspeakNext reads as a generic keyword message does. -/
+theorem fits_implicitKeywordMessageGeneric {fragments : List Fragment}
+    (matched : FragmentsMatch [.optional [.token .eventualSendOperator],
+      .rule .implicitGenericKeyword, .rule .keywordArgument,
+      .many [.token .keyword, .rule .keywordArgument]] fragments) :
+    Fits .implicitKeywordMessage (buildNode reading .implicitKeywordMessage 0 fragments) := by
+  invert_fragments
+  all_goals
+    have runs : ∀ run ∈ ‹List (List Fragment)›, KeywordRun run := by
+      intro run member
+      have matched := ‹∀ run ∈ _, FragmentsMatch _ run› run member
+      invert_fragments
+      exact ⟨_, _, [], rfl, by simp⟩
+    obtain ⟨empty, -⟩ := keywordGroups_runs runs
+    obtain ⟨arguments, equal⟩ := keywordArguments_some runs
+    simp only [buildNode, readNode, readGenericKeywordMessage, afterEventual, beginsEventual,
+      Fragment.isToken, Fragment.tokenText?, List.append_nil, List.cons_append, List.nil_append]
+    simp [keywordGroups_expression, empty, keywordArgument_expression, Function.comp_def, equal]
+    constructor
+
 /-- A superclass clause's keyword message reads as a keyword message
 does, with no `<-:` before it. -/
 theorem fits_messageKeyword {fragments : List Fragment}
@@ -957,6 +1001,10 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     exact fits_of_build (fun _ matched => fits_keywordMessage matched) ‹_›
   case genericKeywordMessage =>
     exact fits_of_build (fun _ matched => fits_genericKeywordMessage matched) ‹_›
+  case implicitKeywordMessagePlain =>
+    exact fits_of_build (fun _ matched => fits_implicitKeywordMessagePlain matched) ‹_›
+  case implicitKeywordMessageGeneric =>
+    exact fits_of_build (fun _ matched => fits_implicitKeywordMessageGeneric matched) ‹_›
   case messageKeyword =>
     exact fits_of_build (fun _ matched => fits_messageKeyword matched) ‹_›
   case messageGeneric =>

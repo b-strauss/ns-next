@@ -243,6 +243,9 @@ inductive RefusalRule where
   /-- `lex.next.string.interpolation`: in NewspeakNext, an interpolation
   that the end of the text reaches before its closing `)`. -/
   | nextStringInterpolation
+  /-- `lex.next.caret-refused`: in NewspeakNext, a `^`, which begins no
+  token there. -/
+  | nextCaretRefused
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -264,6 +267,7 @@ reports a lexer diagnostic under. -/
 -- spec: lex.next.string.raw
 -- spec: lex.next.string.raw.multi-line
 -- spec: lex.next.string.interpolation
+-- spec: lex.next.caret-refused
 def RefusalRule.identifier : RefusalRule → String
   | .source => "lex.source"
   | .blockComment => "lex.comment.block"
@@ -282,6 +286,7 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextStringRaw => "lex.next.string.raw"
   | .nextStringRawMultiLine => "lex.next.string.raw.multi-line"
   | .nextStringInterpolation => "lex.next.string.interpolation"
+  | .nextCaretRefused => "lex.next.caret-refused"
 
 /-- No two rules share an identifier, so a refusal's identifier names
 its rule. -/
@@ -323,6 +328,17 @@ when it is lexed as an identifier. -/
 -- spec: lex.unreserved-words
 def wordToken (word : String) : Option TokenKind :=
   (wordsWithTokens.find? (fun entry => entry.fst == word)).map Prod.snd
+
+/-- The words NewspeakNext reserves beside the six, its table
+`next-reserved-words`: `return`, lexed as an identifier as they are. -/
+-- spec: lex.next.reserved-words
+def nextReservedWords : List String := ["return"]
+
+/-- `return` has no token of its own and is none of the six. -/
+-- spec: lex.next.reserved-words
+theorem next_reserved_words_have_no_token :
+    nextReservedWords.all (fun word => wordToken word == none && !isReservedWord word) = true := by
+  decide
 
 -- spec: lex.reserved-words
 theorem self_is_reserved : isReservedWord "self" = true := by decide

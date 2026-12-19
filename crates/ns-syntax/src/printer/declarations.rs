@@ -170,7 +170,7 @@ fn class_header(dialect: Dialect, class: &ClassDeclaration, tokens: &mut OwnToke
     let mut tail = Vec::new();
     if let Some(return_type) = &class.factory_return_type {
         tail.push(tokens.next());
-        tail.push(text(" ^"));
+        tail.push(text(return_arrow(dialect)));
         tail.push(types::annotation(dialect, return_type, tokens, ""));
     }
     if let Some(where_clause) = &class.factory_where_clause {
@@ -462,7 +462,7 @@ fn member(dialect: Dialect, member: &Member) -> Document {
 }
 
 /// `[access] pattern [^<Type>] = (` on one line when it fits, `[access]
-/// method pattern … {` in NewspeakNext, the word after the access
+/// method pattern [-> <Type>] {` in NewspeakNext, the word after the access
 /// modifier and no `=` (`r[syntax.next.method]`); otherwise every keyword
 /// after the first on its own continuation line.
 fn method_declaration(dialect: Dialect, method: &MethodDeclaration) -> Document {
@@ -499,7 +499,7 @@ fn method_declaration(dialect: Dialect, method: &MethodDeclaration) -> Document 
     let mut tail = Vec::new();
     if let Some(return_type) = &method.return_type {
         tail.push(tokens.next());
-        tail.push(text(" ^"));
+        tail.push(text(return_arrow(dialect)));
         tail.push(types::annotation(dialect, return_type, &mut tokens, ""));
     }
     if let Some(where_clause) = &method.where_clause {
@@ -802,5 +802,14 @@ fn access_word(access: AccessModifier) -> &'static str {
         AccessModifier::Public => "public",
         AccessModifier::Protected => "protected",
         AccessModifier::Private => "private",
+    }
+}
+
+/// What stands before a return type: Newspeak3's ` ^`, touching the
+/// type, and NewspeakNext's arrow, ` -> ` (`r[syntax.next.return-type]`).
+fn return_arrow(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::Newspeak3 => " ^",
+        Dialect::NewspeakNext => " -> ",
     }
 }

@@ -1367,6 +1367,12 @@ def readNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
   | .clauseKeywordArgument, _ => do return .expression (← keywordArgument children)
   | .keywordMessage, 0 => do return .message (← (← children.head?).message?)
   | .keywordMessage, _ => readKeywordMessage children
+  | .implicitKeywordMessage, 0 => readGenericKeywordMessage children
+  | .implicitKeywordMessage, _ => readKeywordMessage children
+  | .implicitGenericKeyword, _ =>
+    match children with
+    | name :: arguments :: _ => do return .genericKeyword (← name.name?) (← arguments.types?)
+    | _ => none
   | .binaryOperator, 5 => do return .text (← (← children.head?).text?)
   | .binaryOperator, _ => do return .text (← (← children.head?).anyText?)
   | .doubleBarSelector, _ =>

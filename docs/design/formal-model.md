@@ -376,9 +376,13 @@ Two decisions with the user on 2026-12-11:
   production has an alternative in both, so the mixin applications have
   no production of their own: its superclass clause followed by `with`
   would put `with` in Newspeak3's follow of the clause, whose message may
-  send `with`. `extends`, `with`, `object` and `satisfies` are shapes of
-  their own, 57 to 60, after every other kind's, so that no shape was
-  renumbered (`headerWords`); the lockstep clause steps both sides where
+  send `with`. `extends`, `with`, `object`, `satisfies` and `return` are
+  shapes of their own, 57 to 61, after every other kind's, so that no
+  shape was renumbered (`headerWords`); NewspeakNext's primary reads a
+  name that is none of its seven reserved words
+  (`nameButNotReservedNext`), and a generic keyword sent to the implicit
+  receiver is `implicitKeywordMessage`'s, whose name is such a name too,
+  so that no NewspeakNext expression begins with `return`; the lockstep clause steps both sides where
   a predicate meets a nonterminal it unfolds (`stepSide`), so that a
   type factor's `&"["`, whose block type's first shapes the one table
   over both dialects counts with the tuple type's, is settled by the
@@ -390,11 +394,14 @@ Two decisions with the user on 2026-12-11:
   alternative, takes the dialect to be Newspeak3 where it compares the
   declaration's pieces (`ClassSide.lean`). The tables the
   kernel checks the PEG against stay one over both dialects where a
-  fact about them must hold whatever the dialect -- the first shapes
-  (`relationLookahead`) and the PEG's analysis (`grammarStarts`) -- and
-  are one a dialect where a dialect's closing bracket must not count
-  in the other: the follow (`relationFollow`) and the PEG points'
-  constructors (`pointItems`). The lexer's decision
+  fact about them must hold whatever the dialect -- the first shapes the
+  class-side lemma reads (`relationLookahead`) and the PEG's analysis
+  (`grammarStarts`) -- and are one a dialect where what one dialect
+  reads must not count in the other: the first shapes the follow and
+  the site checks read (`dialectLookahead`), since NewspeakNext's
+  `return` begins no expression, the follow (`relationFollow`), since a
+  dialect's closing bracket ends no code body of the other, and the PEG
+  points' constructors (`pointItems`). The lexer's decision
   of the dialect rests only on the pieces before the first token, which
   every dialect reads alike whatever its rules (`LeadsWith.inDialect`).
 - **An unknown language id is refused** (decision 34,
@@ -1309,8 +1316,8 @@ superclass clause, mixin applications and object literal read, an
 inheritance clause or one whose receiver is an expression in
 parentheses (`r[syntax.next.inheritance-clause.parenthesized]`).
 `receiverClause` stands apart from `inheritanceClause`, which
-Newspeak3's productions read, because the first shapes are one table for
-both dialects (`relationLookahead`): a clause that may begin with `(`
+Newspeak3's productions read, because the class-side lemma reads the
+first shapes of both dialects as one table (`relationLookahead`): a clause that may begin with `(`
 in `inheritanceClause` would begin as Newspeak3's class body does after
 a class header's `=`, and the check of that choice would no longer be
 settled by the first token. `Derives` has one constructor for every
@@ -2132,10 +2139,13 @@ alternatives' soundness up to the point's weight
 (`FirstAlternativesSoundBelow`, "The negative premises answered") --
 and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
-what each nonterminal's derivations begin with in either dialect, and
-`relationFollow`, what each may leave in a dialect, both computed once
+what each nonterminal's derivations begin with in either dialect, which
+the class-side lemma reads, `dialectLookahead`, what they begin with in
+a dialect, which the follow and the site checks read, since NewspeakNext's
+`return` begins no expression while Newspeak3's name `return` may, and
+`relationFollow`, what each may leave in a dialect, all computed once
 and checked closed by the kernel
-(`derives_accounted`, `follows_accounted`); a shape is a token's kind,
+(`derives_accounted`, `dialect_derives_accounted`, `follows_accounted`); a shape is a token's kind,
 an identifier or a binary selector the grammar names by its text counted
 apart (`Grammar/Shapes.lean`), and a name that is not reserved has no
 reserved word's shape (`terminalStarts`), so that the first token
@@ -2389,9 +2399,9 @@ what follows runs at depths the item list does not fix. The lockstep
 clause needs none: the types it calls by the induction's hypothesis
 stand wherever they derive (`Derives.stands`).
 
-**The literal tables.** The kernel checks the three tables the analyses
-read -- `relationLookahead`, `relationFollow`'s table for each dialect
-and `grammarStarts` -- as literals, far faster than it would run the iterations that find them,
+**The literal tables.** The kernel checks the tables the analyses
+read -- `relationLookahead`, `dialectLookahead`'s and `relationFollow`'s
+table for each dialect and `grammarStarts` -- as literals, far faster than it would run the iterations that find them,
 and checks each table closed, which keeps it sound whatever it holds.
 `Grammar/Tables.lean` computes the least solution each literal must be,
 by the same iterations in Lean's interpreter, and holds every literal to
@@ -2628,7 +2638,7 @@ NewspeakNext text beginning with its language id and a line feed
 (`dialectHeader`), so that both lexers read it in its dialect. Random
 sequences of *atoms* -- a token, a run of whitespace or a comment, each
 spelled concretely -- drawn with Plausible's `Gen` from a catalogue of
-138 read alike in both dialects, for Newspeak3 its `||`, `<:`,
+138 read alike in both dialects, for Newspeak3 its `||`, `<:`, `^`,
 `'it''s'` and `"""` besides (`newspeak3Atoms`), and for NewspeakNext 12
 numbers of its own (`nextNumberAtoms`) -- separators in every run of a
 number, each base prefix, `0x0` -- which Newspeak3 reads as several
@@ -2668,7 +2678,8 @@ itself before whatever its boundary allows, `GenerateSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
 text stand seven near misses, about which nothing is claimed: a
 character deleted, doubled or swapped at a boundary between two atoms, a
-reserved word where a name stands, a `$` and a byte-order mark inserted
+reserved word of the text's dialect where a name stands (`return` among
+NewspeakNext's, `reservedWordsOf`), a `$` and a byte-order mark inserted
 at a boundary -- the characters no rule reads that the exhaustive
 alphabet leaves out -- and a string NewspeakNext refuses inserted at a
 boundary (`nearMissStrings`): an unknown escape, a scalar value's
@@ -2690,7 +2701,8 @@ another, a string the text ends in after one, a line break after one
 in a one-line string, a multi-line string's line after one indented
 less than its closing line, a closing `"""` after one on its line, an
 unknown escape after one, and a quoted symbol's `\(`, which is no
-interpolation.
+interpolation -- and a `^`, which NewspeakNext refuses
+(`lex.next.caret-refused`), beside one in a string, which it reads.
 And every text up to a length over a reduced alphabet of 27
 characters, one for each class the lexical rules tell apart
 (`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,
@@ -2730,12 +2742,12 @@ text and every program the model met. The texts are written at every run
 and never committed; without the variable, as in the commit gate, the
 test compares the sources and the fixtures alone.
 
-The last run, on 2026-12-16: the sources and the fixtures, 1,356 files,
-850,665 tokens, 24,195 comments and 94 refusals; the generated texts of
-both dialects, 742,665 files, 3,546,627 tokens, 291,275 comments and
-305,155 refusals, the counts of the random ones varying with the seed;
-no disagreement. The generated texts took 126 seconds on the
-development machine, their writing 79 and the model's comparison 47.
+The last run, on 2026-12-19: the sources and the fixtures, 1,514 files,
+867,035 tokens, 24,223 comments and 96 refusals; the generated texts of
+both dialects, 742,665 files, 3,575,272 tokens, 283,264 comments and
+304,209 refusals, the counts of the random ones varying with the seed;
+no disagreement. The generated texts took 127 seconds on the
+development machine, their writing 81 and the model's comparison 46.
 
 The grammar's comparison is built over the sources and fixtures of its
 own (decision 20). `cargo xtask gates lean` runs `ns-next-analyzer
@@ -2816,9 +2828,9 @@ splits, or a reader of digits quadratic in a literal's length -- the
 runtime's took 23 s on the radix-36 literal in a release build when
 the dump wrote it in decimal -- fails the limit.
 
-The last run, on 2026-12-17: the sources and the fixtures, 1,250
-files, 1,097 accepted and 153 refused, the round trip over the same
-1,250 lines; the long inputs, 41 files, 25 accepted and 16 refused, in
+The last run, on 2026-12-19: the sources and the fixtures, 1,261
+files, 1,100 accepted and 161 refused, the round trip over the same
+1,261 lines; the long inputs, 41 files, 25 accepted and 16 refused, in
 about 21 seconds, most of it the debug build's dumps of the four
 mebibytes of splits; no disagreement. The run over the sources and the
 fixtures took about seven seconds on the development machine, most of
@@ -2896,21 +2908,22 @@ in a program with neither, a `)` token deleted. No program the walk draws is so 
 such an id selects no dialect, and the text is refused
 (`r[syntax.language-id.unknown]`), so the headers stand among the near
 misses, beside the fixtures that pin each. And every sequence of up to
-three tokens over a reduced alphabet of 44, each token justified in
+three tokens over a reduced alphabet of 46, each token justified in
 its comment (`tokenAlphabet`) -- a name, the pseudo-variables, `lazy`,
 `_`, `where`, NewspeakNext's contextual words `extends`, `with`,
-`object`, `satisfies` and `method`, `class` and an access word, a keyword and a setter
-keyword, the literals, the binary selectors and the punctuation that
-is one (`-` for the sign, `<`, `>`, `|` and `||` for the two splits),
+`object`, `satisfies` and `method`, its reserved `return`, `class` and an access word,
+a keyword and a setter keyword, the literals, the binary selectors and
+the punctuation that is one (`-` for the sign, `->` for NewspeakNext's
+return type, `<`, `>`, `|` and `||` for the two splits),
 the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` -- one for each class
 of tokens the grammar tells apart within three tokens of a frame: the
 words read only inside a where clause, `arg`, `of`, `message`,
 `receiverType` and `returnType`, stand after its `{`, four tokens and
 more into a sequence, and the language ids only before a module's
 class, where no frame puts a sequence, so that each reads as any name
-where a sequence stands; its `||` and `<:` are Newspeak3's atoms
+where a sequence stands; its `||`, `<:` and `^` are Newspeak3's atoms
 (`tokenAtomOf`), which a NewspeakNext frame reads as its own lexer
-does, `<:` as `<` and `:`. Each sequence stands in seven frames
+does, `<:` as `<` and `:` and `^` refused. Each sequence stands in seven frames
 (`ExhaustiveFrame`), a code body, read in both dialects, and in a
 module of each dialect a class declaration's head, between the class's
 name and its body, where a superclass clause, mixin applications,
@@ -2920,14 +2933,14 @@ instance side, each in its dialect's own brackets -- `class a … = ( )
 language id `NewspeakNext` `class a … {} {}`, `class a { … } {}` and
 `class a {} { … }` -- so that no sequence is read in one dialect only,
 since the cases a PEG decides silently are short (the small-scope
-hypothesis; SmallCheck); four tokens would write 44 times as many
+hypothesis; SmallCheck); four tokens would write 46 times as many
 files. The class side's members are the instance side's production,
 and its opening, `) : (` or `} : {`, is a sequence the instance side's
 frame reaches. The gate draws 10,000 programs from a seed fresh at every run,
 which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
-with the near misses and the 610,155 framed sequences into
-`target/formal-model/generated-programs/`, 680,155 files, never
-committed, and compares 721,200, the code bodies once in each dialect;
+with the near misses and the 696,493 framed sequences into
+`target/formal-model/generated-programs/`, 766,493 files, never
+committed, and compares 865,992, the code bodies once in each dialect;
 `generate-syntax` exits with status 1 and the gate fails where fewer
 were written than asked, as for the texts. They are compared as the
 sources are, by `dump-syntax` and `syntax-differential`, and then, with
@@ -2935,13 +2948,13 @@ the texts, by the plugin's `lexerComparisonTest`, to which
 `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-18: 10,000 programs from 16,497 drafts, 3,319
-headed by `Newspeak3`, 3,338 by `NewspeakNext` and 3,343 by none, and
-60,000 near misses, the 610,155 sequences, 767,320 compared, 53,781
-accepted and 713,539 refused, the counts varying with the seed; no
-disagreement. The programs' writing took 99 seconds on the development
-machine, their comparison 81, and the plugin's one run over the texts
-and the programs 74.
+The last run, on 2026-12-19: 10,000 programs from 16,241 drafts, 3,375
+headed by `Newspeak3`, 3,273 by `NewspeakNext` and 3,352 by none, and
+60,000 near misses, the 696,493 sequences, 865,992 compared, 58,640
+accepted and 807,352 refused, the counts varying with the seed; no
+disagreement. The programs' writing took 101 seconds on the development
+machine, their comparison 80, and the plugin's one run over the texts
+and the programs 71.
 The runs before it
 found the defects of `ns-syntax` the book's grammar named -- a refusal
 under another rule than the one its PEG meets first, a text accepted
@@ -3097,8 +3110,9 @@ indented or inside a list item, a block quote, a definition or a
 footnote, read by `pulldown-cmark` at exactly the version and with the
 options mdBook 0.5.4 renders the book with, a dependency of xtask alone
 (decided with the user on 2026-12-14) -- but the lexical chapter's
-three tables, `spec-table reserved-words`, `spec-table
-words-with-tokens` and `spec-table special-characters`, which
+four tables, `spec-table reserved-words`, `spec-table
+next-reserved-words`, `spec-table words-with-tokens` and `spec-table
+special-characters`, which
 `ns-syntax`'s tests read and hold to the lexer and the parser, and no
 other name, so that no block of productions goes unchecked. This
 closed issue 4. Each lexical rule lists the model's declarations that

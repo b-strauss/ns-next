@@ -217,9 +217,9 @@ def nestedClasses (count : Nat) (member : String) : String :=
 -- pattern, `with` before a `{` a unary message of a superclass clause,
 -- and `object` before a `{` or `extends` begins an object literal, a
 -- gap, and is a name everywhere else.
-#guard accepted "NewspeakNext class A { } { method class { ^1 } class Inner { } { } }"
-#guard accepted "NewspeakNext class A { } { public method class { ^1 } }"
-#guard accepted "NewspeakNext class A { } { method lazy { ^1 } }"
+#guard accepted "NewspeakNext class A { } { method class { return 1 } class Inner { } { } }"
+#guard accepted "NewspeakNext class A { } { public method class { return 1 } }"
+#guard accepted "NewspeakNext class A { } { method lazy { return 1 } }"
 #guard accepted "NewspeakNext class A extends { } { }"
 #guard accepted "NewspeakNext class A extends extends S { } { }"
 #guard accepted "NewspeakNext class A extends extends { } { }"
@@ -227,66 +227,101 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard accepted "NewspeakNext class A extends S with M with { } { }"
 #guard accepted "NewspeakNext class A extends S with with M { } { }"
 #guard accepted "NewspeakNext class A extends object { } { }"
-#guard accepted "NewspeakNext class A { } { method m { ^object foo } }"
-#guard accepted "NewspeakNext class A { } { method m { ^object } }"
-#guard module "NewspeakNext class A { } { method m { ^object { } { } } }" == .thrown .gapObjectLiteral
-#guard module "NewspeakNext class A { } { method m { ^object extends P { } { } } }" ==
+#guard accepted "NewspeakNext class A { } { method m { return object foo } }"
+#guard accepted "NewspeakNext class A { } { method m { return object } }"
+#guard module "NewspeakNext class A { } { method m { return object { } { } } }" == .thrown .gapObjectLiteral
+#guard module "NewspeakNext class A { } { method m { return object extends P { } { } } }" ==
   .thrown .gapObjectLiteral
-#guard module "NewspeakNext class A { } { method m { ^3 + object { } { } } }" ==
+#guard module "NewspeakNext class A { } { method m { return 3 + object { } { } } }" ==
   .thrown .gapObjectLiteral
 #guard module "NewspeakNext class A extends S new: object { } { }" == .thrown .gapObjectLiteral
 -- At the nesting limit: `object` is the 128th level inside 127
 -- parentheses, and the 129th inside 128, where the level refuses it
 -- before the gap does.
-#guard accepted s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 127 "("}object{repeated 127 ")"} } }"
-#guard module s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 127 "("}object \{ } \{ }{repeated 127 ")"} } }" ==
+#guard accepted s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 127 "("}object{repeated 127 ")"} } }"
+#guard module s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 127 "("}object \{ } \{ }{repeated 127 ")"} } }" ==
   .thrown .gapObjectLiteral
-#guard module s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 128 "("}object{repeated 128 ")"} } }" ==
+#guard module s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 128 "("}object{repeated 128 ")"} } }" ==
   .thrown .nestingLimit
-#guard module s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 128 "("}object \{ } \{ }{repeated 128 ")"} } }" ==
+#guard module s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 128 "("}object \{ } \{ }{repeated 128 ")"} } }" ==
   .thrown .nestingLimit
 
 -- NewspeakNext's methods begin with the word `method`, after the access
 -- modifier (`r[syntax.next.method]`): a method may be named `method`,
 -- `class` or `lazy`, a class side's methods take it too, and away from
 -- a member's start `method` is a name (`r[syntax.next.unreserved-word]`).
-#guard accepted "NewspeakNext class A { } { method foo { ^1 } }"
-#guard accepted "NewspeakNext class A { } { private method top ^<E> { ^nil } }"
+#guard accepted "NewspeakNext class A { } { method foo { return 1 } }"
+#guard accepted "NewspeakNext class A { } { private method top -> <E> { return nil } }"
 #guard accepted "NewspeakNext class A { } { method method { } }"
-#guard accepted "NewspeakNext class A { } { } : { method new: x { ^self } }"
+#guard accepted "NewspeakNext class A { } { } : { method new: x { return self } }"
 #guard accepted ("NewspeakNext class A { | method = 1. | method foo. } { lazy method = 2. " ++
-  "class method { } { } method m { ^method + #method size } }")
+  "class method { } { } method m { return method + #method size } }")
 -- Without its word no method begins: the side's `}` is expected there.
 #guard module "NewspeakNext class A { } { foo { } }" == .thrown .nextClassBody
 #guard module "NewspeakNext class A { } { private foo { } }" == .thrown .nextClassBody
-#guard module "NewspeakNext class A { } { class { ^1 } }" == .thrown .nextClassBody
-#guard module "NewspeakNext class A { } { lazy { ^1 } }" == .thrown .nextClassBody
+#guard module "NewspeakNext class A { } { class { return 1 } }" == .thrown .nextClassBody
+#guard module "NewspeakNext class A { } { lazy { return 1 } }" == .thrown .nextClassBody
 #guard module "NewspeakNext class A { } { } : { new { } }" == .thrown .nextClassBody
 -- The word commits the member: what follows it is the method's.
 #guard module "NewspeakNext class A { } { method { } }" == .thrown .nextMethod
 #guard module "NewspeakNext class A { } { method private foo { } }" == .thrown .nextMethod
 #guard module "NewspeakNext class A { } { method foo bar { } }" == .thrown .nextMethod
 -- An object literal's methods take the word; the literal is a gap.
-#guard module "NewspeakNext class A { } { method m { ^object { } { method a { ^1 } } } }" ==
+#guard module "NewspeakNext class A { } { method m { return object { } { method a { return 1 } } } }" ==
   .thrown .gapObjectLiteral
+
+-- NewspeakNext returns with the word `return` and writes a return type
+-- after `->` (`r[syntax.next.return]`, `r[syntax.next.return-type]`):
+-- a statement's `return` needs its expression, an arrow its type, and
+-- `return` names nothing -- no primary, no parameter, no slot, no
+-- generic keyword sent without a receiver -- while after a receiver it
+-- is a selector (`r[syntax.reserved-word]`).
+#guard accepted "NewspeakNext class A { } { method m { return 1. } method n { x. return 2 } }"
+#guard accepted "NewspeakNext class A { } { method - x -> <A> { return self } }"
+#guard accepted "NewspeakNext class A new: x -> <A> { } { method m { return [3] } }"
+#guard accepted "NewspeakNext class A { } { method m { return: 3. return self return } }"
+#guard accepted "NewspeakNext class A { } { method m { return self return[Integer]: 3 } }"
+#guard accepted "NewspeakNext class A { } { method m { e return } }"
+#guard accepted "NewspeakNext class A { } { method return: x { } method return { } }"
+#guard module "NewspeakNext class A { } { method m { return } }" == .thrown .nextReturn
+#guard module "NewspeakNext class A { } { method m { return . } }" == .thrown .nextReturn
+#guard module "NewspeakNext class A { } { method m -> A { } }" == .thrown .nextReturnType
+#guard module "NewspeakNext class A { } { method m { (return 1) } }" == .thrown .primary
+#guard module "NewspeakNext class A { } { method m { x:: return } }" != .thrown .reservedWord
+-- At a statement's start the word wins: the return takes the tuple
+-- `[Integer]`, and the `:` after it ends no method.
+#guard module "NewspeakNext class A { } { method m { return[Integer]: 3 } }" ==
+  .thrown .nextMethod
+#guard module "NewspeakNext class A { } { method m { (return[Integer]: 3) } }" ==
+  .thrown .primary
+#guard module "NewspeakNext class A { } { method m { x:: return[Integer]: 3 } }" ==
+  module "NewspeakNext class A { } { method m { x:: return } }"
+-- `return` begins no binary operand, and no reserved word names a
+-- generic keyword sent with no receiver.
+#guard module "NewspeakNext class A { } { method m { a - return } }" == .thrown .nextMethod
+#guard module "NewspeakNext class A { } { method m { self[Integer]: 3 } }" ==
+  .thrown .nextMethod
+#guard module "NewspeakNext class A { } { method m: return { } }" == .thrown .reservedWord
+#guard module "NewspeakNext class A { | return = 1. | } { }" == .thrown .reservedWord
+#guard accepted "class A = () ( m = ( | return | return:: 1. ^return ) )"
 
 -- NewspeakNext's interpolated strings (`r[syntax.next.interpolation]`):
 -- an expression between each two texts, any expression, an interpolated
 -- string inside one, three empty texts, a multi-line one whose
 -- interpolation spans lines; refused without its expression or with
 -- anything but its `)` after it.
-#guard accepted "NewspeakNext class A { } { method m: x { ^\"x = \\(x)!\" } }"
-#guard accepted "NewspeakNext class A { } { method m { ^'\\(a foo: 1; bar)\\(b:: 2)' } }"
-#guard accepted "NewspeakNext class A { } { method m { ^\"a\\(\"b\\(c)d\")e\" } }"
-#guard accepted "NewspeakNext class A { } { method m { ^\"\"\"\n    a \\(x\n foo) b\n    \"\"\" } }"
-#guard module "NewspeakNext class A { } { method m { ^'a\\()b' } }" == .thrown .nextInterpolation
-#guard module "NewspeakNext class A { } { method m { ^'a\\(x 3)b' } }" == .thrown .nextInterpolation
-#guard module "NewspeakNext class A { } { method m { ^'a\\(x. y)b' } }" == .thrown .nextInterpolation
+#guard accepted "NewspeakNext class A { } { method m: x { return \"x = \\(x)!\" } }"
+#guard accepted "NewspeakNext class A { } { method m { return '\\(a foo: 1; bar)\\(b:: 2)' } }"
+#guard accepted "NewspeakNext class A { } { method m { return \"a\\(\"b\\(c)d\")e\" } }"
+#guard accepted "NewspeakNext class A { } { method m { return \"\"\"\n    a \\(x\n foo) b\n    \"\"\" } }"
+#guard module "NewspeakNext class A { } { method m { return 'a\\()b' } }" == .thrown .nextInterpolation
+#guard module "NewspeakNext class A { } { method m { return 'a\\(x 3)b' } }" == .thrown .nextInterpolation
+#guard module "NewspeakNext class A { } { method m { return 'a\\(x. y)b' } }" == .thrown .nextInterpolation
 -- An interpolated string opens a level, as every primary does, and its
 -- expressions' primaries nest inside it: 127 interpolated strings
 -- around a name are 128 levels, 128 are 129.
-#guard accepted s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 127 "'\\("}x{repeated 127 ")'"} } }"
-#guard module s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 128 "'\\("}x{repeated 128 ")'"} } }" ==
+#guard accepted s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 127 "'\\("}x{repeated 127 ")'"} } }"
+#guard module s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 128 "'\\("}x{repeated 128 ")'"} } }" ==
   .thrown .nestingLimit
 
 -- A NewspeakNext clause's parenthesized receiver
@@ -302,7 +337,7 @@ def nestedClasses (count : Nat) (member : String) : String :=
   .thrown .nextInheritanceClauseParenthesized
 #guard module "NewspeakNext class W extends (a b) { } { }" ==
   .thrown .nextInheritanceClauseParenthesized
-#guard module "NewspeakNext class A { } { method m { ^object extends (a) P { } { } } }" ==
+#guard module "NewspeakNext class A { } { method m { return object extends (a) P { } { } } }" ==
   .thrown .gapObjectLiteral
 
 -- NewspeakNext's types (`r[syntax.next.type]`,
@@ -310,17 +345,17 @@ def nestedClasses (count : Nat) (member : String) : String :=
 -- `r[syntax.next.closing-angle]`): a tuple type in brackets, a block
 -- type in braces, a bound after `satisfies`, and every closing `>` a
 -- token of its own, a binary selector that begins with one refused.
-#guard accepted "NewspeakNext class A { } { method m: p <[A. B]> ^<{:A | R}> { ^p } }"
-#guard accepted "NewspeakNext class A { } { method m ^<{}> { } method n ^<[]> { } }"
+#guard accepted "NewspeakNext class A { } { method m: p <[A. B]> -> <{:A | R}> { return p } }"
+#guard accepted "NewspeakNext class A { } { method m -> <{}> { } method n -> <[]> { } }"
 #guard accepted "NewspeakNext class A[K satisfies Comparable, V] { } { }"
 #guard accepted "NewspeakNext class A { } { class Inner[satisfies satisfies satisfies] { } { } }"
 #guard accepted "NewspeakNext class A { } { class Inner <[K, V]> { } { } }"
-#guard accepted "NewspeakNext class A { } { method m: p <T> where { E satisfies B:: arg 1 } { ^p } }"
+#guard accepted "NewspeakNext class A { } { method m: p <T> where { E satisfies B:: arg 1 } { return p } }"
 #guard accepted "NewspeakNext class A { | x <Integer> = 1. | } { }"
-#guard accepted "NewspeakNext class A { } { method m { ^<x: <y: 1> > } }"
+#guard accepted "NewspeakNext class A { } { method m { return <x: <y: 1> > } }"
 #guard module "NewspeakNext class A { | x <Integer>= 1. | } { }" == .thrown .nextClosingAngle
 #guard module "NewspeakNext class A { | x <T>| } { }" == .thrown .nextClosingAngle
-#guard module "NewspeakNext class A { } { method m { ^<x: <y: 1>> } }" == .thrown .nextClosingAngle
+#guard module "NewspeakNext class A { } { method m { return <x: <y: 1>> } }" == .thrown .nextClosingAngle
 #guard module "NewspeakNext class A <[K]>= { } { }" == .thrown .nextClosingAngle
 #guard module "NewspeakNext class A[K <: C] { } { }" == .thrown .nextTypeParameters
 #guard module "NewspeakNext class A { } { method m: p <T> where { E <: B:: arg 1 } { } }" ==
@@ -344,23 +379,23 @@ def nestedClasses (count : Nat) (member : String) : String :=
 -- `r[syntax.next.slot-section]`): a delimiter `|` is the token `|` alone
 -- and a simultaneous section's the token `||`; a `||` is never two bars.
 #guard accepted "NewspeakNext class A { || a = 1. b = 2. || } { }"
-#guard accepted "NewspeakNext class A { || || } { method m { | | ^{:x | | t | t} } }"
-#guard accepted "NewspeakNext class A { } { method m { || a = 1. || ^{:x | || b = x. || b} } }"
-#guard accepted "NewspeakNext class A { } { method ||| o { ^a || b ||| c | d } method || o { } method | o { } }"
-#guard module "NewspeakNext class A { } { method m { ^{:x || t | t} } }" == .thrown .nextBlock
-#guard module "NewspeakNext class A { } { method m { | t || ^t } }" == .thrown .nextSlotSection
+#guard accepted "NewspeakNext class A { || || } { method m { | | return {:x | | t | t} } }"
+#guard accepted "NewspeakNext class A { } { method m { || a = 1. || return {:x | || b = x. || b} } }"
+#guard accepted "NewspeakNext class A { } { method ||| o { return a || b ||| c | d } method || o { } method | o { } }"
+#guard module "NewspeakNext class A { } { method m { return {:x || t | t} } }" == .thrown .nextBlock
+#guard module "NewspeakNext class A { } { method m { | t || return t } }" == .thrown .nextSlotSection
 #guard module "NewspeakNext class A { || a = 1. | } { }" == .thrown .nextSlotSection
-#guard module "NewspeakNext class A { } { method m { || ^1 } }" == .thrown .nextSlotSection
-#guard module "NewspeakNext class A { } { method m { ^{:x | || x + 1} } }" == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { } { method m { || return 1 } }" == .thrown .nextSlotSection
+#guard module "NewspeakNext class A { } { method m { return {:x | || x + 1} } }" == .thrown .nextSlotSection
 #guard module "NewspeakNext class A { | | a | | } { }" == .thrown .nextClassBody
-#guard module "NewspeakNext class A { } { method m { | | a | | ^a } }" == .thrown .nextMethod
+#guard module "NewspeakNext class A { } { method m { | | a | | return a } }" == .thrown .nextMethod
 -- Newspeak3 still reads a `||` where a `|` is expected as two bars
 -- (`r[syntax.vertical-bar]`).
 #guard accepted "class A = ( | | a = 1. | | ) ( m = ( ^[:x || t | t] ) )"
 -- At the end of input, where a bar ends something.
 #guard module "NewspeakNext class A { || a = 1." == .thrown .nextSlotSection
 #guard module "NewspeakNext class A { | a" == .thrown .nextSlotSection
-#guard module "NewspeakNext class A { } { method m { ^{:x" == .thrown .nextBlock
+#guard module "NewspeakNext class A { } { method m { return {:x" == .thrown .nextBlock
 #guard module "NewspeakNext class A { } { method m { || a ||" == .thrown .nextMethod
 -- At the nesting limit, in a simultaneous section's initializer: 127
 -- parentheses and the number they hold stand at the 128th level, 128 at
@@ -368,9 +403,9 @@ def nestedClasses (count : Nat) (member : String) : String :=
 #guard accepted s!"NewspeakNext class A \{ || a = {repeated 127 "("}1{repeated 127 ")"}. || } \{ }"
 #guard module s!"NewspeakNext class A \{ || a = {repeated 128 "("}1{repeated 128 ")"}. || } \{ }" ==
   .thrown .nestingLimit
-#guard accepted (s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 127 "{:x | || a = "}" ++
+#guard accepted (s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 127 "{:x | || a = "}" ++
   s!"1{repeated 127 ". || a}"} } }")
-#guard module (s!"NewspeakNext class A \{ } \{ method m \{ ^{repeated 128 "{:x | || a = "}" ++
+#guard module (s!"NewspeakNext class A \{ } \{ method m \{ return {repeated 128 "{:x | || a = "}" ++
   s!"1{repeated 128 ". || a}"} } }") == .thrown .nestingLimit
 
 -- Nested parts that more than one alternative begins with, read once by
@@ -441,7 +476,7 @@ def moduleWithoutCommitment (text : String) : ParseResult :=
       match rest.input terminals with
       | [last] =>
         if last.kind == .endOfInput then
-          match firstCondition tree with
+          match firstCondition dialect tree with
           | some rule => .thrown rule
           | none => .success tree [last]
         else .thrown .compilationUnit

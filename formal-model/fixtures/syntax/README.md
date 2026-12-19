@@ -101,7 +101,7 @@ category, and ids no dialect has:
   (`syntax.language-id`).
 - `modules/text-035.ns`, `NewspeakNext class A {} {}`: `NewspeakNext`,
   its own dialect (`syntax.dialect`).
-- `modules/text-036.ns`, `NewspeakNext 'Category' class A {} { method m { ^1 } }`: `NewspeakNext` with a category and a method
+- `modules/text-036.ns`, `NewspeakNext 'Category' class A {} { method m { return 1 } }`: `NewspeakNext` with a category and a method
   (`syntax.compilation-unit`).
 - `modules/text-037.ns`, `Newspeak3 'Category' class A = () ()`:
   `Newspeak3` with a category (`syntax.compilation-unit`).
@@ -248,21 +248,21 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   even, an infinity, a negative zero, a subnormal and an exponent of
   twenty digits (`semantics.literal.float`,
   `semantics.literal.float.tie`, `semantics.literal.float.range`).
-- `modules/text-087.ns`, `NewspeakNext class A {} { method m { ^[1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 0o1_7. 2.5e1_0. 1_0.0_5] } }`:
+- `modules/text-087.ns`, `NewspeakNext class A {} { method m { return [1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 0o1_7. 2.5e1_0. 1_0.0_5] } }`:
   NewspeakNext's numbers valued without their separators and with their
   base prefixes as radixes, a prefixed number after a sign and after an
   operand (`lex.next.number.separator`, `lex.next.number.prefix`,
   `semantics.literal.integer`).
-- `modules/text-088.ns`, `NewspeakNext class A {} { method m { ^4_0r1 } }`:
+- `modules/text-088.ns`, `NewspeakNext class A {} { method m { return 4_0r1 } }`:
   a radix of 40 spelled with a separator, refused as `40r1` is
   (`syntax.literal.number`).
 - `modules/text-089.ns`, `class A = () ( m = ( ^1_000 + 0x1F ) )`: the
   same spellings in Newspeak3, numbers followed by unary sends
   (`lex.number`).
-- `modules/text-090.ns`, `NewspeakNext class A {} { method m { ^{:x || t | t} } }`: the token `||` split into the bar that ends the parameters and
+- `modules/text-090.ns`, `NewspeakNext class A {} { method m { return {:x || t | t} } }`: the token `||` split into the bar that ends the parameters and
   the bar that opens the temporaries (`syntax.vertical-bar`,
   `lex.next.binary-selector`).
-- `modules/text-091.ns`, `NewspeakNext class A {} { method ||| other { ^other } }`: a binary method `|||`, one selector in NewspeakNext
+- `modules/text-091.ns`, `NewspeakNext class A {} { method ||| other { return other } }`: a binary method `|||`, one selector in NewspeakNext
   (`lex.next.binary-selector`).
 - `modules/text-092.ns`, `class A = () ( ||| other = ( ^other ) )`: the
   same method in Newspeak3, `||` and `|` joined into one selector
@@ -271,14 +271,14 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   mixin operator in NewspeakNext, `<` and `:` two tokens, refused at
   the `<` after the superclass clause (`lex.next.binary-selector`,
   `syntax.next.inheritance-clause`).
-- `modules/text-094.ns`, `NewspeakNext class A {} { method m { ^{:x <A>||| x} } }`: the closing `>` split off the selector `>|||`, whose rest
+- `modules/text-094.ns`, `NewspeakNext class A {} { method m { return {:x <A>||| x} } }`: the closing `>` split off the selector `>|||`, whose rest
   NewspeakNext reads as the selector `|||` where the bar after the
   parameters is expected, refused (`syntax.closing-angle`,
   `syntax.next.block`).
 - `modules/text-095.ns`, `class A = () ( m = ( ^[:x <A>||| x] ) )`: the
   same in Newspeak3, the rest read as `||` and `|`
   (`syntax.closing-angle`, `syntax.vertical-bar`).
-- `modules/text-096.ns`, `NewspeakNext class A {} { method m { ^{:x <A>|| t | t} } }`: the closing `>` split off `>||` and the `||` it leaves split
+- `modules/text-096.ns`, `NewspeakNext class A {} { method m { return {:x <A>|| t | t} } }`: the closing `>` split off `>||` and the `||` it leaves split
   again, in NewspeakNext (`syntax.closing-angle`, `syntax.vertical-bar`).
 - `modules/text-097.ns`, a NewspeakNext method answering a tuple of
   strings and symbols with escapes, of either quote: their values are
@@ -287,7 +287,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-098.ns`, `class A = () ( m = ( ^{'a\n'. 'it''s'. "\"} )
   )`: the same in Newspeak3, a `\` read as itself and a doubled quote
   as one (`lex.string.single-quoted`, `lex.string.one-character`).
-- `modules/text-099.ns`, `NewspeakNext class A {} { method m { ^'\q' } }`:
+- `modules/text-099.ns`, `NewspeakNext class A {} { method m { return '\q' } }`:
   an unknown escape, refused (`lex.next.string.escape.invalid`).
 - `modules/text-100.ns`, a NewspeakNext method answering a multi-line
   string: its value its lines without the closing line's indentation,
@@ -316,33 +316,33 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   closing delimiter, refused (`lex.next.string.raw`).
 - `modules/text-107.ns`, a multi-line raw string with a line indented
   less than its closing line, refused (`lex.next.string.indentation`).
-- `modules/text-108.ns`, `NewspeakNext class A {} { method m { ^'a\\(x)b' } }`:
+- `modules/text-108.ns`, `NewspeakNext class A {} { method m { return 'a\\(x)b' } }`:
   an interpolated string, its texts `a` and `b` around its expression
   (`syntax.next.interpolation`, `lex.next.string.interpolation`).
-- `modules/text-109.ns`, `NewspeakNext class A {} { method m { ^'a\\((x`: an
+- `modules/text-109.ns`, `NewspeakNext class A {} { method m { return 'a\\((x`: an
   interpolation the source ends in, refused
   (`lex.next.string.interpolation`).
 - `modules/text-110.ns`, `NewspeakNext class A {}`: a class body
   without its instance side's braces, refused
   (`syntax.next.class-body`).
-- `modules/text-111.ns`, `NewspeakNext class A {} { method m { ^1 ) }`: a
+- `modules/text-111.ns`, `NewspeakNext class A {} { method m { return 1 ) }`: a
   method body closed by a `)`, refused (`syntax.next.method`).
-- `modules/text-112.ns`, `NewspeakNext class A {} { method m { ^{:x x} } }`: a
+- `modules/text-112.ns`, `NewspeakNext class A {} { method m { return {:x x} } }`: a
   closure's parameters without their bar, refused (`syntax.next.block`).
-- `modules/text-113.ns`, `NewspeakNext class A {} { method m { ^[1 2] } }`: a
+- `modules/text-113.ns`, `NewspeakNext class A {} { method m { return [1 2] } }`: a
   tuple's elements without a dot between them, refused
   (`syntax.next.tuple`).
-- `modules/text-114.ns`, `NewspeakNext class A {} { method m { ^x [1. 2] } }`:
+- `modules/text-114.ns`, `NewspeakNext class A {} { method m { return x [1. 2] } }`:
   a `[` after a name read as type arguments, never a tuple, refused
   (`syntax.next.type-arguments`, `syntax.type`).
-- `modules/text-115.ns`, `NewspeakNext class A { | a = [1. 2]. | a } { method m: x { ^{:y | y} value: x } method n { ^List[E] new } } : { method make { ^self new } }`: a class body's three groups in braces, methods without `=`, a
+- `modules/text-115.ns`, `NewspeakNext class A { | a = [1. 2]. | a } { method m: x { return {:y | y} value: x } method n { return List[E] new } } : { method make { return self new } }`: a class body's three groups in braces, methods without `=`, a
   closure, tuples and type arguments (`syntax.next.class-body`,
   `syntax.next.method`, `syntax.next.block`, `syntax.next.tuple`,
   `syntax.next.type-arguments`).
-- `modules/text-116.ns`, `NewspeakNext class A {} { method m { ^(x: {) } }`:
+- `modules/text-116.ns`, `NewspeakNext class A {} { method m { return (x: {) } }`:
   a closure's body met by a `)`, where no statement begins, refused
   where its `}` is expected (`syntax.next.block`).
-- `modules/text-117.ns`, `NewspeakNext class A {} { method foo { ^`, then 128
+- `modules/text-117.ns`, `NewspeakNext class A {} { method foo { return `, then 128
   closures nested in one another -- a run of 128 `{`, the class's and
   the method's braces before it not counted -- and `) } }`: closures
   nested as deep as the limit allows, the innermost met by a `)`, where
@@ -388,7 +388,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-128.ns`, `NewspeakNext class A extends S foo bar {} {}`:
   a superclass clause sending two messages, refused at the second
   (`syntax.next.inheritance-clause`).
-- `modules/text-129.ns`, `NewspeakNext class A {} { method class { ^1 } class Inner {} {} public method class { ^2 } method lazy { ^3 } }`:
+- `modules/text-129.ns`, `NewspeakNext class A {} { method class { return 1 } class Inner {} {} public method class { return 2 } method lazy { return 3 } }`:
   `class` before a `{` a method's unary pattern and before a name a
   nested class, an access modifier before it alike, and `lazy` before a
   `{` a method (`syntax.next.unreserved-word`).
@@ -412,19 +412,19 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-136.ns`, `NewspeakNext class A extends object {} {}`:
   `object` before a `{` where a clause's name stands, which is no
   primary, a name (`syntax.next.unreserved-word`).
-- `modules/text-137.ns`, `NewspeakNext class A {} { method m { object foo. ^object } }`:
+- `modules/text-137.ns`, `NewspeakNext class A {} { method m { object foo. return object } }`:
   `object` before a name and before a `}`, a name
   (`syntax.next.unreserved-word`).
-- `modules/text-138.ns`, `NewspeakNext class A {} { method m { ^object {} {} } }`:
+- `modules/text-138.ns`, `NewspeakNext class A {} { method m { return object {} {} } }`:
   an object literal, refused (`syntax.gap.object-literal`).
-- `modules/text-139.ns`, `NewspeakNext class A {} { method m { ^object extends P {} {} } }`:
+- `modules/text-139.ns`, `NewspeakNext class A {} { method m { return object extends P {} {} } }`:
   an object literal with a superclass, refused
   (`syntax.gap.object-literal`).
 - `modules/text-140.ns`, `NewspeakNext class A extends S new: object {} {}`:
   `object` before a `{` as the clause's keyword argument, an object
   literal, refused (`syntax.next.unreserved-word`,
   `syntax.gap.object-literal`).
-- `modules/text-141.ns`, `NewspeakNext class A {} { method m { ^`, 127 `(`,
+- `modules/text-141.ns`, `NewspeakNext class A {} { method m { return `, 127 `(`,
   `object`, 127 `)` and ` } }`: `object` a name at the 128th level
   (`syntax.next.unreserved-word`, `syntax.nesting-limit`).
 - `modules/text-142.ns`, the same with `object {} {}` inside, an object
@@ -448,14 +448,14 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-148.ns`, `NewspeakNext class A extends S with`, with no
   newline: `with` at the end of input, a mixin application without its
   clause, refused (`syntax.next.mixin-application`).
-- `modules/text-149.ns`, `NewspeakNext class A {} { method m { ^object`, with
+- `modules/text-149.ns`, `NewspeakNext class A {} { method m { return object`, with
   no newline: `object` at the end of input a name, the method refused
   where its `}` is expected (`syntax.next.unreserved-word`,
   `syntax.next.method`).
-- `modules/text-150.ns`, `NewspeakNext class A {} { method m { ^object {`,
+- `modules/text-150.ns`, `NewspeakNext class A {} { method m { return object {`,
   with no newline: an object literal begun at the input's last token,
   refused (`syntax.gap.object-literal`).
-- `modules/text-151.ns`, `NewspeakNext class A[K satisfies Comparable, V] {} { method m: p <[A. B]> ^<{:A :B | R}> where { E satisfies B:: arg 1 } { ^p } }`: a bound after `satisfies`, a tuple type in brackets, a
+- `modules/text-151.ns`, `NewspeakNext class A[K satisfies Comparable, V] {} { method m: p <[A. B]> -> <{:A :B | R}> where { E satisfies B:: arg 1 } { return p } }`: a bound after `satisfies`, a tuple type in brackets, a
   block type in braces and a where clause's bound
   (`syntax.next.type`, `syntax.next.type-parameters`,
   `syntax.next.where-clause`).
@@ -463,14 +463,14 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   Inner[satisfies satisfies satisfies] {} {} }`: `satisfies` the word
   after a type parameter's name and a name before and after it
   (`syntax.next.unreserved-word`, `syntax.next.type-parameters`).
-- `modules/text-153.ns`, `NewspeakNext class A { | count <Integer> = 1. pair <[A. B]> | } { method m: p <{}> ^<[]> { ^{:x <{R}> | x} } }`: a slot's
+- `modules/text-153.ns`, `NewspeakNext class A { | count <Integer> = 1. pair <[A. B]> | } { method m: p <{}> -> <[]> { return {:x <{R}> | x} } }`: a slot's
   type closed apart from its `=`, and the empty block and tuple types
   (`syntax.next.type`, `syntax.next.closing-angle`).
-- `modules/text-154.ns`, `NewspeakNext class A {} { method m { ^<x: <y: 1> > } }`: nested patterns closed with `> >` (`syntax.next.closing-angle`).
+- `modules/text-154.ns`, `NewspeakNext class A {} { method m { return <x: <y: 1> > } }`: nested patterns closed with `> >` (`syntax.next.closing-angle`).
 - `modules/text-155.ns`, `NewspeakNext class A { | count <Integer>= 1. |
   } {}`: a type's `>` touching the `=`, the binary selector `>=`
   refused where the `>` is expected (`syntax.next.closing-angle`).
-- `modules/text-156.ns`, `NewspeakNext class A {} { method m { ^<x: <y: 1>> } }`: nested patterns closed with `>>`, refused
+- `modules/text-156.ns`, `NewspeakNext class A {} { method m { return <x: <y: 1>> } }`: nested patterns closed with `>>`, refused
   (`syntax.next.closing-angle`).
 - `modules/text-157.ns`, `NewspeakNext class A <[K]>= {} {}`: Bracha
   §6's type parameters closed by `>=`, refused
@@ -478,13 +478,13 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-158.ns`, `NewspeakNext class A[K <: C] {} {}`: a bound
   after `<:`, refused where the `]` is expected
   (`syntax.next.type-parameters`).
-- `modules/text-159.ns`, `NewspeakNext class A {} { method m: p <T> where { E <: B:: arg 1 } { ^p } }`: a where clause's bound after `<:`, refused
+- `modules/text-159.ns`, `NewspeakNext class A {} { method m: p <T> where { E <: B:: arg 1 } { return p } }`: a where clause's bound after `<:`, refused
   (`syntax.next.where-clause`).
-- `modules/text-160.ns`, `NewspeakNext class A {} { method m: p <[A. B}> { ^p } }`: a tuple type closed by a `}`, refused
+- `modules/text-160.ns`, `NewspeakNext class A {} { method m: p <[A. B}> { return p } }`: a tuple type closed by a `}`, refused
   (`syntax.next.type`).
-- `modules/text-161.ns`, `NewspeakNext class A {} { method m: p <[:A | R]> { ^p } }`: Newspeak3's block type, a tuple type whose first element is
+- `modules/text-161.ns`, `NewspeakNext class A {} { method m: p <[:A | R]> { return p } }`: Newspeak3's block type, a tuple type whose first element is
   no type, refused where its `]` is expected (`syntax.next.type`).
-- `modules/text-162.ns`, `NewspeakNext class A {} { method m: p <{:A:: B | R}> { ^p } }`: a block type's parameter type followed by a setter
+- `modules/text-162.ns`, `NewspeakNext class A {} { method m: p <{:A:: B | R}> { return p } }`: a block type's parameter type followed by a setter
   keyword, no type, refused where the `}` is expected
   (`syntax.next.type`).
 - `modules/text-163.ns`, `NewspeakNext class A { | x <Integer`, with no
@@ -510,12 +510,12 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-170.ns`, the same with 129, refused at the level past
   the limit (`syntax.nesting-limit`).
 - `modules/text-171.ns`, `NewspeakNext class A {} { method m: p <`, 128 `{:`,
-  `A`, 128 `}` and `> { ^p } }`: a parameter's block types nested as
+  `A`, 128 `}` and `> { return p } }`: a parameter's block types nested as
   deep as the limit allows (`syntax.next.type`,
   `syntax.nesting-limit`).
 - `modules/text-172.ns`, the same with 129, refused at the level past
   the limit (`syntax.nesting-limit`).
-- `modules/text-173.ns`, `NewspeakNext class A {} { method m ^<`, 128 `[`,
+- `modules/text-173.ns`, `NewspeakNext class A {} { method m -> <`, 128 `[`,
   `A`, 128 `]` and `> { } }`: a return type's tuple types nested as
   deep as the limit allows (`syntax.next.type`,
   `syntax.nesting-limit`).
@@ -527,18 +527,18 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   (`syntax.next.where-clause`, `syntax.nesting-limit`).
 - `modules/text-176.ns`, the same with 129, refused at the level past
   the limit (`syntax.nesting-limit`).
-- `modules/text-177.ns`, `NewspeakNext class A {} { method m: p <{:at:}> { ^p } }`: a block type's parameter list whose keyword `at:` no type follows,
+- `modules/text-177.ns`, `NewspeakNext class A {} { method m: p <{:at:}> { return p } }`: a block type's parameter list whose keyword `at:` no type follows,
   which derives nothing, refused where the `}` is expected at its first
   `:` (`syntax.next.type`).
 - `modules/text-178.ns`, `NewspeakNext class A {} { method of[{:A] { } }`: a
   selector's type parameters holding a block type closed by `]`, refused
   under the label the generic keyword's type arguments throw
   (`syntax.next.type`, `syntax.message-pattern`).
-- `modules/text-179.ns`, `NewspeakNext class A { || a = 1. b = a. || } { method ||| other { ^{:x | | t | t:: x. t} } method || other { } method | other { } }`: a
+- `modules/text-179.ns`, `NewspeakNext class A { || a = 1. b = a. || } { method ||| other { return {:x | | t | t:: x. t} } method || other { } method | other { } }`: a
   simultaneous section between two tokens `||`, a closure's parameters
   ending apart from its temporaries and binary methods named by bars
   (`syntax.next.slot-section`, `syntax.next.vertical-bar`).
-- `modules/text-180.ns`, `NewspeakNext class A {} { method m { ^{:x || t | t} } }`: a `||` where a closure's parameters end, refused
+- `modules/text-180.ns`, `NewspeakNext class A {} { method m { return {:x || t | t} } }`: a `||` where a closure's parameters end, refused
   (`syntax.next.vertical-bar`, `syntax.next.block`).
 - `modules/text-181.ns`, `NewspeakNext class A { | | a | | } {}`: two
   `|` apart, an empty sequential section and the initializer `a`
@@ -547,7 +547,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-182.ns`, `NewspeakNext class A { || a = 1. | } {}`: a
   simultaneous section closed by one `|`, refused
   (`syntax.next.slot-section`).
-- `modules/text-183.ns`, `NewspeakNext class A {} { method m { | t || ^t } }`:
+- `modules/text-183.ns`, `NewspeakNext class A {} { method m { | t || return t } }`:
   a sequential section closed by `||`, refused
   (`syntax.next.slot-section`, `syntax.next.vertical-bar`).
 - `modules/text-184.ns`, `NewspeakNext class A { || a = 1.`, with no
@@ -555,10 +555,10 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   its `||` is expected (`syntax.next.slot-section`).
 - `modules/text-185.ns`, `NewspeakNext class A { | a`, with no newline:
   a sequential section at the end of input (`syntax.next.slot-section`).
-- `modules/text-186.ns`, `NewspeakNext class A {} { method m { ^{:x`, with no
+- `modules/text-186.ns`, `NewspeakNext class A {} { method m { return {:x`, with no
   newline: a closure's parameters at the end of input, refused where
   their `|` is expected (`syntax.next.block`).
-- `modules/text-187.ns`, `NewspeakNext class A {} { method m { ^{:x |`, with no
+- `modules/text-187.ns`, `NewspeakNext class A {} { method m { return {:x |`, with no
   newline: a closure ended by the end of input (`syntax.next.block`).
 - `modules/text-188.ns`, `NewspeakNext class A {} { method m { || a ||`, with
   no newline: a method's simultaneous temporaries closed at the end of
@@ -570,7 +570,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   `syntax.nesting-limit`).
 - `modules/text-190.ns`, the same with 128, refused at the level past
   the limit (`syntax.nesting-limit`).
-- `modules/text-191.ns`, `NewspeakNext class A {} { method m { ^`, 127
+- `modules/text-191.ns`, `NewspeakNext class A {} { method m { return `, 127
   `{:x | || a = `, `1`, 127 `. || a}` and ` } }`: closures each with a
   simultaneous section, nested as deep as the limit allows
   (`syntax.next.slot-section`, `syntax.nesting-limit`).
@@ -582,14 +582,14 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   `syntax.nesting-limit`).
 - `modules/text-194.ns`, the same with 128, refused at the level past
   the limit (`syntax.nesting-limit`).
-- `modules/text-195.ns`, `NewspeakNext class A {} { method m { ^`, 127
+- `modules/text-195.ns`, `NewspeakNext class A {} { method m { return `, 127
   `{:x | `, `1`, 127 `}` and ` } }`: closures whose parameters end at a
   `|`, nested as deep as the limit allows (`syntax.next.block`,
   `syntax.nesting-limit`).
 - `modules/text-196.ns`, the same with 128, refused at the level past
   the limit (`syntax.nesting-limit`).
 - `modules/text-197.ns`, `NewspeakNext class A {} { method m { | t = `, 127
-  `(`, `1`, 127 `)` and `. | ^t } }`: a temporary's initializer nested
+  `(`, `1`, 127 `)` and `. | return t } }`: a temporary's initializer nested
   as deep as the limit allows (`syntax.next.slot-section`,
   `syntax.nesting-limit`).
 - `modules/text-198.ns`, the same with 128, refused at the level past
@@ -597,7 +597,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-199.ns`, `Newspeak3 class A = ( | | a = 1. | | ) ( m = (
   ^[:x || t | t] ) )`: Newspeak3 still reads a `||` where a `|` is
   expected as two `|` (`syntax.vertical-bar`).
-- `modules/text-200.ns`, `NewspeakNext class A {} { method m: x { ^"x = \\(x)!"
+- `modules/text-200.ns`, `NewspeakNext class A {} { method m: x { return "x = \\(x)!"
   } }`: an interpolated string, its texts `x = ` and `!`
   (`syntax.next.interpolation`).
 - `modules/text-201.ns`, a multi-line interpolated string written with
@@ -607,13 +607,13 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   interpolation on its line as written, every line break a line feed
   (`syntax.next.interpolation`, `lex.next.string.indentation`,
   `lex.next.string.line-ending`).
-- `modules/text-202.ns`, `NewspeakNext class A {} { method m { ^'a\\()b' } }`:
+- `modules/text-202.ns`, `NewspeakNext class A {} { method m { return 'a\\()b' } }`:
   an interpolation without its expression, refused
   (`syntax.next.interpolation`).
-- `modules/text-203.ns`, `NewspeakNext class A {} { method m { ^'a\\(x 3)b' }
+- `modules/text-203.ns`, `NewspeakNext class A {} { method m { return 'a\\(x 3)b' }
   }`: an interpolation's expression followed by no `)`, refused
   (`syntax.next.interpolation`).
-- `modules/text-204.ns`, `NewspeakNext class A {} { method m { ^`, 127
+- `modules/text-204.ns`, `NewspeakNext class A {} { method m { return `, 127
   `'\\(`, `x`, 127 `)'` and ` } }`: interpolated strings nested as deep
   as the limit allows, each a level (`syntax.next.interpolation`,
   `syntax.nesting-limit`).
@@ -635,7 +635,7 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-210.ns`, `NewspeakNext class W extends (a b {} {}`: the
   expression not closed by its `)`, refused
   (`syntax.next.inheritance-clause.parenthesized`).
-- `modules/text-211.ns`, `NewspeakNext class A {} { method m { ^object extends (a) P {} {} } }`: an object literal whose clause has a parenthesized
+- `modules/text-211.ns`, `NewspeakNext class A {} { method m { return object extends (a) P {} {} } }`: an object literal whose clause has a parenthesized
   receiver, refused where it begins (`syntax.gap.object-literal`,
   `syntax.next.object-literal`).
 - `modules/text-212.ns`, `NewspeakNext class W extends (`, 127 `(`,
@@ -678,6 +678,37 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-223.ns`, `NewspeakNext class W extends (x) X with (37r1)
   true {} {}`: the same after a parenthesized superclass receiver
   (`syntax.literal.number`).
+- `modules/text-224.ns`, `NewspeakNext class A {} { method m { return }
+  }`: a return without its expression, refused at the `}`
+  (`syntax.next.return`).
+- `modules/text-225.ns`, `NewspeakNext class A {} { method m -> A { } }`:
+  an arrow without its type in angle brackets, refused at `A`
+  (`syntax.next.return-type`).
+- `modules/text-226.ns`, `NewspeakNext class A {} { method m: return { }
+  }`: `return` naming a parameter, refused (`syntax.reserved-word`).
+- `modules/text-227.ns`, `NewspeakNext class A { | return = 1. | } {}`:
+  `return` naming a slot, refused (`syntax.reserved-word`).
+- `modules/text-228.ns`, `NewspeakNext class A {} { method m {
+  (return[Integer]: 3) } }`: a generic keyword with no receiver never
+  names `return`: no primary, refused where the expression is expected
+  (`syntax.next.return`, `syntax.primary`).
+- `modules/text-229.ns`, `NewspeakNext class A {} { method m { x::
+  return[Integer]: 3 } }`: the same after a setter keyword
+  (`syntax.next.return`).
+- `modules/text-230.ns`, `NewspeakNext class A {} { method m {
+  return[Integer]: 3 } }`: at a statement's start the word begins a return
+  of the tuple `[Integer]`, and the `:` is refused where the method's `}`
+  is expected (`syntax.next.return`, `syntax.next.method`).
+- `modules/text-231.ns`, `NewspeakNext class A new: x -> <A> {} { method -
+  other -> <A> { return {:e | return other} } method return { return self
+  return: (e return) } } : { method make -> <A> { return self
+  return[Integer]: 3 } }`: a factory's return type, a binary method's, a
+  non-local return, `return` as a method's name, a keyword and a unary
+  message, a class side's method and a generic keyword after a receiver,
+  accepted (`syntax.next.return`, `syntax.next.return-type`).
+- `modules/text-232.ns`, `NewspeakNext class A {} { method method { return
+  method } }`: `method` as a method's name and a name, accepted
+  (`syntax.next.method`).
 
 Code bodies, each read whole in the dialect its directory names
 (`syntax.code-body`, `syntax.dialect`):
@@ -700,11 +731,11 @@ Code bodies, each read whole in the dialect its directory names
   it (`syntax.gap.class-expression`, `syntax.primary`).
 - `code-bodies/Newspeak3/body-009.ns`, `3 nil`: a reserved word as a
   selector (`syntax.reserved-word`).
-- `code-bodies/NewspeakNext/body-001.ns`, `^1`: a return in
+- `code-bodies/NewspeakNext/body-001.ns`, `return 1`: a return in
   NewspeakNext.
 - `code-bodies/NewspeakNext/body-002.ns`, `| a <Integer> | a`: a typed
   temporary in NewspeakNext.
-- `code-bodies/NewspeakNext/body-003.ns`, `^1 ]`: a `]` after a return
+- `code-bodies/NewspeakNext/body-003.ns`, `return 1 ]`: a `]` after a return
   in NewspeakNext (`syntax.code-body`).
 - `code-bodies/NewspeakNext/body-004.ns`, `outer A foo`: an `outer` send
   in NewspeakNext (`syntax.outer.send`).
@@ -732,16 +763,16 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-011.ns`, `'a\\(x)b'`: an interpolated
   string in a NewspeakNext code body, whose tokens no production takes
   yet, refused (`syntax.code-body`, `lex.next.string.interpolation`).
-- `code-bodies/NewspeakNext/body-012.ns`, `^{:x | [x. 2]} value: 3`: a
+- `code-bodies/NewspeakNext/body-012.ns`, `return {:x | [x. 2]} value: 3`: a
   closure answering a tuple (`syntax.next.block`, `syntax.next.tuple`).
 - `code-bodies/NewspeakNext/body-013.ns`, `{1. 2} value`: braces holding
   elements, a closure and never a tuple (`syntax.next.block`).
-- `code-bodies/NewspeakNext/body-014.ns`, `^x at: [1. 2]`: a `[` after a
+- `code-bodies/NewspeakNext/body-014.ns`, `return x at: [1. 2]`: a `[` after a
   keyword, a tuple (`syntax.next.type-arguments`, `syntax.next.tuple`).
-- `code-bodies/NewspeakNext/body-015.ns`, `^1 }`: a `}` after a return,
+- `code-bodies/NewspeakNext/body-015.ns`, `return 1 }`: a `}` after a return,
   which closes nothing in a code body standing alone, refused
   (`syntax.code-body`).
-- `code-bodies/NewspeakNext/body-016.ns`, `^[`, then 127 closures
+- `code-bodies/NewspeakNext/body-016.ns`, `return [`, then 127 closures
   nested in one another -- a run of 127 `{` -- and `)`: a tuple holding
   closures nested as deep as the limit allows, the tuple's level and
   the closures' 127 making 128, the innermost closure met by a `)`,
@@ -750,9 +781,9 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-017.ns`, the same with the closures
   nested 128 deep, a run of 128 `{`, refused at the level past the
   limit (`syntax.nesting-limit`).
-- `code-bodies/NewspeakNext/body-018.ns`, `^object`: `object` before
+- `code-bodies/NewspeakNext/body-018.ns`, `return object`: `object` before
   the end of input, a name (`syntax.next.unreserved-word`).
-- `code-bodies/NewspeakNext/body-019.ns`, `^object {`, with no newline:
+- `code-bodies/NewspeakNext/body-019.ns`, `return object {`, with no newline:
   an object literal begun at the input's last token, refused
   (`syntax.gap.object-literal`).
 - `code-bodies/NewspeakNext/body-020.ns`, `object extends`, with no
@@ -761,53 +792,57 @@ Code bodies, each read whole in the dialect its directory names
 - `code-bodies/NewspeakNext/body-021.ns`, `object := 1`: `object` a name
   before `:=`, refused as `x := 1` is (`syntax.next.unreserved-word`,
   `lex.assignment-refused`).
-- `code-bodies/NewspeakNext/body-022.ns`, `^(object) foo: object`:
+- `code-bodies/NewspeakNext/body-022.ns`, `return (object) foo: object`:
   `object` before a `)` and before the end of input, a name
   (`syntax.next.unreserved-word`).
-- `code-bodies/NewspeakNext/body-023.ns`, `^<x: <y: 1> >`: nested
+- `code-bodies/NewspeakNext/body-023.ns`, `return <x: <y: 1> >`: nested
   patterns closed with `> >` (`syntax.next.closing-angle`).
-- `code-bodies/NewspeakNext/body-024.ns`, `^<x: <y: 1>>`: nested
+- `code-bodies/NewspeakNext/body-024.ns`, `return <x: <y: 1>>`: nested
   patterns closed with `>>`, refused (`syntax.next.closing-angle`).
-- `code-bodies/NewspeakNext/body-025.ns`, `^{:x <{:A | R}> | x}`: a
+- `code-bodies/NewspeakNext/body-025.ns`, `return {:x <{:A | R}> | x}`: a
   closure's parameter of a block type (`syntax.next.type`).
-- `code-bodies/NewspeakNext/body-026.ns`, `| t <[A. B]>| ^t`: a
+- `code-bodies/NewspeakNext/body-026.ns`, `| t <[A. B]>| return t`: a
   temporary's type touching the closing bar, refused
   (`syntax.next.closing-angle`).
-- `code-bodies/NewspeakNext/body-027.ns`, `^<x:`, with no newline: a
+- `code-bodies/NewspeakNext/body-027.ns`, `return <x:`, with no newline: a
   pattern at the end of input, refused where its `>` is expected
   (`syntax.next.closing-angle`).
-- `code-bodies/NewspeakNext/body-028.ns`, `^`, 127 `<x: `, `1` and 127
+- `code-bodies/NewspeakNext/body-028.ns`, `return `, 127 `<x: `, `1` and 127
   ` >`: patterns nested as deep as the limit allows
   (`syntax.next.closing-angle`, `syntax.nesting-limit`).
 - `code-bodies/NewspeakNext/body-029.ns`, the same with 128, refused at
   the level past the limit (`syntax.nesting-limit`).
-- `code-bodies/NewspeakNext/body-030.ns`, `^{:x | | t | t:: x. t}`: a
+- `code-bodies/NewspeakNext/body-030.ns`, `return {:x | | t | t:: x. t}`: a
   closure's parameters ending apart from its temporaries
   (`syntax.next.vertical-bar`).
-- `code-bodies/NewspeakNext/body-031.ns`, `|| a = 1. b ::= a. || ^b`: a
+- `code-bodies/NewspeakNext/body-031.ns`, `|| a = 1. b ::= a. || return b`: a
   simultaneous section between two tokens `||`
   (`syntax.next.slot-section`).
-- `code-bodies/NewspeakNext/body-032.ns`, `| | a | | ^a`: two `|` apart
+- `code-bodies/NewspeakNext/body-032.ns`, `| | a | | return a`: two `|` apart
   delimit no simultaneous section, refused (`syntax.next.slot-section`,
   `syntax.code-body`).
-- `code-bodies/NewspeakNext/body-033.ns`, `|| ^1`: a `||` opens a
+- `code-bodies/NewspeakNext/body-033.ns`, `|| return 1`: a `||` opens a
   simultaneous section, never an empty sequential one, refused
   (`syntax.next.slot-section`).
-- `code-bodies/NewspeakNext/body-034.ns`, `^{:x | || x + 1}`: the same in
+- `code-bodies/NewspeakNext/body-034.ns`, `return {:x | || x + 1}`: the same in
   a closure, refused where the `+` stands (`syntax.next.slot-section`).
 - `code-bodies/NewspeakNext/body-035.ns`, `||`, with no newline: a
   simultaneous section at the end of input (`syntax.next.slot-section`).
 - `code-bodies/NewspeakNext/body-036.ns`, `| t`, with no newline: a
   sequential section at the end of input (`syntax.next.slot-section`).
-- `code-bodies/NewspeakNext/body-037.ns`, `^a || b ||| c | d`: bars as
+- `code-bodies/NewspeakNext/body-037.ns`, `return a || b ||| c | d`: bars as
   binary selectors (`syntax.next.vertical-bar`,
   `syntax.binary-operator`).
-- `code-bodies/NewspeakNext/body-038.ns`, `^'\\(a)\\(b)'`: two
+- `code-bodies/NewspeakNext/body-038.ns`, `return '\\(a)\\(b)'`: two
   interpolations, three empty texts (`syntax.next.interpolation`).
-- `code-bodies/NewspeakNext/body-039.ns`, `^"a\\("b\\(c)d")e"`: an
+- `code-bodies/NewspeakNext/body-039.ns`, `return "a\\("b\\(c)d")e"`: an
   interpolated string in an interpolation (`syntax.next.interpolation`).
-- `code-bodies/NewspeakNext/body-040.ns`, `^'\\(x. y)'`: statements in
+- `code-bodies/NewspeakNext/body-040.ns`, `return '\\(x. y)'`: statements in
   an interpolation, refused (`syntax.next.interpolation`).
-- `code-bodies/NewspeakNext/body-041.ns`, `^'\\(a foo: 1; bar)\\(b::
+- `code-bodies/NewspeakNext/body-041.ns`, `return '\\(a foo: 1; bar)\\(b::
   2)'`: a cascade and an assignment in interpolations
   (`syntax.next.interpolation`).
+- `code-bodies/NewspeakNext/body-042.ns`, `return 3`: a code body's return
+  (`syntax.next.return`).
+- `code-bodies/NewspeakNext/body-043.ns`, `return`: a code body's return
+  without its expression, refused (`syntax.next.return`).

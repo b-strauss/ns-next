@@ -218,7 +218,7 @@ def RefusalExplained (dialect : Dialect) (start : Nonterminal) (tokens : List Gr
     ∀ tree last, last.kind = .endOfInput → Derives dialect start tokens [last] tree →
       Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree →
       nestingDepth tree ≤ nestingLimit →
-      firstCondition tree = some rule ∧ Refuses tree ⟨rule⟩
+      firstCondition dialect tree = some rule ∧ Refuses dialect tree ⟨rule⟩
 
 /-- What a text read with a start symbol in a dialect answers: it is
 accepted with a tree exactly where its segmentation in the dialect has

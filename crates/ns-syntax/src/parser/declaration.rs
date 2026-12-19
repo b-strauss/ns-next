@@ -70,20 +70,24 @@ impl<'a> Parser<'a> {
                 break;
             }
             match self.peek() {
-                TokenKind::Caret => {
+                _ if self.at_return() => {
                     let caret = self.bump();
                     // `statements ← "^" expression^syntax.statements ["."]`
-                    // (`r[syntax.statements]`).
+                    // (`r[syntax.statements]`), in NewspeakNext `statements
+                    // ← "return" expression^syntax.next.return ["."]`
+                    // (`r[syntax.next.return]`).
+                    let rule = match self.dialect {
+                        Dialect::Newspeak3 => "syntax.statements",
+                        Dialect::NewspeakNext => "syntax.next.return",
+                    };
                     let expression = self
-                        .with_expression_rule("syntax.statements", |parser| {
-                            parser.parse_statement()
-                        })
+                        .with_expression_rule(rule, |parser| parser.parse_statement())
                         .unwrap_or_else(|| {
                             let token = self.current();
                             self.push_refusal(
                                 token.span,
                                 &format!("expected an expression, found {}", self.found(token)),
-                                "syntax.statements",
+                                rule,
                             );
                             super::expression::bare(ExpressionKind::Literal(Literal::Nil {
                                 span: caret.span,
@@ -304,7 +308,9 @@ impl<'a> Parser<'a> {
             .position
             .checked_sub(1)
             .and_then(|before| self.tokens.get(before))
-            .is_some_and(|before| before.kind == TokenKind::Caret);
+            .is_some_and(|before| {
+                before.kind == TokenKind::Identifier && self.text(*before) == "return"
+            });
         let message = if after_return {
             format!(
                 "expected the end of the body after a return (§7.2), found {}",
@@ -704,10 +710,16 @@ impl<'a> Parser<'a> {
                 let skipped = self.checkpoint();
                 let _ = self.take_type();
                 self.drop_diagnostics_since(skipped);
+                let written = match self.dialect {
+                    Dialect::Newspeak3 => "`^<Type>`",
+                    Dialect::NewspeakNext => "`-> <Type>`",
+                };
                 self.push_refusal(
                     start.merge(self.previous_span()),
-                    "a unary pattern's selector takes no type: a return type is written \
-                     `^<Type>`",
+                    &format!(
+                        "a unary pattern's selector takes no type: a return type is written \
+                         {written}"
+                    ),
                     "syntax.message-pattern",
                 );
             }
@@ -730,8 +742,30 @@ impl<'a> Parser<'a> {
     /// `returnType → "^" type` (`r[syntax.type-annotation]`), kept without
     /// its caret: `storageKey ^<String> = (...)`. A bare `^` with no `<`
     /// after it is left in place (it is then a syntax error the caller
-    /// reports).
+    /// reports). NewspeakNext writes `-> <Type>`, the binary selector
+    /// `->` read as the arrow, which commits the return type
+    /// (`r[syntax.next.return-type]`): a type missing after it is refused
+    /// under that rule.
     fn take_return_type(&mut self) -> Option<TypeAnnotation> {
+        if self.dialect == Dialect::NewspeakNext {
+            if !(self.at_kind(TokenKind::BinarySelector) && self.text(self.current()) == "->") {
+                return None;
+            }
+            self.bump(); // `->`
+            if !self.at_kind(TokenKind::LessThan) {
+                let token = self.current();
+                self.push_refusal(
+                    token.span,
+                    &format!(
+                        "expected a return type `<Type>` after `->`, found {}",
+                        self.found(token)
+                    ),
+                    "syntax.next.return-type",
+                );
+                return None;
+            }
+            return self.take_type();
+        }
         if self.at_kind(TokenKind::Caret) && self.peek2() == TokenKind::LessThan {
             self.bump(); // `^`
             return self.take_type();
@@ -1919,7 +1953,7 @@ impl<'a> Parser<'a> {
                 ),
                 type_arguments,
             });
-        } else if self.at_binary_operator() {
+        } else if self.at_binary_message() {
             if self.at_kind(TokenKind::Number) {
                 self.split_negative_number();
             }
@@ -2237,6 +2271,17 @@ impl<'a> Parser<'a> {
     /// its access modifier (`r[syntax.next.method]`), and answers whether
     /// it stood there; in Newspeak3, which writes no such word, it
     /// consumes nothing and answers `true`.
+    /// Whether a return statement begins here: Newspeak3's `^`,
+    /// NewspeakNext's word `return` (`r[syntax.next.return]`).
+    pub(super) fn at_return(&self) -> bool {
+        match self.dialect {
+            Dialect::Newspeak3 => self.at_kind(TokenKind::Caret),
+            Dialect::NewspeakNext => {
+                self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "return"
+            }
+        }
+    }
+
     fn eat_method_word(&mut self) -> bool {
         if self.dialect != Dialect::NewspeakNext {
             return true;
@@ -3871,6 +3916,70 @@ mod reserved_word_tests {
             errors.iter().any(|message| message.contains(&expected)),
             "{member}: expected {expected:?}, got {errors:?}"
         );
+    }
+
+    /// The messages of the reserved-word refusals of the NewspeakNext
+    /// module whose root class's one member is `member`.
+    fn next_reserved_word_errors(member: &str) -> Result<(), Vec<String>> {
+        let source = formatdoc! {"
+            NewspeakNext
+            class Root {{}} {{
+              {member}
+            }}
+        "};
+        match crate::parse(&source) {
+            Ok(_) => Ok(()),
+            Err(diagnostics) => Err(diagnostics
+                .into_iter()
+                .filter(|diagnostic| diagnostic.rule == "syntax.reserved-word")
+                .map(|diagnostic| diagnostic.message)
+                .collect()),
+        }
+    }
+
+    /// NewspeakNext reserves `return` where a name stands -- a temporary,
+    /// a closure's parameter, an assignment's target -- and not where a
+    /// selector does: a method `return` and the unary send `return`.
+    // spec: syntax.reserved-word
+    #[test]
+    fn return_is_reserved_as_a_name_in_newspeaknext() {
+        for (member, role) in [
+            (
+                "method m { | return | return 0 }",
+                "name a slot or a temporary",
+            ),
+            (
+                "method m { return {:return | 1} }",
+                "name a block parameter",
+            ),
+            ("method m { return:: 3 }", "be assigned"),
+        ] {
+            let errors = next_reserved_word_errors(member).expect_err("refused");
+            let expected = format!("`return` is a reserved word and cannot {role}");
+            assert!(
+                errors.iter().any(|error| error.starts_with(&expected)),
+                "{member}: {errors:?}"
+            );
+        }
+        for member in ["method return { return 1 }", "method m { return e return }"] {
+            assert_eq!(next_reserved_word_errors(member), Ok(()), "{member}");
+        }
+    }
+
+    /// Newspeak3 reserves no `return`: it names a temporary, a method and
+    /// a message.
+    // spec: syntax.reserved-word
+    #[test]
+    fn return_stays_a_name_in_newspeak3() {
+        for member in [
+            "m = ( | return | ^0 )",
+            "return = ( ^1 )",
+            "m = ( ^e return )",
+        ] {
+            assert!(reserved_word_errors(member).is_empty(), "{member}");
+            let source = format!("class Root = () (\n{member}\n)\n");
+            assert!(crate::parse(&source).is_ok(), "{member}");
+        }
     }
 
     // spec: syntax.reserved-word

@@ -781,7 +781,10 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
         }
         Node::Statement(statement) => {
             if let StatementKind::Return(_) = statement.kind {
-                // The `^` the statement starts at.
+                // The `^` the statement starts at, or NewspeakNext's
+                // `return`: its first byte covers the whole token, since an
+                // extent is counted in the tokens a span touches
+                // (`Tokens::covering`).
                 let start = statement.span.start;
                 widen(&mut known, Span::new(start, start.saturating_add(1)));
             }

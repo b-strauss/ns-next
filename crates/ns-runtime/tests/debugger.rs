@@ -12997,19 +12997,19 @@ mod evaluation {
         } {
           class Other extends Object new {} {
             private method secret {
-              ^7
+              return 7
             }
           }
           public method run {
             | count ::= 41. |
             self sink: count.
-            ^count
+            return count
           }
           method sink: value {
-            ^value
+            return value
           }
           private method secret {
-            ^5
+            return 5
           }
         } : {}
     "};

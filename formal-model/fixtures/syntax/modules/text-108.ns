@@ -1,1 +1,1 @@
-NewspeakNext class A {} { method m { ^'a\(x)b' } }
+NewspeakNext class A {} { method m { return 'a\(x)b' } }

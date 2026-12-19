@@ -276,12 +276,28 @@ def selectorIsPunctuation (munched : Bool) (text : String) (start stop : Nat)
   (stop == start + 1 && isPunctuationAlone character) ||
     (standsAt text start ['|', '|'] && munched && stop == start + 2)
 
+/-- The words `dialect` reserves: Newspeak3's six, and in NewspeakNext
+`return` besides (`lex.next.reserved-words`). -/
+-- spec: lex.reserved-words
+-- spec: lex.next.reserved-words
+def reservedWordsOf : Dialect → List String
+  | .newspeak3 => reservedWords
+  | .newspeakNext => reservedWords ++ nextReservedWords
+
+/-- NewspeakNext reserves seven words, none twice. -/
+-- spec: lex.next.reserved-words
+theorem next_reserved_words_are_seven :
+    (reservedWordsOf .newspeakNext).length = 7 ∧ (reservedWordsOf .newspeakNext).Nodup := by
+  decide
+
 /-- Whether the punctuation token `spelling` is one of `dialect`'s:
-NewspeakNext has no mixin operator `<:` (`lex.next.binary-selector`). -/
+NewspeakNext has no mixin operator `<:` (`lex.next.binary-selector`)
+and no `^` (`lex.next.caret-refused`). -/
 -- spec: lex.punctuation
 -- spec: lex.next.binary-selector
+-- spec: lex.next.caret-refused
 def isPunctuationOf (dialect : Dialect) (spelling : String) : Bool :=
-  !(spelling == "<:" && munchesBars dialect)
+  !((spelling == "<:" || spelling == "^") && munchesBars dialect)
 
 /-- Whether the punctuation `spelling` gives way at `start` to another
 reading the book states: `(` that `*` follows opens a block comment
@@ -1456,6 +1472,9 @@ inductive LexicalRefusal (dialect : Dialect) (text : String) (previous : Option 
   /-- `lex.assignment-refused`: `:=`. -/
   | assignment (stands : standsAt text position [':', '='] = true) :
       LexicalRefusal dialect text previous position ⟨.assignment, position⟩
+  /-- `lex.next.caret-refused`: in NewspeakNext, a `^`. -/
+  | nextCaret (next : dialect = .newspeakNext) (caret : characterAt text position = some '^') :
+      LexicalRefusal dialect text previous position ⟨.nextCaretRefused, position⟩
   /-- `lex.literal-array-refused`: `#(`, which the rule names rather than
   `lex.symbol`'s general refusal. -/
   | literalArray (stands : standsAt text position ['#', '('] = true) :

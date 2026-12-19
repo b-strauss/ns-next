@@ -1750,26 +1750,26 @@ fn a_newspeaknext_module_prints_in_its_own_brackets() {
           public method at: index put: value {}
 
           public method empty {
-            ^{}.
+            return {}.
           }
 
-          public method run: list <List[Integer]> ^<Tuple> {
+          public method run: list <List[Integer]> -> <Tuple> {
             |
               values = [1. 2. [3]].
             |
             list do: {:each | each}.
-            ^[values. {:x | x}. List[Integer] new. (1 + 2) * 3].
+            return [values. {:x | x}. List[Integer] new. (1 + 2) * 3].
           }
 
           public method long {
-            ^[
+            return [
               'a long element that does not fit on one line with the others'.
               'and another one that makes the tuple too long'.
             ].
           }
         } : {
           public method make {
-            ^self new.
+            return self new.
           }
         }
     "});
@@ -1778,7 +1778,7 @@ fn a_newspeaknext_module_prints_in_its_own_brackets() {
         class A {} {
           /// A method's doc comment.
           method m (* before the body *) {
-            ^{:x |
+            return {:x |
               |
                 t
               |
@@ -1797,12 +1797,12 @@ fn a_newspeaknext_module_prints_in_its_own_brackets() {
 #[test]
 fn a_newspeaknext_module_formats_to_its_layout() {
     assert_eq!(
-        formatted("NewspeakNext class A {} { method m { ^{:x | x} value: [1.2] } }"),
+        formatted("NewspeakNext class A {} { method m { return {:x | x} value: [1.2] } }"),
         indoc! {"
             NewspeakNext
             class A {} {
               method m {
-                ^{:x | x} value: [1.2].
+                return {:x | x} value: [1.2].
               }
             }
         "}
@@ -1862,15 +1862,15 @@ fn newspeaknext_contextual_words_print_as_written() {
           class Mixed extends S with M with {} {}
 
           method class {
-            ^object foo: object.
+            return object foo: object.
           }
 
           public method class: object {
-            ^object.
+            return object.
           }
 
           method lazy {
-            ^1.
+            return 1.
           }
         }
     "});
@@ -1896,12 +1896,12 @@ fn newspeaknext_types_print_as_written() {
         } {
           class Inner <[E, F]> {} {}
 
-          method at: key <K> put: value <{V}> ^<{}> where { E satisfies B:: arg 1 } {
-            ^<x: <y: <z: 1> > >.
+          method at: key <K> put: value <{V}> -> <{}> where { E satisfies B:: arg 1 } {
+            return <x: <y: <z: 1> > >.
           }
 
           method each: action <{:K}> {
-            ^{:each <{R}> | each}.
+            return {:each <{R}> | each}.
           }
         }
     "});
@@ -1913,7 +1913,8 @@ fn newspeaknext_types_print_as_written() {
 #[test]
 fn a_newspeaknext_tuple_type_is_laid_out_as_newspeak3s() {
     let newspeak3 = formatted("class A = () ( m: p <{A. B}> ^<{}> = ( ^p ) )\n");
-    let next = formatted("NewspeakNext\nclass A {} { method m: p <[A. B]> ^<[]> { ^p } }\n");
+    let next =
+        formatted("NewspeakNext\nclass A {} { method m: p <[A. B]> -> <[]> { return p } }\n");
     let pattern_line = |text: &str| -> String {
         match text.lines().find(|line| line.contains("m: p")) {
             Some(line) => line.to_string(),
@@ -1924,7 +1925,8 @@ fn a_newspeaknext_tuple_type_is_laid_out_as_newspeak3s() {
         .replace('{', "[")
         .replace('}', "]")
         .replace(" = (", " {")
-        .replacen("m: p", "method m: p", 1);
+        .replacen("m: p", "method m: p", 1)
+        .replacen("^<", "-> <", 1);
     assert_eq!(pattern_line(&next), expected);
     formats_to_a_fixed_point(&next, &next);
 }
@@ -1945,7 +1947,7 @@ fn newspeaknext_bars_print_as_written() {
           ||
         } {
           method ||| other {
-            ^{:x |
+            return {:x |
               |
                 t
               |
@@ -1958,7 +1960,7 @@ fn newspeaknext_bars_print_as_written() {
             ||
               c = other.
             ||
-            ^c.
+            return c.
           }
         }
     "});
@@ -1983,7 +1985,7 @@ fn newspeaknext_slot_sections_hold_their_comments() {
               /// before b
               b = 2.
             ||
-            ^{:x |
+            return {:x |
               | /// t
                 t
               |
@@ -2005,15 +2007,15 @@ fn an_interpolation_prints_as_written() {
         NewspeakNext
         class A {} {
           method greet: name {
-            ^'hello \(name , '!') and \(1 + 2)\(name size)'.
+            return 'hello \(name , '!') and \(1 + 2)\(name size)'.
           }
 
           method nested: x {
-            ^"a\("b\(x)c")d".
+            return "a\("b\(x)c")d".
           }
 
           method lines: x {
-            ^"""
+            return """
               first \(x foo: 1)
               second \(x)
               """.
@@ -2070,59 +2072,59 @@ fn formats_to_the_same_tree(source: &str, expected: &str) {
 fn a_one_line_strings_interpolation_prints_flat() {
     formats_to_the_same_tree(
         indoc! {r#"
-            NewspeakNext class A {} { method m: x { ^"value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done" } }
+            NewspeakNext class A {} { method m: x { return "value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done" } }
         "#},
         indoc! {r#"
             NewspeakNext
             class A {} {
               method m: x {
-                ^"value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done".
+                return "value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done".
               }
             }
         "#},
     );
     formats_to_the_same_tree(
         indoc! {r#"
-            NewspeakNext class A {} { method n: x { ^"v \(x do: {:e | e print. e print}) w" } }
+            NewspeakNext class A {} { method n: x { return "v \(x do: {:e | e print. e print}) w" } }
         "#},
         indoc! {r#"
             NewspeakNext
             class A {} {
               method n: x {
-                ^"v \(x do: {:e | e print. e print}) w".
+                return "v \(x do: {:e | e print. e print}) w".
               }
             }
         "#},
     );
     formats_to_the_same_tree(
         indoc! {r#"
-            NewspeakNext class A {} { method o: x { ^"a \(x foo; bar; baz) b" } }
+            NewspeakNext class A {} { method o: x { return "a \(x foo; bar; baz) b" } }
         "#},
         indoc! {r#"
             NewspeakNext
             class A {} {
               method o: x {
-                ^"a \(x foo; bar; baz) b".
+                return "a \(x foo; bar; baz) b".
               }
             }
         "#},
     );
     formats_to_the_same_tree(
         indoc! {r#"
-            NewspeakNext class A {} { method q: x { ^'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)' } }
+            NewspeakNext class A {} { method q: x { return 'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)' } }
         "#},
         indoc! {r#"
             NewspeakNext
             class A {} {
               method q: x {
-                ^'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)'.
+                return 'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)'.
               }
             }
         "#},
     );
     formats_to_the_same_tree(
         indoc! {r#"
-            NewspeakNext class A {} { method p: x { ^"""
+            NewspeakNext class A {} { method p: x { return """
               first \(x do: {:e | e print. "in \(e foo; bar) side" size. e print}) and \(x foo)
               """ } }
         "#},
@@ -2130,7 +2132,7 @@ fn a_one_line_strings_interpolation_prints_flat() {
             NewspeakNext
             class A {} {
               method p: x {
-                ^"""
+                return """
               first \(x do: {:e |
                   e print.
                   "in \(e foo; bar) side" size.
@@ -2151,12 +2153,37 @@ fn a_newspeaknext_method_prints_its_word() {
     prints_as_written(indoc! {"
         NewspeakNext
         class A {} {
-          private method at: index <Integer> ^<E> {
-            ^index.
+          private method at: index <Integer> -> <E> {
+            return index.
           }
         } : {
           method new {
-            ^self.
+            return self.
+          }
+        }
+    "});
+}
+
+/// A NewspeakNext return and return type print as written: `return ` and
+/// ` -> `, for a method and for a factory.
+// spec: syntax.next.return
+// spec: syntax.next.return-type
+#[test]
+fn a_newspeaknext_return_prints_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A new -> <A> extends S {} {
+          method at: index <Integer> -> <Element> {
+            return index.
+          }
+
+          method -> other -> <Association> {
+            return other.
+          }
+
+          method find {
+            items do: {:each | return each}.
+            return nil.
           }
         }
     "});

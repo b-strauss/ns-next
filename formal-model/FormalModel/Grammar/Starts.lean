@@ -158,7 +158,7 @@ structure Obeys (tokens : Array GrammarToken) (starts : Starts) (input : Positio
   throws : starts.throws.has (shapeAt tokens input) = false → NotThrown result
   never : starts.mayThrow = false → NotThrown result
 
-theorem headShape_lt : (input : List GrammarToken) → headShape input < 61
+theorem headShape_lt : (input : List GrammarToken) → headShape input < 62
   | [] => by decide
   | token :: _ => shapeOf_lt token
 

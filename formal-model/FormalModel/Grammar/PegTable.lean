@@ -125,6 +125,24 @@ object literal, which ns-next does not parse, refused where it stands
 def objectLiteralRefused : PegExpression :=
   .throwing (.notFollowedBy objectLiteralBegins) .gapObjectLiteral
 
+/-- The keyword message a send to the implicit receiver is: Newspeak3's
+`keywordMessage`, NewspeakNext's `implicitKeywordMessage`, whose generic
+keyword is never `return`, which there begins a return
+(`r[syntax.implicit-keyword-send]`, `r[syntax.next.return]`). -/
+@[reducible] def implicitKeywordMessageOf : Dialect → Nonterminal
+  | .newspeak3 => .keywordMessage
+  | .newspeakNext => .implicitKeywordMessage
+
+/-- A return statement: Newspeak3's `"^" expression^syntax.statements
+["."]`, NewspeakNext's `"return" expression^syntax.next.return ["."]`
+(`r[syntax.statements]`, `r[syntax.next.return]`). -/
+def returnStatement : Dialect → PegExpression
+  | .newspeak3 =>
+    .sequence [.token .caret, .throwing (.rule .expression) .statements, .optional (.token .dot)]
+  | .newspeakNext =>
+    .sequence [.word "return", .throwing (.rule .expression) .nextReturn,
+      .optional (.token .dot)]
+
 /-- The rule a closing `>` throws where it is missing: `newspeak3`, the
 rule of what it closes, in Newspeak3, and in NewspeakNext, which splits
 no `>` (`r[syntax.next.closing-angle]`), the closing `>`'s own. -/
@@ -423,7 +441,11 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
     .sequence [.terminal .name, .optional (.rule .selectorTypeParameters),
       .notFollowedBy (.token .colon), .throwing (.notFollowedBy (.token .lessThan)) .messagePattern]
   | .parameter => .sequence [.terminal .name, .optional (.rule .type)]
-  | .returnType => .sequence [.token .caret, .rule .type]
+  | .returnType =>
+    match dialect with
+    | .newspeak3 => .sequence [.token .caret, .rule .type]
+    | .newspeakNext =>
+      .sequence [.terminal (.selector "->"), .throwing (.rule .type) .nextReturnType]
   | .type =>
     .sequence [.token .lessThan, .throwing (.rule .typeExpr) .type,
       .throwing (.terminal .closingAngle) (closingAngleRule dialect .type)]
@@ -553,8 +575,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
   | .codeBody => .sequence [.optional (.rule .slotSection), .rule .statements]
   | .statements =>
     .choice [
-      .sequence [.token .caret, .throwing (.rule .expression) .statements,
-        .optional (.token .dot)],
+      returnStatement dialect,
       .sequence [statementBegins dialect, .rule .expression,
         .optional (.sequence [.token .dot, .rule .statements])],
       .throwing (.notFollowedBy (.token .dot)) .statements]
@@ -564,7 +585,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .throwing (.notFollowedBy (.token .eventualSendOperator)) .eventualSend]
   | .sendExpression =>
     .choice [
-      .sequence [.rule .keywordMessage,
+      .sequence [.rule (implicitKeywordMessageOf dialect),
         .throwing (.notFollowedBy (.token .semicolon)) .implicitKeywordSend],
       .sequence [.rule .primary,
         .choice [.rule .messages, .throwing (.notFollowedBy (.token .semicolon)) .cascade]]]
@@ -587,6 +608,15 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
       .sequence [.optional (.token .eventualSendOperator),
         .plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
           .star (.rule .unaryMessage), .star (.rule .binaryMessage)])]]
+  | .implicitKeywordMessage =>
+    .choice [
+      .sequence [.optional (.token .eventualSendOperator), .rule .implicitGenericKeyword,
+        .rule .keywordArgument, .star (.sequence [.token .keyword, .rule .keywordArgument])],
+      .sequence [.optional (.token .eventualSendOperator),
+        .plus (.sequence [.token .keyword, .throwing (.rule .primary) .primary,
+          .star (.rule .unaryMessage), .star (.rule .binaryMessage)])]]
+  | .implicitGenericKeyword =>
+    .sequence [.terminal .nameButNotReservedNext, .rule .typeArguments, .token .colon]
   | .binaryOperator =>
     .choice [.token .binarySelector, .token .equals, .token .lessThan, .token .greaterThan,
       .token .bar, .rule .doubleBarSelector]
@@ -614,7 +644,7 @@ def grammarTable (dialect : Dialect) : Nonterminal → PegExpression
         .rule .outerSend]
     | .newspeakNext =>
       .choice [
-        .level (.sequence [objectLiteralRefused, .terminal .nameButNotReserved,
+        .level (.sequence [objectLiteralRefused, .terminal .nameButNotReservedNext,
           .optional (.rule .typeArguments)]),
         .level (.sequence [.word "self", .optional (.rule .typeArguments)]),
         .level (.rule .literal),

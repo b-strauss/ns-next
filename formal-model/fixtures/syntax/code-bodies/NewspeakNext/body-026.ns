@@ -1,1 +1,1 @@
-| t <[A. B]>| ^t
+| t <[A. B]>| return t

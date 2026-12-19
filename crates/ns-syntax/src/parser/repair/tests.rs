@@ -275,7 +275,7 @@ fn a_closer_inside_a_member_closes_its_group_and_leaves_the_rest_to_the_parser()
     for (source, closer) in [
         ("class A = () ( m = ( [ 1 ) )", ")"),
         ("class A = () ( m = ( ^x ] ) )", ")"),
-        ("NewspeakNext class A {} { method m { ^(1 } }", "}"),
+        ("NewspeakNext class A {} { method m { return (1 } }", "}"),
     ] {
         let (tokens, diagnostics) = repaired(source);
         assert_eq!(tokens, lexed(source), "{source}");
@@ -363,9 +363,9 @@ fn a_side_closer_followed_by_a_member_of_the_top_level_class_is_surplus() {
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  method m { ^x ifTrue: 1 } }
-                  method n { ^2 }
-                  method o { ^3 }
+                  method m { return x ifTrue: 1 } }
+                  method n { return 2 }
+                  method o { return 3 }
                 }
             "},
             "}",
@@ -419,6 +419,27 @@ fn a_closer_that_ends_its_group_too_early_is_the_surplus_one() {
     }
 }
 
+/// A NewspeakNext body cannot end right after a statement's `return`, as
+/// Newspeak3's cannot after `^`: the closer there is the surplus one. After
+/// an operand `return` is a unary message, and the body may end there.
+// spec: syntax.next.return
+// spec: syntax.next.method
+#[test]
+fn a_closer_right_after_return_is_the_surplus_one() {
+    let source = "NewspeakNext class A {} { method m { return } 1 } method n { return 2 } }";
+    let (tokens, diagnostics) = repaired(source);
+    assert_eq!(tokens, without(source, "}", 1), "{source}");
+    assert_eq!(
+        diagnostics,
+        ["unexpected `}`: the method's body cannot end here"],
+        "{source}"
+    );
+    let sent = "NewspeakNext class A {} { method m { e return } method n { return 2 } }";
+    let (tokens, diagnostics) = repaired(sent);
+    assert_eq!(tokens, lexed(sent), "{sent}");
+    assert!(diagnostics.is_empty(), "{sent}: {diagnostics:?}");
+}
+
 /// A stray closer between a side's closer and what may follow it is the
 /// surplus one, not the side's closer: the head or the class side after
 /// it is read past it.
@@ -441,7 +462,7 @@ fn a_stray_closer_after_a_sides_closer_is_the_surplus_one() {
             "the instance side cannot end here",
         ),
         (
-            "NewspeakNext class A {} { class C {} { method a { ^1 } } : { method b { ^2 } } m ) { ^3 } }",
+            "NewspeakNext class A {} { class C {} { method a { return 1 } } : { method b { return 2 } } m ) { return 3 } }",
             ")",
             0,
             "it closes no open group",
@@ -470,7 +491,7 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
             ")",
         ),
         (
-            "NewspeakNext class A {} { class C {} { : { method k { ^3 } } method z { ^5 } }",
+            "NewspeakNext class A {} { class C {} { : { method k { return 3 } } method z { return 5 } }",
             "}",
         ),
     ] {
@@ -493,15 +514,21 @@ fn a_colon_right_after_a_sides_opener_begins_the_class_side() {
 /// `>`: the pass closes nothing at a type's end, and the end of the input
 /// closes what is left (Task 17.4's lift adds a closer before `n`).
 // spec: syntax.next.type
+// spec: syntax.next.return-type
 #[test]
 fn a_group_left_open_in_a_type_is_left_to_the_parser() {
-    let source = "NewspeakNext class A {} { method m: f <{:Integer | Integer> { ^f } n { ^2 } }";
-    let (tokens, diagnostics) = repaired(source);
-    assert_eq!(tokens, format!("{} ⟨}}⟩", lexed(source)));
-    assert_eq!(
-        diagnostics,
-        ["expected `}` to close the instance side before the end of the text"]
-    );
+    for source in [
+        "NewspeakNext class A {} { method m: f <{:Integer | Integer> { return f } n { return 2 } }",
+        "NewspeakNext class A {} { method m -> <{:Integer | Integer> { return f } n { return 2 } }",
+    ] {
+        let (tokens, diagnostics) = repaired(source);
+        assert_eq!(tokens, format!("{} ⟨}}⟩", lexed(source)), "{source}");
+        assert_eq!(
+            diagnostics,
+            ["expected `}` to close the instance side before the end of the text"],
+            "{source}"
+        );
+    }
 }
 
 // spec: syntax.class-side
@@ -512,13 +539,13 @@ fn a_colon_and_opener_after_a_member_begin_the_class_side() {
     let source = indoc! {"
         NewspeakNext
         class A {} {
-          method m { ^1
-        : { method make { ^2 } }
+          method m { return 1
+        : { method make { return 2 } }
     "};
     let (tokens, diagnostics) = repaired(source);
     assert_eq!(
         tokens,
-        "NewspeakNext class A { } { method m { ^ 1 ⟨}⟩ ⟨}⟩ : { method make { ^ 2 } }"
+        "NewspeakNext class A { } { method m { return 1 ⟨}⟩ ⟨}⟩ : { method make { return 2 } }"
     );
     assert_eq!(
         diagnostics,
@@ -537,8 +564,8 @@ fn a_colon_and_brace_inside_a_block_type_begin_nothing() {
         indoc! {"
             NewspeakNext
             class A {} {
-              method m: f <{:{:Integer} | Integer}> { ^f }
-              method n { ^2 }
+              method m: f <{:{:Integer} | Integer}> { return f }
+              method n { return 2 }
             }
         "},
         indoc! {"
@@ -546,7 +573,7 @@ fn a_colon_and_brace_inside_a_block_type_begin_nothing() {
             class A {} {
               method m {
                 | g <{:Integer :{:Integer} | Integer}> |
-                ^g
+                return g
               }
             }
         "},
@@ -584,14 +611,14 @@ fn a_class_head_on_a_class_side_closes_the_class_side() {
                 NewspeakNext
                 class A {} {
                   class C {} {
-                    method a { ^1 }
+                    method a { return 1 }
                   } : {
-                    method b { ^2
+                    method b { return 2
                   }
                   class D {} {
-                    method d { ^4 }
+                    method d { return 4 }
                   }
-                  method z { ^5 }
+                  method z { return 5 }
                 }
             "},
             "}",
@@ -619,12 +646,12 @@ fn an_interpolation_left_open_closes_at_the_end() {
     let source = indoc! {"
         NewspeakNext
         class A {} {
-          method m { ^'a\\(x [ 1
+          method m { return 'a\\(x [ 1
     "};
     let (tokens, diagnostics) = repaired(source);
     assert_eq!(
         tokens,
-        "NewspeakNext class A { } { method m { ^ 'a\\( x [ 1 ⟨]⟩ ⟨)'⟩ ⟨}⟩ ⟨}⟩"
+        "NewspeakNext class A { } { method m { return 'a\\( x [ 1 ⟨]⟩ ⟨)'⟩ ⟨}⟩ ⟨}⟩"
     );
     assert_eq!(
         diagnostics[1],
@@ -914,7 +941,7 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
         "NewspeakNext class A {} { class B extends S > {} with M {} {} method m { } }",
         "NewspeakNext class A {} { class B extends S foo: <_> {} {} method m { } }",
         // A factory's return type and where clause hold no header.
-        "NewspeakNext class A {} { class B x: a ^<T> where { T satisfies U :: receiverType } {} {} method m { } }",
+        "NewspeakNext class A {} { class B x: a -> <T> where { T satisfies U :: receiverType } {} {} method m { } }",
         // A later `=` of a clause read without a factory is an operator.
         "class B = self e = (S) ( ) ( )",
         "class A = () ( class B = self e = (S) ( ) ( ) m = ( ) )",
@@ -941,7 +968,7 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
         "class O = () ( class A = p = ( 1 ) ( ) : ( ) m = ( ) )",
         // A binary method's `<` after its access modifier opens no type.
         "class A = () ( public < other = ( ^1 ) m = ( ) )",
-        "NewspeakNext class A {} { public method < other { ^1 } method m { } }",
+        "NewspeakNext class A {} { public method < other { return 1 } method m { } }",
     ];
     let mut failures = Vec::new();
     let mut checked = 0;
@@ -1111,7 +1138,7 @@ fn a_closer_dropped_for_ending_a_skeleton_group_early_names_that_group() {
 fn a_member_reaches_to_the_next_member_or_its_sides_closer() {
     for source in [
         "class A = () ( m = ( ^1 ) . n = ( ^2 ) )",
-        "NewspeakNext class A {} { method m { ^1 } . method n { ^2 } }",
+        "NewspeakNext class A {} { method m { return 1 } . method n { return 2 } }",
     ] {
         let (_, repaired) = run(source);
         // A NewspeakNext member is named by its pattern after the word
@@ -1202,7 +1229,7 @@ fn the_pass_is_linear() {
     let keyword_message = format!("class A = () ( m = ( ^x {}", "at: 1 ".repeat(8_000));
     let next_open_methods = format!(
         "NewspeakNext\nclass A {{}} {{ {}",
-        "method m { ^1 ".repeat(100_000)
+        "method m { return 1 ".repeat(100_000)
     );
     // Each `)` meets the nested side's rule-3 check, whose head test
     // walks into a type no `>` closes.
@@ -1222,7 +1249,7 @@ fn the_pass_is_linear() {
     );
     let next_nested_classes = format!(
         "NewspeakNext\nclass A {{}} {{ {}",
-        "class B {} { m { ^1 } } } a: x b: y c: z { ^x } ".repeat(5_000)
+        "class B {} { method m { return 1 } } } method a: x b: y c: z { return x } ".repeat(5_000)
     );
     let deep_classes = format!(
         "class A = () ( {}{}",
@@ -1237,7 +1264,7 @@ fn the_pass_is_linear() {
     // pattern literals.
     let class_heads = format!(
         "NewspeakNext\nclass A {{}} {{ {}",
-        "class B x: a ^<T> where { T satisfies U :: receiverType } extends S < <_> > "
+        "class B x: a -> <T> where { T satisfies U :: receiverType } extends S < <_> > "
             .repeat(5_000)
     );
     for source in [
@@ -1288,18 +1315,18 @@ fn member_starts(source: &str) -> Vec<String> {
 fn a_newspeak_next_member_head_begins_with_its_word() {
     assert_eq!(
         member_starts(
-            "NewspeakNext class A {} { method m { ^1 } private method n { ^2 } lazy l = 3. \
+            "NewspeakNext class A {} { method m { return 1 } private method n { return 2 } lazy l = 3. \
              class B {} {} }"
         ),
         [
-            "method m { ^1 }",
-            "private method n { ^2 }",
+            "method m { return 1 }",
+            "private method n { return 2 }",
             "lazy l = 3.",
             "class B {} {}"
         ]
     );
     assert_eq!(
-        member_starts("NewspeakNext class A {} { method m { ^1 } foo { ^2 } }"),
-        ["method m { ^1 } foo { ^2 }"]
+        member_starts("NewspeakNext class A {} { method m { return 1 } foo { return 2 } }"),
+        ["method m { return 1 } foo { return 2 }"]
     );
 }

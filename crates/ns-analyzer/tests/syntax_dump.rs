@@ -143,7 +143,7 @@ fn a_text_the_lexer_refuses_dumps_the_lexers_rule() {
 #[test]
 fn a_code_body_dumps_its_dialect_and_body() {
     let line = dump(
-        "at: 1. ^2",
+        "at: 1. return 2",
         "Body.ns",
         Reading::CodeBody(Dialect::NewspeakNext),
     );

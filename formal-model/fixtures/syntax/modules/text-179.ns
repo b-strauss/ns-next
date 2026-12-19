@@ -1,1 +1,1 @@
-NewspeakNext class A { || a = 1. b = a. || } { method ||| other { ^{:x | | t | t:: x. t} } method || other { } method | other { } }
+NewspeakNext class A { || a = 1. b = a. || } { method ||| other { return {:x | | t | t:: x. t} } method || other { } method | other { } }

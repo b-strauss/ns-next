@@ -1,0 +1,1 @@
+NewspeakNext class A new: x -> <A> {} { method - other -> <A> { return {:e | return other} } method return { return self return: (e return) } } : { method make -> <A> { return self return[Integer]: 3 } }

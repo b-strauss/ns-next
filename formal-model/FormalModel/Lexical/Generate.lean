@@ -179,6 +179,7 @@ def wordAtoms : List Atom :=
     tokenAtom .identifier "NewspeakNext" .word, tokenAtom .identifier "extends" .word,
     tokenAtom .identifier "with" .word, tokenAtom .identifier "object" .word,
     tokenAtom .identifier "satisfies" .word, tokenAtom .identifier "method" .word,
+    tokenAtom .identifier "return" .word,
     tokenAtom .classWord "class" .word, tokenAtom .publicWord "public" .word,
     tokenAtom .protectedWord "protected" .word, tokenAtom .privateWord "private" .word,
     tokenAtom .symbol "#a" .word, tokenAtom .symbol "#class" .word,
@@ -208,12 +209,12 @@ def selectorAtoms : List Atom :=
     tokenAtom .symbol "#=" .selector, tokenAtom .symbol "#||" .selector,
     tokenAtom .symbol "#||>" .selector]
 
-/-- Every punctuation token of the book's list. -/
+/-- Every punctuation token of the book's list but Newspeak3's `^`. -/
 def punctuationAtoms : List Atom :=
   [tokenAtom .leftParenthesis "(" .leftParenthesis, tokenAtom .rightParenthesis ")" .anything,
     tokenAtom .leftBracket "[" .anything, tokenAtom .rightBracket "]" .anything,
     tokenAtom .leftBrace "{" .anything, tokenAtom .rightBrace "}" .anything,
-    tokenAtom .caret "^" .anything, tokenAtom .dot "." .anything,
+    tokenAtom .dot "." .anything,
     tokenAtom .semicolon ";" .anything, tokenAtom .colon ":" .colon,
     tokenAtom .bar "|" .selector, tokenAtom .equals "=" .selector,
     tokenAtom .lessThan "<" .lessThan, tokenAtom .greaterThan ">" .selector,
@@ -222,11 +223,13 @@ def punctuationAtoms : List Atom :=
 /-- The tokens Newspeak3 reads where NewspeakNext reads others
 (`r[lex.next.binary-selector]`, `r[lex.next.string]`): `||`, which
 special characters may follow, `|||` being `||` and `|`, the mixin
-operator `<:`, a string with a doubled quote, which NewspeakNext reads
-as two strings, and the one-character string `"""`. They are atoms of
-Newspeak3's catalogue alone (`catalogueOf`). -/
+operator `<:`, the `^`, which NewspeakNext refuses
+(`r[lex.next.caret-refused]`), a string with a doubled quote, which
+NewspeakNext reads as two strings, and the one-character string `"""`.
+They are atoms of Newspeak3's catalogue alone (`catalogueOf`). -/
 def newspeak3Atoms : List Atom :=
   [tokenAtom .doubleBar "||" .anything, tokenAtom .mixinOperator "<:" .anything,
+    tokenAtom .caret "^" .anything,
     tokenAtom .singleQuotedString "'it''s'" .singleQuoted,
     tokenAtom .doubleQuotedString "\"\"\"" .anything]
 
@@ -382,7 +385,7 @@ theorem catalogue_length : catalogue.length = 138 := rfl
 
 /-- The atoms a generated sequence of `dialect` is drawn from: the
 catalogue, read alike in both dialects, and each dialect's own besides:
-Newspeak3's `||`, `<:` and strings, NewspeakNext's numbers, bars and
+Newspeak3's `||`, `<:`, `^` and strings, NewspeakNext's numbers, bars and
 strings. -/
 def catalogueOf : Dialect → List Atom
   | .newspeak3 => catalogue ++ newspeak3Atoms
@@ -397,7 +400,7 @@ theorem nextNumberAtoms_length : nextNumberAtoms.length = 12 := rfl
 /-- The counts of each dialect's own atoms besides, which
 `docs/design/formal-model.md` states beside the catalogue's. -/
 theorem own_atoms_length :
-    newspeak3Atoms.length = 4 ∧ nextBarAtoms.length = 4 ∧ nextStringAtoms.length = 19 ∧
+    newspeak3Atoms.length = 5 ∧ nextBarAtoms.length = 4 ∧ nextStringAtoms.length = 19 ∧
       nextMultiLineAtoms.length = 9 ∧ nextRawAtoms.length = 10 :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -743,8 +746,9 @@ string, a line break inside a one-line string's interpolation, in
 whitespace, after a line comment and in a multi-line string, a
 multi-line string's line after one indented less than its closing line,
 a closing `"""` after one on its line, an unknown escape after one, and
-a quoted symbol's `\(`, which is no interpolation. A Newspeak3 text
-reads most of them as strings. -/
+a quoted symbol's `\(`, which is no interpolation; and a `^`, which
+NewspeakNext refuses (`r[lex.next.caret-refused]`), beside one inside a
+string, which it reads. A Newspeak3 text reads most of them as strings. -/
 def nearMissStrings : List String :=
   ["'\\q'", "'\\(x)'", "'\\u{}'", "'\\u{1234567}'", "'\\u{110000}'", "'\\u{D800}'",
     "'\\u{dfff}'", "'\\u{41'", "'\\u41'", "\"a\nb\"", "'a\r\nb'", "#'\\x'", "#\"a\rb\"",
@@ -755,19 +759,20 @@ def nearMissStrings : List String :=
     "r\"\"\"a\"\"\"", "r\"\"\"\n  a\n b\n  \"\"\"", "r\"\"\"\n  a \"\"\"\n  \"\"\"", "r#\"\"\"#",
     "'a\\(b)c\\(d)e'", "\"\\((a) b)\"", "'\\(\"\\(x)\")'", "'\\(x", "'\\(\"\\(x", "'\\(x)",
     "'\\(x)\nb'", "'\\(\nx)'", "'\\(x /// c\n)'", "'\\(\"\"\"\n  a\n  \"\"\")'",
-    "\"\"\"\n  \\(x)\n b\n  \"\"\"", "\"\"\"\n  \\(x)\"\"\"", "'\\(x)\\q'", "#'\\(x)'"]
+    "\"\"\"\n  \\(x)\n b\n  \"\"\"", "\"\"\"\n  \\(x)\"\"\"", "'\\(x)\\q'", "#'\\(x)'", "^",
+    "'a^b'"]
 
 /-- The near misses of one sequence, each drawn afresh. The inserted
 characters are the ones the exhaustive alphabet leaves out: `$`, an
 ASCII character outside every token, and the byte-order mark, three
 bytes in UTF-8 that only a source's start could treat apart. -/
-def mutations (atoms : List Atom) : Gen (List Mutation) := do
+def mutations (dialect : Dialect) (atoms : List Atom) : Gen (List Mutation) := do
   let characters := spellingOf atoms
   let deleted ← drawOffset atoms
   let doubled ← drawOffset atoms
   let swapped ← drawOffset atoms
-  let wordIndex ← Gen.chooseNatLt 0 reservedWords.length (by decide)
-  let word := reservedWords.getD wordIndex.val "self"
+  let wordIndex ← Gen.chooseNatLt 0 (reservedWordsOf dialect).length (by cases dialect <;> decide)
+  let word := (reservedWordsOf dialect).getD wordIndex.val "self"
   let reserved ← match atoms.zipIdx.filter (fun (atom, _) => isName atom) with
     | [] => pure characters
     | first :: others => do
@@ -796,7 +801,7 @@ structure RandomText where
 def randomTexts (dialect : Dialect) (count : Nat) : Gen (List RandomText) :=
   (List.range count).mapM fun _ => do
     let sequence ← randomSequence dialect
-    return ⟨sequence, ← mutations sequence⟩
+    return ⟨sequence, ← mutations dialect sequence⟩
 
 /-- How many near misses `mutations` makes of each sequence. -/
 def mutationsPerText : Nat := 7

@@ -526,10 +526,26 @@ impl Pass<'_> {
                 })
             )
             && top.pattern_start != Some(index)
-            && (after_name || self.previous_kind() == Some(TokenKind::Caret));
+            && (after_name || self.after_return_arrow());
         let in_parameters = top.parameters && after_name;
         if in_head || in_parameters {
             self.types.push(TypeAnnotation { height, angles: 1 });
+        }
+    }
+
+    /// Whether the token before the pass's position stands before a return
+    /// type: Newspeak3's `^`, NewspeakNext's arrow `->`
+    /// (`r[syntax.next.return-type]`).
+    fn after_return_arrow(&self) -> bool {
+        match self.dialect() {
+            Dialect::Newspeak3 => self.previous_kind() == Some(TokenKind::Caret),
+            Dialect::NewspeakNext => {
+                self.previous_kind() == Some(TokenKind::BinarySelector)
+                    && self
+                        .out
+                        .last()
+                        .is_some_and(|token| token.span.text(self.heads.source) == "->")
+            }
         }
     }
 
@@ -1024,6 +1040,25 @@ impl Pass<'_> {
         }
         if self.out.len() - 1 == entry.out_index {
             return true;
+        }
+        // NewspeakNext's `return` at a statement's start lacks its
+        // expression as `^` does (`r[syntax.next.return]`); after an
+        // operand it is a unary message, `e return`, which ends one.
+        if self.dialect() == Dialect::NewspeakNext
+            && self.out.last().is_some_and(|token| {
+                token.kind == TokenKind::Identifier
+                    && token.span.text(self.heads.source) == "return"
+            })
+        {
+            let before = self.out.len() - 2;
+            let at_statement_start = before == entry.out_index
+                || matches!(
+                    self.out[before].kind,
+                    TokenKind::Dot | TokenKind::Bar | TokenKind::DoubleBar | TokenKind::LeftBrace
+                );
+            if at_statement_start {
+                return false;
+            }
         }
         !matches!(
             self.previous_kind(),

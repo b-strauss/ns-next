@@ -5,7 +5,7 @@ import FormalModel.Grammar.SiteCheck
 
 The analyses over the grammar that the kernel checks (`FirstFollow.lean`,
 `Lockstep.lean`, `SiteCheck.lean`) read tables written out as literals
--- `relationLookahead`, `relationFollow`'s table for each dialect and
+-- `relationLookahead`, `dialectLookahead`'s and `relationFollow`'s table for each dialect and
 `grammarStarts` -- since the kernel checks a literal far faster than it
 runs the fixpoint iteration that finds it. The kernel checks each table
 closed, which keeps it sound whatever it holds; this module computes the
@@ -70,6 +70,18 @@ def lookaheadStep (table : Array Lookahead) : Array Lookahead :=
 def computedLookahead : Array Lookahead :=
   iterateTable lookaheadStep tableRounds (tabulate fun _ => ⟨0, false⟩)
 
+/-- One round of a dialect's first shapes: each nonterminal's lookahead
+from that dialect's item lists over the table so far. -/
+def dialectLookaheadStep (dialect : Dialect) (table : Array Lookahead) : Array Lookahead :=
+  tabulate fun nonterminal =>
+    alternativesLookahead (lookupTable ⟨0, false⟩ table)
+      ((grammarTable dialect nonterminal).alternativesOf.1.map PegExpression.items ++
+        pointItems dialect nonterminal)
+
+/-- The least solution of a dialect's first shapes. -/
+def computedDialectLookahead (dialect : Dialect) : Array Lookahead :=
+  iterateTable (dialectLookaheadStep dialect) tableRounds (tabulate fun _ => ⟨0, false⟩)
+
 /-! ## The follow -/
 
 /-- Every place a nonterminal stands in a dialect, with its owner and the
@@ -90,7 +102,7 @@ def followPlaces (dialect : Dialect) : List (Nonterminal × Nonterminal × List 
 nonterminal's entry, over the lookahead of the items after it. -/
 def followStep (dialect : Dialect) (table : Array ShapeSet) : Array ShapeSet :=
   (followPlaces dialect).foldl (fun table (owner, called, after) =>
-    let lookahead := itemsLookahead relationLookahead after
+    let lookahead := itemsLookahead (dialectLookahead dialect) after
     let added := if lookahead.nullable then lookahead.first ||| lookupTable 0 table owner
       else lookahead.first
     table.modify called.ctorIdx (· ||| added)) table
@@ -127,6 +139,13 @@ def tableMatches {α : Type} [BEq α] (fallback : α) (computed : Array α)
 
 #guard lookaheadStep computedLookahead == computedLookahead
 #guard tableMatches ⟨0, false⟩ computedLookahead relationLookahead
+#guard dialectLookaheadStep .newspeak3 (computedDialectLookahead .newspeak3) ==
+  computedDialectLookahead .newspeak3
+#guard tableMatches ⟨0, false⟩ (computedDialectLookahead .newspeak3) relationLookaheadNewspeak3
+#guard dialectLookaheadStep .newspeakNext (computedDialectLookahead .newspeakNext) ==
+  computedDialectLookahead .newspeakNext
+#guard tableMatches ⟨0, false⟩ (computedDialectLookahead .newspeakNext)
+  relationLookaheadNewspeakNext
 #guard followStep .newspeak3 (computedFollow .newspeak3) == computedFollow .newspeak3
 #guard tableMatches 0 (computedFollow .newspeak3) relationFollowNewspeak3
 #guard followStep .newspeakNext (computedFollow .newspeakNext) == computedFollow .newspeakNext
@@ -152,6 +171,12 @@ def tablesSource : List String :=
   ["-- relationLookahead (FirstFollow.lean)"] ++
     tableSource ⟨0, false⟩ (fun lookahead => s!"⟨{lookahead.first}, {lookahead.nullable}⟩")
       computedLookahead ++
+  ["", "-- relationLookaheadNewspeak3 (FirstFollow.lean)"] ++
+    tableSource ⟨0, false⟩ (fun lookahead => s!"⟨{lookahead.first}, {lookahead.nullable}⟩")
+      (computedDialectLookahead .newspeak3) ++
+  ["", "-- relationLookaheadNewspeakNext (FirstFollow.lean)"] ++
+    tableSource ⟨0, false⟩ (fun lookahead => s!"⟨{lookahead.first}, {lookahead.nullable}⟩")
+      (computedDialectLookahead .newspeakNext) ++
   ["", "-- relationFollowNewspeak3 (FirstFollow.lean)"] ++
     tableSource 0 (fun shapes => s!"{shapes}") (computedFollow .newspeak3) ++
   ["", "-- relationFollowNewspeakNext (FirstFollow.lean)"] ++
@@ -163,6 +188,9 @@ def tablesSource : List String :=
 /-- Whether every literal is its computed table. -/
 def tablesCurrent : Bool :=
   tableMatches ⟨0, false⟩ computedLookahead relationLookahead &&
+    tableMatches ⟨0, false⟩ (computedDialectLookahead .newspeak3) relationLookaheadNewspeak3 &&
+    tableMatches ⟨0, false⟩ (computedDialectLookahead .newspeakNext)
+      relationLookaheadNewspeakNext &&
     tableMatches 0 (computedFollow .newspeak3) relationFollowNewspeak3 &&
     tableMatches 0 (computedFollow .newspeakNext) relationFollowNewspeakNext &&
     tableMatches Starts.none computedStarts grammarStarts

@@ -2737,15 +2737,13 @@ theorem single_punctuation {previous : Option Piece} {position : Nat} {spelling 
     {kind : TokenKind} {character : Char} {others : List Char}
     (located : restAt text position = some (character :: others))
     (listed : (spelling, kind) ∈ punctuation) (spelled : spelling.toList = [character])
-    (notGivingWay : punctuationGivesWay text position spelling = false) :
+    (notGivingWay : punctuationGivesWay text position spelling = false)
+    (ofDialect : isPunctuationOf dialect spelling = true) :
     Candidate dialect text previous position
       (.token ⟨kind, position, position + spelling.toList.length, joins previous⟩)
       (position + spelling.toList.length) :=
-  have notMixin : spelling ≠ "<:" := by
-    rintro rfl
-    simp at spelled
   Candidate.punctuation listed (by rw [standsAt_of located, spelled]; simp [List.isPrefixOf])
-    notGivingWay (by simp [isPunctuationOf, notMixin])
+    notGivingWay ofDialect
 
 /-- A position the NewspeakNext rules do not read is read by
 Newspeak3's. -/
@@ -3027,9 +3025,16 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
   · -- `:=`.
     rename_i stands
     exact LexicalRefusal.assignment (by rwa [standsAt_of located])
+  refine ite_cases (motive := LexicalRefusal dialect text previous position) (fun _ => ?_)
+    (fun _ => ?_)
+  · -- A `^` in NewspeakNext.
+    rename_i caret
+    simp only [Bool.and_eq_true, beq_iff_eq, List.head?_cons, Option.some.injEq] at caret
+    obtain ⟨next, rfl⟩ := caret
+    exact LexicalRefusal.nextCaret next atFirst
   · -- Any other character that begins nothing.
     rename_i notRaw notComment _ _ _ _ _ _ notQuote notDoubleQuote notString notArray notHash
-      notAssignment
+      notAssignment notNextCaret
     have notNumber := digitHere
     refine LexicalRefusal.unexpectedCharacter atFirst ?_
     rw [Bool.eq_false_iff]
@@ -3080,42 +3085,58 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
           isPunctuationAlone, Bool.or_eq_true, beq_iff_eq] at alone
         rcases alone.2 with ((rfl | rfl) | rfl) | rfl
         · exact noCandidate _ _ (single_punctuation (spelling := "=") (kind := .equals) located
-            (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+            (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+            (by simp [isPunctuationOf]))
         · exact noCandidate _ _ (single_punctuation (spelling := "<") (kind := .lessThan) located
-            (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+            (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+            (by simp [isPunctuationOf]))
         · exact noCandidate _ _ (single_punctuation (spelling := ">") (kind := .greaterThan)
-            located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+            located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+            (by simp [isPunctuationOf]))
         · exact noCandidate _ _ (single_punctuation (spelling := "|") (kind := .bar) located
-            (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+            (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+            (by simp [isPunctuationOf]))
     · rcases listed with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
       · exact noCandidate _ _ (single_punctuation (spelling := "(") (kind := .leftParenthesis)
           located (by simp [punctuation]) rfl
           (by
             simp only [punctuationGivesWay, standsAt_of located]
             rw [Bool.eq_false_iff.mpr notComment]
-            simp))
+            simp)
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := ")") (kind := .rightParenthesis)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := "[") (kind := .leftBracket)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := "]") (kind := .rightBracket)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := "{") (kind := .leftBrace)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := "}") (kind := .rightBrace)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := "^") (kind := .caret)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by
+            have notNext : dialect ≠ .newspeakNext := by simpa using notNextCaret
+            simp [isPunctuationOf, munchesBars, notNext]))
       · exact noCandidate _ _ (single_punctuation (spelling := ".") (kind := .dot)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := ";") (kind := .semicolon)
-          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay])
+          (by simp [isPunctuationOf]))
       · exact noCandidate _ _ (single_punctuation (spelling := ":") (kind := .colon)
           located (by simp [punctuation]) rfl
           (by
             simp only [punctuationGivesWay, standsAt_of located]
             rw [Bool.eq_false_iff.mpr notAssignment]
-            simp))
+            simp)
+          (by simp [isPunctuationOf]))
       · exact (notQuote rfl).elim
       · exact (notDoubleQuote rfl).elim
       · exact (notHash rfl).elim
@@ -4930,4 +4951,18 @@ theorem lex_source_too_long {text : String} (long : maximumSourceBytes < text.ut
     lex dialect text = .error ⟨.source, 0⟩ :=
   lex_complete (Segments.tooLong long)
 
+/-- NewspeakNext refuses a `^` where it stands, after the tokens before
+it, and reads one inside a string; Newspeak3 reads it as the `^`. -/
+-- spec: lex.next.caret-refused
+-- spec: lex.punctuation
+theorem lex_caret_refused_in_newspeakNext :
+    lex .newspeakNext "x ^1" = .error ⟨.nextCaretRefused, 2⟩ ∧
+    lex .newspeakNext "'^'" = .ok [
+      .token ⟨.singleQuotedString, 0, 3, false⟩,
+      .token ⟨.endOfInput, 3, 3, true⟩] ∧
+    lex .newspeak3 "^" = .ok [
+      .token ⟨.caret, 0, 1, false⟩, .token ⟨.endOfInput, 1, 1, true⟩] := by
+  decide +kernel
+
 end FormalModel.Lexical
+

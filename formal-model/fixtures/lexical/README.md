@@ -552,3 +552,8 @@ entry a file in their order.
   `lex.next.string.one-line`).
 - `text-251.ns`, `NewspeakNext\na 'a\nb'`: a line feed in a string,
   refused where it stands (`lex.next.string.one-line`).
+- `text-252.ns`, `NewspeakNext\nreturn ^1`: a `^` in NewspeakNext code,
+  refused where it stands (`lex.next.caret-refused`).
+- `text-253.ns`, `NewspeakNext\n'a^b' (* ^ *) r'^' return 1`: a `^` in a
+  string, a comment and a raw string, read with them
+  (`lex.next.caret-refused`).

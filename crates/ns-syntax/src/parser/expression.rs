@@ -108,6 +108,17 @@ impl<'a> Parser<'a> {
                 // (`r[syntax.primary]`): `self[T]`, `nil[T]`, `super[T] foo`,
                 // `outer[T] Bank`.
                 match self.text(token) {
+                    // NewspeakNext's `return` is reserved and no primary's
+                    // name (`r[lex.next.reserved-words]`, `r[syntax.primary]`):
+                    // `(return 1)` is refused where it stands.
+                    "return" if self.dialect == Dialect::NewspeakNext => {
+                        self.push_refusal(
+                            token.span,
+                            &format!("expected an expression, found {}", self.found(token)),
+                            self.expression_rule,
+                        );
+                        bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
+                    }
                     "nil" => {
                         self.bump();
                         self.with_type_arguments(bare(ExpressionKind::Literal(Literal::Nil {
@@ -740,7 +751,7 @@ impl<'a> Parser<'a> {
     /// follows a primary and at least one message sent to it, never an
     /// implicit-receiver keyword send and never a primary alone.
     fn parse_send_expression(&mut self) -> Expression {
-        if self.at_keyword_message() {
+        if self.at_implicit_keyword_message() {
             // `implicitKeywordSend`: a keyword message with no explicit
             // receiver (`foo: x bar: y`), asynchronous too (`<-: at: 1`, as
             // Bracha's `keywordHereSend = keywordMsg` derives it), is an
@@ -944,8 +955,8 @@ impl<'a> Parser<'a> {
     fn parse_binary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
             let eventual =
-                self.eat_eventual_send_operator(None, |parser| parser.at_binary_operator());
-            if !self.at_binary_operator() {
+                self.eat_eventual_send_operator(None, |parser| parser.at_binary_message());
+            if !self.at_binary_message() {
                 return receiver;
             }
             let (operator, operator_span, argument) = self.parse_binary_operator_and_argument();
@@ -1073,7 +1084,7 @@ impl<'a> Parser<'a> {
         // unaryMessage)^syntax.cascade)+`: a `<-:` no message follows is
         // the cascade message's failure (`r[syntax.cascade]`).
         let eventual = self.eat_eventual_send_operator(Some("syntax.cascade"), |parser| {
-            parser.at_kind(TokenKind::Keyword) || parser.at_binary_operator() || parser.at_name()
+            parser.at_kind(TokenKind::Keyword) || parser.at_binary_message() || parser.at_name()
         });
         if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
             let (selector, selector_spans, arguments, type_arguments, end) =
@@ -1088,7 +1099,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
         }
-        if self.at_binary_operator() {
+        if self.at_binary_message() {
             let (operator, operator_span, argument) = self.parse_binary_operator_and_argument();
             return Some(MessageSend {
                 selector: Selector::Binary(operator),
@@ -1144,6 +1155,30 @@ impl<'a> Parser<'a> {
         self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword)
     }
 
+    /// Whether a keyword message sent to the implicit receiver starts
+    /// here: in NewspeakNext, `implicitKeywordMessage`, whose generic
+    /// keyword is `name but not reservedWord`, so that `return[T]: x`
+    /// with no receiver before it is no send but a `return` the primary
+    /// refuses (`r[syntax.next.return]`), and `self[T]: x` reads `self`
+    /// as a primary; after a receiver, `self return[T]: x` sends
+    /// `return:`.
+    fn at_implicit_keyword_message(&mut self) -> bool {
+        if self.dialect == Dialect::NewspeakNext {
+            let offset = usize::from(self.at_kind(TokenKind::EventualSendOperator));
+            let names_reserved_word =
+                self.tokens
+                    .get(self.position + offset)
+                    .is_some_and(|token| {
+                        token.kind == TokenKind::Identifier
+                            && super::reserved_words(self.dialect).contains(&self.text(*token))
+                    });
+            if names_reserved_word {
+                return false;
+            }
+        }
+        self.at_keyword_message()
+    }
+
     fn at_keyword_message(&mut self) -> bool {
         if self.at_kind(TokenKind::Keyword)
             || (self.at_kind(TokenKind::EventualSendOperator) && self.peek2() == TokenKind::Keyword)
@@ -1185,6 +1220,24 @@ impl<'a> Parser<'a> {
             | TokenKind::DoubleBar => starts_primary(self.kind_at(self.binary_selector_end())),
             _ => false,
         }
+    }
+
+    /// Whether a binary message the PEG's `binaryMessage` reads begins
+    /// here: a binary operator whose operand begins, but in NewspeakNext
+    /// never one before `return`, which names nothing and so begins no
+    /// primary (`r[syntax.next.return]`), so that `a - return` ends its
+    /// messages before the `-` as `a - )` does. `&messageBegins`, which
+    /// the book writes over tokens alone, still counts such an operator
+    /// (`at_binary_operator`).
+    pub(super) fn at_binary_message(&self) -> bool {
+        if !self.at_binary_operator() {
+            return false;
+        }
+        let operand = self.binary_selector_end();
+        !(self.dialect == Dialect::NewspeakNext
+            && self.tokens.get(operand).is_some_and(|token| {
+                token.kind == TokenKind::Identifier && self.text(*token) == "return"
+            }))
     }
 
     /// Splits a negative number at the cursor into its `-` and the number

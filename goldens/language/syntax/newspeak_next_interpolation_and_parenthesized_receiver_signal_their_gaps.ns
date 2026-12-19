@@ -21,15 +21,15 @@ class InterpolationRuns {
 
   public method increment {
     count:: count + 1.
-    ^self.
+    return self.
   }
 
   public method describe {
-    ^'count \(self increment count) and \(count)'.
+    return 'count \(self increment count) and \(count)'.
   }
 
   public method neverRun {
-    ^Wrapped new , 'a\(count)b'.
+    return Wrapped new , 'a\(count)b'.
   }
 
   public method main: platform args: arguments {

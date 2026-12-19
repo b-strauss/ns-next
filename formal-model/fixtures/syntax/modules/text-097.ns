@@ -1,1 +1,1 @@
-NewspeakNext class A {} { method m { ^['it\'s\n'. "\u{41}\t". #"a b". #'c\'d'. "it's"] } }
+NewspeakNext class A {} { method m { return ['it\'s\n'. "\u{41}\t". #"a b". #'c\'d'. "it's"] } }

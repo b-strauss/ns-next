@@ -61,7 +61,7 @@ const BODY_NEXT: &str = indoc! {"
       public method run {
         | total ::= 0. |
         1 to: 3 do: {:index | total:: total + index}.
-        ^ total + count
+        return total + count
       }
     }
 "};
@@ -294,7 +294,7 @@ fn a_refused_text_takes_the_lexers_dialect() {
 // spec: lex.next.dialect
 #[test]
 fn a_text_of_newspeak3_lexemes_lexes_alike_in_both_dialects() {
-    let source = "x: 1 + 2.5e3. ^ #at:put: , 'its' , \"a\" | y ::= 16rFF |";
+    let source = "x: 1 + 2.5e3. #at:put: , 'its' , \"a\" | y ::= 16rFF |";
     assert_eq!(
         kinds_in(Dialect::Newspeak3, source),
         kinds_in(Dialect::NewspeakNext, source)
@@ -454,7 +454,7 @@ fn a_newspeaknext_module_parses_its_numbers() {
         NewspeakNext
         class Root {} {
           public method run {
-            ^ [1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 2.5e1_0]
+            return [1_000. 1_6rF_F. 0xFF_FF. 3 -0x1F. -0b1_0. 2.5e1_0]
           }
         }
     "};
@@ -463,7 +463,7 @@ fn a_newspeaknext_module_parses_its_numbers() {
         NewspeakNext
         class Root {} {
           public method run {
-            ^ 4_0r1
+            return 4_0r1
           }
         }
     "})
@@ -1201,7 +1201,7 @@ fn same_statements(next: &str, newspeak3: &str) {
 #[test]
 fn a_class_body_is_three_groups_in_braces() {
     same_tree(
-        "class Inner { | a = 1. | a } { method m { ^a } } : { method make { ^self new } }",
+        "class Inner { | a = 1. | a } { method m { return a } } : { method make { return self new } }",
         "class Inner = ( | a = 1. | a ) ( m = ( ^a ) ) : ( make = ( ^self new ) )",
     );
     same_tree(
@@ -1213,9 +1213,9 @@ fn a_class_body_is_three_groups_in_braces() {
         class Root {
           | count ::= 0. |
         } {
-          public method count { ^count }
+          public method count { return count }
         } : {
-          public method make { ^self new }
+          public method make { return self new }
         }
     "});
     assert_eq!(module.root_class.instance_side.members.len(), 1);
@@ -1226,10 +1226,10 @@ fn a_class_body_is_three_groups_in_braces() {
 // spec: syntax.next.method
 #[test]
 fn a_method_body_stands_in_braces_after_its_pattern() {
-    same_tree("method foo { ^1 }", "foo = ( ^1 )");
+    same_tree("method foo { return 1 }", "foo = ( ^1 )");
     same_tree("method at: i put: v { }", "at: i put: v = ( )");
     same_tree(
-        "public method + other ^<Integer> { | t | t:: other. ^t }",
+        "public method + other -> <Integer> { | t | t:: other. return t }",
         "public + other ^<Integer> = ( | t | t:: other. ^t )",
     );
 }
@@ -1238,9 +1238,12 @@ fn a_method_body_stands_in_braces_after_its_pattern() {
 // spec: syntax.next.block
 #[test]
 fn a_closure_is_written_in_braces() {
-    same_statements("^{:x | x}", "^[:x | x]");
-    same_statements("^{}", "^[]");
-    same_statements("^{:x :y | | t | t:: x. y}", "^[:x :y | | t | t:: x. y]");
+    same_statements("return {:x | x}", "^[:x | x]");
+    same_statements("return {}", "^[]");
+    same_statements(
+        "return {:x :y | | t | t:: x. y}",
+        "^[:x :y | | t | t:: x. y]",
+    );
     same_statements("1 to: 3 do: {:each | each}", "1 to: 3 do: [:each | each]");
 }
 
@@ -1248,9 +1251,9 @@ fn a_closure_is_written_in_braces() {
 // spec: syntax.next.tuple
 #[test]
 fn a_tuple_is_written_in_brackets() {
-    same_statements("^[1. 2]", "^{1. 2}");
-    same_statements("^[]", "^{}");
-    same_statements("^[[1]. {2}]", "^{{1}. [2]}");
+    same_statements("return [1. 2]", "^{1. 2}");
+    same_statements("return []", "^{}");
+    same_statements("return [[1]. {2}]", "^{{1}. [2]}");
 }
 
 /// `{1. 2}` is a closure of two statements in NewspeakNext, never a tuple.
@@ -1258,7 +1261,7 @@ fn a_tuple_is_written_in_brackets() {
 // spec: syntax.next.tuple
 #[test]
 fn braces_holding_elements_are_a_closure() {
-    same_statements("^{1. 2}", "^[1. 2]");
+    same_statements("return {1. 2}", "^[1. 2]");
 }
 
 /// `[` after a name or a selector opens type arguments as it does in
@@ -1267,10 +1270,10 @@ fn braces_holding_elements_are_a_closure() {
 // spec: syntax.next.tuple
 #[test]
 fn a_bracket_after_a_name_opens_type_arguments() {
-    same_statements("^List[E] new", "^List[E] new");
-    same_statements("^List [E]", "^List [E]");
-    same_statements("^3 + [E]", "^3 + {E}");
-    same_statements("^x at: [1. 2]", "^x at: {1. 2}");
+    same_statements("return List[E] new", "^List[E] new");
+    same_statements("return List [E]", "^List [E]");
+    same_statements("return 3 + [E]", "^3 + {E}");
+    same_statements("return x at: [1. 2]", "^x at: {1. 2}");
     same_statements("[1. 2]", "{1. 2}");
 }
 
@@ -1279,7 +1282,7 @@ fn a_bracket_after_a_name_opens_type_arguments() {
 // spec: syntax.next.method
 #[test]
 fn parentheses_group_an_expression() {
-    same_statements("^(1 + 2) * 3", "^(1 + 2) * 3");
+    same_statements("return (1 + 2) * 3", "^(1 + 2) * 3");
 }
 
 /// A NewspeakNext code body standing alone reads its closures and tuples
@@ -1288,8 +1291,12 @@ fn parentheses_group_an_expression() {
 // spec: syntax.next.tuple
 #[test]
 fn a_code_body_reads_the_dialects_brackets() {
-    let next = ns_syntax::parse_code_body("^{:x | [x]}", Dialect::NewspeakNext).expect("parses");
-    let three = ns_syntax::parse_code_body("^[:x | {x}]", Dialect::Newspeak3).expect("parses");
+    // `return` and the space after it stand where `^` and six spaces do,
+    // so that the two bodies' positions agree.
+    let next =
+        ns_syntax::parse_code_body("return {:x | [x]}", Dialect::NewspeakNext).expect("parses");
+    let three =
+        ns_syntax::parse_code_body("^      [:x | {x}]", Dialect::Newspeak3).expect("parses");
     assert_eq!(next, three);
 }
 
@@ -1402,12 +1409,12 @@ fn an_editor_keeps_the_name_of_a_half_written_newspeaknext_header() {
 #[test]
 fn class_before_a_brace_names_a_method_and_before_a_name_a_class() {
     same_tree(
-        "method class { ^1 } class Inner { } { }",
+        "method class { return 1 } class Inner { } { }",
         "class = ( ^1 ) class Inner = ( ) ( )",
     );
-    same_tree("public method class { ^2 }", "public class = ( ^2 )");
-    same_tree("method lazy { ^3 }", "lazy = ( ^3 )");
-    same_tree("method class: x { ^x }", "class: x = ( ^x )");
+    same_tree("public method class { return 2 }", "public class = ( ^2 )");
+    same_tree("method lazy { return 3 }", "lazy = ( ^3 )");
+    same_tree("method class: x { return x }", "class: x = ( ^x )");
 }
 
 /// In the class header `extends` before a `{` is the factory's unary
@@ -1471,9 +1478,12 @@ fn with_after_outer_names_the_enclosing_class() {
 #[test]
 fn object_is_a_name_where_it_begins_no_object_literal() {
     same_statements("object foo", "object foo");
-    same_statements("^x at: object", "^x at: object");
-    same_statements("object foo: object. ^object", "object foo: object. ^object");
-    same_tree("method object { ^object }", "object = ( ^object )");
+    same_statements("return x at: object", "^x at: object");
+    same_statements(
+        "object foo: object. return object",
+        "object foo: object. ^object",
+    );
+    same_tree("method object { return object }", "object = ( ^object )");
     same_class(
         "class A { | object = 1. | } { }",
         "class A = ( | object = 1. | ) ( )",
@@ -1508,11 +1518,11 @@ fn a_type_parameters_bound_follows_satisfies() {
 #[test]
 fn a_where_clauses_bound_follows_satisfies() {
     same_tree(
-        "method m ^<E> where { E satisfies B:: arg 1 } { ^nil }",
+        "method m -> <E> where { E satisfies B:: arg 1 } { return nil }",
         "m ^<E> where { E <: B:: arg 1 } = ( ^nil )",
     );
     same_tree(
-        "method m ^<E> where { E satisfies A | B :: arg 1, R:: receiverType } { ^nil }",
+        "method m -> <E> where { E satisfies A | B :: arg 1, R:: receiverType } { return nil }",
         "m ^<E> where { E <: A | B :: arg 1, R:: receiverType } = ( ^nil )",
     );
 }
@@ -1522,17 +1532,23 @@ fn a_where_clauses_bound_follows_satisfies() {
 // spec: syntax.next.type
 #[test]
 fn a_tuple_type_is_bracketed_and_a_block_type_braced() {
-    same_tree("method m ^<[A. B]> { ^nil }", "m ^<{A. B}> = ( ^nil )");
-    same_tree("method m ^<[]> { ^nil }", "m ^<{}> = ( ^nil )");
-    same_tree("method m ^<{:A | R}> { ^nil }", "m ^<[:A | R]> = ( ^nil )");
     same_tree(
-        "method m ^<{:Class:Symbol}> { ^nil }",
+        "method m -> <[A. B]> { return nil }",
+        "m ^<{A. B}> = ( ^nil )",
+    );
+    same_tree("method m -> <[]> { return nil }", "m ^<{}> = ( ^nil )");
+    same_tree(
+        "method m -> <{:A | R}> { return nil }",
+        "m ^<[:A | R]> = ( ^nil )",
+    );
+    same_tree(
+        "method m -> <{:Class:Symbol}> { return nil }",
         "m ^<[:Class:Symbol]> = ( ^nil )",
     );
-    same_tree("method m ^<{R}> { ^nil }", "m ^<[R]> = ( ^nil )");
-    same_tree("method m ^<{}> { ^nil }", "m ^<[]> = ( ^nil )");
+    same_tree("method m -> <{R}> { return nil }", "m ^<[R]> = ( ^nil )");
+    same_tree("method m -> <{}> { return nil }", "m ^<[]> = ( ^nil )");
     same_tree(
-        "method m: x <List[{:[A. B] | R}]> { | t <[{}. JS Array[E]]> | ^x }",
+        "method m: x <List[{:[A. B] | R}]> { | t <[{}. JS Array[E]]> | return x }",
         "m: x <List[[:{A. B} | R]]> = ( | t <{[]. JS Array[E]}> | ^x )",
     );
 }
@@ -1546,9 +1562,9 @@ fn a_closing_angle_stands_apart() {
         "class Inner { | count <Integer> = 1. | } { }",
         "class Inner = ( | count <Integer>= 1. | ) ( )",
     );
-    same_tree("method m { | t <T> | ^t }", "m = ( | t <T>| ^t )");
-    same_statements("^<x: <y: 1> >", "^<x: <y: 1>>");
-    same_statements("^<x: <y: <z: 1> > >", "^<x: <y: <z: 1>>>");
+    same_tree("method m { | t <T> | return t }", "m = ( | t <T>| ^t )");
+    same_statements("return <x: <y: 1> >", "^<x: <y: 1>>");
+    same_statements("return <x: <y: <z: 1> > >", "^<x: <y: <z: 1>>>");
 }
 
 /// A delimiter `|` is the token `|` alone: a closure's parameters end at a
@@ -1558,10 +1574,10 @@ fn a_closing_angle_stands_apart() {
 // spec: syntax.next.block
 #[test]
 fn a_newspeaknext_delimiter_bar_is_the_token_bar() {
-    same_statements("^{:x | | t | t}", "^[:x | | t | t]");
-    same_statements("^{:x | | t | t}", "^[:x || t | t]");
-    same_statements("^{:x :y | | | x}", "^[:x :y | | | x]");
-    same_statements("| | ^1", "| | ^1");
+    same_statements("return {:x | | t | t}", "^[:x | | t | t]");
+    same_statements("return {:x | | t | t}", "^[:x || t | t]");
+    same_statements("return {:x :y | | | x}", "^[:x :y | | | x]");
+    same_statements("| | return 1", "| | ^1");
 }
 
 /// A simultaneous slot section is delimited by the token `||`, in a
@@ -1578,10 +1594,13 @@ fn a_newspeaknext_simultaneous_section_is_delimited_by_the_token_double_bar() {
         "class Inner { || a = 1. b = 2. || } { }",
         "class Inner = ( | | a = 1. b = 2. | | ) ( )",
     );
-    same_statements("|| a = 1. b ::= a. c || ^a", "|| a = 1. b ::= a. c || ^a");
-    same_statements("^{:x | || a = x. || a}", "^[:x | || a = x. || a]");
-    same_statements("|| || ^1", "|| || ^1");
-    same_statements("| a = 1. b | ^a", "| a = 1. b | ^a");
+    same_statements(
+        "|| a = 1. b ::= a. c || return a",
+        "|| a = 1. b ::= a. c || ^a",
+    );
+    same_statements("return {:x | || a = x. || a}", "^[:x | || a = x. || a]");
+    same_statements("|| || return 1", "|| || ^1");
+    same_statements("| a = 1. b | return a", "| a = 1. b | ^a");
 }
 
 /// A binary method may be named `|`, `||` or `|||`, declared among the
@@ -1590,10 +1609,13 @@ fn a_newspeaknext_simultaneous_section_is_delimited_by_the_token_double_bar() {
 // spec: syntax.next.method
 #[test]
 fn a_newspeaknext_binary_method_may_be_named_by_bars() {
-    same_tree("method | other { ^other }", "| other = ( ^other )");
-    same_tree("method || other { ^other }", "|| other = ( ^other )");
-    same_tree("method ||| other { ^other }", "||| other = ( ^other )");
-    same_statements("^a || b ||| c | d", "^a || b ||| c | d");
+    same_tree("method | other { return other }", "| other = ( ^other )");
+    same_tree("method || other { return other }", "|| other = ( ^other )");
+    same_tree(
+        "method ||| other { return other }",
+        "||| other = ( ^other )",
+    );
+    same_statements("return a || b ||| c | d", "^a || b ||| c | d");
 }
 
 /// What the one statement of a NewspeakNext code body, an interpolated
@@ -1690,7 +1712,7 @@ fn a_module_reads_an_interpolation() {
         NewspeakNext
         class Root {} {
           method greet: name {
-            ^"hello \(name , '!') and \(1 + 2)".
+            return "hello \(name , '!') and \(1 + 2)".
           }
         }
     "#});
@@ -1747,9 +1769,9 @@ fn a_superclass_clause_takes_a_parenthesized_receiver() {
 #[test]
 fn an_object_literal_is_refused_where_it_begins() {
     for statements in [
-        "^object { } { }",
-        "^object extends P with M { } { }",
-        "^object extends P new: 1 { | a = 1. | } { method m { ^a } } : { }",
+        "return object { } { }",
+        "return object extends P with M { } { }",
+        "return object extends P new: 1 { | a = 1. | } { method m { return a } } : { }",
     ] {
         let body = in_a_method(Dialect::NewspeakNext, statements);
         let source = format!("NewspeakNext\nclass Root {{}} {{\n{body}\n}}\n");
@@ -1761,7 +1783,7 @@ fn an_object_literal_is_refused_where_it_begins() {
         );
     }
     // `object` alone is a name.
-    same_statements("^object", "^object");
+    same_statements("return object", "^object");
 }
 
 /// Every NewspeakNext method begins with the contextual word `method`,
@@ -1771,16 +1793,16 @@ fn an_object_literal_is_refused_where_it_begins() {
 // spec: syntax.next.unreserved-word
 #[test]
 fn a_newspeaknext_method_begins_with_method() {
-    same_tree("method foo { ^1 }", "foo = ( ^1 )");
+    same_tree("method foo { return 1 }", "foo = ( ^1 )");
     same_tree(
-        "private method top ^<E> { ^nil }",
+        "private method top -> <E> { return nil }",
         "private top ^<E> = ( ^nil )",
     );
     same_tree("method method { }", "method = ( )");
-    same_tree("method class { ^1 }", "class = ( ^1 )");
-    same_tree("method lazy { ^1 }", "lazy = ( ^1 )");
+    same_tree("method class { return 1 }", "class = ( ^1 )");
+    same_tree("method lazy { return 1 }", "lazy = ( ^1 )");
     same_tree(
-        "class A {} {} : { method new: x { ^self } }",
+        "class A {} {} : { method new: x { return self } }",
         "class A = () () : ( new: x = ( ^self ) )",
     );
 }
@@ -1794,8 +1816,75 @@ fn a_newspeaknext_method_begins_with_method() {
 fn method_is_a_name_away_from_a_members_start() {
     same_tree(
         "class A { | method = 1. | method foo. } { lazy method = 2. class method {} {} \
-         method m { ^method + #method size } }",
+         method m { return method + #method size } }",
         "class A = ( | method = 1. | method foo. ) ( lazy method = 2. class method = () () \
          m = ( ^method + #method size ) )",
     );
+}
+
+/// A NewspeakNext return is the word `return` and an expression, in a
+/// method and in a closure, where it returns from the method as `^` does.
+// spec: syntax.next.return
+#[test]
+fn a_newspeaknext_return_is_the_word_return() {
+    same_tree("method foo { return 1 }", "foo = ( ^1 )");
+    same_tree(
+        "method find { items do: {:each | return each}. return nil }",
+        "find = ( items do: [:each | ^each]. ^nil )",
+    );
+}
+
+/// A NewspeakNext return type follows the arrow `->`, after a method's
+/// pattern, a binary method `->`'s among them, and after a factory's.
+// spec: syntax.next.return-type
+#[test]
+fn a_newspeaknext_return_type_follows_an_arrow() {
+    same_tree(
+        "method at: index <Integer> -> <Element> { return index }",
+        "at: index <Integer> ^<Element> = ( ^index )",
+    );
+    same_tree(
+        "method -> other -> <Association> { return other }",
+        "-> other ^<Association> = ( ^other )",
+    );
+    let next = parsed("NewspeakNext\nclass A new -> <A> extends S {} {}\n");
+    let three = parsed("Newspeak3\nclass A new ^<A> = S () ()\n");
+    assert_eq!(
+        next.without_positions().root_class,
+        three.without_positions().root_class
+    );
+}
+
+/// A code body standing alone returns with the word too.
+// spec: syntax.next.return
+#[test]
+fn a_code_body_returns_with_the_word() {
+    let body = ns_syntax::parse_code_body("return 3 + 4", Dialect::NewspeakNext).expect("parses");
+    assert_eq!(body.statements.len(), 1);
+    assert!(matches!(
+        body.statements[0].kind,
+        ns_syntax::ast::StatementKind::Return(_)
+    ));
+}
+
+/// A keyword that begins with `return` is no reserved word: `return:` is
+/// sent as any keyword is.
+// spec: syntax.next.return
+// spec: syntax.reserved-word
+#[test]
+fn return_colon_stays_a_keyword() {
+    same_statements("x return: 3", "x return: 3");
+    same_statements("return: 3", "return: 3");
+}
+
+/// After a receiver `return` is a selector like any other: a unary
+/// message, and a generic keyword's name; a return's expression may be a
+/// tuple (`r[syntax.reserved-word]`).
+// spec: syntax.next.return
+// spec: syntax.reserved-word
+#[test]
+fn return_after_a_receiver_is_a_selector() {
+    same_statements("e return", "e return");
+    same_statements("self return[Integer]: 3", "self return[Integer]: 3");
+    same_statements("return [3]", "^{3}");
 }

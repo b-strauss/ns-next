@@ -238,6 +238,9 @@ def terminalText : Terminal → String
   | .closingAngle => "closingAngle"
   | .expectedBar => "expectedBar"
   | .nameButNotWith => "(name but not \"with\")"
+  -- NewspeakNext's reserved words are seven, `return` among them
+  -- (`lex.next.reserved-words`): its `reservedWord` is its own.
+  | .nameButNotReservedNext => "(name but not reservedWord)"
 
 /-- The predicates the PEG writes once and names, so that both blocks
 name them where they stand (`r[syntax.super]`). -/
@@ -644,6 +647,7 @@ def bookBlocks : List (String × List Nonterminal × List String) :=
       [.genericKeyword, .genericKeywordMessage, .genericKeywordPattern, .keywordArgument], []),
     ("syntax.code-body", [.codeBody], []),
     ("syntax.statements", [.statements], []),
+    ("syntax.next.return", [.implicitKeywordMessage, .implicitGenericKeyword], []),
     ("syntax.expression", [.expression, .sendExpression], []),
     ("syntax.precedence", [.messages, .unaryMessage, .binaryMessage, .keywordMessage], []),
     ("syntax.binary-operator", [.binaryOperator], []),

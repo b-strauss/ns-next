@@ -29,7 +29,11 @@ pub(super) fn statement(dialect: Dialect, statement: &Statement) -> Document {
         StatementKind::Expression(value) => parts.push(expression(dialect, value)),
         StatementKind::Return(value) => {
             parts.push(tokens.next());
-            parts.push(text("^"));
+            // NewspeakNext returns with the word (`r[syntax.next.return]`).
+            parts.push(text(match dialect {
+                Dialect::Newspeak3 => "^",
+                Dialect::NewspeakNext => "return ",
+            }));
             parts.push(expression(dialect, value));
         }
     }

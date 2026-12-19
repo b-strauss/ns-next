@@ -43,9 +43,9 @@ theorem labels_change_no_derivation {dialect : Dialect} {start : Nonterminal}
 of a forest still to visit breaks. -/
 theorem firstConditionWalk_refuses (pending : List DerivationForest)
     (best : Option (Nat × RefusalRule)) {found : Nat × RefusalRule}
-    (walked : firstConditionWalk pending best = some found) :
-    best = some found ∨ ∃ forest ∈ pending, RefusesAmong forest ⟨found.2⟩ := by
-  fun_induction firstConditionWalk pending best with
+    (walked : firstConditionWalk dialect pending best = some found) :
+    best = some found ∨ ∃ forest ∈ pending, RefusesAmong dialect forest ⟨found.2⟩ := by
+  fun_induction firstConditionWalk dialect pending best with
   | case1 best => exact .inl walked
   | case2 later best inductionHypothesis =>
     rcases inductionHypothesis walked with kept | ⟨forest, member, refused⟩
@@ -60,7 +60,7 @@ theorem firstConditionWalk_refuses (pending : List DerivationForest)
   | case4 nonterminal alternative children tail later best kept inductionHypothesis =>
     have folded : ∀ (rules : List RefusalRule) (start : Option (Nat × RefusalRule)),
         rules.foldl (fun kept rule => earlierCondition kept
-          (conditionOffset nonterminal alternative children rule, rule)) start = some found →
+          (conditionOffset dialect nonterminal alternative children rule, rule)) start = some found →
         start = some found ∨ found.2 ∈ rules := by
       intro rules
       induction rules with
@@ -79,9 +79,9 @@ theorem firstConditionWalk_refuses (pending : List DerivationForest)
               exact .inr (List.mem_cons_self ..)
             · exact .inl earlier
         · exact .inr (List.mem_cons_of_mem _ member)
-    have node : ∀ refusal, RefusesAmong children refusal ∨
-        refusal.rule ∈ localRefusals nonterminal alternative children →
-        RefusesAmong (.cons (.node nonterminal alternative children) tail) refusal :=
+    have node : ∀ refusal, RefusesAmong dialect children refusal ∨
+        refusal.rule ∈ localRefusals dialect nonterminal alternative children →
+        RefusesAmong dialect (.cons (.node nonterminal alternative children) tail) refusal :=
       fun _ either => .head (either.elim .within .here)
     rcases inductionHypothesis walked with fromKept | ⟨forest, member, refused⟩
     · rcases folded _ _ fromKept with earlier | broken
@@ -95,9 +95,9 @@ theorem firstConditionWalk_refuses (pending : List DerivationForest)
 
 /-- The first condition of a tree is a condition the tree breaks. -/
 theorem firstCondition_refuses {tree : DerivationTree} {rule : RefusalRule}
-    (found : firstCondition tree = some rule) : Refuses tree ⟨rule⟩ := by
+    (found : firstCondition dialect tree = some rule) : Refuses dialect tree ⟨rule⟩ := by
   unfold firstCondition at found
-  cases walked : firstConditionWalk [.cons tree .nil] none with
+  cases walked : firstConditionWalk dialect [.cons tree .nil] none with
   | none => rw [walked] at found; cases found
   | some pair =>
     rw [walked] at found
@@ -127,7 +127,7 @@ theorem parse_refusal_sound {dialect : Dialect} {start : Nonterminal}
       ∀ tree last, last.kind = .endOfInput → Derives dialect start tokens [last] tree →
         Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree →
         nestingDepth tree ≤ nestingLimit →
-        firstCondition tree = some rule ∧ Refuses tree ⟨rule⟩ := by
+        firstCondition dialect tree = some rule ∧ Refuses dialect tree ⟨rule⟩ := by
   refine ⟨fun tree valid => ?_, fun tree last isEnd derived placedTree shallow => ?_⟩
   · obtain ⟨_, _, accepted⟩ := parse_complete valid
     rw [accepted] at refused
@@ -135,7 +135,7 @@ theorem parse_refusal_sound {dialect : Dialect} {start : Nonterminal}
   · unfold parse at refused
     rw [parseNonterminal_complete startSymbol isEnd derived placedTree shallow] at refused
     simp only [isEnd, beq_self_eq_true, ↓reduceIte] at refused
-    cases condition : firstCondition tree with
+    cases condition : firstCondition dialect tree with
     | none => rw [condition] at refused; cases refused
     | some broken =>
       rw [condition] at refused

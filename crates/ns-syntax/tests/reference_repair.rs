@@ -195,12 +195,12 @@ fn a_header_that_lost_its_closer_ends_before_the_group_holding_a_member() {
               class G {
                 | x = 1. |
                 {
-                method m { ^1 }
+                method m { return 1 }
               }
               class H {} {
-                method h { ^2 }
+                method h { return 2 }
               }
-              method z { ^3 }
+              method z { return 3 }
             }
         "},
     ] {
@@ -278,14 +278,14 @@ fn a_class_side_holds_no_nested_class() {
                 NewspeakNext
                 class A {} {
                   class C {} {
-                    method a { ^1 }
+                    method a { return 1 }
                   } : {
-                    method b { ^2
+                    method b { return 2
                   }
                   class D {} {
-                    method d { ^4 }
+                    method d { return 4 }
                   }
-                  method z { ^5 }
+                  method z { return 5 }
                 }
             "},
             &class_after[..],
@@ -295,12 +295,12 @@ fn a_class_side_holds_no_nested_class() {
                 NewspeakNext
                 class A {} {
                   class C {} {
-                    method a { ^1 }
+                    method a { return 1 }
                   } : {
-                    method b { ^2.
+                    method b { return 2.
                   }
                   lazy l = 3.
-                  method z { ^5 }
+                  method z { return 5 }
                 }
             "},
             &lazy_after[..],
@@ -326,9 +326,9 @@ fn a_colon_and_brace_inside_a_block_type_begin_no_class_side() {
             indoc! {"
                 NewspeakNext
                 class A {} {
-                  method m: f <{:{:Integer} | Integer}> ] { ^f }
-                  method n { ^2 }
-                  method o { ^3 }
+                  method m: f <{:{:Integer} | Integer}> ] { return f }
+                  method n { return 2 }
+                  method o { return 3 }
                 }
             "},
             [
@@ -342,11 +342,11 @@ fn a_colon_and_brace_inside_a_block_type_begin_no_class_side() {
                 NewspeakNext
                 class A {} {
                   method m {
-                    ^1.
+                    return 1.
                     x:: {:g <{:{:Integer} | Integer}> | g }.
                   }
-                  method n { ^2 }
-                  method o { ^3 }
+                  method n { return 2 }
+                  method o { return 3 }
                 }
             "},
             [
@@ -502,7 +502,7 @@ fn an_edit_inside_an_interpolation_stays_a_token_edit() {
     let source = indoc! {"
         NewspeakNext
         class A {} {
-          method m { ^'a \\(x . y) b' }
+          method m { return 'a \\(x . y) b' }
         }
     "};
     let tokens = ns_syntax::lex(source).expect("the text lexes");
@@ -580,7 +580,7 @@ fn at_one_gap_the_earlier_token_of_sigma_wins() {
             &[Inserted::Bar, Inserted::ClosingAngle, Inserted::Equals][..],
         ),
         (
-            "NewspeakNext class A {} { method m { ^x foo: 1. 2",
+            "NewspeakNext class A {} { method m { return x foo: 1. 2",
             "1",
             Inserted::OpenBracket,
             &[Inserted::OpenBrace][..],
@@ -683,7 +683,7 @@ fn two_insertions_at_one_gap_are_tried_in_both_orders() {
 // spec: lex.next.dialect
 #[test]
 fn no_edit_changes_the_dialect() {
-    let source = "NewspeakNext class A = () ( m = ( ^1 ) )";
+    let source = "NewspeakNext class A = () ( m = ( return 1 ) )";
     assert!(well_formed("class A = () ( m = ( ^1 ) )"));
     assert!(!is_repair(
         source,
@@ -736,8 +736,8 @@ fn an_object_literals_gap_counts_as_accepted() {
     let complete = indoc! {"
         NewspeakNext
         class A {} {
-          method m { ^object {} { method k { ^1 } } }
-          method n { ^2 }
+          method m { return object {} { method k { return 1 } } }
+          method n { return 2 }
         }
     "};
     assert!(ns_syntax::parse(complete).is_err());

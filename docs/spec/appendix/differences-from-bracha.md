@@ -307,11 +307,18 @@ in parentheses, `class W extends (platform ui) Panel {} {}`
 [`syntax.next.mixin-application`](../language/grammar.md#r-syntax.next.mixin-application));
 class bodies, method bodies and closures in braces and tuples in
 brackets, each method begun by the word `method` after its access
-modifier, `class A {} { method at: i { ^[i. {:x | x}] } }`
+modifier, `class A {} { method at: i { return [i. {:x | x}] } }`
 ([`syntax.next.class-body`](../language/grammar.md#r-syntax.next.class-body),
 [`syntax.next.method`](../language/grammar.md#r-syntax.next.method),
 [`syntax.next.block`](../language/grammar.md#r-syntax.next.block),
 [`syntax.next.tuple`](../language/grammar.md#r-syntax.next.tuple));
+a return written with the word `return`, reserved where a name stands,
+and a return type after the arrow `->`, `method size -> <Integer> { return 0 }`,
+`^` refused
+([`syntax.next.return`](../language/grammar.md#r-syntax.next.return),
+[`syntax.next.return-type`](../language/grammar.md#r-syntax.next.return-type),
+[`lex.next.reserved-words`](../language/lexical-structure.md#r-lex.next.reserved-words),
+[`lex.next.caret-refused`](../language/lexical-structure.md#r-lex.next.caret-refused));
 block types in braces, tuple types in brackets, a bound after
 `satisfies` and no closing `>` split from the token it touches
 ([`syntax.next.type`](../language/grammar.md#r-syntax.next.type),
@@ -342,7 +349,9 @@ factory's pattern and before a superclass clause, which needs the class
 header's two readings, `|` and `||` as delimiters and as selectors,
 which need splits and joins, a `>` closing a type split from the token
 it touches -- and a syntax whose delimiters mean one thing each needs
-none of them. A method begins with the word `method` because a
+none of them. `^` meant both a return and a return type; the word
+`return` and the arrow `->` each mean one thing. A method begins with
+the word `method` because a
 declaration that begins with a word is the one the tools an agent
 reaches through the Model Context Protocol write and find reliably.
 Decided with the user on 2026-12-11, 2026-12-15 and 2026-12-18

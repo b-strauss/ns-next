@@ -1,1 +1,1 @@
-NewspeakNext class A {} { method m: p <T> where { E <: B:: arg 1 } { ^p } }
+NewspeakNext class A {} { method m: p <T> where { E <: B:: arg 1 } { return p } }

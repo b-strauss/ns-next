@@ -134,6 +134,18 @@ impl<'tokens> Heads<'tokens> {
         })
     }
 
+    /// Whether the token at `index` stands before a return type:
+    /// Newspeak3's `^`, NewspeakNext's arrow `->`
+    /// (`r[syntax.next.return-type]`).
+    fn is_return_arrow(&self, index: usize) -> bool {
+        match self.dialect {
+            Dialect::Newspeak3 => self.kind(index) == TokenKind::Caret,
+            Dialect::NewspeakNext => self.tokens.get(index).is_some_and(|token| {
+                token.kind == TokenKind::BinarySelector && token.span.text(self.source) == "->"
+            }),
+        }
+    }
+
     fn is_access(&self, index: usize) -> bool {
         matches!(
             self.kind(index),
@@ -291,7 +303,7 @@ impl<'tokens> Heads<'tokens> {
             None => start,
         };
         if pattern_end != start
-            && self.kind(pattern_end) == TokenKind::Caret
+            && self.is_return_arrow(pattern_end)
             && self.kind(next(pattern_end + 1)) == TokenKind::LessThan
             && let Some(end) = self.type_end(next(pattern_end + 1), steps)
         {
@@ -322,7 +334,8 @@ impl<'tokens> Heads<'tokens> {
         }
     }
 
-    /// `pattern [^<Type>] [where { … }]` from `index` and the body's start:
+    /// `pattern [^<Type>] [where { … }]` from `index` and the body's start,
+    /// NewspeakNext's return type `-> <Type>`:
     /// the position of Newspeak3's `=` or NewspeakNext's `{`.
     fn method_head_at(
         &mut self,
@@ -333,7 +346,7 @@ impl<'tokens> Heads<'tokens> {
         let next = |position: usize| closers.next_non_closer(position);
         let end = self.pattern_end(index, closers, steps)?;
         let mut position = next(end);
-        if self.kind(position) == TokenKind::Caret {
+        if self.is_return_arrow(position) {
             let angle = next(position + 1);
             if self.kind(angle) != TokenKind::LessThan {
                 return None;

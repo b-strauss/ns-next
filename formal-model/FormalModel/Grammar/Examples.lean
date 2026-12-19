@@ -1345,7 +1345,7 @@ derives the member and checks its tree. -/
 -- spec: syntax.message-pattern
 theorem return_type_closed_by_split_angle :
     Derives .newspeak3 .method returnTypeMethodTokens [⟨.endOfInput, "", 22, 22, true⟩] returnTypeMethodTree ∧
-      WellFormed returnTypeMethodTree := by
+      WellFormed .newspeak3 returnTypeMethodTree := by
   refine ⟨?_, WellFormed.of_check (by decide) (by decide)⟩
   unfold returnTypeMethodTokens
   use_splits
@@ -1497,7 +1497,7 @@ theorem super_eventual_refused (dialect : Dialect) (tree : DerivationTree) :
 (`r[syntax.reserved-word]`): `outer nil`. -/
 -- spec: syntax.reserved-word
 theorem outer_send_reserved_class_refused :
-    ¬ WellFormed (node .outerSend 0
+    ¬ WellFormed .newspeak3 (node .outerSend 0
       [leaf ⟨.identifier, "outer", 0, 5, false⟩, leaf ⟨.identifier, "nil", 6, 9, false⟩]) := by
   rintro ⟨unrefused⟩
   exact unrefused ⟨.reservedWord⟩ (.here (by decide))
@@ -1507,7 +1507,7 @@ checked (`r[syntax.literal.number]`): `arg 37r1`. -/
 -- spec: syntax.literal.number
 -- spec: syntax.where-clause
 theorem where_argument_radix_refused :
-    ¬ WellFormed (node .argInferenceExpr 0
+    ¬ WellFormed .newspeak3 (node .argInferenceExpr 0
       [leaf ⟨.identifier, "arg", 0, 3, false⟩,
         node .number 1 [leaf ⟨.radixNumber, "37r1", 4, 8, false⟩]]) := by
   rintro ⟨unrefused⟩

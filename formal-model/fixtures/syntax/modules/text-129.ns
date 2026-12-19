@@ -1,1 +1,1 @@
-NewspeakNext class A {} { method class { ^1 } class Inner {} {} public method class { ^2 } method lazy { ^3 } }
+NewspeakNext class A {} { method class { return 1 } class Inner {} {} public method class { return 2 } method lazy { return 3 } }

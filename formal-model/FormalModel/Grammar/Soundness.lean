@@ -2900,7 +2900,7 @@ end Success
 theorem parse_derived {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} {rest : List GrammarToken}
     (accepted : parse dialect start tokens = .success tree rest) :
-    ∃ last, rest = [last] ∧ last.kind = .endOfInput ∧ firstCondition tree = none ∧
+    ∃ last, rest = [last] ∧ last.kind = .endOfInput ∧ firstCondition dialect tree = none ∧
       Derives dialect start tokens [last] tree := by
   obtain ⟨last, restPosition, restIs, isEnd, restInput, noCondition, evaluated⟩ :=
     parse_evaluates accepted
@@ -2926,9 +2926,9 @@ theorem foldl_earlierCondition_none {offset : RefusalRule → Nat × RefusalRule
 /-- A walk that finds no condition began with none and visits forests
 no node of which breaks one. -/
 theorem firstConditionWalk_none (pending : List DerivationForest)
-    (best : Option (Nat × RefusalRule)) (found : firstConditionWalk pending best = none) :
-    best = none ∧ ∀ forest ∈ pending, forest.unrefusedNodes = true := by
-  fun_induction firstConditionWalk pending best with
+    (best : Option (Nat × RefusalRule)) (found : firstConditionWalk dialect pending best = none) :
+    best = none ∧ ∀ forest ∈ pending, forest.unrefusedNodes dialect = true := by
+  fun_induction firstConditionWalk dialect pending best with
   | case1 best => exact ⟨found, fun _ member => by cases member⟩
   | case2 later best inductionHypothesis =>
     obtain ⟨isNone, unrefused⟩ := inductionHypothesis found
@@ -2960,10 +2960,10 @@ theorem firstConditionWalk_none (pending : List DerivationForest)
 its own. -/
 -- spec: syntax.peg
 theorem firstCondition_none_unrefused {tree : DerivationTree}
-    (noCondition : firstCondition tree = none) : tree.unrefusedNodes = true := by
+    (noCondition : firstCondition dialect tree = none) : tree.unrefusedNodes dialect = true := by
   unfold firstCondition at noCondition
-  have walked : firstConditionWalk [.cons tree .nil] none = none := by
-    cases walk : firstConditionWalk [.cons tree .nil] none with
+  have walked : firstConditionWalk dialect [.cons tree .nil] none = none := by
+    cases walk : firstConditionWalk dialect [.cons tree .nil] none with
     | none => rfl
     | some pair => rw [walk] at noCondition; cases noCondition
   have unrefused := (firstConditionWalk_none _ _ walked).2 (.cons tree .nil) (by simp)

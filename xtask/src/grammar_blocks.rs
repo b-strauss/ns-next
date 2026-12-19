@@ -14,7 +14,7 @@
 //! that the chapter lacks, and that neither chapter holds a block of
 //! productions nothing checks: each region stands under its own rule's
 //! `r[<rule>]` line, and no code block stands outside a region but one
-//! of the lexical chapter's three tables (`TABLES`), each once, which
+//! of the lexical chapter's four tables (`TABLES`), each once, which
 //! `ns-syntax`'s tests read and hold to the code, the blocks read by
 //! `pulldown-cmark` as mdBook reads the book; `cargo xtask
 //! grammar-blocks` writes them.
@@ -50,7 +50,12 @@ const TABLE_INFO: &str = "spec-table ";
 /// `ns-syntax`'s tests through `spec_tables::lexical_table` and held to
 /// the lexer and the parser there: a table no test reads would be a
 /// block nothing checks, so only these names are admitted.
-const TABLES: [&str; 3] = ["reserved-words", "words-with-tokens", "special-characters"];
+const TABLES: [&str; 4] = [
+    "reserved-words",
+    "next-reserved-words",
+    "words-with-tokens",
+    "special-characters",
+];
 
 /// A region's first line is this, the rule's identifier and `CLOSE`.
 const OPEN: &str = "<!-- generated: ";

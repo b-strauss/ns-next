@@ -2730,6 +2730,7 @@ def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool 
   | .nextStringMultiLine | .nextStringIndentation | .nextStringContinuation => character == '"'
   | .nextStringRaw | .nextStringRawMultiLine => character == 'r'
   | .nextStringInterpolation => character == '\'' || character == '"'
+  | .nextCaretRefused => character == '^'
 
 theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
     {position : Nat} {refused : Refusal} (notRaw : rawPrefixStands dialect text position = false)
@@ -2745,6 +2746,7 @@ theorem LexicalRefusal.first_character {text : String} {previous : Option Piece}
   | unterminatedSymbolString _ hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
   | unterminatedDoubleQuoted _ quote _ _ => exact ⟨_, quote, by simp [refusalStart]⟩
   | assignment stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
+  | nextCaret _ caret => exact ⟨_, caret, by simp [refusalStart]⟩
   | literalArray stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
   | symbolExpected hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
   | numberSeparator _ number _ =>
@@ -2781,6 +2783,7 @@ theorem LexicalRefusal.at_raw {text : String} {previous : Option Piece} {positio
   | unterminatedSymbolString _ hash _ _ => exact (notR hash (by decide)).elim
   | unterminatedDoubleQuoted _ quote _ _ => exact (notR quote (by decide)).elim
   | assignment stands => exact (notR (standsAt_head stands) (by decide)).elim
+  | nextCaret _ caret => exact (notR caret (by decide)).elim
   | literalArray stands => exact (notR (standsAt_head stands) (by decide)).elim
   | symbolExpected hash _ _ => exact (notR hash (by decide)).elim
   | numberSeparator _ number _ =>
@@ -3030,6 +3033,22 @@ theorem punctuation_not_assignment {text : String} {start : Nat} {spelling : Str
        done)
     | (have := standsAt_second stands assignment; simp at this)
 
+/-- No punctuation token of NewspeakNext begins at a `^`: the one the
+list spells so is Newspeak3's alone (`lex.next.caret-refused`). -/
+theorem punctuation_not_nextCaret {text : String} {start : Nat} {spelling : String}
+    {kind : TokenKind} (listed : (spelling, kind) ∈ punctuation)
+    (stands : standsAt text start spelling.toList = true)
+    (ofDialect : isPunctuationOf dialect spelling = true) (next : dialect = .newspeakNext)
+    (caret : characterAt text start = some '^') : False := by
+  subst next
+  punctuation_cases listed <;>
+  simp only [String.reduceToList, Char.isValue] at stands <;>
+  first
+    | (simp [isPunctuationOf, munchesBars] at ofDialect; done)
+    | (have := same_character (standsAt_head stands) caret
+       simp at this
+       done)
+
 theorem punctuation_not_unterminatedComment {text : String} {start : Nat} {spelling : String}
     {kind : TokenKind} (listed : (spelling, kind) ∈ punctuation)
     (stands : standsAt text start spelling.toList = true)
@@ -3133,6 +3152,7 @@ theorem Candidate.not_refused {text : String} {previous : Option Piece} {start s
     | exact BlockComment.not_unclosed ‹_› ‹_›
     | exact punctuation_not_unterminatedComment ‹_› ‹_› ‹_› ‹_›
     | exact punctuation_not_assignment ‹_› ‹_› ‹_› ‹_›
+    | exact punctuation_not_nextCaret ‹_› ‹_› ‹_› ‹_› ‹_›
     | exact SingleQuotedRest.not_unclosed ‹_› ‹_›
     | exact SymbolBody.not_unclosed_string ‹_› ‹_› ‹_› ‹_›
     | exact DoubleQuoted.not_unclosed ‹_› ‹_› ‹_›

@@ -141,6 +141,8 @@ Six words are reserved: `self`, `super`, `outer`, `true`, `false` and
 grammar refuses one wherever it would name a slot, a temporary, a
 parameter, a method or a class
 ([`syntax.reserved-word`](grammar.md#r-syntax.reserved-word)).
+NewspeakNext reserves one word more
+([`lex.next.reserved-words`](#r-lex.next.reserved-words)).
 
 ```spec-table reserved-words
 self super outer true false nil
@@ -201,7 +203,9 @@ symbolSelector ← !"///" ("-" | specialCharacter) (!"///" specialCharacter)*
 <!-- end generated -->
 
 r[lex.punctuation]
-The punctuation tokens are `(`, `)`, `[`, `]`, `{`, `}`, `^`, `.`, `;`,
+The punctuation tokens are `(`, `)`, `[`, `]`, `{`, `}`, `^` -- in
+Newspeak3 alone ([`lex.next.caret-refused`](#r-lex.next.caret-refused))
+--, `.`, `;`,
 `:`, `|`, `||`, `=`, `<`, `>`, `::=`, `<:` -- the mixin application
 operator -- and `<-:` -- the asynchronous send operator. `<:` is one token
 although `<` is a special character, because `:` is not one, so no binary
@@ -419,7 +423,11 @@ no mixin operator: `<:` is `<` followed by `:`, and `<:=` is `<`
 followed by the refused `:=`
 ([`lex.assignment-refused`](#r-lex.assignment-refused)). `<-:` stays the
 asynchronous send operator
-([`lex.punctuation`](#r-lex.punctuation)).
+([`lex.punctuation`](#r-lex.punctuation)). `->` is a binary selector
+as ever; the grammar reads it as the arrow before a return type where a
+pattern ends
+([`syntax.next.return-type`](grammar.md#r-syntax.next.return-type)), and
+`-><` is one selector, no arrow.
 
 <!-- generated: lex.next.binary-selector -->
 ```text
@@ -781,3 +789,28 @@ its rule: `#'a` at its `'`, under
 nextSymbol ← "#" (nextString | keyword+ | identifier | symbolSelector)
 ```
 <!-- end generated -->
+
+r[lex.next.caret-refused]
+In NewspeakNext `^` is no token: a return is written with the word
+`return` ([`syntax.next.return`](grammar.md#r-syntax.next.return)) and
+a return type after the arrow `->`
+([`syntax.next.return-type`](grammar.md#r-syntax.next.return-type)),
+so a `^` outside a string, a symbol's string and a comment is refused
+where it stands, `` `^` is not NewspeakNext syntax; a return is written
+`return expression` and a return type `-> <Type>` ``, and the lexer
+reads on after it. Inside a string, an interpolation's text and a
+comment it is a character like any other.
+
+r[lex.next.reserved-words]
+NewspeakNext reserves the six words of
+[`lex.reserved-words`](#r-lex.reserved-words) and `return`, which is
+lexed as an identifier as they are. The grammar refuses it wherever it
+would name a slot, a temporary, a parameter, a class or a type
+parameter, or be assigned, and reads it at a statement's start as a
+return; where a selector stands it is a name, so that a method may be
+named `return` and `e return` sends it
+([`syntax.reserved-word`](grammar.md#r-syntax.reserved-word)).
+
+```spec-table next-reserved-words
+return
+```

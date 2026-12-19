@@ -389,3 +389,46 @@ fn a_raw_line_indented_less_is_refused() {
         14,
     );
 }
+
+/// NewspeakNext returns with the word `return` and writes a return type
+/// after `->`, so `^` begins none of its tokens: one refusal at the `^`,
+/// naming both forms, and the tokens of the text without it. A `^` inside
+/// a string, a raw string, a comment or an interpolation's text is text,
+/// and Newspeak3's `^` is the token it was.
+// spec: lex.next.caret-refused
+#[test]
+fn a_caret_is_refused_in_newspeaknext() {
+    let source = "NewspeakNext class A {} { method m { ^1 } }";
+    let (tokens, diagnostics) = Lexer::new(source, Dialect::NewspeakNext).run();
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{source:?}: one diagnostic, not {diagnostics:?}");
+    };
+    assert_eq!(diagnostic.rule, "lex.next.caret-refused");
+    assert_eq!(diagnostic.span.text(source), "^");
+    assert!(diagnostic.message.contains("`return expression`"));
+    assert!(diagnostic.message.contains("`-> <Type>`"));
+    assert!(lexical_rules().contains("lex.next.caret-refused"));
+    let without = source.replace('^', "");
+    let (expected, _) = Lexer::new(&without, Dialect::NewspeakNext).run();
+    let spelled =
+        |tokens: &[ns_syntax::Token], text: &str| -> Vec<(ns_syntax::TokenKind, String)> {
+            tokens
+                .iter()
+                .map(|token| (token.kind, token.span.text(text).to_string()))
+                .collect()
+        };
+    assert_eq!(spelled(&tokens, source), spelled(&expected, &without));
+    for text in [
+        "NewspeakNext 'a^b'",
+        "NewspeakNext \"a^b\"",
+        "NewspeakNext r'a^b'",
+        "NewspeakNext /// a ^ b\nx",
+        "NewspeakNext 'a\\(x)^b'",
+    ] {
+        let (_, diagnostics) = Lexer::new(text, Dialect::NewspeakNext).run();
+        assert!(diagnostics.is_empty(), "{text:?}: {diagnostics:?}");
+    }
+    let (tokens, diagnostics) = Lexer::new("^1", Dialect::Newspeak3).run();
+    assert!(diagnostics.is_empty());
+    assert_eq!(tokens[0].kind, ns_syntax::TokenKind::Caret);
+}

@@ -277,6 +277,7 @@ def terminalAtoms (dialect : Dialect) : Terminal → List Atom
   | .name => nameAtoms
   | .nameButNotReserved => nameAtoms
   | .nameButNotWith => nameAtoms
+  | .nameButNotReservedNext => nameAtoms
   | .accessModifier =>
     atomsOfKind .publicWord ++ atomsOfKind .protectedWord ++ atomsOfKind .privateWord
   | .string => atomsOfKind .singleQuotedString ++ atomsOfKind .doubleQuotedString
@@ -893,11 +894,12 @@ def tokenAlphabet : List Atom :=
   -- `with`, which begins a mixin application or is a clause's unary
   -- message before a `{`, `object`, which begins an object literal
   -- before a `{` or `extends`, and `satisfies`, a bound's word after a
-  -- type parameter's name; and `method`, which begins a method after its
-  -- access modifier, `method a {` three tokens in the instance side.
+  -- type parameter's name; `method`, which begins a method after its
+  -- access modifier, `method a {` three tokens in the instance side; and
+  -- `return`, which begins a return, reserved where a name stands.
   tokenAtomOf .identifier "extends" ++ tokenAtomOf .identifier "with" ++
   tokenAtomOf .identifier "object" ++ tokenAtomOf .identifier "satisfies" ++
-  tokenAtomOf .identifier "method" ++
+  tokenAtomOf .identifier "method" ++ tokenAtomOf .identifier "return" ++
   -- `class`, which begins a class declaration and may be a language id.
   tokenAtomOf .classWord "class" ++
   -- An access modifier, the three read alike.
@@ -912,8 +914,9 @@ def tokenAlphabet : List Atom :=
   -- The binary selectors a production spells: `-`, a number's sign and
   -- the one selector a `||` never joins; `,` between type arguments; `/`
   -- a type operator; `?` before a pattern's name; and `+`, a selector
-  -- with no other role.
+  -- with no other role; and `->`, NewspeakNext's return type's arrow.
   tokenAtomOf .binarySelector "-" ++ tokenAtomOf .binarySelector "," ++
+  tokenAtomOf .binarySelector "->" ++
   tokenAtomOf .binarySelector "/" ++ tokenAtomOf .binarySelector "?" ++
   tokenAtomOf .binarySelector "+" ++
   -- Every punctuation token, each its own terminal: `=`, `::=`, `<` and
@@ -930,7 +933,7 @@ def tokenAlphabet : List Atom :=
 /-- The alphabet's size, which `docs/design/formal-model.md` and
 `xtask/src/generated_programs.rs` state: a token added or removed fails
 this line, so that both are corrected with it. -/
-theorem tokenAlphabet_length : tokenAlphabet.length = 44 := by decide +kernel
+theorem tokenAlphabet_length : tokenAlphabet.length = 46 := by decide +kernel
 
 /-- Where an exhaustive sequence stands: a code body alone, which the run
 reads in each dialect, or in a module of each dialect -- headed by no

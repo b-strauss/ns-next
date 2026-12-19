@@ -34,12 +34,12 @@ class DialectNewspeakNext extends Object new {} {
       tally:: tally + 1.
     }
 
-    public method count ^<Integer> {
-      ^tally.
+    public method count -> <Integer> {
+      return tally.
     }
 
     public method describe {
-      ^'counted \(tally) times'.
+      return 'counted \(tally) times'.
     }
   }
 
@@ -51,7 +51,7 @@ class DialectNewspeakNext extends Object new {} {
     |
   } {
     public method name {
-      ^prefix.
+      return prefix.
     }
   }
 
@@ -61,13 +61,13 @@ class DialectNewspeakNext extends Object new {} {
     |
   } {
     public method greet {
-      ^label , ' ' , name.
+      return label , ' ' , name.
     }
   }
 
   class Greeter prefix: text extends Named prefix: text with Greeting label: 'hello' {} {
     public method loud {
-      ^greet , '!'.
+      return greet , '!'.
     }
   }
 
@@ -79,9 +79,9 @@ class DialectNewspeakNext extends Object new {} {
     |
   } {
     public method add: item <E>
-        using: action <{:E | Integer}> ^<Integer> where { E satisfies Object :: arg 1 } {
+        using: action <{:E | Integer}> -> <Integer> where { E satisfies Object :: arg 1 } {
       last:: [item. action value: item].
-      ^last at: 2.
+      return last at: 2.
     }
   }
 
@@ -91,11 +91,11 @@ class DialectNewspeakNext extends Object new {} {
     |
   } {
     public method with {
-      ^object.
+      return object.
     }
 
     public method ||| other {
-      ^object + other.
+      return object + other.
     }
   }
 

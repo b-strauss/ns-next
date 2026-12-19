@@ -373,8 +373,17 @@ impl<'a> Parser<'a> {
     /// [`RESERVED_WORD`], which [`Parser::first_derivation_failure_since`]
     /// passes over, so that a forbidden word is an error and never a reason
     /// to read the text another way (`r[syntax.reserved-word]`).
+    ///
+    /// NewspeakNext reserves `return` beside the six where a name stands,
+    /// never where a selector does (`r[lex.next.reserved-words]`), so that
+    /// `e return` and `method return { }` stay writable.
     fn refuse_reserved_word(&mut self, name: &str, span: crate::span::Span, role: &str) {
-        if RESERVED_WORDS.contains(&name) {
+        let reserved = if role == SELECTOR_ROLE {
+            reserved_words(Dialect::Newspeak3)
+        } else {
+            reserved_words(self.dialect)
+        };
+        if reserved.contains(&name) {
             self.push_refusal(
                 span,
                 &format!("`{name}` is a reserved word and cannot {role} (§4.1)"),
@@ -876,7 +885,19 @@ pub(crate) fn derivation_failures_first(
     diagnostics
 }
 
-pub(super) const RESERVED_WORDS: [&str; 6] = ["self", "super", "outer", "true", "false", "nil"];
+/// The words reserved where a name stands (`r[lex.reserved-words]`,
+/// `r[lex.next.reserved-words]`): Newspeak3's six, and in NewspeakNext
+/// `return` besides, which begins its return statement.
+pub(crate) fn reserved_words(dialect: Dialect) -> &'static [&'static str] {
+    match dialect {
+        Dialect::Newspeak3 => &["self", "super", "outer", "true", "false", "nil"],
+        Dialect::NewspeakNext => &["self", "super", "outer", "true", "false", "nil", "return"],
+    }
+}
+
+/// The role a reserved word refused as a selector names: NewspeakNext's
+/// `return` is reserved as a name alone.
+pub(super) const SELECTOR_ROLE: &str = "be a message selector";
 
 /// Whether a token of this kind is an `id` (§4.2). §4.1 reserves only its six
 /// words, and the grammar is a PEG with no separate scanner, so `class`,
@@ -929,8 +950,10 @@ mod tests {
     #[test]
     fn the_reserved_words_are_the_specifications() {
         let mut table = crate::spec_tables::lexical_table("reserved-words");
-        let mut reserved: Vec<String> =
-            RESERVED_WORDS.iter().map(|word| word.to_string()).collect();
+        let mut reserved: Vec<String> = reserved_words(Dialect::Newspeak3)
+            .iter()
+            .map(|word| word.to_string())
+            .collect();
         table.sort_unstable();
         reserved.sort_unstable();
         assert_eq!(table, reserved);

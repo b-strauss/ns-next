@@ -1,1 +1,1 @@
-NewspeakNext class A {} { method m: x { ^"x = \(x)!" } }
+NewspeakNext class A {} { method m: x { return "x = \(x)!" } }

@@ -212,10 +212,12 @@ parameters in one pair of braces look as if they could read them.
   parameter is called `return` -- as a contextual word, `return foo`
   would also read as the send `foo` to a variable `return` -- while
   `e return`, the core library's `Exception>>return`, and `method return
-  { … }` stay. The converter refuses a Newspeak3 module that names a
-  variable, a slot or a parameter `return`, with its rule and place, as
-  it refuses everything without a form in the other dialect; renaming it
-  could collide with another name.
+  { … }` stay. A generic keyword send without a receiver,
+  `return[T]: x`, is refused; `self return[T]: x` is written instead
+  (decided with the user 2026-12-19). The converter refuses a Newspeak3
+  module that names a variable, a slot or a parameter `return`, with its
+  rule and place, as it refuses everything without a form in the other
+  dialect; renaming it could collide with another name.
 - **The return type is written `->`**, after the message pattern, the
   type in angle brackets as every type annotation is: `method at: index
   <Integer> -> <Element> { … }`. A bare type after the arrow would leave

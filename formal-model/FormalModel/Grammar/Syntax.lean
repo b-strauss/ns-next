@@ -88,6 +88,8 @@ inductive RefusalRule where
   | nextSlotSection
   | nextInterpolation
   | nextInheritanceClauseParenthesized
+  | nextReturn
+  | nextReturnType
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -143,6 +145,8 @@ reports a parser diagnostic under. -/
 -- spec: syntax.next.slot-section
 -- spec: syntax.next.interpolation
 -- spec: syntax.next.inheritance-clause.parenthesized
+-- spec: syntax.next.return
+-- spec: syntax.next.return-type
 def RefusalRule.identifier : RefusalRule → String
   | .compilationUnit => "syntax.compilation-unit"
   | .codeBody => "syntax.code-body"
@@ -194,6 +198,8 @@ def RefusalRule.identifier : RefusalRule → String
   | .nextSlotSection => "syntax.next.slot-section"
   | .nextInterpolation => "syntax.next.interpolation"
   | .nextInheritanceClauseParenthesized => "syntax.next.inheritance-clause.parenthesized"
+  | .nextReturn => "syntax.next.return"
+  | .nextReturnType => "syntax.next.return-type"
 
 /-- Every rule, in the order of the constructors. -/
 def RefusalRule.all : List RefusalRule :=
@@ -206,7 +212,7 @@ def RefusalRule.all : List RefusalRule :=
     .nextClassBody, .nextMethod, .nextTuple, .nextBlock, .nextClassDeclaration,
     .nextInheritanceClause, .nextMixinApplication, .nextType, .nextTypeParameters,
     .nextWhereClause, .nextClosingAngle, .nextSlotSection, .nextInterpolation,
-    .nextInheritanceClauseParenthesized]
+    .nextInheritanceClauseParenthesized, .nextReturn, .nextReturnType]
 
 /-- The rule an identifier names, none for one that names no rule: how
 the differential run reads `ns-syntax`'s refusal. -/

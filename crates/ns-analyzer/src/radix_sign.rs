@@ -242,7 +242,7 @@ mod tests {
             NewspeakNext
             class Module {} {
               public method value: x {
-                ^'a\\(x)' -16r1F.
+                return 'a\\(x)' -16r1F.
               }
             }
         "};
@@ -272,7 +272,7 @@ mod tests {
             NewspeakNext
             class Module {} {
               public method values {
-                ^[-1_6rFF. -16rF_F]
+                return [-1_6rFF. -16rF_F]
               }
             }
         "};
@@ -283,7 +283,7 @@ mod tests {
         for sign in signs.iter().rev() {
             result = apply(&result, &sign.edits);
         }
-        assert!(result.contains("^[1_6r-FF. 16r-F_F]"), "{result}");
+        assert!(result.contains("return [1_6r-FF. 16r-F_F]"), "{result}");
         assert!(ns_syntax::parse(&result).is_ok());
         assert!(signs_of(&result).is_empty());
     }
@@ -296,7 +296,7 @@ mod tests {
             NewspeakNext
             class Module {} {
               public method values {
-                ^[-0x1F. -0b1_0. -16rF__F. -16rF_. -1__6rF]
+                return [-0x1F. -0b1_0. -16rF__F. -16rF_. -1__6rF]
               }
             }
         "};

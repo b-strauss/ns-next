@@ -2411,6 +2411,7 @@ def refusalAt (dialect : Dialect) (rest : List Char) (position : Nat) : Refusal 
   else if ['#', '('].isPrefixOf rest then ⟨.literalArray, position⟩
   else if rest.head? == some '#' then ⟨.symbol, position⟩
   else if [':', '='].isPrefixOf rest then ⟨.assignment, position⟩
+  else if dialect == .newspeakNext && rest.head? == some '^' then ⟨.nextCaretRefused, position⟩
   else ⟨.source, position⟩
 
 /-! ## The segmentation -/

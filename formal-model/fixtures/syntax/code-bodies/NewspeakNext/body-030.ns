@@ -1,1 +1,1 @@
-^{:x | | t | t:: x. t}
+return {:x | | t | t:: x. t}

@@ -159,6 +159,18 @@ selector of its message form, `where { R:: self message of (arg 1) }`
 keyword's name, which is a keyword's, as a keyword that begins with one
 is, `self nil[Integer]: 3`
 ([`syntax.generic-keyword`](#r-syntax.generic-keyword)).
+NewspeakNext's reserved word `return`
+([`lex.next.reserved-words`](lexical-structure.md#r-lex.next.reserved-words))
+is refused in the places of a name alone -- a parameter, a block
+parameter, a slot or a temporary, a class, a superclass, an enclosing
+class after `outer`, a type parameter and a setter send's target,
+`| return |`, `{:return | 1}`, `return:: 3` -- and is a name where a
+selector stands, so that `method return { … }` and `e return` are
+accepted; at a statement's start it begins a return
+([`syntax.next.return`](#r-syntax.next.return)), and anywhere else an
+expression stands, a keyword's argument or a parenthesized expression,
+it is no primary and is refused under the rule of what encloses it
+([`syntax.primary`](#r-syntax.primary)).
 Each such use is refused naming what the word may not be:
 ``  `nil` is a reserved word and cannot name a parameter (§4.1) ``. A
 keyword that merely begins with a reserved word, `ifNil:` or `selfish:`,
@@ -205,7 +217,7 @@ input and a class header's initializer at no `}`, `.` or end of input
 --
 as a tuple's element, which begins at no `}`, `]`, `)` or end of input,
 and after a `(`, an interpolation's head or middle, a keyword, a
-binary operator, a setter keyword, a `^`,
+binary operator, a setter keyword, a `^` -- NewspeakNext's `return` --,
 an initializer's `=` or `::=` -- before its first token is looked at; a
 nested class's at `[accessModifier] class name`; a pattern's at its `<`;
 a block type's, a tuple type's, a parenthesized type's and type
@@ -283,7 +295,8 @@ with the language id `NewspeakNext`, Newspeak3's with none or another
 after `extends`, each mixin application after `with` and a superclass
 clause's receiver in parentheses; a class body's three groups in braces,
 a method begun by the word `method` after its access modifier and its
-body in braces without `=`, a closure in braces and a tuple
+body in braces without `=`, a return begun by the word `return` and a
+return type after the arrow `->`, a closure in braces and a tuple
 in brackets, a `[` after a name or a selector opening type arguments and
 anywhere else a tuple; a block type in braces and a tuple type in
 brackets, a bound after `satisfies` in a class's type parameters and a
@@ -538,7 +551,7 @@ between two is refused, ``no `.` stands between a class side's methods
 (§6.3)``. A class side declares no slots, lazy slots or nested classes.
 In NewspeakNext each of its methods begins with the word `method` as an
 instance side's does ([`syntax.next.method`](#r-syntax.next.method)):
-`class A {} {} : { method new: x { ^self } }`.
+`class A {} {} : { method new: x { return self } }`.
 
 <!-- generated: syntax.class-side -->
 ```text
@@ -725,7 +738,10 @@ and in no other:
   ([`syntax.type`](#r-syntax.type)): `| count <Integer> |`,
   `[:each <String> | each size]`;
 - after a message pattern, a method's or a factory's, its return type,
-  `^` and a type, `size ^<Integer> = ( ^0 )`, and after that a where
+  `^` and a type, `size ^<Integer> = ( ^0 )` -- in NewspeakNext the
+  arrow `->` and a type, `method size -> <Integer> { return 0 }`
+  ([`syntax.next.return-type`](#r-syntax.next.return-type)) --, and
+  after that a where
   clause ([`syntax.where-clause`](#r-syntax.where-clause));
 - after a class's name, its type parameters, and after a unary message
   pattern's selector, the selector's
@@ -755,11 +771,13 @@ unary pattern's selector, `run <Integer> = ( ^1 )`, is refused under
 
 <!-- generated: syntax.type-annotation -->
 ```text
-returnType → "^" type
+returnType (Newspeak3) → "^" type
+returnType (NewspeakNext) → "->" type
 ```
 
 ```text
-returnType ← "^" type
+returnType (Newspeak3) ← "^" type
+returnType (NewspeakNext) ← "->" type^syntax.next.return-type
 ```
 <!-- end generated -->
 
@@ -1100,7 +1118,9 @@ codeBody ← [slotSection] statements
 r[syntax.statements]
 Statements are expressions separated by single dots, a dot after the
 last one allowed, and may end with a return statement, `^` and an
-expression with an optional dot after it. Nothing follows a return:
+expression with an optional dot after it -- in NewspeakNext the word
+`return` and an expression
+([`syntax.next.return`](#r-syntax.next.return)). Nothing follows a return:
 ``expected the end of the body after a return (§7.2)``. A dot that ends
 no statement is refused, ``a `.` ends a statement, and none is here``:
 `( . self foo )`, `( self foo.. self bar )`. Where a statement is not
@@ -1112,16 +1132,19 @@ the start symbol's, `syntax.code-body`.
 
 <!-- generated: syntax.statements -->
 ```text
-statements → "^" expression ["."]
-           | expression ["." statements]
-           | empty
+statements (Newspeak3) → "^" expression ["."]
+                       | expression ["." statements]
+                       | empty
+statements (NewspeakNext) → "return" expression ["."]
+                          | expression ["." statements]
+                          | empty
 ```
 
 ```text
 statements (Newspeak3) ← "^" expression^syntax.statements ["."]
                        | !("]" | ")" | "." | end) expression ["." statements]
                        | !"."^syntax.statements
-statements (NewspeakNext) ← "^" expression^syntax.statements ["."]
+statements (NewspeakNext) ← "return" expression^syntax.next.return ["."]
                           | !("}" | ")" | "." | end) expression ["." statements]
                           | !"."^syntax.statements
 ```
@@ -1141,14 +1164,18 @@ enable chaining of setter sends, e.g., `w::x::y`"; the chain is accepted.
 <!-- generated: syntax.expression -->
 ```text
 expression → setterKeyword* sendExpression
-sendExpression → keywordMessage
-               | primary [messages]
+sendExpression (Newspeak3) → keywordMessage
+                           | primary [messages]
+sendExpression (NewspeakNext) → implicitKeywordMessage
+                              | primary [messages]
 ```
 
 ```text
 expression ← opensLevel(setterKeyword)* sendExpression !setterKeyword^syntax.expression !"<-:"^syntax.eventual-send
-sendExpression ← keywordMessage !";"^syntax.implicit-keyword-send
-               | primary (messages | !";"^syntax.cascade)
+sendExpression (Newspeak3) ← keywordMessage !";"^syntax.implicit-keyword-send
+                           | primary (messages | !";"^syntax.cascade)
+sendExpression (NewspeakNext) ← implicitKeywordMessage !";"^syntax.implicit-keyword-send
+                              | primary (messages | !";"^syntax.cascade)
 ```
 <!-- end generated -->
 
@@ -1744,7 +1771,7 @@ production of their own.
 r[syntax.next.class-body]
 A class body is three groups in braces: the header, the instance side
 and, after `:`, the optional class side, `class A {} {}`,
-`class A { | x = 1. | } { method x { ^x } } : { method new { ^self } }`. Where a
+`class A { | x = 1. | } { method x { return x } } : { method new { return self } }`. Where a
 group's brace is missing, the class body is refused under this rule:
 `class A {}` and `class A {} {} : ()`; a member the instance side
 cannot read, `method foo = { }` or `foo { }`, is refused where its
@@ -1757,23 +1784,84 @@ A class written in Newspeak3's parentheses is no class body:
 r[syntax.next.method]
 A method is an optional access modifier, the word `method`, a message
 pattern and its code body in braces, with no `=` between them:
-`method foo { ^1 }`, `method at: index put: value { }`,
-`public method + other ^<Integer> { ^other }`, on a class side
-`method new { ^self }`, and in an object literal's class body alike
+`method foo { return 1 }`, `method at: index put: value { }`,
+`public method + other -> <Integer> { return other }`, on a class side
+`method new { return self }`, and in an object literal's class body alike
 ([`syntax.next.object-literal`](#r-syntax.next.object-literal)). The
 access modifier stands before the word, never after it. The pattern may
 be any message pattern, the selectors `method`, `class` and `lazy`
-among them: `method method { }`, `method class { ^1 }`,
-`method lazy { ^1 }`. A member without the word is no method, nor any
+among them: `method method { }`, `method class { return 1 }`,
+`method lazy { return 1 }`. A member without the word is no method, nor any
 other member, and is refused where the side's `}` is expected
 ([`syntax.next.class-body`](#r-syntax.next.class-body)): `foo { }`,
-`private foo { }`, `class { ^1 }`, `lazy { ^1 }`. The word commits the
+`private foo { }`, `class { return 1 }`, `lazy { return 1 }`. The word commits the
 member: a message pattern missing after it, or a `{` missing after the
 pattern, is refused under this rule where it is expected,
 `method { }` at `{`, `method foo bar { }` at `bar`, and
 `method private foo { }` at `foo`, `private` read as the unary pattern
 it may be there. A method whose body is
 not closed is refused, ``expected `}` to end the method body``.
+
+r[syntax.next.return]
+A return statement is the word `return` and an expression, with an
+optional dot after it, and stands last among statements as Newspeak3's
+`^` and an expression do ([`syntax.statements`](#r-syntax.statements)):
+`method foo { return 1 }`, `{:each | return each}`, and in a code body
+standing alone, `return 3 + 4`. The word is read as a return only at a
+statement's start; where a selector stands it is a name, `e return`,
+and a keyword that begins with it, `return:`, is a keyword
+([`syntax.reserved-word`](#r-syntax.reserved-word)). The word commits
+the statement: an expression missing after it is refused under this
+rule where it is expected, `{ return }` at `}`, `{ return. }` at `.`,
+and `{ return return 1 }` at the second `return`, which begins no
+expression.
+
+`return` with no receiver before it is always the word, never a send's
+name: a generic keyword sent to the implicit receiver is
+`implicitKeywordMessage`'s, whose name is no reserved word, so that
+`return[Integer]: 3` at a statement's start is a return of the tuple
+`[Integer]`, refused at the `:` where the method's `}` is expected, and
+`(return[Integer]: 3)`, `x:: return[Integer]: 3` and
+`<-: return[Integer]: 3` are refused where their expression is
+expected, `return` no primary
+([`syntax.primary`](#r-syntax.primary)). Nor does any other reserved
+word name such a send: `self[Integer]: 3` reads `self` and its type
+arguments as a primary. A binary operator before `return` begins no
+binary message, `return` beginning no operand: `a - return` ends its
+messages before the `-`, refused where the statement's end is expected,
+as `a - )` is. After a receiver the word is a
+selector, `self return[Integer]: 3` a generic keyword message, and
+`return: 3`, whose keyword is a token of its own, a keyword message to
+the implicit receiver.
+
+<!-- generated: syntax.next.return -->
+```text
+implicitKeywordMessage → ["<-:"] implicitGenericKeyword keywordArgument (keyword keywordArgument)*
+                       | ["<-:"] (keyword primary unaryMessage* binaryMessage*)+
+implicitGenericKeyword → (name but not reservedWord) typeArguments ":"
+```
+
+```text
+implicitKeywordMessage ← ["<-:"] implicitGenericKeyword keywordArgument (keyword keywordArgument)*
+                       | ["<-:"] (keyword primary^syntax.primary unaryMessage* binaryMessage*)+
+implicitGenericKeyword ← (name but not reservedWord) typeArguments ":"
+```
+<!-- end generated -->
+
+r[syntax.next.return-type]
+A return type, after a method's or a factory's message pattern, is the
+arrow `->`, the binary selector so spelled
+([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)),
+and a type: `method size -> <Integer> { return 0 }`,
+`method -> other -> <Association> { return other }`, whose first `->`
+is the binary pattern's selector, and the factory
+`class A new -> <A> extends S {} {}`. A where clause follows the type
+as it follows Newspeak3's ([`syntax.where-clause`](#r-syntax.where-clause)).
+The arrow commits the return type: a type missing after it is refused
+under this rule where it is expected, `method foo -> { }` at `{`.
+`-><`, one binary selector, is no arrow: `method foo -><Integer> { }`
+is refused where the method's `{` is expected
+([`syntax.next.method`](#r-syntax.next.method)).
 
 r[syntax.next.block]
 A closure is `{`, optional parameters as a block's
@@ -1784,7 +1872,7 @@ closure. Braces holding expressions are a closure whatever they hold:
 parameters' bar is missing, or that is not closed by its `}`, is refused
 under this rule: `{:x x}`, `{:x | x ]`. No statement begins at a `)`,
 which ends a closure's or a method's statements as their `}` does, so
-that `{^(x: {) }` is refused under this rule where the inner closure's
+that `{return (x: {) }` is refused under this rule where the inner closure's
 `}` is expected.
 
 r[syntax.next.tuple]
@@ -1883,12 +1971,12 @@ already
 ([`lex.next.binary-selector`](lexical-structure.md#r-lex.next.binary-selector)).
 So a closure's parameters end apart from its temporaries,
 `{:x | | t | t}`, and an empty sequential section is two `|` apart,
-`| | ^1`. A `||` where one `|` is expected is refused under the rule of
+`| | return 1`. A `||` where one `|` is expected is refused under the rule of
 what the `|` ends, named as written: `{:x || t | t}` under
-[`syntax.next.block`](#r-syntax.next.block), `| t || ^t` under
+[`syntax.next.block`](#r-syntax.next.block), `| t || return t` under
 [`syntax.next.slot-section`](#r-syntax.next.slot-section). A bar written
 as a binary selector or a binary method's name is the token the lexer
-reads, `a || b`, `a ||| b`, and the member `method ||| other { ^other }` a
+reads, `a || b`, `a ||| b`, and the member `method ||| other { return other }` a
 binary method, since no slot section stands among a class's members.
 
 r[syntax.next.slot-section]
@@ -1900,7 +1988,7 @@ delimit no simultaneous section, so `| | a | |` is an empty sequential
 section followed by what is refused where it stands, the statement `a`
 and a `|`. A slot section its productions stop deriving is refused
 under this rule where its closing delimiter is expected: `|| a = 1. |`,
-`|| ^1`, `| t || ^t`; a `||` at a code body's start opens a
+`|| return 1`, `| t || return t`; a `||` at a code body's start opens a
 simultaneous section, which no reading as an empty sequential one and
 a statement replaces, so that `{:x | || x + 1}` is refused where the
 `+` stands. The two forms are a labeled choice, as Newspeak3's are
@@ -1956,7 +2044,7 @@ mixin applications, each `with` and a clause
 ([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause),
 [`syntax.next.mixin-application`](#r-syntax.next.mixin-application)),
 then a class body ([`syntax.next.class-body`](#r-syntax.next.class-body)):
-`object {} {}`, `object extends P with M { | a = 1. | } { method a { ^a } }`.
+`object {} {}`, `object extends P with M { | a = 1. | } { method a { return a } }`.
 It is refused where it begins, at `object`, as the gap
 [`syntax.gap.object-literal`](#r-syntax.gap.object-literal) says, and no
 other production reaches its production, NewspeakNext's
@@ -1974,13 +2062,13 @@ the word. At a member's start, after an access modifier or none,
 ([`syntax.next.method`](#r-syntax.next.method)), whatever follows it,
 and is a name everywhere else: a slot's, a lazy slot's or a nested
 class's name, a variable read and a message,
-`class A { | method = 1. | method foo. } { lazy method = 2. class method {} {} method m { ^method } }`.
+`class A { | method = 1. | method foo. } { lazy method = 2. class method {} {} method m { return method } }`.
 At a member's start `class` before a name begins a nested class, and
-before anything else is no member, `class { ^1 }` refused where the
+before anything else is no member, `class { return 1 }` refused where the
 side's `}` is expected, a method named `class` written
-`method class { ^1 }`; an access modifier and `lazy` decide as
+`method class { return 1 }`; an access modifier and `lazy` decide as
 Newspeak3's do ([`syntax.slot-definition`](#r-syntax.slot-definition),
-[`syntax.lazy-slot`](#r-syntax.lazy-slot)), and `lazy { ^1 }` is no
+[`syntax.lazy-slot`](#r-syntax.lazy-slot)), and `lazy { return 1 }` is no
 member either.
 After a class's name or its type parameters, `extends` before a `{` is
 the factory's unary pattern `extends` and before anything else begins
@@ -1998,8 +2086,8 @@ and after `outer` it is the enclosing class's name,
 Where a primary stands, `object` before a `{` or `extends` begins an
 object literal, refused as the gap
 [`syntax.gap.object-literal`](#r-syntax.gap.object-literal) says,
-`^object {} {}` and `x: object extends P {} {}`, and before anything
-else is a name, `object foo`, `^object`; so `object := 1` is refused as
+`return object {} {}` and `x: object extends P {} {}`, and before anything
+else is a name, `object foo`, `return object`; so `object := 1` is refused as
 `x := 1` is. A keyword argument is a primary's place, so
 `class A extends S new: object {} {}` is refused as an object literal,
 and a name `object` there is written `new: (object)`; a superclass's

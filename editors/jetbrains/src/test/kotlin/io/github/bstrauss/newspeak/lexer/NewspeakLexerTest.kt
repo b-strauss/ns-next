@@ -66,6 +66,21 @@ class NewspeakLexerTest {
     @Test fun reservedWordsOfTheSpecification() =
         assertEquals(List(6) { RESERVED_WORD }, kinds("self super outer true false nil"))
 
+    /** `lex.next.caret-refused`: NewspeakNext returns with `return`, so its `^` is a bad character, Newspeak3's the caret. */
+    @Test fun `a caret is a bad character in NewspeakNext`() {
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", IDENTIFIER to "x", TokenType.BAD_CHARACTER to "^", IDENTIFIER to "y"),
+            significant("NewspeakNext\nx ^y"),
+        )
+        assertEquals(listOf(CARET, IDENTIFIER), kinds("^y"))
+    }
+
+    /** `lex.next.reserved-words`: `return` is reserved in NewspeakNext alone. */
+    @Test fun `return is a reserved word in NewspeakNext only`() {
+        assertEquals(listOf(IDENTIFIER, RESERVED_WORD), kinds("NewspeakNext\nreturn"))
+        assertEquals(listOf(IDENTIFIER), kinds("return"))
+    }
+
     @Test fun punctuationVersusBinarySelector() =
         assertEquals(listOf(BAR, DOUBLE_BAR, EQUALS, COLON_COLON_EQUALS, CARET, DOT), kinds("| || = ::= ^ ."))
 

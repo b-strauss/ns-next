@@ -80,6 +80,31 @@ theorem DerivesItems.clash {firstItems secondItems : List Item}
       (itemsLookahead relationLookahead secondItems).first = 0) : False :=
   heads_disjoint (first.head_has firstSolid) (second.head_has secondSolid) apart
 
+/-- `DerivesItems.clash` over a dialect's own first shapes, where a
+shape of the other dialect's would meet the first's: a Newspeak3 class
+header's factory tail, which NewspeakNext's `->` cannot begin. -/
+theorem DerivesItems.clashIn {firstItems secondItems : List Item}
+    {input firstRest secondRest : List GrammarToken} {firstChildren secondChildren : DerivationForest}
+    (first : DerivesItems dialect firstItems input firstRest firstChildren)
+    (second : DerivesItems dialect secondItems input secondRest secondChildren)
+    (firstSolid : (itemsLookahead (dialectLookahead dialect) firstItems).nullable = false)
+    (secondSolid : (itemsLookahead (dialectLookahead dialect) secondItems).nullable = false)
+    (apart : (itemsLookahead (dialectLookahead dialect) firstItems).first &&&
+      (itemsLookahead (dialectLookahead dialect) secondItems).first = 0) : False := by
+  have firstHas : (itemsLookahead (dialectLookahead dialect) firstItems).first.has
+      (headShape input) = true := by
+    rcases first.dialectAccounted with member | ⟨nullable, -⟩
+    · exact member
+    · rw [firstSolid] at nullable
+      cases nullable
+  have secondHas : (itemsLookahead (dialectLookahead dialect) secondItems).first.has
+      (headShape input) = true := by
+    rcases second.dialectAccounted with member | ⟨nullable, -⟩
+    · exact member
+    · rw [secondSolid] at nullable
+      cases nullable
+  exact heads_disjoint firstHas secondHas apart
+
 variable {tokens : Array GrammarToken}
 
 /-- A success of the PEG begins with a shape its analysis lets it not
@@ -1029,7 +1054,7 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
         exact (primary_against_typeExpr afterOperator typeExpr).elim
       | binaryOperatorSelector items | binaryOperatorGreaterThan items | binaryOperatorBar items
       | binaryOperatorDoubleBar items =>
-        exact (items.clash first (by decide) (by decide) (by decide)).elim
+        exact (items.clashIn first (by decide) (by decide) (by decide)).elim
     | messageGeneric keywordRest =>
         cases keywordRest with
         | symbol genericKeyword _ =>

@@ -474,7 +474,7 @@ mod tests {
             NewspeakNext
             class Module {} {
                 method run {
-                    ^{:each |
+                    return {:each |
                         each}
                 }
             }

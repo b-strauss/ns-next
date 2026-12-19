@@ -227,6 +227,11 @@ class NewspeakLexer : LexerBase() {
             character == ']' -> single(Types.RIGHT_BRACKET)
             character == '{' -> single(Types.LEFT_BRACE)
             character == '}' -> single(Types.RIGHT_BRACE)
+            // `lex.next.caret-refused`: NewspeakNext returns with `return`
+            // and writes `-> <Type>`; the Rust lexer reports the `^` and
+            // emits no token.
+            character == '^' && dialect == NewspeakDialect.NEWSPEAK_NEXT ->
+                single(TokenType.BAD_CHARACTER)
             character == '^' -> single(Types.CARET)
             character == '.' -> single(Types.DOT)
             character == ';' -> single(Types.SEMICOLON)
@@ -356,7 +361,7 @@ class NewspeakLexer : LexerBase() {
             "private" -> Types.PRIVATE
             "public" -> Types.PUBLIC
             "protected" -> Types.PROTECTED
-            in Types.RESERVED_WORDS -> Types.RESERVED_WORD
+            in Types.reservedWords(dialect) -> Types.RESERVED_WORD
             else -> Types.IDENTIFIER
         }
 

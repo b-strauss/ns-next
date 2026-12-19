@@ -2175,16 +2175,16 @@ theorem clauseUnaryMessage_with_pointComplete
     exact ⟨.failure, Evaluates.sequence (.cons operatorEvaluated (.stops nameFails rfl)), rfl⟩
 
 /-- `(name but not reservedWord) [typeArguments]`, which the primary
-reads inside its level. -/
-abbrev nameWithTypeArguments : PegExpression :=
-  .sequence [.terminal .nameButNotReserved, .optional (.rule .typeArguments)]
+reads inside its level, the name its dialect's (`primaryNameTerminal`). -/
+abbrev nameWithTypeArguments (dialect : Dialect) : PegExpression :=
+  .sequence [.terminal (primaryNameTerminal dialect), .optional (.rule .typeArguments)]
 
 /-- The inside of the primary's first alternative's level: in
 NewspeakNext the refusal of an object literal before the name. -/
 def primaryNameInner : Dialect → PegExpression
-  | .newspeak3 => nameWithTypeArguments
+  | .newspeak3 => nameWithTypeArguments .newspeak3
   | .newspeakNext =>
-    .sequence [objectLiteralRefused, .terminal .nameButNotReserved,
+    .sequence [objectLiteralRefused, .terminal .nameButNotReservedNext,
       .optional (.rule .typeArguments)]
 
 theorem primaryNameInner_found :
@@ -2197,7 +2197,7 @@ object literal at its start. -/
 theorem Derives.primaryName_parts {input rest : List GrammarToken}
     {children : DerivationForest}
     (derived : Derives dialect .primary input rest (.node .primary 0 children)) :
-    DerivesItems dialect [.terminal .nameButNotReserved, .optional [.rule .typeArguments]]
+    DerivesItems dialect [.terminal (primaryNameTerminal dialect), .optional [.rule .typeArguments]]
         input rest children ∧
       (dialect = .newspeakNext → beginsWithObjectLiteral input = false) := by
   cases dialect <;> cases derived
@@ -2208,20 +2208,21 @@ theorem Derives.primaryName_parts {input rest : List GrammarToken}
 first token settles. -/
 theorem nameWithTypeArguments_sites (startEnds : (relationFollow dialect start).has 53 = true) :
     Sites (grammarTable dialect) tokens dialect (Follows dialect start)
-      .primary Placement.entry.deeper nameWithTypeArguments [] :=
+      .primary Placement.entry.deeper (nameWithTypeArguments dialect) [] :=
   sites_of_residue startEnds
     (placesFollowed_of_level_point (inner := primaryNameInner dialect)
-      (items := [.terminal .nameButNotReserved, .optional [.rule .typeArguments]])
+      (items := [.terminal (primaryNameTerminal dialect), .optional [.rule .typeArguments]])
       (by cases dialect <;> simp [pointItems]) rfl
       (by cases dialect <;> rfl)
       (by cases dialect <;>
         (simp only [primaryNameInner, objectLiteralRefused, objectLiteralBegins]; places_listed)))
-    Placement.entry.deeper nameWithTypeArguments []
+    Placement.entry.deeper (nameWithTypeArguments dialect) []
     (fun _ _ _ occurs => match dialect with
       | .newspeak3 => .level occurs
       | .newspeakNext => .level (.sequenceTail occurs))
     (fun _ _ member => by simp [occurrencesInItems] at member) (by
-      rw [show residue dialect .primary Placement.entry.deeper nameWithTypeArguments [] = [] by
+      rw [show residue dialect .primary Placement.entry.deeper (nameWithTypeArguments dialect) [] =
+          [] by
         cases dialect <;> decide]
       simp)
 
@@ -2247,12 +2248,13 @@ theorem primary_name_pointComplete (startEnds : (relationFollow dialect start).h
     Evaluates.complete_flat calls closed (by omega) (ownerDepth := depth)
       (placement := Placement.entry.deeper)
       (by simp [Placement.Allows, Placement.deeper, Placement.entry])
-      (expression := nameWithTypeArguments) rfl (by cases dialect <;> decide)
+      (expression := nameWithTypeArguments dialect) rfl (by cases dialect <;> decide)
       (nameWithTypeArguments_sites startEnds)
       (by simpa [PegExpression.items, PegExpression.itemsOfSequence] using items) heavy
       (Continued.ofFollow follows) (small_of_node light) shallow wrappedStanding placed
   have nameSequence : EvaluatesSequence (grammarTable dialect) tokens dialect
-      [.terminal .nameButNotReserved, .optional (.rule .typeArguments)] position (depth + 1) []
+      [.terminal (primaryNameTerminal dialect), .optional (.rule .typeArguments)] position
+      (depth + 1) []
       (.success children.toList.reverse nameRest (depth + 1)) := by
     cases nameEvaluated with
     | sequence evaluated => exact evaluated

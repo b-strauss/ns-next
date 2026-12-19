@@ -366,6 +366,19 @@ impl<'a> Lexer<'a> {
             b']' => self.single(TokenKind::RightBracket),
             b'{' => self.single(TokenKind::LeftBrace),
             b'}' => self.single(TokenKind::RightBrace),
+            // NewspeakNext returns with the word `return` and writes a
+            // return type after `->` (`r[lex.next.caret-refused]`): `^`
+            // begins none of its tokens. Named here, and the rest read on,
+            // so that the editor keeps the module after it.
+            b'^' if self.dialect == Dialect::NewspeakNext => {
+                self.position += 1;
+                self.diagnostics.push(Diagnostic::refusal(
+                    Span::from_offsets(start, self.position),
+                    "`^` is not NewspeakNext syntax; a return is written `return expression` \
+                     and a return type `-> <Type>`",
+                    "lex.next.caret-refused",
+                ));
+            }
             b'^' => self.single(TokenKind::Caret),
             b'.' => self.single(TokenKind::Dot),
             b';' => self.single(TokenKind::Semicolon),
@@ -1401,6 +1414,34 @@ mod tests {
     use super::*;
     use crate::comment::CommentKind;
     use crate::token::TokenKind::*;
+
+    /// NewspeakNext reserves `return` beside Newspeak3's six, the book's
+    /// two tables joined, and both dialects lex it as an identifier.
+    // spec: lex.next.reserved-words
+    // spec: lex.reserved-words
+    #[test]
+    fn return_is_reserved_in_newspeaknext_alone() {
+        let sorted = |mut words: Vec<std::string::String>| {
+            words.sort_unstable();
+            words
+        };
+        let six = crate::spec_tables::lexical_table("reserved-words");
+        let mut seven = six.clone();
+        seven.extend(crate::spec_tables::lexical_table("next-reserved-words"));
+        let words = |dialect| {
+            crate::parser::reserved_words(dialect)
+                .iter()
+                .map(|word| word.to_string())
+                .collect::<Vec<std::string::String>>()
+        };
+        assert_eq!(sorted(words(Dialect::NewspeakNext)), sorted(seven));
+        assert_eq!(sorted(words(Dialect::Newspeak3)), sorted(six));
+        for dialect in [Dialect::Newspeak3, Dialect::NewspeakNext] {
+            let (tokens, diagnostics) = Lexer::new("return", dialect).run();
+            assert!(diagnostics.is_empty());
+            assert_eq!(tokens[0].kind, Identifier);
+        }
+    }
 
     fn kinds(source: &str) -> Vec<crate::token::TokenKind> {
         let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
