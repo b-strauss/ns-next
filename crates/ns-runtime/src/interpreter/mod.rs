@@ -217,17 +217,14 @@ pub(crate) enum Step<'gc> {
     /// declares it; its value is the superclass, from which the class is
     /// built, cached and answered (`nested::after_clause`).
     SuperclassClause(Box<NestedClassCreation<'gc>>),
-    /// Activate `code`, a superclass clause's body an install prepared, on
-    /// `enclosing` and as part of `declaring_class`, as `SuperclassClause`
-    /// activates a declaration's clause, and deliver its value as a
-    /// method's is delivered: an install's evaluation of a new clause for
-    /// a class object that exists, which creates and caches nothing
+    /// Activate the clause `evaluation` names, a body an install prepared,
+    /// on its enclosing object and as part of its declaring class, as
+    /// `SuperclassClause` activates a declaration's clause: an install's
+    /// evaluation of a declaration's new clauses for a class object that
+    /// exists, each in turn, which creates and caches nothing, every
+    /// answer delivered together as a method's value is
     /// (`interpreter::install::superclasses`).
-    ClauseEvaluation {
-        code: Rc<crate::bytecode::CompiledCode>,
-        enclosing: ObjectReference<'gc>,
-        declaring_class: ClassReference<'gc>,
-    },
+    ClauseEvaluation(Box<ClauseEvaluation<'gc>>),
     /// Activate `method`, as `Step::Method` with owned arguments does, and
     /// do `then` with its value: how a future is forced for an instruction
     /// that runs again once it is resolved
@@ -3000,13 +2997,27 @@ impl<'gc> Mutator<'gc> {
                 )
             }
             Step::SuperclassClause(creation) => {
-                let code = nested::superclass_clause_code(&creation.nested);
+                let code = nested::clause_code(&creation.nested, creation.clause);
                 let (enclosing, index, serial, declaring_class) = (
                     creation.enclosing,
                     creation.index,
                     creation.serial,
                     creation.declaring_class,
                 );
+                // A later clause runs under the marker the first one's push
+                // wrote, which a refused push must take back, as `abandon`
+                // would have once the activation existed.
+                if creation.clause > 0 {
+                    let ending = (*creation).clone();
+                    return self
+                        .push_superclass_clause(
+                            code,
+                            enclosing,
+                            declaring_class,
+                            Continuation::NestedClass(creation),
+                        )
+                        .inspect_err(|_| nested::end_creation(self, &ending));
+                }
                 let activation = self.push_superclass_clause(
                     code,
                     enclosing,
@@ -3021,12 +3032,16 @@ impl<'gc> Mutator<'gc> {
                 nested::begin_creation(self, enclosing, index, serial);
                 Ok(activation)
             }
-            Step::ClauseEvaluation {
-                code,
-                enclosing,
-                declaring_class,
-            } => {
-                self.push_superclass_clause(code, enclosing, declaring_class, Continuation::Deliver)
+            Step::ClauseEvaluation(evaluation) => {
+                let code = Rc::clone(&evaluation.codes[evaluation.clause]);
+                let (enclosing, declaring_class) =
+                    (evaluation.enclosing, evaluation.declaring_class);
+                self.push_superclass_clause(
+                    code,
+                    enclosing,
+                    declaring_class,
+                    Continuation::ClauseEvaluation(evaluation),
+                )
             }
             // Pushed as `Step::Method` pushes it, and only then given its
             // continuation, as the unwinder gives `valueOnUnwind:` its own
@@ -3416,9 +3431,22 @@ impl<'gc> Mutator<'gc> {
     ) -> Result<Step<'gc>, Signal<'gc>> {
         match then {
             Continuation::Deliver => Ok(Step::Value(value)),
-            Continuation::NestedClass(creation) => {
-                nested::end_creation(self, &creation);
-                nested::after_clause(self, *creation, value)
+            Continuation::NestedClass(creation) => nested::clause_answered(self, creation, value),
+            Continuation::ClauseEvaluation(mut evaluation) => {
+                evaluation.classes.push(value);
+                if evaluation.classes.len() < evaluation.codes.len() {
+                    evaluation.clause += 1;
+                    return Ok(Step::ClauseEvaluation(evaluation));
+                }
+                // One clause answers its class itself, several their
+                // classes in clause order, as the commit reads them
+                // (`install::superclasses`, `unpack_answer`).
+                Ok(match evaluation.classes.as_slice() {
+                    [class] => Step::Value(*class),
+                    _ => Step::Value(Value::object(
+                        self.new_array(std::mem::take(&mut evaluation.classes)),
+                    )),
+                })
             }
             // The block's value is dropped: the unwind it ran for goes on,
             // raised again as the signal it was, from the activation it had

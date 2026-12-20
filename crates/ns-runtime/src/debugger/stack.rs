@@ -733,20 +733,28 @@ fn origin_of<'gc>(
             })
         }
         ActivationKind::SuperclassClause(declaring) => {
+            let mut index = 0;
             let mixin = heap
                 .nested_mixins(&level_mixin(declaring)?)
                 .into_iter()
                 .find_map(|nested| {
                     running_version(heap, &nested, |version| {
-                        version
-                            .superclass_clause_code
-                            .as_ref()
-                            .is_some_and(|clause| Rc::ptr_eq(clause, code))
+                        match version
+                            .clause_codes
+                            .iter()
+                            .position(|clause| Rc::ptr_eq(clause, code))
+                        {
+                            Some(found) => {
+                                index = found;
+                                true
+                            }
+                            None => false,
+                        }
                     })
                 })?;
             Some(BodyOrigin {
                 mixin,
-                member: Member::SuperclassClause,
+                member: Member::Clause(index),
             })
         }
         ActivationKind::Factory(class) => Some(BodyOrigin {
@@ -791,16 +799,22 @@ fn clause_block_origin(
     declaring: &Rc<Mixin>,
     code: &Rc<CompiledCode>,
 ) -> Option<BodyOrigin> {
+    let mut member = None;
     heap.nested_mixins(declaring)
         .into_iter()
         .find_map(|nested| {
             running_version(heap, &nested, |version| {
-                members.member_holding(version, code) == Some(Member::SuperclassClause)
+                member = members
+                    .member_holding(version, code)
+                    .filter(|found| matches!(found, Member::Clause(_)));
+                member.is_some()
             })
         })
-        .map(|mixin| BodyOrigin {
-            mixin,
-            member: Member::SuperclassClause,
+        .and_then(|mixin| {
+            Some(BodyOrigin {
+                mixin,
+                member: member?,
+            })
         })
 }
 
@@ -916,8 +930,8 @@ fn index_members(mixin: &Mixin) -> IdentityMap<usize, Member> {
             roots.push((body, Member::Initializer(kind)));
         }
     }
-    if let Some(clause) = &mixin.superclass_clause_code {
-        roots.push((Rc::clone(clause), Member::SuperclassClause));
+    for (index, clause) in mixin.clause_codes.iter().enumerate() {
+        roots.push((Rc::clone(clause), Member::Clause(index)));
     }
     let mut members: IdentityMap<usize, Member> = IdentityMap::default();
     for (root, member) in roots {
@@ -974,10 +988,10 @@ fn member_holding_by_walk(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Memb
         }
     }
     mixin
-        .superclass_clause_code
-        .as_ref()
-        .is_some_and(|clause| family_holds(clause, code))
-        .then_some(Member::SuperclassClause)
+        .clause_codes
+        .iter()
+        .position(|clause| family_holds(clause, code))
+        .map(Member::Clause)
 }
 
 /// Whether `code` is `root` or a block `root` creates, transitively. A
@@ -1035,11 +1049,17 @@ pub(crate) fn frame_name<'gc>(
             Some(Member::Initializer(body)) => {
                 format!("[] in {}", initializer_name(&owner, named_as(*body)))
             }
-            Some(Member::SuperclassClause) => format!("[] in {owner} superclass clause"),
+            Some(Member::Clause(index)) => format!(
+                "[] in {}",
+                crate::interpreter::nested::clause_name(&owner, *index)
+            ),
             Some(Member::Factory) | None => format!("[] in {owner}"),
         },
         ActivationKind::Initializer(_, body) => initializer_name(&owner, named_as(body)),
-        ActivationKind::SuperclassClause(_) => format!("{owner} superclass clause"),
+        ActivationKind::SuperclassClause(_) => match origin.map(|origin| &origin.member) {
+            Some(Member::Clause(index)) => crate::interpreter::nested::clause_name(&owner, *index),
+            _ => crate::interpreter::nested::clause_name(&owner, 0),
+        },
         ActivationKind::Factory(_) => {
             let selector = crate::mixin::factory_entry_selector(
                 origin.and_then(|origin| origin.mixin.factory),
@@ -1593,11 +1613,11 @@ mod tests {
                 &mixin.initializer_code,
                 &mixin.own_initializer_code,
                 &mixin.standalone_initializer_code,
-                &mixin.superclass_clause_code,
             ]
             .into_iter()
             .flatten()
-            .cloned(),
+            .cloned()
+            .chain(mixin.clause_codes.iter().cloned()),
         );
         while let Some(body) = pending.pop() {
             pending.extend(

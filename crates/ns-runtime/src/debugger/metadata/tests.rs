@@ -828,8 +828,8 @@ fn an_initializer_s_prologue_slots_and_lazy_getter_are_collected() {
         vec![parameter("a", 0, VariablePlace::Register(0))]
     );
     let clause = mixin
-        .superclass_clause_code
-        .as_ref()
+        .clause_codes
+        .first()
         .expect("a superclass clause body");
     assert!(collector.take(clause).is_some());
 
@@ -1233,7 +1233,7 @@ fn both_lowerings_record_the_same_initializer_statements() {
         for (position, entry) in metadata.statements.iter().enumerate() {
             assert_eq!(entry.instructions, statement_range(full, position));
         }
-        let clause = mixin.superclass_clause_code.as_ref().map(|clause| {
+        let clause = mixin.clause_codes.first().map(|clause| {
             collector
                 .take(clause)
                 .expect("the superclass clause's metadata")

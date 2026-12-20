@@ -603,7 +603,7 @@ impl<'gc> Mutator<'gc> {
             initializer_code: None,
             own_initializer_code: None,
             standalone_initializer_code: None,
-            superclass_clause_code: None,
+            clause_codes: Vec::new(),
             root_clause_defect: None,
             root_shape: None,
             // A root's is set by `build_root_mixin`.

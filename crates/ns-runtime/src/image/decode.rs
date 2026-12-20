@@ -413,12 +413,21 @@ pub enum DecodeError {
     /// standalone instance initializer, which no source compiles for such a
     /// declaration.
     UnexpectedStandaloneInitializer,
-    /// A mixin-table row declares a superclass clause the image carries no
-    /// compiled clause for. The nested-class accessor runs that code on the
-    /// first access to the declaration, and panics on the invariant when
-    /// the mixin carries none -- the same reason `MissingInitializer` is a
-    /// refusal rather than a deferred crash.
-    MissingSuperclassClause,
+    /// A mixin-table row carries another number of clause bodies than its
+    /// declaration writes inheritance clauses -- one per clause, the
+    /// superclass clause's and each `<:` clause's, none without a
+    /// superclass clause. The nested-class accessor runs one body per
+    /// clause on the first access to the declaration, and panics on the
+    /// invariant when the mixin lacks one -- the same reason
+    /// `MissingInitializer` is a refusal rather than a deferred crash.
+    ClauseBodyCountMismatch {
+        clauses: usize,
+        bodies: usize,
+    },
+    /// A superclass clause frame runs a clause body a mixin-table row names
+    /// that is no clause body of a declaration nested in the frame's class,
+    /// the class whose instance the clause ran on.
+    ClauseFrameBodyMismatch,
     /// A compiled body attached where a body of another kind belongs, or
     /// named as a closure's body when it is not a block body. The kinds are
     /// not interchangeable: a block body runs in a `FrameKind::Closure`
@@ -1100,9 +1109,13 @@ impl std::fmt::Display for DecodeError {
                 f,
                 "a class in the image applies no mixin or has no body, yet the image carries a standalone instance initializer for it"
             ),
-            DecodeError::MissingSuperclassClause => write!(
+            DecodeError::ClauseBodyCountMismatch { clauses, bodies } => write!(
                 f,
-                "the image declares a superclass clause it has no compiled code for"
+                "a class in the image writes {clauses} inheritance clauses but carries {bodies} compiled clause bodies"
+            ),
+            DecodeError::ClauseFrameBodyMismatch => write!(
+                f,
+                "a superclass clause frame in the image runs the clause of a class not nested in the frame's class"
             ),
             DecodeError::BodyLessWithoutClauses => {
                 write!(f, "a class in the image has no body and applies no mixin")
@@ -1895,22 +1908,33 @@ pub fn verify_mixins(mixins: &mixins::Decoded) -> Result<(), DecodeError> {
             (Some(_), false) => return Err(DecodeError::UnexpectedStandaloneInitializer),
             _ => {}
         }
-        match &mixin.superclass_clause_code {
+        // The same reconciliation as the initializer's: a mixin that
+        // declares clauses has its accessor run one body per clause on the
+        // first nested-class access, and `interpreter::nested` panics when
+        // the mixin carries fewer.
+        let clauses = if mixin.superclass.is_some() {
+            1 + mixin.mixin_applications.len()
+        } else {
+            0
+        };
+        if mixin.clause_codes.len() != clauses {
+            return Err(DecodeError::ClauseBodyCountMismatch {
+                clauses,
+                bodies: mixin.clause_codes.len(),
+            });
+        }
+        for (index, code) in mixin.clause_codes.iter().enumerate() {
             // A clause body takes no arguments: it is evaluated in an
             // activation the *accessor* builds on the enclosing object, not
             // in one carrying the nested class's factory arguments.
-            Some(code) => check_code_arity(
+            check_code_arity(
                 code,
                 CodeKind::SuperclassClause,
-                "superclass clause".to_string(),
+                crate::interpreter::nested::clause_name("", index)
+                    .trim_start()
+                    .to_string(),
                 0,
-            )?,
-            // The same reconciliation as the initializer's: a mixin that
-            // declares a superclass clause has its accessor run that
-            // clause's code on the first nested-class access, and
-            // `interpreter::nested` panics when the mixin carries none.
-            None if mixin.superclass.is_some() => return Err(DecodeError::MissingSuperclassClause),
-            None => {}
+            )?;
         }
         if !mixin.mixin_applications.is_empty() && mixin.superclass.is_none() {
             return Err(DecodeError::MixinApplicationWithoutSuperclass);
@@ -1935,7 +1959,7 @@ fn check_declaration_code_unshared(mixins: &mixins::Decoded) -> Result<(), Decod
             .chain(mixin.initializer_code.iter())
             .chain(mixin.own_initializer_code.iter())
             .chain(mixin.standalone_initializer_code.iter())
-            .chain(mixin.superclass_clause_code.iter());
+            .chain(mixin.clause_codes.iter());
         for code in bodies {
             if code.is_declaration_code() {
                 *named.entry(Rc::as_ptr(code) as usize).or_default() += 1;
@@ -3864,7 +3888,7 @@ pub(crate) fn declared_body<'gc>(
             .and_then(|mixin| body.code_of(&mixin)),
         DeclaredKind::SuperclassClause(_) => declared
             .declaration(heap)
-            .and_then(|mixin| mixin.superclass_clause_code.clone()),
+            .and_then(|mixin| mixin.clause_codes.first().cloned()),
     };
     found.ok_or(DecodeError::FrameCodeMismatch)
 }
@@ -5987,6 +6011,51 @@ fn frame_body<'gc>(heap: &Heap<'gc>, frame: FrameReference<'gc>) -> Option<Rc<Co
     // recorded as a reified frame records its activation's, and which
     // `runs_its_kind` holds to the frame's kind.
     heap.frame_code(frame)
+}
+
+/// Every superclass clause frame of `graph` runs a clause body of a
+/// declaration nested in its class, the class whose instance the clause
+/// ran on, when the body is one a row of `mixins` names
+/// (`ClauseFrameBodyMismatch`): the body is what says which of the
+/// declaration's clauses the frame ran, which the debugger names it by. A
+/// body no row names is an older version's, which the code table carries
+/// for the frames and closures that still run it, and is held to its kind
+/// alone, as `verify_graph` holds it. One pass over the rows and one over
+/// the frames.
+pub fn verify_clause_frames<'gc>(
+    heap: &Heap<'gc>,
+    graph: &DecodedGraph<'gc>,
+    mixins: &[Rc<crate::mixin::Mixin>],
+) -> Result<(), DecodeError> {
+    let owners: HashMap<usize, &Rc<crate::mixin::Mixin>> = mixins
+        .iter()
+        .flat_map(|mixin| {
+            mixin
+                .clause_codes
+                .iter()
+                .map(move |code| (Rc::as_ptr(code) as usize, mixin))
+        })
+        .collect();
+    for frame in &graph.frames {
+        let FrameKind::SuperclassClause(class) = heap.frame_kind(*frame) else {
+            continue;
+        };
+        let Some(code) = frame_body(heap, *frame) else {
+            continue;
+        };
+        let Some(owner) = owners.get(&(Rc::as_ptr(&code) as usize)) else {
+            continue;
+        };
+        let nested_in_class = heap.class_application(class).is_some_and(|application| {
+            heap.nested_mixins(&application.mixin)
+                .iter()
+                .any(|nested| Rc::ptr_eq(nested, owner))
+        });
+        if !nested_in_class {
+            return Err(DecodeError::ClauseFrameBodyMismatch);
+        }
+    }
+    Ok(())
 }
 
 /// Every decoded frame and every decoded closure against the code the

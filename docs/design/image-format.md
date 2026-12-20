@@ -672,7 +672,9 @@ factory selector and arity, the compiled methods as selector → code id, the id
 of its nested declarations with their accessor names and accessibility, the
 class-side mixin id, the code ids of its three initializer bodies -- the full
 one, its own part and the standalone one ([compiler.md](compiler.md), "The
-three initializer bodies") -- and of its superclass clause's, the
+three initializer bodies") -- and of its clauses', a `u32` count and that
+many code ids, one per inheritance clause, the superclass clause's first
+and then each `<:` clause's (`Mixin::clause_codes`), the
 provenance span, and, in an image with source, the index of its
 declaration's text in the text table ("Source" below). This is what replaced
 the embedded source text and the re-parse on load.
@@ -728,11 +730,18 @@ clause's message has no body of its own: its arguments are lowered into the
 row's full initializer ([compiler.md](compiler.md), "The three initializer
 bodies"), and code kind tag 4, the body a clause message's arguments had,
 is retired (`opcodes::RETIRED_CODE_KIND_TAGS`), so a stale image's clause
-message body meets an unknown tag. How each clause's *receiver* is identified is not
-repeated there: the superclass clause's body evaluates the superclass and every
-`<:` receiver together and answers them as one array
-(`interpreter::nested::superclass_clause_expression`), so the row's clause
-count is also how many named classes that body answers beside the superclass.
+message body meets an unknown tag. Each clause's *receiver* is a body of
+its own among the row's clause bodies, after the superclass clause's, in
+the clauses' order: the row carries exactly one per clause, none without a
+superclass clause, each of kind `SuperclassClause` taking no argument
+(`ClauseBodyCountMismatch`, `WrongCodeKind`, `CodeArityMismatch`;
+`r[image.verify.initializers]`), a count past the row's clauses refused as
+it is read, before anything is reserved for it. The list replaced the one
+optional clause body a row carried when one body evaluated every clause
+(decided with the user on 2026-12-20, issue 430); a stale image, which the
+format's rule makes disposable and `FORMAT_VERSION` does not refuse, reads
+its old optional field as a count and is refused by the count's check,
+which is how the format refuses a stale record everywhere a tag cannot.
 After the clauses, one boolean says whether the declaration writes a body
 (`Mixin::has_body`): a declaration that ends in a dot is the mixin
 application itself, and its row has clauses and no member, no class side
@@ -1020,7 +1029,7 @@ with the bytes after it as a body (`RETIRED_OBJECT_BODIES` is 4, 5, 9 and
 is `FRAME_BODY_DECLARED` (2), found through the frame's kind in the
 declaration of the class it resolves through -- a method by selector in the
 current class's mixin, the initializer body the kind names and the
-superclass clause in the mixin of the kind's class (for an initializer,
+first clause body in the mixin of the kind's class (for an initializer,
 `Heap::initializer_mixin`: a body-less declaration's for its class object),
 and a factory's body on the kind's class's metaclass. A program's body is named by code id rather than
 found through its class, because after an edit the class's current version
@@ -1692,8 +1701,14 @@ factory frame to the method-kind body its class's factory entry derives
 not to the frame's class: a crafted initializer frame may name another
 class's initializer, which is checked for its program counter, its
 registers and its closures' lexical parents like any, and a decoded frame
-is never entered again. One kind of body is held to the frame's class as
-well: a frame runs a body-less declaration's own code exactly when it runs
+is never entered again. A superclass clause frame's body says which of
+a declaration's clauses it ran, which the debugger names it by, so a
+clause body a row names must be one of a declaration nested in the
+frame's class, the class whose instance the clause ran on
+(`ClauseFrameBodyMismatch`, `decode::verify_clause_frames`); a clause
+body no row names is an older version's, which the code table carries
+for the frames that still run it, held to its kind alone. One kind of
+body is held to the frame's class as well: a frame runs a body-less declaration's own code exactly when it runs
 it at that declaration's class object -- an initializer frame of the full
 body at a class object with a declaration scope, or a closure frame whose
 captured frames lead to one (`Heap::frame_runs_declaration_code`) -- and

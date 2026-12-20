@@ -48,9 +48,11 @@ A body's kind is one of four:
   block's parameters;
 - `Initializer`: one of a class's initializer bodies, run on a new
   instance with the factory's arguments;
-- `SuperclassClause`: a class declaration's superclass clause, the
-  expression Bracha's §6.1 calls `ec`, run in a frame of the enclosing
-  class with no arguments, answering the class it denotes.
+- `SuperclassClause`: one of a class declaration's inheritance clauses,
+  its superclass clause or a `<:` clause, the expression Bracha's §6.1
+  calls `ec`, run in a frame of the enclosing class with no arguments,
+  as a parameterless instance method of that class would be, answering
+  the class it denotes.
 
 r[bytecode.body.statement-map]
 The statement map gives, for each statement of the body, the half-open

@@ -49,24 +49,21 @@ use super::{Mutator, Signal, Step};
 /// a builtin class name needs no lowering of its own.
 ///
 /// A declaration that applies mixins (§6.2) evaluates each `<:` clause's
-/// receiver in the same place and by the same rule -- §6.2 builds each clause
-/// from §6.1's very `inheritanceClause` production -- so they are evaluated
-/// here too, left to right after the superclass's, and the body answers
-/// `{superclass. mixin. mixin}` instead: one activation fixes every class the
-/// declaration's levels are built from, and `after_clause` unpacks it. A
-/// declaration without `<:` answers the bare class, as it always has.
-pub(crate) fn superclass_clause_expression(
-    clause: &ast::SuperclassClause,
-    mixin_applications: &[ast::SuperclassClause],
-) -> ast::Expression {
-    let receiver = |clause: &ast::SuperclassClause| match &clause.receiver {
+/// receiver by the same rule -- §6.2 builds each clause from §6.1's very
+/// `inheritanceClause` production, each "as if it occurred inside an
+/// instance method of the enclosing class" -- so each clause is a body of
+/// its own (`Mixin::clause_codes`), run in an activation of its own, left
+/// to right after the superclass's: a `return` in a block of one ends that
+/// clause alone, its value that clause's class, and the next clause is
+/// evaluated as usual (`r[semantics.superclass.clause]`).
+pub(crate) fn clause_receiver(clause: &ast::SuperclassClause) -> ast::Expression {
+    match &clause.receiver {
         ast::SuperclassReceiver::Name { name, .. } => {
             ast::Expression::bare(ast::ExpressionKind::Identifier(name.clone()), name.span)
         }
         // NewspeakNext's `(expression) Name`: the name sent to what the
         // parentheses evaluate to, an ordinary unary send, so that the
-        // expression runs here, in the clause's one activation, left to
-        // right with the other clauses' receivers
+        // expression runs here, in the clause's activation
         // (`r[semantics.superclass.parenthesized-receiver]`).
         ast::SuperclassReceiver::Parenthesized { expression, name } => {
             let span = expression.span.merge(name.span);
@@ -85,21 +82,33 @@ pub(crate) fn superclass_clause_expression(
             };
             ast::Expression::bare(ast::ExpressionKind::Send(Box::new(send)), span)
         }
-    };
-    if mixin_applications.is_empty() {
-        return receiver(clause);
     }
-    let elements = std::iter::once(clause)
-        .chain(mixin_applications)
-        .map(receiver)
-        .collect();
-    ast::Expression::bare(
-        ast::ExpressionKind::DynamicArray {
-            elements,
-            span: clause.span,
-        },
-        clause.span,
-    )
+}
+
+/// A declaration's inheritance clauses, its `superclass` clause and its
+/// `mixin_applications`, in the order they are evaluated and their bodies
+/// stand in `Mixin::clause_codes`: the superclass clause, then each `<:`
+/// clause in source order. None for a declaration without a superclass
+/// clause, which has no `<:` clause either.
+pub(crate) fn inheritance_clauses<'a>(
+    superclass: Option<&'a ast::SuperclassClause>,
+    mixin_applications: &'a [ast::SuperclassClause],
+) -> impl Iterator<Item = &'a ast::SuperclassClause> {
+    superclass
+        .into_iter()
+        .chain(superclass.into_iter().flat_map(move |_| mixin_applications))
+}
+
+/// The name the tools give the body of a declaration's clause `index`,
+/// its index in `Mixin::clause_codes`: `<owner> superclass clause` for the
+/// clause before `with` or `<:`, and `<owner> mixin clause <n>` for the
+/// n-th after it, counted from 1 in source order -- the one spelling the
+/// debugger's frames and the trace's bodies share.
+pub(crate) fn clause_name(owner: &str, index: usize) -> String {
+    match index {
+        0 => format!("{owner} superclass clause"),
+        mixin => format!("{owner} mixin clause {mixin}"),
+    }
 }
 
 /// The clause's deferred factory message -- `newspeak-spec.pdf` §6.1's
@@ -209,6 +218,8 @@ pub(crate) fn nested_class<'gc>(
         nested: nested.clone(),
         declaring_class,
         serial,
+        clause: 0,
+        classes: Vec::new(),
     };
     // Whether there is a clause at all is read off the mixin, not off its
     // declaration: a mixin decoded from an image has no declaration, and the
@@ -217,7 +228,9 @@ pub(crate) fn nested_class<'gc>(
         // No clause at all (`class N = (...)`): `Object`, the same default
         // `Mutator::load_root_class` gives a root class.
         let object = Value::object(mutator.builtin_class(BuiltinClass::Object));
-        return after_clause(mutator, creation, object);
+        let mut creation = creation;
+        creation.classes.push(object);
+        return after_clause(mutator, creation);
     }
     Ok(Step::SuperclassClause(Box::new(creation)))
 }
@@ -248,7 +261,8 @@ pub(crate) fn made_class<'gc>(
         .filter(|cached| made(*cached))
 }
 
-/// The compiled superclass clause of `nested`, a declaration with a clause.
+/// The compiled body of `nested`'s clause `index`, a declaration with a
+/// clause: the superclass clause's for 0, each `<:` clause's after it.
 ///
 /// Its activation (`Mutator::push_step`) runs as part of the class that
 /// *declares* it: the clause is resolved against that declaration's
@@ -256,23 +270,41 @@ pub(crate) fn made_class<'gc>(
 /// superclass -- which is why the activation's class is the declaring class
 /// rather than the receiver's own (dynamic) class, the two differing exactly
 /// when the declaration is inherited. Its kind, `FrameKind::SuperclassClause`,
-/// names the table its body came from, which `image::decode::frame_body`
-/// resolves a frame's body by, and makes it a return target
-/// (`Mutator::catches_return`).
-pub(super) fn superclass_clause_code(nested: &Mixin) -> Rc<crate::bytecode::CompiledCode> {
-    nested.superclass_clause_code.clone().unwrap_or_else(|| {
-        panic!("internal: mixin with a superclass clause carries no compiled form for it (a mixin built from source always does; verify_mixins refuses a decoded one)")
+/// makes it a return target (`Mutator::catches_return`), so that a `return`
+/// in a block of one clause ends that clause alone, as a method's ends its
+/// method; which clause a frame runs its body says.
+pub(super) fn clause_code(nested: &Mixin, index: usize) -> Rc<crate::bytecode::CompiledCode> {
+    nested.clause_codes.get(index).cloned().unwrap_or_else(|| {
+        panic!("internal: mixin with a clause carries no compiled form for it (a mixin built from source always does; verify_mixins refuses a decoded one)")
     })
 }
 
-/// Steps 3-5, once the superclass clause has evaluated to `superclass`:
-/// `Mutator::resume` calls this when the clause's activation returns, and
-/// `nested_class` directly for a declaration with no clause. By value, not
-/// boxed: only the continuation needs the box.
+/// A clause of `creation` returned `class`: the next clause's activation,
+/// under the same marker, or once the last has returned, the end of the
+/// creation's clauses and steps 3-5 (`after_clause`). `Mutator::resume`
+/// calls this when a clause's activation returns.
+pub(crate) fn clause_answered<'gc>(
+    mutator: &mut Mutator<'gc>,
+    mut creation: Box<NestedClassCreation<'gc>>,
+    class: Value<'gc>,
+) -> Result<Step<'gc>, Signal<'gc>> {
+    creation.classes.push(class);
+    if creation.classes.len() < creation.nested.clause_codes.len() {
+        creation.clause += 1;
+        return Ok(Step::SuperclassClause(creation));
+    }
+    end_creation(mutator, &creation);
+    after_clause(mutator, *creation)
+}
+
+/// Steps 3-5, once every clause has answered, `creation.classes` the
+/// superclass and each `<:` clause's class in clause order:
+/// `clause_answered` calls this when the last clause's activation returns,
+/// and `nested_class` directly for a declaration with no clause, `Object`
+/// its one class. By value, not boxed: only the continuation needs the box.
 pub(crate) fn after_clause<'gc>(
     mutator: &mut Mutator<'gc>,
     creation: NestedClassCreation<'gc>,
-    superclass: Value<'gc>,
 ) -> Result<Step<'gc>, Signal<'gc>> {
     let NestedClassCreation {
         enclosing,
@@ -280,7 +312,16 @@ pub(crate) fn after_clause<'gc>(
         nested,
         declaring_class,
         serial: _,
+        clause: _,
+        mut classes,
     } = creation;
+    debug_assert_eq!(
+        classes.len(),
+        nested.clause_codes.len().max(1),
+        "internal: every clause answered"
+    );
+    let applied = classes.split_off(1);
+    let superclass = classes[0];
     // A declaration that applies mixins builds its levels out of line, so a
     // declaration without `<:` takes only the two tests it always took.
     let (superclass, super_application) = if nested.mixin_applications.is_empty() {
@@ -295,7 +336,7 @@ pub(crate) fn after_clause<'gc>(
         }
         (superclass, super_application)
     } else {
-        superclass_with_applied_levels(mutator, &nested, superclass)?
+        superclass_with_applied_levels(mutator, &nested, superclass, applied)?
     };
     // The clause was user code on `enclosing`, and the bulk forward may have
     // replaced it meanwhile: the slot and the declaring level are looked up
@@ -490,18 +531,18 @@ fn name_a_shipped_class<'gc>(
 /// that class's application: §6.2's levels, one per `<:` clause, stacked on
 /// the superclass `value` names, the declaration's own class going on top of
 /// the last -- or, for a declaration without a body, the last itself, which
-/// is its class (`Mixin::has_body`). `value` is the superclass clause
-/// activation's answer.
+/// is its class (`Mixin::has_body`). `value` is the superclass clause's
+/// answer and `applied` each `<:` clause's, in clause order.
 #[cold]
 #[inline(never)]
 fn superclass_with_applied_levels<'gc>(
     mutator: &mut Mutator<'gc>,
     nested: &Rc<Mixin>,
     value: Value<'gc>,
+    applied: Vec<Value<'gc>>,
 ) -> Result<(ClassReference<'gc>, Rc<MixinApplication>), Signal<'gc>> {
-    let (superclass, applied) = unpack_clause_value(mutator, nested, value)?;
-    let Some(superclass) = superclass.as_object() else {
-        return Err(not_a_class_error(nested.name, superclass));
+    let Some(superclass) = value.as_object() else {
+        return Err(not_a_class_error(nested.name, value));
     };
     let Some(super_application) = mutator.heap.class_application(superclass) else {
         return Err(not_a_class_error(nested.name, Value::object(superclass)));
@@ -517,35 +558,6 @@ fn superclass_with_applied_levels<'gc>(
         &applied,
     )?;
     Ok(top.expect("internal: build_applied_levels answers a level over a superclass"))
-}
-
-/// What the superclass clause's activation answered, split into the
-/// superclass and the classes the `<:` clauses named, in clause order: the
-/// value itself and none for a declaration without `<:`, and otherwise the
-/// `{superclass. mixin. mixin}` `superclass_clause_expression` builds.
-///
-/// A value of any other shape is refused as the superclass clause not
-/// answering a class, never indexed past: a decoded clause body is the
-/// image's to write.
-fn unpack_clause_value<'gc>(
-    mutator: &Mutator<'gc>,
-    nested: &Mixin,
-    value: Value<'gc>,
-) -> Result<(Value<'gc>, Vec<Value<'gc>>), Signal<'gc>> {
-    if nested.mixin_applications.is_empty() {
-        return Ok((value, Vec::new()));
-    }
-    let elements = match value.as_object() {
-        Some(object) => mutator.heap.array_elements(object),
-        _ => None,
-    };
-    match elements {
-        Some(mut elements) if elements.len() == 1 + nested.mixin_applications.len() => {
-            let applied = elements.split_off(1);
-            Ok((elements[0], applied))
-        }
-        _ => Err(not_a_class_error(nested.name, value)),
-    }
 }
 
 /// The levels §6.2 adds between `declaration`'s own class and `superclass`,

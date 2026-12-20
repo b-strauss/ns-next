@@ -8710,12 +8710,10 @@ impl<'gc> Heap<'gc> {
     /// the field of the class's mixin each one's body lives in -- or, for a
     /// `<:` clause's message, the body the level's clause names, since the
     /// applying class's mixin holds one per clause. `None` for a top-level
-    /// frame, and for a kind whose class names no such body.
+    /// frame, for a kind whose class names no such body, and for a clause's
+    /// frame, whose kind does not say which of the declaration's clause
+    /// bodies it runs: the decoder always hands that frame its body.
     fn kind_code(&self, kind: &FrameKind<'gc>) -> Option<Rc<CompiledCode>> {
-        let mixin = |class: ClassReference<'gc>| {
-            self.class_application(class)
-                .map(|application| application.mixin.clone())
-        };
         match kind {
             FrameKind::Method(method) => Some(method.code.clone()),
             FrameKind::Initializer(class, body) => {
@@ -8724,7 +8722,7 @@ impl<'gc> Heap<'gc> {
             FrameKind::Factory(class) => {
                 crate::interpreter::instantiate::factory_code(self, *class)
             }
-            FrameKind::SuperclassClause(class) => mixin(*class)?.superclass_clause_code.clone(),
+            FrameKind::SuperclassClause(_) => None,
             FrameKind::Closure(closure) => self.closure_code(*closure),
             FrameKind::TopLevel => None,
         }

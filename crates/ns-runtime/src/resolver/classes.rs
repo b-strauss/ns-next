@@ -248,11 +248,19 @@ pub fn root_class_is_value(declaration: &ast::ClassDeclaration) -> bool {
 }
 
 /// A clause's prefix and receiver, as the program wrote them -- what a
-/// refusal names, a parenthesized receiver as `(…)`; a message at fault is
-/// named apart.
+/// refusal names, a parenthesized receiver by what it is: an expression a
+/// root class, which has no enclosing object, has nothing to evaluate in
+/// (`r[semantics.superclass.parenthesized-receiver]`); a message at fault
+/// is named apart.
 fn clause_as_written(clause: &ast::SuperclassClause) -> String {
+    if clause.is_parenthesized() {
+        return format!(
+            "{} sent to an expression in parentheses, which a root class has no enclosing \
+             object to evaluate",
+            clause.name().name
+        );
+    }
     let prefix = match clause.prefix() {
-        None if clause.is_parenthesized() => "(…) ".to_string(),
         None => String::new(),
         Some(ast::SuperclassPrefix::SelfPrefix) => "self ".to_string(),
         Some(ast::SuperclassPrefix::SuperPrefix) => "super ".to_string(),

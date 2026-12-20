@@ -57,6 +57,7 @@ impl Trace for Continuation<'_> {
         match self {
             Continuation::Deliver | Continuation::Reexecute | Continuation::Evaluated => {}
             Continuation::NestedClass(state) => state.trace(tracer),
+            Continuation::ClauseEvaluation(state) => state.trace(tracer),
             Continuation::Unwind(pending) | Continuation::ExitEvaluated(pending) => {
                 pending.trace(tracer)
             }
@@ -103,8 +104,30 @@ impl Trace for NestedClassCreation<'_> {
             declaring_class,
             // A number: no handle.
             serial: _,
+            clause: _,
+            classes,
         } = self;
         tracer.object(enclosing);
         tracer.object(declaring_class);
+        for class in classes {
+            tracer.value(class);
+        }
+    }
+}
+
+impl Trace for ClauseEvaluation<'_> {
+    fn trace<T: Tracer>(&mut self, tracer: &mut T) {
+        let ClauseEvaluation {
+            codes: _,
+            clause: _,
+            classes,
+            enclosing,
+            declaring_class,
+        } = self;
+        tracer.object(enclosing);
+        tracer.object(declaring_class);
+        for class in classes {
+            tracer.value(class);
+        }
     }
 }

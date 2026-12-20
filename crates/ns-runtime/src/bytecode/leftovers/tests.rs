@@ -736,10 +736,10 @@ fn collect_mixin(mixin: &Rc<crate::Mixin>, into: &mut Vec<Rc<CompiledCode>>) {
         &mixin.initializer_code,
         &mixin.own_initializer_code,
         &mixin.standalone_initializer_code,
-        &mixin.superclass_clause_code,
     ]
     .into_iter()
     .flatten()
+    .chain(&mixin.clause_codes)
     {
         collect(code, into);
     }

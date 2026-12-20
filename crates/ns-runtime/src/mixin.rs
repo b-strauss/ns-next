@@ -784,12 +784,16 @@ pub struct Mixin {
     /// be the full body, and a body-less declaration's class object is
     /// never reached outside its declaration (`has_body`).
     pub standalone_initializer_code: Option<Rc<CompiledCode>>,
-    /// The superclass clause's receiver expression (§6.1's `ec`), which the
-    /// nested-class accessor runs once per enclosing object -- together with
-    /// every `<:` clause's receiver when the declaration applies mixins, as
-    /// one array (`interpreter::nested::superclass_clause_expression`).
-    /// `None` when the declaration has no clause.
-    pub superclass_clause_code: Option<Rc<CompiledCode>>,
+    /// One body per inheritance clause, each the clause's receiver
+    /// expression (§6.1's `ec`, `interpreter::nested::clause_receiver`)
+    /// compiled as if it were a parameterless instance method of the
+    /// enclosing class: the superclass clause's first, then each `<:`
+    /// clause's in source order. The nested-class accessor runs them once
+    /// per enclosing object, one activation each, left to right, so that a
+    /// `return` in one ends only that clause
+    /// (`r[semantics.superclass.clause]`). Empty when the declaration has
+    /// no clause.
+    pub clause_codes: Vec<Rc<CompiledCode>>,
     /// Why this mixin, as a module's root, can never be instantiated (the
     /// root rule, `resolver::root_clause_defect`). Only a module's root
     /// mixin built from a `ResolvedModule` a host assembled past `resolve`,
@@ -1201,7 +1205,7 @@ impl Mixin {
             initializer_code: None,
             own_initializer_code: None,
             standalone_initializer_code: None,
-            superclass_clause_code: None,
+            clause_codes: Vec::new(),
             root_clause_defect: None,
             root_shape: None,
             module_identity: None,

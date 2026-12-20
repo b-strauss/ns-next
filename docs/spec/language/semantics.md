@@ -156,8 +156,10 @@ r[semantics.superclass.clause]
 A class's superclass is computed, not fixed: its superclass clause is an
 expression evaluated when the class object is made, with the enclosing
 object as `self`, as if it stood in an instance method of the enclosing
-class (Bracha §6.1). A class written without a clause has `Object` as
-its superclass. The clause's receiver -- implicit, `self`, `super` or
+class (Bracha §6.1). Each inheritance clause -- the superclass clause
+and each mixin application clause (Bracha §6.2) -- is evaluated so, on
+its own, as if each were such a method, from left to right. A class
+written without a clause has `Object` as its superclass. The clause's receiver -- implicit, `self`, `super` or
 `outer N` with a unary message -- must answer a class object, or the
 class's creation signals `the superclass clause of class Derived did
 not evaluate to a class object`; its message is sent only when the class is
@@ -188,12 +190,13 @@ name there that is also a parameter is the enclosing class's (Bracha
 §6.3). A declaration's clauses are evaluated from left to right, each
 receiver before the name sent to its value: the superclass clause's,
 then each mixin application clause's in turn. A `return` in a block of
-the expression ends the evaluation of the declaration's clauses, the
-block's home: without mixin application clauses the value it returns is
-the superclass, which must be a class object as any clause's answer
-must, and the name after the parentheses is not sent; a block that
-escapes the expression and returns once the evaluation has ended
-signals `cannotReturn`
+the expression ends the evaluation of its own clause, the block's home,
+as a `return` ends its method: the value it returns is that clause's
+class -- the superclass, or the class whose mixin the clause applies --
+which must be a class object as any clause's answer must, the name
+after the parentheses is not sent, and the clauses after it are
+evaluated as usual; a block that escapes the expression and returns
+once its clause has ended signals `cannotReturn`
 ([`semantics.block.cannot-return`](#r-semantics.block.cannot-return)).
 A module's root class with such a clause is refused by the root rule
 ([`semantics.module.root-rule`](#r-semantics.module.root-rule)).

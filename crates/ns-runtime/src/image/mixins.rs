@@ -350,12 +350,9 @@ pub fn encode(
             }
             None => writer.write_boolean(false),
         }
-        // §6.2's `<:` clauses, in declaration order. How each one's receiver
-        // is identified is not here: it is evaluated by the superclass
-        // clause's body, which answers the superclass and every named class
-        // together (`interpreter::nested::superclass_clause_expression`) --
-        // so the count here is also how many classes that body answers
-        // beside the superclass.
+        // §6.2's `<:` clauses, in declaration order. Each one's receiver is
+        // a clause body of its own, after the superclass clause's in the
+        // row's clause bodies (`Mixin::clause_codes`).
         writer.write_u32(u32_field(
             "mixin's mixin application count",
             mixin.mixin_applications.len(),
@@ -390,14 +387,14 @@ pub fn encode(
                 code.as_ref().map(|code| codes.id_of(code)).transpose()?,
             );
         }
-        write_optional_id(
-            writer,
-            mixin
-                .superclass_clause_code
-                .as_ref()
-                .map(|code| codes.id_of(code))
-                .transpose()?,
-        );
+        // One body per inheritance clause, the superclass clause's first.
+        writer.write_u32(u32_field(
+            "mixin's clause body count",
+            mixin.clause_codes.len(),
+        ));
+        for code in &mixin.clause_codes {
+            writer.write_u32(codes.id_of(code)?);
+        }
         if let Some(texts) = texts {
             writer.write_u32(texts.id_of(index, mixin)?);
         }
@@ -453,7 +450,9 @@ pub struct MixinCode {
     pub own_initializer: Option<u32>,
     /// The standalone instance initializer.
     pub standalone_initializer: Option<u32>,
-    pub superclass_clause: Option<u32>,
+    /// One body per inheritance clause, the superclass clause's first
+    /// (`Mixin::clause_codes`).
+    pub clauses: Vec<u32>,
     /// The text the row names, when the image carries source.
     pub text: Option<RowText>,
 }
@@ -519,7 +518,7 @@ struct RawRow {
     initializer: Option<u32>,
     own_initializer: Option<u32>,
     standalone_initializer: Option<u32>,
-    superclass_clause: Option<u32>,
+    clauses: Vec<u32>,
     text: Option<RowText>,
 }
 
@@ -695,7 +694,25 @@ fn read_row(
     let initializer = read_optional(reader, |reader| read_code_id(reader, codes))?;
     let own_initializer = read_optional(reader, |reader| read_code_id(reader, codes))?;
     let standalone_initializer = read_optional(reader, |reader| read_code_id(reader, codes))?;
-    let superclass_clause = read_optional(reader, |reader| read_code_id(reader, codes))?;
+    // At most one body per clause, the superclass clause's and each `<:`
+    // clause's: refused before anything is reserved for more, and held to
+    // exactly the declaration's clauses by `decode::verify_mixins`.
+    let clause_body_count = reader.read_u32()? as usize;
+    let most = if superclass.is_some() {
+        1 + clause_count
+    } else {
+        0
+    };
+    if clause_body_count > most {
+        return Err(DecodeError::ClauseBodyCountMismatch {
+            clauses: most,
+            bodies: clause_body_count,
+        });
+    }
+    let mut clauses: Vec<u32> = reserve_for(clause_body_count, reader);
+    for _ in 0..clause_body_count {
+        clauses.push(read_code_id(reader, codes)?);
+    }
     let text = if has_source {
         let offset = reader.position();
         Some(RowText {
@@ -721,7 +738,7 @@ fn read_row(
         initializer,
         own_initializer,
         standalone_initializer,
-        superclass_clause,
+        clauses,
         text,
     })
 }
@@ -1158,7 +1175,7 @@ pub fn build(
             initializer: row.initializer,
             own_initializer: row.own_initializer,
             standalone_initializer: row.standalone_initializer,
-            superclass_clause: row.superclass_clause,
+            clauses: row.clauses.clone(),
             text: row.text,
         });
         let nested = row
@@ -1201,7 +1218,7 @@ pub fn build(
             initializer_code: row.initializer.map(code_at),
             own_initializer_code: row.own_initializer.map(code_at),
             standalone_initializer_code: row.standalone_initializer.map(code_at),
-            superclass_clause_code: row.superclass_clause.map(code_at),
+            clause_codes: row.clauses.iter().copied().map(code_at).collect(),
             // The loader refuses a root class record the root rule forbids
             // (`modules::root_record_defect`), so no decoded mixin has one.
             root_clause_defect: None,

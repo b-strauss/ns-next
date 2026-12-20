@@ -492,25 +492,28 @@ every send.
 **A parenthesized receiver is part of step 2.** NewspeakNext's clause
 `extends (platform ui) Panel` names its class by a unary send to an
 expression in parentheses (`r[syntax.next.inheritance-clause.parenthesized]`),
-which `interpreter::nested::superclass_clause_expression`, the one
-definition of what a clause evaluates, builds as the send of `Panel` to
-the expression, where it builds a bare identifier for every other
-receiver (`r[semantics.superclass.parenthesized-receiver]`). So the
-expression runs in the clause's activation, once per enclosing object,
-left to right with the other clauses' receivers, and the cyclic marker,
+which `interpreter::nested::clause_receiver`, the one definition of
+what a clause evaluates, builds as the send of `Panel` to the
+expression, where it builds a bare identifier for every other receiver
+(`r[semantics.superclass.parenthesized-receiver]`). So the expression
+runs in its clause's activation, once per enclosing object, left to
+right with the other clauses' receivers, and the cyclic marker,
 the bulk-forward check and the second-creation check of step 5 cover the
 user code it runs as they cover a unary receiver naming a method of the
 enclosing class. The resolver resolves it as a parameterless instance
 method of the enclosing class, against the chain the unary receiver is
 resolved against, so the factory's parameters are not visible in it
 (§6.3) and `outer` names no class the clause declares. A `return` in a
-block of it ends the clause's activation, which catches it
-(`Mutator::catches_return`), and its value is the clause's answer: the
-superclass, held to step 2's check, for a declaration without `<:`. The
+block of it ends its clause's activation, which catches it
+(`Mutator::catches_return`), as a method's activation catches its own,
+and its value is that clause's class -- the superclass, or the class a
+`<:` clause applies the mixin of -- held to the checks every clause's
+answer meets; the clauses after it run as usual. The
 application cache is untouched: receivers answering different class
 objects of one application share one application, so the display and
 the dispatch ids do not see where a superclass came from. Decided with
-the user on 2026-12-20 (issue 430).
+the user on 2026-12-20 (issue 430), and that each clause is evaluated
+on its own, the user, 2026-12-20, per §6.1 and §6.2 (below).
 
 **Inherited nested declarations get their own slots.** §6 says a distinct nested
 class exists for each declaration given in the declaration of C *and its
@@ -545,9 +548,7 @@ the rule that `vm.rs` holds no dispatch logic exists to prevent.
 
 Open: [issue 118](../issues/0118-private-nested-class-sent-from-subclass-instance-never.md),
 a private nested class sent from a subclass instance never takes the
-cached field; [issue 430](../issues/0430-a-superclass-clause-cannot-take-a-parenthesized-receiver.md),
-a `return` in a parenthesized receiver of a clause that applies mixins
-is not refused.
+cached field.
 
 ## Module loading
 
@@ -1803,11 +1804,25 @@ declaration scope; the image's root rule holds it to exactly that
 **The levels are built in one place, `interpreter/nested.rs`'s
 `build_applied_levels`**, called by `Mutator::load_root_class` for a module's
 root class and by the nested-class accessor's `after_clause` for a nested one.
-A nested declaration's `<:` receivers are evaluated in its superclass clause's
-own activation, which answers `{superclass. mixin…}` when there are clauses
-(`nested::superclass_clause_expression`), so one activation fixes every class
-the levels are built from, with the bindings and the cyclic-creation marker the
-superclass clause already had. Each level is an ordinary class object
+Each of a nested declaration's inheritance clauses is a body of its own
+(`Mixin::clause_codes`, the superclass clause's first, then each `<:`
+clause's), compiled as if it were a parameterless instance method of the
+enclosing class and run in an activation of its own on the enclosing
+object, as part of the declaring class, one after another
+(`nested::clause_answered`), §6.1's and §6.2's reading taken literally:
+each clause is "evaluated as if it occurred inside an instance method of
+E", so `self`, `super`, `outer`, an implicit receiver and a `return`
+mean in it what they mean in a method, and a `return` ends that clause
+alone. The one cyclic-creation marker the first clause's push writes
+stands until the last clause has returned or any is abandoned, and the
+bulk-forward recheck and the second-creation check run once, after the
+last (`after_clause`), so the class's creation is still one step for
+everything that observes it; the classes the clauses answered so far
+travel in the creation's continuation, traced. Decided with the user on
+2026-12-20 (issue 430), replacing the one activation that answered
+`{superclass. mixin…}`, in which a `return` ended every clause at once
+and a returned tuple could stand for the superclass and the mixins.
+Each level is an ordinary class object
 (`Mutator::new_applied_level`) whose applied-clause field names the
 applying declaration's mixin id and the clause's position in it, packed into
 one `SmallInteger` with the builtin the clause names ("The object layout"

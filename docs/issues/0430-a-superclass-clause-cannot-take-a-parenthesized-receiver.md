@@ -3,8 +3,10 @@ title: "A superclass clause cannot take a parenthesized receiver"
 kind: enhancement
 areas: [syntax, compiler, interpreter]
 priority: P2
-status: open
+status: closed
 opened: 2026-12-15
+closed: 2026-12-20
+resolution: "Closed by the branch feature/newspeaknext-syntax: NewspeakNext's parenthesized receiver runs, each inheritance clause compiled as a body of its own, as if it were an instance method of the enclosing class, a return ending only its clause (object-model.md, \"Mixin application\")"
 origin: "Design of NewspeakNext's syntax, issue 421, decided with the user on 2026-12-15 on the branch `feature/newspeaknext-syntax`: the parenthesized receiver §6.1 announces is NewspeakNext's, its run-time part an issue of its own."
 related: [354, 406, 421, 437]
 ---
@@ -70,41 +72,28 @@ options were laid out (Task 20 of the NewspeakNext syntax plan):
    437](0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md).
 3. `self`, `super`, `outer` and implicit receivers follow 1, `outer`
    naming the class being declared staying a resolve error. A `return`
-   in a block of the receiver ends the clause's activation, its value
-   becoming the superclass, the name after the parentheses unsent; with
-   mixin clauses it is refused by a message naming the `return`.
+   in a block of the receiver ends its clause's activation, its value
+   becoming that clause's class, the name after the parentheses unsent
+   (see 6).
 4. The complete install evaluates a changed clause as it does today,
    with no new mechanism; unchanged clauses are not evaluated again.
 5. An image records the superclass reference, as for every class, and a
    load evaluates nothing. The literal tag 17,
    `Unbuilt(ParenthesizedReceiver)`, is retired.
-
-Built on the same branch: `interpreter::nested::superclass_clause_expression`
-builds the parenthesized receiver as the unary send of the clause's name
-to the expression, so both lowerings compile it into the clause's body;
-`resolver::resolve_superclass_clause` resolves the expression in a scope
-of no locals over `E`'s chain, and the local writes walk it; the deferral
-and its literal are gone, tag 17 joins `RETIRED_LITERALS`
-(`r[semantics.superclass.parenthesized-receiver]`, `r[runtime.apply-mixin]`,
-`r[runtime.install.superclass]`). The goldens under
-`goldens/language/class/nesting/` named `parenthesized_receiver_*`, the
-golden `a_parenthesized_receiver_is_evaluated_for_every_class_object`,
-`tests/image.rs`'s
-`a_parenthesized_receiver_is_not_evaluated_again_by_a_load` and
-`tests/resolver.rs`'s
-`a_parenthesized_receiver_resolves_in_the_enclosing_class` pin it.
-
-Still open: the refusal of a `return` in a clause that applies mixins.
-Today the value such a return answers reaches the clause's answer and is
-unpacked as `{superclass. mixin…}`: a class is refused as no class, but a
-tuple of classes of the right size, `return [Base. Mixin]`, is taken as
-the superclass and the mixin, silently. How the refusal is made is a
-choice the decisions leave: a literal deferred at the return site, which
-both lowerings know statically, at the cost of a new literal tag; a mark
-the unwinder and the machine-code cut set when a clause activation
-catches a return, read by the continuation and by the install's
-evaluation; or a resolve error, which would refuse a module whose return
-never runs.
+6. Each clause is evaluated on its own, per §6.1 and §6.2 (the user,
+   2026-12-20): the superclass clause and each mixin clause, a
+   parenthesized receiver or not, is compiled as if it were an instance
+   method of the enclosing class and run on the enclosing object, so a
+   `return` ends only its own clause, its value that clause's class, and
+   the clauses after it are evaluated as usual; nothing is refused. One
+   creation marker, the cyclic check and the bulk-forward recheck span
+   the whole creation. A module's root class has no enclosing object, so
+   the root rule refuses its parenthesized receiver, saying so. The
+   complete install evaluates every clause again, in order, when any
+   changed. A row of the image's mixin table carries one clause body per
+   clause, superclass first; a clause frame's body says which clause it
+   ran, and the debugger names it `X superclass clause` or `X mixin
+   clause N`.
 
 ### Prior art
 
@@ -119,3 +108,49 @@ never runs.
 - `docs/spec/language/grammar.md`, `r[syntax.inheritance-clause]`.
 - `crates/ns-runtime/src/interpreter/nested.rs`, `build_applied_levels`.
 - `crates/ns-runtime/src/interpreter/install/superclasses.rs`.
+
+### Resolution
+
+`interpreter::nested::clause_receiver` builds each clause's receiver --
+a name, or the unary send of the name to the expression in parentheses
+-- and both lowerings compile one body of kind `SuperclassClause` per
+inheritance clause (`Mixin::clause_codes`, the superclass clause's
+first). The accessor pushes them one after another on the enclosing
+object (`Step::SuperclassClause`, `nested::clause_answered`), the one
+creation marker written by the first push and cleared after the last or
+at an abandon, and `after_clause` checks the classes and builds the
+levels once. A `return` in a clause is caught by that clause's
+activation, its value that clause's class. The complete install
+evaluates every clause again, in order, when any changed
+(`Step::ClauseEvaluation`). The resolver resolves the expression in a
+scope of no locals over the enclosing class's chain, and refuses it in
+a module's root class, saying that a root class has no enclosing object
+to evaluate it. The image's mixin row carries a counted list of clause
+bodies, which the decoder holds to the declaration's clauses
+(`ClauseBodyCountMismatch`), and a clause frame's body to a declaration
+nested in the frame's class (`ClauseFrameBodyMismatch`); the shipped
+code's format is 9. Literal tag 17 is retired
+(`r[semantics.superclass.parenthesized-receiver]`,
+`r[semantics.superclass.clause]`, `r[runtime.install.superclass]`,
+`r[image.verify.initializers]`). The goldens under
+`goldens/language/class/nesting/` named `parenthesized_receiver_*`,
+`tests/image.rs`'s
+`a_parenthesized_receiver_is_not_evaluated_again_by_a_load` and
+`tests/resolver.rs`'s
+`a_parenthesized_receiver_resolves_in_the_enclosing_class` and
+`a_root_s_parenthesized_receiver_is_refused_saying_why` pin it.
+
+### Rationale
+
+§6.1 and §6.2 say each inheritance clause is "evaluated as if it
+occurred inside an instance method" of the enclosing class: read
+literally, every clause is such a method of its own, so `self`,
+`super`, `outer`, an implicit receiver and a `return` mean in it what
+they mean in a method, and a `return` ends that clause alone. The one
+activation that answered `{superclass. mixin…}` made a return end every
+clause at once and let a returned tuple stand for the superclass and the
+mixins; refusing it would have carved a valid construct out. Evaluating
+the receiver once per class object follows §6 and Bracha's formal
+semantics, which make the class once and never evaluate its superclass
+expression again; a module root has no enclosing object, as §6.1 says of
+every clause outside an enclosing class.

@@ -1243,8 +1243,15 @@ the user on 2026-11-22 (1 to 8) and 2026-11-27 (8's interface, 9, 10 and
    its declaration was evaluated in, as part of the class that declares
    it, against the unchanged world, caching nothing into a hidden slot
    (`Mutator::clause_evaluation`, `Step::ClauseEvaluation`,
-   `interpreter/install/superclasses.rs`). A NewspeakNext clause's
-   receiver in parentheses is part of the fresh clause body, so it runs
+   `interpreter/install/superclasses.rs`). Every clause of a declaration
+   whose clauses changed runs again, each in an activation of its own,
+   left to right, as the accessor runs them -- each clause is evaluated
+   on its own, as if it were an instance method of the enclosing class,
+   a `return` ending only its clause (decided with the user on
+   2026-12-20, issue 430) -- and the evaluation delivers their answers
+   together, so that the commit holds one consistent creation. A
+   NewspeakNext clause's receiver in parentheses is part of its fresh
+   clause body, so it runs
    here as the accessor runs it, its effects those of program code the
    install runs, as a unary receiver naming a method of the enclosing
    class already has; a clause whose text is unchanged is not evaluated,

@@ -70,7 +70,15 @@ pub(crate) fn compile_mixin_bodies(
             .map(|prologue| Rc::new(initializer(mixin, bindings, Some(prologue), collector)))
     };
     mixin.own_initializer_code = Some(own);
-    mixin.superclass_clause_code = superclass_clause(mixin, bindings, collector).map(Rc::new);
+    mixin.clause_codes = match mixin.declaration.as_ref() {
+        Some(declaration) => crate::interpreter::nested::inheritance_clauses(
+            declaration.superclass.as_ref(),
+            &declaration.mixin_applications,
+        )
+        .map(|clause| Rc::new(inheritance_clause(clause, bindings, collector)))
+        .collect(),
+        None => Vec::new(),
+    };
 }
 
 /// `prologue`'s clauses when there is one -- the full or the standalone
@@ -233,15 +241,15 @@ pub(crate) fn compile_evaluation(
     body.finish(expression.span)
 }
 
-/// The superclass clause as a single `^ec`. The expression is
-/// `interpreter::nested`'s, the one definition of what a clause evaluates.
-fn superclass_clause(
-    mixin: &Mixin,
+/// One inheritance clause as a single `^ec`, as the body of a
+/// parameterless instance method of the enclosing class. The expression
+/// is `interpreter::nested`'s, the one definition of what a clause
+/// evaluates.
+fn inheritance_clause(
+    clause: &ast::SuperclassClause,
     bindings: &Bindings,
     collector: Option<&MetadataCollector>,
-) -> Option<CompiledCode> {
-    let declaration = mixin.declaration.as_ref()?;
-    let clause = declaration.superclass.as_ref()?;
+) -> CompiledCode {
     let mut body = Body::new(
         CodeKind::SuperclassClause,
         0,
@@ -250,13 +258,10 @@ fn superclass_clause(
         super::collecting(collector, Vec::new),
     );
     let statements = [Statement::of_return(
-        crate::interpreter::nested::superclass_clause_expression(
-            clause,
-            &declaration.mixin_applications,
-        ),
+        crate::interpreter::nested::clause_receiver(clause),
     )];
     body.statements_and_end(&statements);
-    Some(body.finish(clause.span))
+    body.finish(clause.span)
 }
 
 /// Where an evaluated expression reaches a stopped frame's variable: a

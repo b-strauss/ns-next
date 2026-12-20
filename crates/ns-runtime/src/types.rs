@@ -426,6 +426,10 @@ pub enum Continuation<'gc> {
     /// superclass: build, cache and answer the class
     /// (`interpreter::nested::after_clause`).
     NestedClass(Box<NestedClassCreation<'gc>>),
+    /// A clause an install evaluates returned its class: evaluate the next
+    /// clause, or deliver every clause's answer once the last has returned
+    /// (`interpreter::install::superclasses`).
+    ClauseEvaluation(Box<ClauseEvaluation<'gc>>),
     /// An `ensure:` or `ifCurtailed:` block the unwinder started returned:
     /// carry the unwind on (`interpreter::unwind`). Abandoned with its
     /// activation when a newer unwind or an error pops it first.
@@ -542,6 +546,30 @@ pub struct NestedClassCreation<'gc> {
     /// `begin_creation` writes into the slot as the in-progress marker: the
     /// end of a creation resets only the marker that is its own.
     pub(crate) serial: u64,
+    /// The index in `nested.clause_codes` of the clause whose activation
+    /// runs: each clause is evaluated in an activation of its own, left to
+    /// right, under the one marker `begin_creation` wrote for the first.
+    pub(crate) clause: usize,
+    /// What the clauses before `clause` answered, in clause order: the
+    /// superclass first, then each `<:` clause's class.
+    pub(crate) classes: Vec<Value<'gc>>,
+}
+
+/// An install's evaluation of a declaration's new clauses for one class
+/// object that exists (`Step::ClauseEvaluation`): each clause's body run in
+/// an activation of its own on the class object's enclosing object, left
+/// to right, as a creation runs them, the answers delivered together once
+/// the last has returned (`interpreter::install::superclasses`).
+#[derive(Debug, Clone)]
+pub struct ClauseEvaluation<'gc> {
+    /// The fresh version's clause bodies (`Mixin::clause_codes`).
+    pub(crate) codes: Vec<Rc<crate::bytecode::CompiledCode>>,
+    /// The index in `codes` of the clause whose activation runs.
+    pub(crate) clause: usize,
+    /// What the clauses before `clause` answered.
+    pub(crate) classes: Vec<Value<'gc>>,
+    pub(crate) enclosing: ObjectReference<'gc>,
+    pub(crate) declaring_class: ClassReference<'gc>,
 }
 
 // ---------- Errors ----------

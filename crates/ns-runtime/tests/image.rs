@@ -517,7 +517,7 @@ fn write_mixin_row_with_method_shapes(
     writer.write_boolean(false); // no full initializer
     writer.write_boolean(false); // no own part of the initializer
     writer.write_boolean(false); // no standalone initializer
-    writer.write_boolean(false); // no superclass clause body
+    writer.write_u32(0); // no clause bodies
 }
 
 /// A hand-crafted mixin table of exactly one leaf row, and no obsolete tree.
@@ -12372,8 +12372,8 @@ fn a_parenthesized_receiver_is_not_evaluated_again_by_a_load() {
 /// The clause's *receiver* side of the same shape: a mixin-table row that
 /// declares a superclass clause, in an image carrying no compiled code for
 /// it, would panic when the first nested-class access pushes the clause's
-/// activation (`nested::superclass_clause_code`). `verify_mixins` is the only
-/// place that sees both halves, so it refuses.
+/// activation (`nested::clause_code`). `verify_mixins` is the only place
+/// that sees both halves, so it refuses.
 // spec: image.verify.initializers
 #[test]
 fn an_image_with_no_superclass_clause_for_a_clause_that_needs_one_is_refused() {
@@ -12386,21 +12386,28 @@ fn an_image_with_no_superclass_clause_for_a_clause_that_needs_one_is_refused() {
             .into_iter()
             .find(|nested| nested.name.as_str() == "Derived")
             .expect("Args declares Derived");
-        assert!(
-            derived.superclass_clause_code.is_some(),
+        assert_eq!(
+            derived.clause_codes.len(),
+            1,
             "Derived's clause really does compile a clause body"
         );
         let doctored = with_nested(mutator.heap(), class, "Derived", |nested| Mixin {
-            superclass_clause_code: None,
+            clause_codes: Vec::new(),
             ..nested
         });
         install_mixin(mutator, class, doctored);
         let (_table, decoded_mixins, _ids) = round_trip_code_table(mutator.heap(), class);
         let error = decode::verify_mixins(&decoded_mixins).expect_err("no clause body");
-        assert_eq!(error, decode::DecodeError::MissingSuperclassClause);
+        assert_eq!(
+            error,
+            decode::DecodeError::ClauseBodyCountMismatch {
+                clauses: 1,
+                bodies: 0
+            }
+        );
         assert_eq!(
             error.to_string(),
-            "the image declares a superclass clause it has no compiled code for"
+            "a class in the image writes 1 inheritance clauses but carries 0 compiled clause bodies"
         );
     });
 }
@@ -13852,12 +13859,12 @@ fn mixin_row_with_class_side(name_id: u32, methods: &[MethodShape], class_side: 
     let mut writer = encode::Writer::new();
     write_mixin_row_with_method_shapes(&mut writer, name_id, &[], methods, &[]);
     let mut row = writer.into_bytes();
-    // The row ends with the class side's presence and the four bodies',
-    // all absent.
-    let presence = row.len() - 5;
+    // The row ends with the class side's presence, the three initializer
+    // bodies', all absent, and the clause bodies' count, 0.
+    let presence = row.len() - 8;
     assert_eq!(
         row[presence..],
-        [0; 5],
+        [0; 8],
         "the helper's row has no class side and no body"
     );
     row[presence] = 1;
@@ -18903,15 +18910,14 @@ fn verify_doctored_applied(edit: impl FnOnce(Mixin) -> Mixin) -> Result<(), deco
     })
 }
 
-/// `<:` follows a superclass clause in the grammar, and it is the superclass
-/// clause's body that evaluates every `<:` receiver; a row with clauses but
+/// `<:` follows a superclass clause in the grammar; a row with clauses but
 /// no superclass clause describes a declaration no source has.
 // spec: image.verify.mixin-rows
 #[test]
 fn a_row_applying_mixins_without_a_superclass_clause_is_refused_at_load() {
     let error = verify_doctored_applied(|applied| Mixin {
         superclass: None,
-        superclass_clause_code: None,
+        clause_codes: Vec::new(),
         ..applied
     })
     .expect_err("clauses with no superclass clause");

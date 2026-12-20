@@ -1107,7 +1107,9 @@ A `FrameDescription` (`stack::stack_trace`) gives, innermost first:
   `Foo initializer`, `Foo initializer, own part` and `Foo initializer,
   standalone` for the three initializer bodies, a body that is both the
   full one and the own part named as the full one
-  (`InitializerBody::named_as`), `Foo superclass clause`, `Foo class>>new:` for a
+  (`InitializerBody::named_as`), `Foo superclass clause` and `Foo mixin
+  clause 1` for its inheritance clauses' bodies, each `<:` clause's
+  numbered from 1 in source order (`nested::clause_name`), `Foo class>>new:` for a
   factory, `top level`, `Foo` the declaration written as every tool
   writes a class (`docs/design/modules.md`, decision 8): its module's
   id, `@` its version whenever it has one, and `/` before the path to a

@@ -279,13 +279,14 @@ starts with.
 
 A compiled body lives on the declaration it belongs to. A method's is on its
 `MixinMethod` (`code`); a mixin's three initializer bodies ("The three
-initializer bodies" below) and its superclass clause's body are on the
+initializer bodies" below) and its clauses' bodies are on the
 `Mixin` (`initializer_code`, `own_initializer_code`,
-`standalone_initializer_code`, `superclass_clause_code`) — the clause's
-because a nested class's superclass clause is code too, evaluated by the
-accessor once per enclosing instance, and it answers the superclass and
-every `<:` receiver as one array ([object-model.md](object-model.md),
-"Mixin application"); and a factory's is on its factory entry, synthesized
+`standalone_initializer_code`, `clause_codes`) — the clauses' because a
+nested class's inheritance clauses are code too, one body per clause,
+the superclass clause's first, each compiled as if it were a
+parameterless instance method of the enclosing class and evaluated by
+the accessor once per enclosing instance in an activation of its own
+([object-model.md](object-model.md), "Mixin application"); and a factory's is on its factory entry, synthesized
 ("The three initializer bodies" below). A clause's message has no body of
 its own: §6.2 and §6.3 evaluate its arguments on every instantiation, in
 the initializer of the declaration whose clause it is, so they are lowered
@@ -1558,7 +1559,7 @@ that kind, identically wrong under both engines.
 `compiler/reference.rs`, written from the AST and the resolver's bindings. It
 shares with `lower.rs` only what must have one definition or is purely
 mechanical: the bytecode types, `lower_literal`, `selector_of`, the parameter
-counting, the span helpers, and `nested::superclass_clause_expression` and
+counting, the span helpers, and `nested::clause_receiver` and
 `superclass_clause_message_arguments_expression` — the one definition of what
 a superclass clause evaluates.
 

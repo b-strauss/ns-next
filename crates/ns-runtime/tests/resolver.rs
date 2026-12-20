@@ -1045,3 +1045,34 @@ fn a_parenthesized_receiver_resolves_in_the_enclosing_class() {
         vec!["`outer Widget` does not name a lexically enclosing class".to_string()]
     );
 }
+
+/// A module's root class has no enclosing object for an expression in
+/// parentheses to be evaluated in: the root rule refuses a parenthesized
+/// receiver in its superclass clause and in a mixin clause alike, and the
+/// error says why.
+// spec: semantics.module.root-rule
+// spec: semantics.superclass.parenthesized-receiver
+#[test]
+fn a_root_s_parenthesized_receiver_is_refused_saying_why() {
+    let why = "sent to an expression in parentheses, which a root class has no enclosing \
+               object to evaluate";
+    let rule = "a module's root class may inherit only Object or Value, or write Object <: Value";
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Root extends (self kind) Base {} {}
+        "}),
+        vec![format!(
+            "{rule}, and its superclass clause names Base {why}"
+        )]
+    );
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Root extends Object with (self kind) Value {} {}
+        "}),
+        vec![format!(
+            "{rule}, and its mixin application clause 1 names Value {why}"
+        )]
+    );
+}

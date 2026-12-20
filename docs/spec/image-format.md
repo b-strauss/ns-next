@@ -246,7 +246,7 @@ them.
 
 r[image.code-table]
 The code table holds every body the image's declarations compile -- each
-row's methods, its three initializer bodies and its superclass clause --
+row's methods, its three initializer bodies and its clauses' bodies --
 and every body that only a closure or a frame of the graph runs, the
 code of a version an edit superseded, each with the blocks it creates;
 each body is written as
@@ -279,8 +279,8 @@ messages, each a selector and whether it takes arguments; whether it
 writes a body; its compiled methods, each with its selector, access,
 arity and body; the rows of its nested declarations and of its class
 side; the bodies of its full initializer, its initializer's own part,
-its standalone initializer and its superclass clause, each when it has
-one; and, in an image with source, its text. The rows form a forest, the
+its standalone initializer, each when it has one, and of its
+inheritance clauses, one per clause, the superclass clause's first; and, in an image with source, its text. The rows form a forest, the
 children of a row its nested declarations and then its class side: first
 one tree per module, the module's root declaration its root, in module
 order, and then one obsolete tree per declaration an install removed
@@ -373,7 +373,7 @@ text-table                                 count:u32  text:declaration-text*coun
 declaration-text                           start:u32  end:u32  hole_count:u32  hole:hole*hole_count  text:text
 hole                                       start:u32  end:u32
 mixin-table                                count:u32  row:mixin-row*count  obsolete:u32
-mixin-row                                  name:symbol  access:access  start:u32  end:u32  slot_count:u32  slot:slot*slot_count  has_factory:u8  factory:factory?has_factory  has_initializer_expressions:u8  has_superclass:u8  superclass:clause-message?has_superclass  application_count:u32  application:clause-message*application_count  has_body:u8  method_count:u32  method:method*method_count  nested_count:u32  nested:row-id*nested_count  has_class_side:u8  class_side:row-id?has_class_side  has_initializer:u8  initializer:code-id?has_initializer  has_own_initializer:u8  own_initializer:code-id?has_own_initializer  has_standalone_initializer:u8  standalone_initializer:code-id?has_standalone_initializer  has_superclass_clause:u8  superclass_clause:code-id?has_superclass_clause  text:text-index?flag:has-source
+mixin-row                                  name:symbol  access:access  start:u32  end:u32  slot_count:u32  slot:slot*slot_count  has_factory:u8  factory:factory?has_factory  has_initializer_expressions:u8  has_superclass:u8  superclass:clause-message?has_superclass  application_count:u32  application:clause-message*application_count  has_body:u8  method_count:u32  method:method*method_count  nested_count:u32  nested:row-id*nested_count  has_class_side:u8  class_side:row-id?has_class_side  has_initializer:u8  initializer:code-id?has_initializer  has_own_initializer:u8  own_initializer:code-id?has_own_initializer  has_standalone_initializer:u8  standalone_initializer:code-id?has_standalone_initializer  clause_count:u32  clause:code-id*clause_count  text:text-index?flag:has-source
 slot                                       name:symbol  kind:slot-kind  access:access
 slot-kind/slot-kind
 slot-kind/slot-kind/immutable
@@ -548,7 +548,9 @@ r[image.verify.initializers]
    gives it: every row has a full initializer; a row with a slot or an
    initializer expression has its initializer's own part; a row has a
    standalone initializer exactly when it has `<:` clauses and writes a
-   body; a row with a superclass clause has that clause's body; and a
+   body; a row has one clause body per inheritance clause it writes,
+   the superclass clause's and then each `<:` clause's, and none
+   without a superclass clause; and a
    body-less row's full initializer, its declaration's own code, is named
    as no other body, of another row or of its own.
 
@@ -685,8 +687,9 @@ r[image.verify.frames]
     - Its body is one its kind runs: a method frame's is a method body of
       its method's argument count, a closure frame's is its closure's own
       body, an initializer frame's is an initializer, a superclass clause
-      frame's is a superclass clause, and a factory frame's is a method
-      body.
+      frame's is a superclass clause -- one a row names a clause body of
+      a declaration nested in the frame's class -- and a factory frame's
+      is a method body.
     - A body-less declaration's own code runs in a frame exactly when the
       frame runs it at that declaration's class object.
     - Its program counter is an instruction index of its body.

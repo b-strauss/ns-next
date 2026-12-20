@@ -48,7 +48,8 @@ pub(crate) enum Member {
     /// A method, or a lazy slot's getter, of the mixin's side.
     Method(Symbol),
     Initializer(InitializerBody),
-    SuperclassClause,
+    /// An inheritance clause's body, by its index in `Mixin::clause_codes`.
+    Clause(usize),
     /// The primary factory, whose body is synthesized from its arity
     /// (`compiler::factory_body`), so that a frame of it may run a body no
     /// mixin holds: a host's `instantiate` builds its own.
@@ -245,7 +246,7 @@ pub(crate) fn member_code(side: &Mixin, member: &Member) -> Option<Rc<CompiledCo
             .compiled_method(*selector)
             .map(|method| Rc::clone(&method.code)),
         Member::Initializer(kind) => kind.code_of(side),
-        Member::SuperclassClause => side.superclass_clause_code.clone(),
+        Member::Clause(index) => side.clause_codes.get(*index).cloned(),
         Member::Factory => None,
     }
 }
@@ -576,8 +577,8 @@ impl Pairing<'_> {
                 self.family(&code, fresh.and_then(|fresh| kind.code_of(fresh)), header);
             }
         }
-        if let Some(code) = &running.superclass_clause_code {
-            let again = fresh.and_then(|fresh| fresh.superclass_clause_code.clone());
+        for (index, code) in running.clause_codes.iter().enumerate() {
+            let again = fresh.and_then(|fresh| fresh.clause_codes.get(index).cloned());
             self.family(code, again, None);
         }
     }

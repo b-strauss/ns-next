@@ -197,7 +197,6 @@ copy.
 | [426](0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md) | The dynamic semantics have no executable reference interpreter | enhancement | interpreter, tooling | P2 |
 | [427](0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md) | The runtime's algorithms are proved by no formal model | enhancement | compiler, interpreter, jit, tooling | P2 |
 | [428](0428-no-checker-of-the-optional-types-is-proved-sound.md) | No checker of the optional types is proved sound | enhancement | compiler, tooling | P2 |
-| [430](0430-a-superclass-clause-cannot-take-a-parenthesized-receiver.md) | A superclass clause cannot take a parenthesized receiver | enhancement | syntax, compiler, interpreter | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
