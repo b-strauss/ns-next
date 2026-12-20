@@ -441,8 +441,8 @@ Comment text is most of some sources' bytes, so the lexer crosses it eight
 bytes at a time to the next byte that can end it -- a line break, or a `(`
 or `*` in a block (`comment::first_of_either`) -- and a run of whitespace
 in one count. Measured 2026-10-17 under mimalloc (one build a side with
-the alignment pin, three runs each, the benchmark of "The corpus as a
-parser gate"), that took
+the alignment pin, three runs each, the corpus benchmark of
+"Benchmarks"), that took
 lexing `Kernel.ns` from 0.30 to 0.18 ms and the corpus from 8.2 to 7.9 ms.
 
 **A string literal is `'...'` or `"..."`** (§5.1.5,
@@ -1076,14 +1076,78 @@ specification's grammar, so a module that fails to parse is either a parser
 defect or a program the specification refuses, and either way a decision to
 take and record here, not a file to set aside.
 
-The corpus is also what the frontend is timed on:
+## Benchmarks
+
+`ns-next-analyzer bench-parse` times the front end over fixed sets
+(`crates/ns-analyzer/src/commands/bench_parse.rs`), a command of the
+analyzer's own with no benchmark framework and no dependency beyond the
+analyzer's (decided with the user 2026-12-19, over `criterion`, `divan`
+and a timed `parse-corpus`). Each set is one operation of `ns-syntax`'s
+over a list of files, every file read before anything is timed:
+
+- `lex`, the lexer alone (`ns_syntax::lex`);
+- `parse`, `parse` over the Newspeak3 files, and `parse-next` over the
+  NewspeakNext ones, counted apart;
+- `editor-clean`, `parse_for_editor`.
+
+Every set times correct files only, the checked-in `.ns` files below
+`corpus/`, `goldens/`, `crates/ns-runtime/core-library/` and
+`benchmarks/` that `parse` accepts -- the directories it reads from the
+current directory when it names none, so it runs from the repository's
+root -- a refused file left out and said on standard error. Nothing is
+generated: no long or damaged text is timed (decided with the user
+2026-12-20); the long inputs are the `lean` group's, which holds the
+parser to its time limit on them, and broken text is the recovery's
+measuring run's ("Recovery").
+
+The protocol is the `measuring-performance` skill's: a release build
+only, a build with debug assertions refused with exit status 2 (but
+under `NS_NEXT_BENCH_PARSE_DEBUG=1`, the command's own tests' switch,
+whose figures say they are a debug build's); each set warmed up by one
+pass over its texts, then timed in runs of as many passes as make a run
+last at least a second, ten runs unless `--runs` says otherwise, a run's
+figure its time divided by its passes. A line a set gives its files, its
+bytes, the median, minimum and maximum of a pass and the bytes per
+second at the median; `--set <name>`, repeatable, times only the sets
+named, and `--json <path>` writes the figures as JSON, which the nightly
+run's summary reads and by which two trees are compared.
+
+Every night that `master` changed, `.github/workflows/benchmarks.yml`
+times it from the same release build as the Are We Fast Yet programs,
+writes its section of the run's summary
+(`.github/scripts/parse_benchmark_summary.py`) and keeps the JSON in the
+run's artifact; a shared runner's figures show a large regression,
+never a small change ([execution.md](execution.md), "Against Java and
+CPython").
+
+The last figures, on the development machine -- an Intel Core Ultra 9
+285K under Windows 11 Pro (10.0.22631) -- measured on the commit that
+added the command, whose parser is that of `caf1f463`, by one release
+build pinned as the skill pins one (`+crt-static`, `x86-64-v2`,
+functions aligned to 64 bytes), the process held to the eight
+performance cores (affinity `0xC03C03`), nothing else building or
+running, ten runs a set:
+
+| Set | Files | Bytes | Median | Min | Max | MiB/s |
+|---|---:|---:|---:|---:|---:|---:|
+| `lex` | 996 | 8,395,659 | 14.784 ms | 14.724 ms | 14.865 ms | 541.6 |
+| `parse` | 976 | 8,346,086 | 75.073 ms | 73.635 ms | 80.094 ms | 106.0 |
+| `parse-next` | 20 | 49,573 | 0.377 ms | 0.370 ms | 0.406 ms | 125.3 |
+| `editor-clean` | 996 | 8,395,659 | 84.006 ms | 82.975 ms | 84.750 ms | 95.3 |
+
+Every file of the four directories is accepted, so that `lex` and
+`editor-clean` time the same 996 files.
+
+The corpus is also timed module by module:
 `cargo bench -p ns-syntax --bench corpus` lexes (`lex`), parses (`parse`)
 and parses for an editor (`parse_for_editor`) every module, one module
 after another in each of 20 rounds, and reports each module's median per
 phase and the minimum, median and maximum of the corpus's total
 (`crates/ns-syntax/benches/corpus.rs`, whose doc comment lists the options;
 `--csv` keeps the medians for a comparison). It is `std` alone, with no
-benchmark framework, and runs in the release profile.
+benchmark framework, and runs in the release profile; it finds the
+module a change slowed, where `bench-parse` says how the front end
+stands over whole sets.
 
 ## Errors
 

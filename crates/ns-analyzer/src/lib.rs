@@ -9,8 +9,9 @@
 //! the token dump the JetBrains plugin's lexer is checked against, the
 //! abstract syntax dump the formal model's differential run reads, `parse`
 //! and `parse-corpus`, `disasm`, which compiles a module or decodes an image
-//! and prints a body's bytecode, and `inspect`, which prints an image's
-//! structure; `fmt` also rewrites sources in the formatter's layout. None
+//! and prints a body's bytecode, `inspect`, which prints an image's
+//! structure, and `bench-parse`, which times the front end; `fmt` also
+//! rewrites sources in the formatter's layout. None
 //! of them runs a program's code: a module is compiled and an image
 //! decoded, never instantiated or sent anything. Only `disasm` and the
 //! language server's breakable lines bootstrap an interpreter, which

@@ -112,7 +112,8 @@ crates/ns-analyzer/     binary `ns-next-analyzer`: its `lsp` command serves
                         over LSP; `dump-tokens` is for
                         the lexer comparison; `parse`, `parse-corpus`, `disasm`
                         and `inspect` look at a module or an image from the
-                        shell; `fmt` formats sources
+                        shell; `bench-parse` times the front end; `fmt`
+                        formats sources
 crates/ns-syntax/       + an editor entry, `parse_for_editor`: a module for
                         every source, recovered, with its comments; the
                         printer, `format`
@@ -185,7 +186,9 @@ The editor tooling is a crate of its own with a binary of its own,
 commands are `lsp`, the language server; `dump-tokens`, for the lexer
 comparison; `dump-syntax`, for the formal model's differential run
 ([formal-model.md](formal-model.md), "The abstract syntax of a
-derivation tree"); `parse` and `parse-corpus` ([frontend.md](frontend.md)); `disasm`,
+derivation tree"); `parse` and `parse-corpus` ([frontend.md](frontend.md)); `bench-parse`,
+which times the lexer, `parse` and `parse_for_editor` over fixed sets in a
+release build ([frontend.md](frontend.md), "Benchmarks"); `disasm`,
 which prints one compiled body ([compiler.md](compiler.md)); `inspect`,
 which prints an image's structure ([image-format.md](image-format.md),
 "Reading an artifact"); and `fmt`, the one command that writes, which
@@ -1808,8 +1811,9 @@ and the incremental entry's shapes `cargo nextest run -p ns-analyzer
 language server's tests, the
 crate's suite holds the command-line tests (`command_line.rs`: the usage, exit
 status 2 for no command or an unknown one, `lsp` taking no argument) and the
-tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots) and
-`inspect`:
+tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots),
+`inspect` and `bench-parse` (`bench_parse.rs`: a record a set with its counts
+and a positive median, and a debug build refused with exit status 2):
 
 - positions — byte offset to UTF-16 with non-ASCII text, umlauts and emoji
   (surrogate pairs), at line ends and at the end of the file, and back: every

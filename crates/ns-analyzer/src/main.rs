@@ -11,7 +11,8 @@ mod commands;
 /// Looks at Newspeak without running it: the language server (`lsp`), the
 /// token dump (`dump-tokens`), the abstract syntax dump (`dump-syntax`),
 /// parsing (`parse`, `parse-corpus`), a compiled body's bytecode
-/// (`disasm`) and an image's structure (`inspect`). Its one
+/// (`disasm`), an image's structure (`inspect`) and the front end's
+/// benchmarks (`bench-parse`). Its one
 /// command that writes is `fmt`, which rewrites sources in the formatter's
 /// layout. Running a program is `ns-next`'s.
 #[derive(Parser)]
@@ -128,6 +129,25 @@ enum Command {
         target: Option<DialectArgument>,
         paths: Vec<PathBuf>,
     },
+    /// Time the lexer, `parse` and the editor's parse over the `.ns`
+    /// files `parse` accepts below the directories, in a release build
+    /// only, and print a line a set: the median pass, the minimum and
+    /// maximum and the bytes per second.
+    BenchParse {
+        /// Time only this set; repeatable. Every set when absent.
+        #[arg(long = "set", value_enum, value_name = "SET")]
+        sets: Vec<commands::bench_parse::Set>,
+        /// How many timed runs each set takes, after its warm-up.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..))]
+        runs: u16,
+        /// Also write the figures as JSON into this file.
+        #[arg(long, value_name = "PATH")]
+        json: Option<PathBuf>,
+        /// The directories whose `.ns` files the sets take; the
+        /// repository's `corpus`, `goldens`, `crates/ns-runtime/core-library`
+        /// and `benchmarks` when absent.
+        directories: Vec<PathBuf>,
+    },
     /// Print an artifact's structure: header flags, section offsets, the
     /// symbol table, the code table with every body named, the mixin table,
     /// and -- for an image -- its object graph, read record by record.
@@ -202,5 +222,13 @@ fn execute(command: Command) -> ExitCode {
             paths,
         } => commands::fmt::execute(&paths, check, target.map(Into::into)),
         Command::Inspect { artifact, full } => commands::inspect::execute(&artifact, full),
+        Command::BenchParse {
+            sets,
+            runs,
+            json,
+            directories,
+        } => {
+            commands::bench_parse::execute(&sets, usize::from(runs), json.as_deref(), &directories)
+        }
     }
 }
