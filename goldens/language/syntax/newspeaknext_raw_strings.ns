@@ -43,34 +43,28 @@ class NewspeakNextRawStrings {} {
         newLine;
         show: r"" size printString;
         newLine;
-        show: texts plain;
+        show: self plain;
         newLine;
-        show: texts hashed;
+        show: self hashed;
         newLine;
-        show: texts plain size printString;
+        show: self plain size printString;
         newLine;
-        show: texts hashed size printString;
+        show: self hashed size printString;
         newLine.
   }
 
-  method texts {
-    return Texts new.
+  public method plain {
+    return r"""
+      C:\temp\new \(x)
+        \
+      said "hi" and ""
+      """.
   }
 
-  class Texts {} {
-    public method plain {
-      return r"""
-        C:\temp\new \(x)
-          \
-        said "hi" and ""
-        """.
-    }
-
-    public method hashed {
-      return r#"""
-        three """ quotes
-        a \ joins nothing
-        """#.
-    }
+  public method hashed {
+    return r#"""
+      three """ quotes
+      a \ joins nothing
+      """#.
   }
 }

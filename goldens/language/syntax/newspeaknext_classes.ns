@@ -10,8 +10,8 @@ NewspeakNext
 /// and an `anonymous`; Dog and Cat apply Loud, Twice applies Loud and
 /// then Quiet, which overrides it, and Puppy extends Dog. `extends` before
 /// a `{` is Maker's factory and `with` before a `{` the unary message
-/// Source's factory answers, so that Chosen's superclass is the class
-/// that factory makes. Words names methods `class`, `method`, `lazy`,
+/// `with` sent to Source, whose factory it is, so that Chosen's superclass
+/// is Source. Words names methods `class`, `method`, `lazy`,
 /// `extends`, `with`, `object` and `satisfies`, and Names slots `method`
 /// and `object` and a lazy slot `with`, which run as any name does.
 class NewspeakNextClasses {

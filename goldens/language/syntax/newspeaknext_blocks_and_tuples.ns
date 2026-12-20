@@ -2,13 +2,13 @@ NewspeakNext
 /// NewspeakNext's closures and tuples (the book's syntax.next.block,
 /// syntax.next.tuple, syntax.next.vertical-bar and
 /// syntax.next.type-arguments): a closure is written in braces, its
-/// parameters `:x` before a `|` that is a token alone, its temporaries
+/// parameters `:name` before a `|` that is a token alone, its temporaries
 /// between two further bars, and braces holding expressions are a
 /// closure whatever they hold, `{1. 2}` one of two statements; a tuple is
-/// written in brackets, its elements apart by single dots, a dot after the
-/// last allowed, and a `[` after an operator, a keyword or a statement's
-/// start begins one, while parentheses only group. Each line prints what
-/// a closure answers or a tuple holds.
+/// written in brackets, its elements apart by single dots,
+/// and a `[` after an operator, a keyword or a statement's start begins
+/// one, while parentheses only group. Each line prints what a closure
+/// answers or a tuple holds.
 class NewspeakNextBlocksAndTuples {
   |
     transcript ::= nil.
@@ -37,50 +37,49 @@ class NewspeakNextBlocksAndTuples {
       1.
       2.
     } value.
-    report: {:x | x} numArgs.
-    report: ({:x | x + 1} value: 4).
-    report: ({:a :b | a * b} value: 6 value: 7).
-    report: ({:x |
+    report: {:number | number} numArgs.
+    report: ({:number | number + 1} value: 4).
+    report: ({:left :right | left * right} value: 6 value: 7).
+    report: ({:number |
       |
         double
       |
-      double:: x * 2.
+      double:: number * 2.
       double + 1.
     } value: 5).
-    report: ({:x |
+    report: ({:number |
       |
-        t = 3.
-        u ::= 4.
+        base = 3.
+        extra ::= 4.
       |
-      u:: u + x.
-      t + u.
+      extra:: extra + number.
+      base + extra.
     } value: 10).
-    report: ({:x | -1} value: 5).
-    report: ({:x | x - 1} value: 5).
+    report: ({:number | -1} value: 5).
+    report: ({:number | number - 1} value: 5).
     report: {
       |
-        t = 8.
+        square = 8.
       |
-      t * t.
+      square * square.
     } value.
     report: {
       ||
-        a = 1.
-        b = 2.
+        low = 1.
+        high = 2.
       ||
-      a + b.
+      low + high.
     } value.
-    report: ({:x |
+    report: ({:number |
       ||
-        a = x + 1.
-        b = a * 2.
+        low = number + 1.
+        high = low * 2.
       ||
-      a + b.
+      low + high.
     } value: 3).
     [1. 2. 3] do: {:each | sum:: sum + each}.
     report: sum.
     reportTuple: [].
-    reportTuple: [1. 2].
     reportTuple: [1. 2].
     reportTuple: [1 + 1. 2 * 3. 'three'].
     report: nested size.
@@ -93,6 +92,6 @@ class NewspeakNextBlocksAndTuples {
     report: [5. 6. 7] size + 1.
     reportTuple: (Array[Integer] new: 1).
     report: (sum > 5 ifTrue: {'big'} ifFalse: {'small'}).
-    report: (({:x | {:y | x + y}} value: 1) value: 2).
+    report: (({:number | {:other | number + other}} value: 1) value: 2).
   }
 }

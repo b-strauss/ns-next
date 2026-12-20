@@ -21,93 +21,84 @@ class NewspeakNextMultiLineStrings {
         newLine.
   }
 
-  method sized: text {
-    return text size printString.
-  }
-
   public method main: platform args: arguments {
-    |
-      texts = Texts new.
-    |
     transcript:: platform transcript.
-    report: texts indented.
-    report: texts flush.
-    report: texts blanks.
-    report: texts empty.
-    report: texts emptyLine.
-    report: texts quotes.
-    report: texts escapes.
-    report: texts joined.
-    report: texts interpolated.
-    report: texts tabs.
+    report: indented.
+    report: flush.
+    report: blanks.
+    report: empty.
+    report: emptyLine.
+    report: quotes.
+    report: escapes.
+    report: joined.
+    report: interpolated.
+    report: tabs.
   }
 
-  class Texts {} {
-    public method indented {
-      return """
-          deeper
-        flush
+  method indented {
+    return """
+        deeper
+      flush
+    """.
+  }
+
+  public method flush {
+    return """
+      one
+      two
       """.
-    }
+  }
 
-    public method flush {
-      return """
-        one
-        two
-        """.
-    }
+  public method blanks {
+    return """
+      before
 
-    public method blanks {
-      return """
-        before
 
-  
-        after
-        """.
-    }
-
-    public method empty {
-      return """
+      after
       """.
-    }
+  }
 
-    public method emptyLine {
-      return """
+  public method empty {
+    return """
+    """.
+  }
 
+  public method emptyLine {
+    return """
+
+    """.
+  }
+
+  public method quotes {
+    return """
+      a "quoted" word, two "" and one \""" of three
       """.
-    }
+  }
 
-    public method quotes {
-      return """
-        a "quoted" word, two "" and one \""" of three
-        """.
-    }
+  public method escapes {
+    return """
+      tab\there \u{41} \\ end
+      """.
+  }
 
-    public method escapes {
-      return """
-        tab\there \u{41} \\ end
-        """.
-    }
+  public method joined {
+    return """
+      one \
+      two\
+      three
+      """.
+  }
 
-    public method joined {
-      return """
-        one \
-        two\
-        three
-        """.
-    }
+  public method interpolated {
+    return """
+      sum \(1 + 2) done
+        and \(3 * 4)
+      """.
+  }
 
-    public method interpolated {
-      return """
-        sum \(1 + 2) done
-          and \(3 * 4)
-        """.
-    }
-
-    public method tabs {
-      return """
-  			tabbed
-  			""".
-    }
+  public method tabs {
+    return """
+			tabbed
+			""".
   }
 }
