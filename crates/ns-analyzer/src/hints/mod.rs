@@ -162,7 +162,7 @@ pub fn apply_all(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     /// The names of `text`'s hints of `kind`, in order.
     pub(super) fn names_of(text: &str, kind: HintKind) -> Vec<String> {
@@ -225,6 +225,39 @@ mod tests {
             )
         "};
         assert!(names_of(text, HintKind::ReadOnly).is_empty());
+    }
+
+    /// The setter send writes the local wherever it stands: as the
+    /// receiver of another message, inside a longer chain, as an argument
+    /// or as a cascade's receiver -- the form the converter writes for an
+    /// interpolated `"\(count: e)"` -- each keeps the local from the hint,
+    /// whose fix would leave the send without its local.
+    // spec: semantics.send.local-setter
+    #[test]
+    fn a_setter_send_inside_another_expression_keeps_a_local_mutable() {
+        for statement in [
+            "(count: 5) printString.",
+            "('' , (count: 5) printString) size.",
+            "^(count: 5) printString size",
+            "self value: ((count: 5) printString).",
+            "(count: 5) printString; yourself.",
+        ] {
+            let text = formatdoc! {"
+                class Module = () (
+                  public run = (
+                    |
+                      count ::= 1.
+                    |
+                    {statement}
+                    ^count
+                  )
+                )
+            "};
+            assert!(
+                names_of(&text, HintKind::ReadOnly).is_empty(),
+                "a hint for {statement}"
+            );
+        }
     }
 
     /// The test is by name: a closure's own `count::` keeps the outer
