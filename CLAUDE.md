@@ -43,7 +43,9 @@ Rust 1.100.0, edition 2024, seven crates:
   that of the sends `'h' , e asString , 't'` the compiler lowers them to
   (`r[semantics.interpolation]`), a superclass clause's or mixin
   application's receiver an expression in parentheses before the
-  class's name, likewise a gap raised where the clause is evaluated,
+  class's name, each inheritance clause evaluated on its own as an
+  instance method of the enclosing class on the enclosing object, a
+  `return` in it ending that clause alone (`r[semantics.superclass.parenthesized-receiver]`),
   and its contextual words, `extends` before a
   `{` a factory's pattern, `with` before a `{` a clause's unary message
   and `object` before a `{` or `extends` an object literal, refused as
