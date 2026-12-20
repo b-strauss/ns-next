@@ -43,7 +43,10 @@ would name something, a condition on the derived tree rather than on
 the derivation -- or one of the words with tokens of their own
 ([`syntax.unreserved-word`](#r-syntax.unreserved-word)), and
 `reservedWord` is one of `"self"`, `"super"`, `"outer"`, `"true"`,
-`"false"` and `"nil"`. A production that differs between the dialects
+`"false"` and `"nil"`, and NewspeakNext's `nextReservedWord` one of
+those and `"return"`
+([`lex.next.reserved-words`](lexical-structure.md#r-lex.next.reserved-words)).
+A production that differs between the dialects
 is written for each, marked with its name, `compilationUnit (Newspeak3)
 → …` ([`syntax.dialect`](#r-syntax.dialect)).
 
@@ -1376,7 +1379,7 @@ primary (Newspeak3) → (name but not reservedWord) [typeArguments]
                     | "(" expression ")"
                     | "super" [typeArguments] &messageBegins
                     | outerSend
-primary (NewspeakNext) → !("object" ("{" | "extends")) (name but not reservedWord) [typeArguments]
+primary (NewspeakNext) → !("object" ("{" | "extends")) (name but not nextReservedWord) [typeArguments]
                        | "self" [typeArguments]
                        | literal
                        | block
@@ -1400,7 +1403,7 @@ primary (Newspeak3) ← level((name but not reservedWord) [typeArguments])
                     | level("(" expression^syntax.primary ")"^syntax.primary)
                     | level("super" [typeArguments]) &messageBegins^syntax.super
                     | outerSend
-primary (NewspeakNext) ← level(!("object" ("{" | "extends"))^syntax.gap.object-literal (name but not reservedWord) [typeArguments])
+primary (NewspeakNext) ← level(!("object" ("{" | "extends"))^syntax.gap.object-literal (name but not nextReservedWord) [typeArguments])
                        | level("self" [typeArguments])
                        | level(literal)
                        | level(block)

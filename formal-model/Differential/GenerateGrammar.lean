@@ -239,8 +239,9 @@ def terminalText : Terminal → String
   | .expectedBar => "expectedBar"
   | .nameButNotWith => "(name but not \"with\")"
   -- NewspeakNext's reserved words are seven, `return` among them
-  -- (`lex.next.reserved-words`): its `reservedWord` is its own.
-  | .nameButNotReservedNext => "(name but not reservedWord)"
+  -- (`lex.next.reserved-words`): the book names them
+  -- `nextReservedWord`, so that its blocks show `return` excluded.
+  | .nameButNotReservedNext => "(name but not nextReservedWord)"
   | .nameButNotReturn => "(name but not \"return\")"
 
 /-- The predicates the PEG writes once and names, so that both blocks

@@ -195,9 +195,6 @@ fn measure_all(modules: &[String]) -> Counts {
 
 /// The default domain measured, where `NS_NEXT_RECOVERY_MEASURE` is set:
 /// run by hand, in release.
-// spec: syntax.method
-// spec: syntax.class-body
-// spec: syntax.next.class-body
 #[test]
 fn the_editor_recovery_measured_against_the_minimal_repair() {
     if std::env::var_os("NS_NEXT_RECOVERY_MEASURE").is_none() {
@@ -211,7 +208,6 @@ fn the_editor_recovery_measured_against_the_minimal_repair() {
 /// within the bound, a sample of `NS_NEXT_REPAIR_SAMPLE` drawn by the seed
 /// `NS_NEXT_REPAIR_SEED` where set: run by hand, in release, after
 /// `cargo xtask gates lean` wrote them.
-// spec: syntax.compilation-unit
 #[test]
 fn the_generated_programs_measured_against_the_minimal_repair() {
     let Some(directory) = std::env::var_os("NS_NEXT_REPAIR_GENERATED") else {

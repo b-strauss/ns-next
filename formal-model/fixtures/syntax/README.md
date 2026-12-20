@@ -17,10 +17,11 @@ the next number of its directory and a line here:
 entry a file in their order.
 
 Refusals, one a rule of the book's grammar that a text can break; the
-three gaps (`syntax.gap.object-literal`, `syntax.gap.chain`,
+two gaps without a production (`syntax.gap.chain`,
 `syntax.gap.class-expression`) are refused where nothing derives their
 text, under the rule of where the derivation fails, as
-`code-bodies/Newspeak3/body-008.ns` shows:
+`code-bodies/Newspeak3/body-008.ns` shows, and an object literal, which
+NewspeakNext reads, under its own (`syntax.gap.object-literal`):
 
 - `modules/text-001.ns`, `class A = () () x`: tokens after the module's
   class (`syntax.compilation-unit`).
@@ -259,9 +260,9 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-089.ns`, `class A = () ( m = ( ^1_000 + 0x1F ) )`: the
   same spellings in Newspeak3, numbers followed by unary sends
   (`lex.number`).
-- `modules/text-090.ns`, `NewspeakNext class A {} { method m { return {:x || t | t} } }`: the token `||` split into the bar that ends the parameters and
-  the bar that opens the temporaries (`syntax.vertical-bar`,
-  `lex.next.binary-selector`).
+- `modules/text-090.ns`, `NewspeakNext class A {} { method m { return {:x | || t = x. || t} } }`: a closure's parameters ended by `|` and its
+  temporaries a simultaneous section between two `||`
+  (`syntax.next.slot-section`, `syntax.next.block`).
 - `modules/text-091.ns`, `NewspeakNext class A {} { method ||| other { return other } }`: a binary method `|||`, one selector in NewspeakNext
   (`lex.next.binary-selector`).
 - `modules/text-092.ns`, `class A = () ( ||| other = ( ^other ) )`: the
@@ -271,15 +272,15 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   mixin operator in NewspeakNext, `<` and `:` two tokens, refused at
   the `<` after the superclass clause (`lex.next.binary-selector`,
   `syntax.next.inheritance-clause`).
-- `modules/text-094.ns`, `NewspeakNext class A {} { method m { return {:x <A>||| x} } }`: the closing `>` split off the selector `>|||`, whose rest
-  NewspeakNext reads as the selector `|||` where the bar after the
-  parameters is expected, refused (`syntax.closing-angle`,
-  `syntax.next.block`).
+- `modules/text-094.ns`, `NewspeakNext class A {} { method m { return {:x <A>||| x} } }`: no closing `>` split off the selector `>|||`, since a
+  closing `>` splits no token in NewspeakNext, refused where the type's
+  `>` is expected (`syntax.next.closing-angle`).
 - `modules/text-095.ns`, `class A = () ( m = ( ^[:x <A>||| x] ) )`: the
   same in Newspeak3, the rest read as `||` and `|`
   (`syntax.closing-angle`, `syntax.vertical-bar`).
-- `modules/text-096.ns`, `NewspeakNext class A {} { method m { return {:x <A>|| t | t} } }`: the closing `>` split off `>||` and the `||` it leaves split
-  again, in NewspeakNext (`syntax.closing-angle`, `syntax.vertical-bar`).
+- `modules/text-096.ns`, `NewspeakNext class A {} { method m { return {:x <A>|| t | t} } }`: no closing `>` split off `>||` in NewspeakNext,
+  which splits no token, refused where the type's `>` is expected
+  (`syntax.next.closing-angle`).
 - `modules/text-097.ns`, a NewspeakNext method answering a tuple of
   strings and symbols with escapes, of either quote: their values are
   the characters the escapes name (`lex.next.string.escape`,
@@ -320,8 +321,8 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   an interpolated string, its texts `a` and `b` around its expression
   (`syntax.next.interpolation`, `lex.next.string.interpolation`).
 - `modules/text-109.ns`, `NewspeakNext class A {} { method m { return 'a\\((x`: an
-  interpolation the source ends in, refused
-  (`lex.next.string.interpolation`).
+  interpolation the source ends in, refused where its one-line string
+  goes on to the end of the text (`lex.next.string.one-line`).
 - `modules/text-110.ns`, `NewspeakNext class A {}`: a class body
   without its instance side's braces, refused
   (`syntax.next.class-body`).
@@ -693,8 +694,8 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   names `return`: no primary, refused where the expression is expected
   (`syntax.next.return`, `syntax.primary`).
 - `modules/text-229.ns`, `NewspeakNext class A {} { method m { x::
-  return[Integer]: 3 } }`: the same after a setter keyword
-  (`syntax.next.return`).
+  return[Integer]: 3 } }`: the same after a setter keyword, refused
+  where the method's body goes on (`syntax.next.method`).
 - `modules/text-230.ns`, `NewspeakNext class A {} { method m {
   return[Integer]: 3 } }`: at a statement's start the word begins a return
   of the tuple `[Integer]`, and the `:` is refused where the method's `}`
@@ -772,8 +773,9 @@ Code bodies, each read whole in the dialect its directory names
   of each quote and a multi-line one, their `\\`s their own
   (`lex.next.string.raw`, `lex.next.string.raw.multi-line`).
 - `code-bodies/NewspeakNext/body-011.ns`, `'a\\(x)b'`: an interpolated
-  string in a NewspeakNext code body, whose tokens no production takes
-  yet, refused (`syntax.code-body`, `lex.next.string.interpolation`).
+  string in a NewspeakNext code body, its texts `a` and `b` around its
+  expression (`syntax.next.interpolation`,
+  `lex.next.string.interpolation`).
 - `code-bodies/NewspeakNext/body-012.ns`, `return {:x | [x. 2]} value: 3`: a
   closure answering a tuple (`syntax.next.block`, `syntax.next.tuple`).
 - `code-bodies/NewspeakNext/body-013.ns`, `{1. 2} value`: braces holding

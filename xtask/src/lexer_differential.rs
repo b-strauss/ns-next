@@ -25,7 +25,11 @@ pub const SOURCE_DIRECTORIES: [&str; 6] = [
     // refusal comparison runs at every gate.
     "formal-model/fixtures/lexical",
     // The grammar's fixtures, so that every text a differential run
-    // reads is compared token by token too, in either dialect.
+    // reads is compared token by token too: each module in the dialect
+    // its language id decides, and each code body, which carries no
+    // id, as Newspeak3 -- a NewspeakNext code body's own tokens are held
+    // to the model only by the grammar's run, which reads it in its
+    // dialect.
     "formal-model/fixtures/syntax",
 ];
 
