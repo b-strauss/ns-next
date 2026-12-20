@@ -163,6 +163,14 @@ class NewspeakStructureElementSummaryTest : BasePlatformTestCase() {
         assertEquals("<html>Public method<br>Answers 2.</html>", (element.presentation as PresentationData).tooltip)
     }
 
+    /** A NewspeakNext method's doc comment stands above its access modifier or its `method`, as a Newspeak3 method's. */
+    fun testANewspeakNextMethodsTooltipShowsTheSummary() {
+        val next = "NewspeakNext\nclass Module {} {\n  /// Answers two.\n  /// Always.\n  public method two {\n    return 2\n  }\n}"
+        val range = Range(Position(4, 2), Position(4, "  public method two {".length))
+        val symbol = DocumentSymbol("two", SymbolKind.Method, range, range, "public")
+        assertEquals("<html>Public method<br>Answers two.</html>", tooltipOf(symbol, next))
+    }
+
     fun testAMemberWithoutADocCommentKeepsItsTooltip() {
         assertEquals("Public method", tooltipOf(method("three", 4)))
     }

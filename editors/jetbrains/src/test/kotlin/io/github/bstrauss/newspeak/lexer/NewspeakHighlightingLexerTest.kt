@@ -4,6 +4,8 @@ import com.intellij.psi.TokenType
 import com.intellij.psi.tree.IElementType
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.DOC_COMMENT
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.LINE_COMMENT
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RESERVED_WORD
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RETURN
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.nio.file.Files
@@ -27,6 +29,12 @@ private fun comments(text: String): List<Pair<IElementType, String>> =
     highlightingTokens(text).filter { (type, _) -> type == DOC_COMMENT || type == LINE_COMMENT }
 
 class NewspeakHighlightingLexerTest {
+    /** `return` is reserved only in NewspeakNext, where it begins a return statement. */
+    @Test fun newspeakNextsReturnIsAReturn() {
+        assertEquals(listOf(RETURN to "return"), highlightingTokens("NewspeakNext\nreturn").filter { (type, _) -> type == RETURN })
+        assertEquals(emptyList<Pair<IElementType, String>>(), highlightingTokens("return").filter { (type, _) -> type == RETURN })
+    }
+
     @Test fun aBlockOfTwoLinesIsOneDocComment() {
         assertEquals(
             listOf(DOC_COMMENT to "/// one\n  /// two"),
@@ -102,16 +110,22 @@ class NewspeakHighlightingLexerTest {
     /**
      * Over every source of the repository: the tokens restart correctly, and
      * a doc comment, lexed again by the parsing lexer, is its lines and the
-     * whitespace between them -- every other token is the parsing lexer's.
+     * whitespace between them, and NewspeakNext's `return` the parsing
+     * lexer's reserved word -- every other token is the parsing lexer's.
      */
     @Test fun agreesWithTheParsingLexerOverEverySource() {
         val root = Path.of(System.getProperty("nsNext.repositoryRoot"))
         var blocks = 0
+        var returns = 0
         for (directory in listOf("goldens", "crates/ns-runtime/core-library", "benchmarks")) {
             Files.walk(root.resolve(directory)).use { paths ->
                 paths.filter { path -> path.toString().endsWith(".ns") }.forEach { path ->
                     val text = Files.readString(path)
                     val expanded = highlightingTokens(text).flatMap { (type, tokenText) ->
+                        if (type == RETURN) {
+                            returns += 1
+                            return@flatMap listOf(RESERVED_WORD to tokenText)
+                        }
                         if (type != DOC_COMMENT) return@flatMap listOf(type to tokenText)
                         blocks += 1
                         val lines = lexAll(tokenText)
@@ -130,6 +144,7 @@ class NewspeakHighlightingLexerTest {
             }
         }
         assertEquals("the sources hold doc comments", true, blocks > 100)
+        assertEquals("the sources hold NewspeakNext's returns", true, returns > 0)
     }
 
     /** A restart from every token is quadratic in a file's tokens, so only the goldens, as `LexerRestartTest`. */

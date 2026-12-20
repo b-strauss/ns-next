@@ -27,6 +27,55 @@ class NewspeakEditorTest : BasePlatformTestCase() {
         assertEquals(editor.document.text.lastIndexOf(')'), iterator.start)
     }
 
+    fun testBracesMatchInANewspeakNextBody() {
+        myFixture.configureByText("Module.ns", "NewspeakNext\nclass M {} {\n  method run <caret>{\n    return {:x | x}\n  }\n}")
+        val editor = myFixture.editor
+        val iterator = (editor as com.intellij.openapi.editor.ex.EditorEx).highlighter.createIterator(editor.caretModel.offset)
+        assertTrue(BraceMatchingUtil.matchBrace(editor.document.charsSequence, myFixture.file.fileType, iterator, true))
+        assertEquals(editor.document.text.indexOf("}\n}"), iterator.start)
+    }
+
+    private val nextMethod = "NewspeakNext\nclass M {} {\n  method run {\n    return <caret>\n  }\n}"
+
+    fun testTypingAQuoteInNewspeakNextClosesTheString() {
+        myFixture.configureByText("Module.ns", nextMethod)
+        myFixture.type('"')
+        myFixture.checkResult(nextMethod.replace("<caret>", "\"<caret>\""))
+        myFixture.type("hi\"")
+        myFixture.checkResult(nextMethod.replace("<caret>", "\"hi\"<caret>"))
+    }
+
+    /** Three quotes open a multi-line string, whose closing `"""` stands on a line of its own. */
+    fun testTypingThreeQuotesInNewspeakNextOpensAMultiLineString() {
+        myFixture.configureByText("Module.ns", nextMethod)
+        myFixture.type("\"\"\"")
+        myFixture.checkResult(nextMethod.replace("<caret>", "\"\"\"<caret>"))
+        val iterator = (myFixture.editor as com.intellij.openapi.editor.ex.EditorEx).highlighter
+            .createIterator(myFixture.editor.document.text.indexOf("\"\"\""))
+        assertEquals("a multi-line string runs on past its line", true, iterator.end > myFixture.editor.caretModel.offset + 1)
+    }
+
+    fun testTypingAQuoteAfterARawStringsPrefixClosesIt() {
+        myFixture.configureByText("Module.ns", nextMethod)
+        myFixture.type("r'")
+        myFixture.checkResult(nextMethod.replace("<caret>", "r'<caret>'"))
+        myFixture.type("a'")
+        myFixture.checkResult(nextMethod.replace("<caret>", "r'a'<caret>"))
+    }
+
+    fun testTypingTheClosingQuoteOfAnInterpolatedStringStepsOverIt() {
+        myFixture.configureByText("Module.ns", nextMethod.replace("<caret>", "'a\\(x)<caret>'"))
+        myFixture.type('\'')
+        myFixture.checkResult(nextMethod.replace("<caret>", "'a\\(x)'<caret>"))
+    }
+
+    /** Newspeak3 keeps its own strings: a quote typed in one is doubled, `'it''s'`. */
+    fun testTypingAQuoteInNewspeak3ClosesTheString() {
+        myFixture.configureByText("Module.ns", "x:: <caret>")
+        myFixture.type('\'')
+        myFixture.checkResult("x:: '<caret>'")
+    }
+
     /**
      * The selection sits inside a line, not spanning it: `CommentByBlockCommentHandler`
      * (`commentRange`) special-cases a selection whose start and end each sit at a line

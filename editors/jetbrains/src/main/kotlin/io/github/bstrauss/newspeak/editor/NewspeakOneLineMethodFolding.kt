@@ -9,6 +9,9 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.psi.TokenType
+import com.intellij.psi.tree.IElementType
+import io.github.bstrauss.newspeak.lexer.NewspeakDialect
+import io.github.bstrauss.newspeak.lsp.dialectOf
 import io.github.bstrauss.newspeak.settings.NewspeakSettings
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
 
@@ -43,25 +46,44 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
  * `)` alone on the next. A class header has the same shape, but its `)` is
  * followed by the instance side's `(`, and a parenthesised slot initializer
  * by its `.`, so a `)` that does not end its line is no method's.
+ *
+ * A NewspeakNext method has no `=` and its body is in braces
+ * (`r[syntax.next.method]`), so there the `{` ending a line that begins
+ * with the word `method`, after an access modifier or none, and a pattern
+ * between the two, opens it, `public method size {` folding to
+ * `public method size { return size_ }`. The lexer cannot tell the word
+ * from a name, so a statement sending a keyword message to a local named
+ * `method` with a closure of one line is folded too -- shown as its text
+ * reads, as any fold is. A class's sides and a closure have no such line.
  */
 class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
     override fun buildFoldRegions(root: PsiElement, document: Document, quick: Boolean): Array<FoldingDescriptor> {
         val tokens = root.node.getChildren(null).filter { it.elementType != TokenType.WHITE_SPACE }
         val text = document.charsSequence
         if (!NewspeakSettings.getInstance().state.collapseOneLineMethods) return emptyArray()
+        val next = dialectOf(text) == NewspeakDialect.NEWSPEAK_NEXT
         val descriptors = mutableListOf<FoldingDescriptor>()
         for (index in 0 until tokens.size - 1) {
-            if (tokens[index].elementType != Types.EQUALS || tokens[index + 1].elementType != Types.LEFT_PARENTHESIS) continue
-            val method = oneLineMethod(tokens, index + 1, text) ?: continue
+            val method = if (next) {
+                if (tokens[index + 1].elementType != Types.LEFT_BRACE || !headsAMethod(tokens, index + 1, text)) continue
+                oneLineMethod(tokens, index + 1, text, Types.RIGHT_BRACE, NEXT_BRACKETS)
+            } else {
+                if (tokens[index].elementType != Types.EQUALS || tokens[index + 1].elementType != Types.LEFT_PARENTHESIS) continue
+                oneLineMethod(tokens, index + 1, text, Types.RIGHT_PARENTHESIS, NEWSPEAK3_BRACKETS)
+            } ?: continue
             val group = FoldingGroup.newGroup("one-line method")
             descriptors += FoldingDescriptor(method.opening, method.beforeBody, group, method.openingText, true, emptySet())
-            descriptors += FoldingDescriptor(method.closing, method.afterBody, group, CLOSING_TEXT, true, emptySet())
+            descriptors += FoldingDescriptor(method.closing, method.afterBody, group, method.closingText, true, emptySet())
         }
         return descriptors.toTypedArray()
     }
 
-    override fun getPlaceholderText(node: ASTNode): String =
-        if (node.elementType == Types.LEFT_PARENTHESIS) SPACED_OPENING_TEXT else CLOSING_TEXT
+    override fun getPlaceholderText(node: ASTNode): String = when (node.elementType) {
+        Types.LEFT_PARENTHESIS -> NEWSPEAK3_BRACKETS.spacedOpening
+        Types.LEFT_BRACE -> NEXT_BRACKETS.spacedOpening
+        Types.RIGHT_BRACE -> NEXT_BRACKETS.closing
+        else -> NEWSPEAK3_BRACKETS.closing
+    }
 
     override fun isCollapsedByDefault(node: ASTNode): Boolean = true
 
@@ -71,10 +93,41 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
         val beforeBody: TextRange,
         val afterBody: TextRange,
         val openingText: String,
+        val closingText: String,
     )
 
-    /** The method whose body opens at `tokens[openingIndex]`, when that body is one line and fits folded. */
-    private fun oneLineMethod(tokens: List<ASTNode>, openingIndex: Int, text: CharSequence): OneLineMethod? {
+    /** What a dialect's folds show for a body's brackets: [spacedOpening] after a space it hides, [opening] where none stood. */
+    private class FoldTexts(bracket: Char, closingBracket: Char) {
+        val spacedOpening = " $bracket "
+        val opening = "$bracket "
+        val closing = " $closingBracket"
+    }
+
+    /**
+     * Whether the `{` at `tokens[openingIndex]` ends a NewspeakNext method's
+     * header: its line begins with `method`, after an access modifier or
+     * none, and something -- the pattern -- stands between that and the `{`.
+     */
+    private fun headsAMethod(tokens: List<ASTNode>, openingIndex: Int, text: CharSequence): Boolean {
+        val opening = tokens[openingIndex]
+        var first = openingIndex
+        while (first > 0 && lineBreaks(text, tokens[first - 1].startOffset, opening.startOffset) == 0) first--
+        if (tokens[first].elementType in ACCESS_MODIFIERS) first++
+        val word = tokens[first]
+        return word.elementType == Types.IDENTIFIER && word.text == METHOD_WORD && first + 1 < openingIndex
+    }
+
+    /**
+     * The method whose body opens at `tokens[openingIndex]` and closes at a
+     * [closingType], when that body is one line and fits folded.
+     */
+    private fun oneLineMethod(
+        tokens: List<ASTNode>,
+        openingIndex: Int,
+        text: CharSequence,
+        closingType: IElementType,
+        texts: FoldTexts,
+    ): OneLineMethod? {
         val opening = tokens[openingIndex]
         val first = tokens.getOrNull(openingIndex + 1) ?: return null
         if (lineBreaks(text, opening.textRange.endOffset, first.startOffset) != 1) return null
@@ -86,7 +139,7 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
         val closing = tokens.getOrNull(closingIndex) ?: return null
         val last = tokens[closingIndex - 1]
         val body = tokens.subList(openingIndex + 1, closingIndex)
-        val qualifies = closing.elementType == Types.RIGHT_PARENTHESIS &&
+        val qualifies = closing.elementType == closingType &&
             lineBreaks(text, last.textRange.endOffset, closing.startOffset) == 1 &&
             lineBreaks(text, first.startOffset, last.textRange.endOffset) == 0 &&
             // A `///` would swallow the `)` shown after it; a comment alone is no statement.
@@ -110,7 +163,8 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
             closing,
             TextRange(openingStart, first.startOffset),
             TextRange(last.textRange.endOffset, closing.textRange.endOffset),
-            if (openingStart < opening.startOffset) SPACED_OPENING_TEXT else OPENING_TEXT,
+            if (openingStart < opening.startOffset) texts.spacedOpening else texts.opening,
+            texts.closing,
         )
     }
 
@@ -145,11 +199,12 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
         /** The formatter's width (`docs/design/formatting.md`, rule 1): a folded line never shows longer than it. */
         const val MAXIMUM_WIDTH = NewspeakCodeStyle.RIGHT_MARGIN
 
-        /** The first fold's text after a space it hides, and where no space stood before the `(`. */
-        const val SPACED_OPENING_TEXT = " ( "
-        const val OPENING_TEXT = "( "
+        private val NEWSPEAK3_BRACKETS = FoldTexts('(', ')')
+        private val NEXT_BRACKETS = FoldTexts('{', '}')
 
-        /** The second fold's text. */
-        const val CLOSING_TEXT = " )"
+        private val ACCESS_MODIFIERS = setOf(Types.PUBLIC, Types.PROTECTED, Types.PRIVATE)
+
+        /** The word that begins every NewspeakNext method (`r[syntax.next.method]`). */
+        private const val METHOD_WORD = "method"
     }
 }

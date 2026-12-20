@@ -26,6 +26,8 @@ class NewspeakSyntaxHighlighter : SyntaxHighlighterBase() {
             Types.PROTECTED to NewspeakColors.KEYWORD,
             Types.RESERVED_WORD to NewspeakColors.RESERVED_WORD,
             Types.CARET to NewspeakColors.RETURN,
+            // NewspeakNext's `return` begins the statement Newspeak3's `^` does.
+            Types.RETURN to NewspeakColors.RETURN,
             Types.IDENTIFIER to NewspeakColors.IDENTIFIER,
             Types.KEYWORD to NewspeakColors.KEYWORD_SELECTOR,
             Types.SETTER_KEYWORD to NewspeakColors.SETTER_KEYWORD,

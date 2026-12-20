@@ -1,6 +1,7 @@
 package io.github.bstrauss.newspeak.highlighting
 
 import com.intellij.openapi.actionSystem.IdeActions
+import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.bstrauss.newspeak.lexer.NewspeakHighlightingLexer
@@ -58,6 +59,43 @@ class NewspeakSyntaxHighlighterTest : BasePlatformTestCase() {
     private fun docComments(source: String): List<String> {
         myFixture.configureByText("Module.ns", source)
         return docComments()
+    }
+
+    /** Each token of the editor's text but whitespace, with the keys the highlighter colours it with. */
+    private fun colours(source: String): List<Pair<String, List<TextAttributesKey>>> {
+        myFixture.configureByText("Module.ns", source)
+        val iterator = (myFixture.editor as EditorEx).highlighter.createIterator(0)
+        val tokens = mutableListOf<Pair<String, List<TextAttributesKey>>>()
+        while (!iterator.atEnd()) {
+            val text = source.substring(iterator.start, iterator.end)
+            if (text.isNotBlank()) tokens += text to highlighter.getTokenHighlights(iterator.tokenType).toList()
+            iterator.advance()
+        }
+        return tokens
+    }
+
+    fun testReturnIsHighlightedAsAReturnInNewspeakNext() {
+        val next = colours("NewspeakNext\nclass M {} {\n  method run {\n    return 1\n  }\n}")
+        assertEquals(listOf(NewspeakColors.RETURN), next.single { (text, _) -> text == "return" }.second)
+        // In Newspeak3 the word is a name, and `^` returns.
+        val newspeak3 = colours("class M = () (\n  run = (\n    ^return\n  )\n)")
+        assertEquals(listOf(NewspeakColors.RETURN), newspeak3.single { (text, _) -> text == "^" }.second)
+        assertEquals(listOf(NewspeakColors.IDENTIFIER), newspeak3.single { (text, _) -> text == "return" }.second)
+    }
+
+    fun testAnInterpolationIsHighlightedAsAStringWithItsExpressionAsCode() {
+        val tokens = colours("NewspeakNext\nclass M {} {\n  method run {\n    return \"x = \\(a + 1)!\"\n  }\n}")
+        val string = tokens.dropWhile { (text, _) -> text != "return" }.drop(1).take(5)
+        assertEquals(
+            listOf(
+                "\"x = \\(" to listOf(NewspeakColors.STRING),
+                "a" to listOf(NewspeakColors.IDENTIFIER),
+                "+" to listOf(NewspeakColors.BINARY_SELECTOR),
+                "1" to listOf(NewspeakColors.NUMBER),
+                ")!\"" to listOf(NewspeakColors.STRING),
+            ),
+            string,
+        )
     }
 
     fun testTheHighlighterAnswersTheMergingLexer() {

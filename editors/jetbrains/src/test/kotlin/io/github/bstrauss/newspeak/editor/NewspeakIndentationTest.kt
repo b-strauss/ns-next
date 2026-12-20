@@ -92,6 +92,33 @@ class NewspeakIndentationTest : BasePlatformTestCase() {
         enter("    list do: [:each |<caret>]", "    list do: [:each |\n      <caret>\n    ]")
     }
 
+    fun testEnterBetweenTheBracesOfANewspeakNextMethodOpensThem() {
+        enter(
+            """
+            NewspeakNext
+            class M {} {
+              method foo {<caret>}
+            }
+            """.trimIndent(),
+            """
+            NewspeakNext
+            class M {} {
+              method foo {
+                <caret>
+              }
+            }
+            """.trimIndent(),
+        )
+    }
+
+    /** NewspeakNext's closure is in braces, its parameters closed by a `|` as a Newspeak3 block's. */
+    fun testEnterAfterANewspeakNextClosuresParametersIndentsByTwo() {
+        enter("NewspeakNext\n    list do: {:each |<caret>", "NewspeakNext\n    list do: {:each |\n      <caret>")
+        enter("NewspeakNext\n    list do: {:each |<caret>}", "NewspeakNext\n    list do: {:each |\n      <caret>\n    }")
+        // In NewspeakNext a bracket opens a tuple, never a block.
+        enter("NewspeakNext\n    [:each |<caret>", "NewspeakNext\n    [:each |\n    <caret>")
+    }
+
     // A closer typed first on its line.
 
     fun testATypedClosingParenthesisMovesToItsOpenersLine() {

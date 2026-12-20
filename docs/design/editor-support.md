@@ -758,7 +758,15 @@ on its line by the instance side's `(`, and a parenthesised slot initializer
 by its `.`; a `)` that does not end its line is therefore no method's. A
 body with a `///` (it would hide the `)` shown after it), a body that is
 only a comment, one whose brackets do not balance, and one longer folded
-than the formatter's 100 columns stay open.
+than the formatter's 100 columns stay open. A NewspeakNext method has no
+`=` and its body is in braces (`r[syntax.next.method]`), so there the
+`{` ending a line that begins with the word `method`, after an access
+modifier or none, with a pattern between, opens it, and the folds show
+` { ` and ` }`: `public method size {`, `return size_`, `}` reads as
+`public method size { return size_ }`. The lexer cannot tell the word
+from a name -- the server colours it -- so a keyword message to a local
+named `method` with a closure of one line folds too, shown as its text
+reads; a class's sides and a closure never begin such a line.
 
 ### Hover
 
@@ -2046,7 +2054,13 @@ Components:
   which each of its lines is a `///` line of its own; Enter in a `///`
   comment, which continues the caret's line of a block; and the TODO
   index, which reads the highlighter's tokens against the parser
-  definition's comment set, `DOC_COMMENT` included.
+  definition's comment set, `DOC_COMMENT` included. NewspeakNext's
+  `return`, which the parsing lexer answers as a reserved word, the
+  highlighting lexer answers as a `RETURN` of its own, mirrored as an
+  `Identifier`, coloured as Newspeak3's `^` is, the statement it begins
+  being the same (`r[syntax.next.return]`); `method` and NewspeakNext's
+  other contextual words are the server's to colour (above), since the
+  lexer cannot tell a word from a name.
 - **Rendered doc comments** — every doc comment, and only those, renders in
   place as Java's do: `NewspeakInlineDocumentationProvider`, the platform's
   `inlineDocumentationProvider` extension point (every language's, so it
@@ -2068,10 +2082,25 @@ Components:
   (`DocumentSymbolCache.currentForDaemon`, which the module's play button
   reads the same way). LSP has no rendered comments of its own: the server's
   only part is the symbols.
-- **Editor features** — a `BraceMatcher` for `()`, `[]` and `{}`, a
+- **Editor features** — a `BraceMatcher` for `()`, `[]` and `{}`, in
+  NewspeakNext its bodies' and closures' braces and its tuples' and type
+  arguments' brackets too, a
   `Commenter` for `///` lines and `(* *)` blocks, a `QuoteHandler`. Not for `<>`: `<` and `>` are
   also binary selectors, and pairing a comparison with a type's closing
-  bracket would be worse than pairing nothing. TODO markers need only a
+  bracket would be worse than pairing nothing. An interpolation's `\(`
+  and `)` stand inside the string's head and tail tokens and pair with
+  nothing. The quote handler pairs and steps over the quotes of every
+  string: Newspeak3's, and NewspeakNext's of either quote, a raw string's
+  after its `r` and `#`s and before as many `#`s, and an interpolated
+  string's, opened by its head and closed by its tail, neither a head nor
+  a middle a string left open. Typing `"""` leaves the three quotes: the
+  second steps over the quote the first paired, the third pairs nothing,
+  and the closing `"""`, which needs a line of its own
+  (`lex.next.string.multi-line`), is the user's to write. Spell checking
+  reads a Newspeak3 string as it stands, having no escapes, and a
+  NewspeakNext string -- each piece around an interpolation on its own --
+  between its delimiters, its escapes read and a continuation dropped
+  (`EscapeSequenceTokenizer`), so that `'one\ntwo'` is two words. TODO markers need only a
   `NewspeakIndexPatternBuilder` (the `indexPatternBuilder` extension point,
   pointed at the lexer's own comment tokens) — no dedicated `todoIndexer` was
   needed. Spell checking is wired the same shallow way, but as an *optional*
@@ -2159,11 +2188,13 @@ and the formatter's own answer comes only from Reformat Code
 
 1. After a line whose last code token, comments after it aside, is an
    opening `(`, `[` or `{`, or the `|` closing a block's parameters
-   (`[:each |`, `[:key :value |`, a parameter's type included), the new
+   (`[:each |`, `[:key :value |`, a parameter's type included; in
+   NewspeakNext a closure's, `{:each |`), the new
    line stands at the opener line's indentation + 2. A `|` of temporaries
    or slots is no block's parameters.
 2. Enter between an opener and its closer with nothing between them on the
-   line -- `= (<caret>)`, `[<caret>]`, `{<caret>}`, and `[:each |<caret>]`
+   line -- `= (<caret>)`, `[<caret>]`, `{<caret>}`, and `[:each |<caret>]`,
+   in NewspeakNext `method foo {<caret>}` and `{:each |<caret>}`
    -- gives three lines: the opener's, the caret's at +2, and the closer's
    at the opener line's indentation.
 3. A closer typed as the first character of a line moves to the
@@ -2188,7 +2219,7 @@ unindents, in place of a formatter -- Newspeak has no
 an `EnterBetweenBracesDelegate` for the language, makes the platform's
 `EnterBetweenBracesFinalHandler` open the pair: the platform's default takes
 only `()` and `{}` and places the closer through a formatter; this one takes
-`[]` and `|]` too, places the closer through the line indent provider and
+`[]`, `|]` and NewspeakNext's `|}` too, places the closer through the line indent provider and
 reads the editor's highlighter instead of committing the document.
 `NewspeakClosingBracketTypedHandler`, a `TypedHandlerDelegate`, moves a
 typed closer: the platform does it for `)` and `}` through a formatter only,

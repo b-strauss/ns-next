@@ -16,6 +16,13 @@ object NewspeakTokenTypes {
     @JvmField val IDENTIFIER = mirrored("Identifier")
     /** An identifier the specification reserves (§4.1); the Rust lexer calls it an `Identifier`. */
     @JvmField val RESERVED_WORD = NewspeakTokenType("ReservedWord", "Identifier")
+    /**
+     * NewspeakNext's `return` (`lex.next.reserved-words`), which the parsing
+     * lexer answers as a [RESERVED_WORD]: only the highlighting lexer
+     * (`NewspeakHighlightingLexer`) answers this, so that the word is
+     * coloured as Newspeak3's `^` is, the statement it begins being the same.
+     */
+    @JvmField val RETURN = NewspeakTokenType("Return", "Identifier")
     @JvmField val KEYWORD = mirrored("Keyword")
     @JvmField val SETTER_KEYWORD = mirrored("SetterKeyword")
     @JvmField val BINARY_SELECTOR = mirrored("BinarySelector")

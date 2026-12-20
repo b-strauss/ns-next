@@ -11,6 +11,8 @@ import com.intellij.psi.TokenType
 import com.intellij.psi.codeStyle.lineIndent.LineIndentProvider
 import com.intellij.psi.tree.IElementType
 import io.github.bstrauss.newspeak.NewspeakLanguage
+import io.github.bstrauss.newspeak.lexer.NewspeakDialect
+import io.github.bstrauss.newspeak.lsp.dialectOf
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
 
 /**
@@ -20,8 +22,10 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
  * from Reformat Code. So only what the tokens show is decided:
  *
  * - a line after one ending in an opening `(`, `[` or `{`, or in the `|`
- *   that closes a block's parameters, comments after it aside, stands two
- *   columns deeper than the opener's line;
+ *   that closes a block's parameters -- `[:each |` in Newspeak3, a
+ *   closure's `{:each |` in NewspeakNext (`r[syntax.next.block]`) --,
+ *   comments after it aside, stands two columns deeper than the opener's
+ *   line;
  * - a line starting with a closing `)`, `]` or `}` stands where the line of
  *   its opener does;
  * - any other line keeps the indentation of the line before it.
@@ -75,10 +79,14 @@ object NewspeakIndentation {
         }
     }
 
-    /** A bracket pair, or a block's parameters and its `]` (`[:each |]`), which open alike. */
+    /**
+     * A bracket pair, or a block's parameters and its `]` (`[:each |]`), or
+     * a NewspeakNext closure's and its `}` (`{:each |}`), which open alike;
+     * [areBracketTokens] tells which dialect's block it is.
+     */
     fun isBracketPair(opening: Char, closing: Char): Boolean =
         opening == '(' && closing == ')' || opening == '[' && closing == ']' || opening == '{' && closing == '}' ||
-            opening == '|' && closing == ']'
+            opening == '|' && (closing == ']' || closing == '}')
 
     /**
      * Whether [opening] and [closing] are an opener's (or a block parameters'
@@ -88,7 +96,8 @@ object NewspeakIndentation {
         val opener = tokensFrom(editor, opening).firstOrNull() ?: return false
         val closer = tokensFrom(editor, closing).firstOrNull() ?: return false
         val opens = opener.type in OPENERS || opener.type == Types.BAR && closesBlockParameters(editor, opener)
-        return opener.start == opening && opens && closer.start == closing && closer.type in CLOSERS
+        return opener.start == opening && opens && closer.start == closing && closer.type in CLOSERS &&
+            (opener.type != Types.BAR || closer.type == blockOpenerOf(editor).closer)
     }
 
     /**
@@ -111,19 +120,31 @@ object NewspeakIndentation {
         return null
     }
 
+    /** A block's brackets: `[` and `]` in Newspeak3, a closure's `{` and `}` in NewspeakNext. */
+    private class BlockBrackets(val opener: IElementType, val closer: IElementType)
+
+    private val NEWSPEAK3_BLOCK = BlockBrackets(Types.LEFT_BRACKET, Types.RIGHT_BRACKET)
+    private val NEXT_CLOSURE = BlockBrackets(Types.LEFT_BRACE, Types.RIGHT_BRACE)
+
+    /** The block brackets of the editor's dialect, read from the start of its text. */
+    private fun blockOpenerOf(editor: Editor): BlockBrackets =
+        if (dialectOf(editor.document.charsSequence) == NewspeakDialect.NEWSPEAK_NEXT) NEXT_CLOSURE else NEWSPEAK3_BLOCK
+
     /**
      * Whether [bar] ends `[:a :b |`, read backwards: each parameter a `:`
-     * and a name, with or without a type in angle brackets, back to the `[`.
-     * A `|` of temporaries or of slots is no block's parameters.
+     * and a name, with or without a type in angle brackets, back to the `[`,
+     * in NewspeakNext the closure's `{`. A `|` of temporaries or of slots is
+     * no block's parameters.
      */
     private fun closesBlockParameters(editor: Editor, bar: Token): Boolean {
+        val blockOpener = blockOpenerOf(editor).opener
         val tokens = tokensBefore(editor, bar.start)
             .filter { token -> token.type != TokenType.WHITE_SPACE && token.type !in COMMENTS }
             .iterator()
         var parameters = 0
         while (tokens.hasNext()) {
             var token = tokens.next()
-            if (token.type == Types.LEFT_BRACKET) return parameters > 0
+            if (token.type == blockOpener) return parameters > 0
             if (token.type == Types.GREATER_THAN) {
                 if (!skipType(tokens)) return false
                 if (!tokens.hasNext()) return false

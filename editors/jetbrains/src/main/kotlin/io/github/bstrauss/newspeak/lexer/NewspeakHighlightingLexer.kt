@@ -9,7 +9,7 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
  * The lexer the editor colours with: [NewspeakLexer]'s tokens, but a doc
  * comment (`NewspeakDocComments`'s block of two or more `///` lines) as one
  * [Types.DOC_COMMENT] token, from its first line's `///` to the end of its
- * last line's text.
+ * last line's text, and NewspeakNext's `return` as a [Types.RETURN].
  *
  * A line's colour depends on the lines around it, and the editor shows the
  * highlighter's colours before any daemon pass, so only a token spanning
@@ -91,6 +91,7 @@ class NewspeakHighlightingLexer : LexerBase() {
             startsItsLine -> INITIAL
             else -> MID_LINE
         }
+        if (currentType == Types.RESERVED_WORD && isReturn(tokenStart, tokenEnd)) currentType = Types.RETURN
         if (currentType != Types.LINE_COMMENT || !startsItsLine) return
         interpolationsAtTokenEnd = delegate.interpolationsSnapshot()
         delegateAhead = true
@@ -119,6 +120,14 @@ class NewspeakHighlightingLexer : LexerBase() {
         return true
     }
 
+    /**
+     * Whether the reserved word between [start] and [end] is `return`, which
+     * only NewspeakNext reserves, so that its text alone says it is
+     * NewspeakNext's return.
+     */
+    private fun isReturn(start: Int, end: Int): Boolean =
+        end - start == RETURN_WORD.length && RETURN_WORD.indices.all { index -> buffer[start + index] == RETURN_WORD[index] }
+
     private fun lineBreaks(start: Int, end: Int): Int = (start until end).count { index -> buffer[index] == '\n' }
 
     companion object {
@@ -127,5 +136,7 @@ class NewspeakHighlightingLexer : LexerBase() {
 
         /** A token after something else on its line. */
         const val MID_LINE = 1
+
+        private const val RETURN_WORD = "return"
     }
 }

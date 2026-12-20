@@ -108,6 +108,31 @@ class NewspeakOneLineMethodFoldingTest : BasePlatformTestCase() {
         assertEmpty(folds("class M = () (\n  foo = (\n    ^(a\n  )\n)"))
     }
 
+    /** A NewspeakNext method begins with its word and has its body in braces, without `=`. */
+    fun testAOneLineMethodWithItsWordFolds() {
+        val source = """
+            NewspeakNext
+            class M {} {
+              public method size {
+                return size_
+              }
+              method at: index <Integer> -> <Integer> {
+                return index
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            listOf(" {\n    " to " { ", "\n  }" to " }", " {\n    " to " { ", "\n  }" to " }"),
+            folds(source),
+        )
+    }
+
+    /** A class's sides, a closure and a Newspeak3 method's shape are no NewspeakNext method. */
+    fun testANewspeakNextBodyWithoutTheWordDoesNotFold() {
+        assertEmpty(folds("NewspeakNext\nclass M {\n  | x = 1. |\n} {\n  method run {\n    list do: {:each |\n      each\n    }.\n    x\n  }\n}"))
+        assertEmpty(folds("NewspeakNext\nclass M {} {\n  size = (\n    1\n  )\n}"))
+    }
+
     fun testCarriageReturnLineFeedsAreLineBreaks() {
         assertEquals(2, folds(oneLine.replace("\n", "\r\n")).size)
     }
