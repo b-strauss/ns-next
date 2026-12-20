@@ -988,33 +988,6 @@ impl<'a> Lowerer<'a> {
         register
     }
 
-    /// A body whose one statement, at `span`, loads `unbuilt` and returns
-    /// it: what a construct ns-next does not build yet compiles to when it
-    /// is the whole body, a superclass clause's parenthesized receiver
-    /// (`interpreter::nested::superclass_clause_unbuilt`). The load raises
-    /// before the return runs.
-    pub(crate) fn lower_unbuilt_return(&mut self, unbuilt: Unbuilt, span: Span) {
-        if self.too_large.is_some() {
-            return;
-        }
-        self.next_scratch = self.base;
-        let start = self.code.len();
-        let opened = self.open_statement(span);
-        let destination = self.allocate_scratch();
-        self.emit(Instruction::LoadLiteral {
-            destination,
-            literal: BytecodeLiteral::Unbuilt(unbuilt),
-        });
-        self.emit(Instruction::Return {
-            register: destination,
-        });
-        let end = self.code.len();
-        self.statement_program_counter
-            .push((self.statement_index, start..end));
-        self.statement_index += 1;
-        self.close_statement(opened);
-    }
-
     /// Records that the body passed `limit`, unless it passed one before.
     fn pass_a_limit(&mut self, limit: BodyLimit) {
         if matches!(limit, BodyLimit::Instructions) {

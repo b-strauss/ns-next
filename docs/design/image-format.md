@@ -509,9 +509,12 @@ Literals:
   interpolation was built (2026-12-20) and compiled to the sends of
   `r[semantics.interpolation]`; a stale artifact's tag-16 literal meets an
   unknown tag (`RETIRED_LITERALS`).
-- 17 `Unbuilt(ParenthesizedReceiver)`: no payload; what the body of a
-  superclass clause with a parenthesized receiver loads, which raises
-  its error when it runs.
+- 17: retired. It was `Unbuilt(ParenthesizedReceiver)`, what the body
+  of a NewspeakNext superclass clause with a parenthesized receiver
+  loaded and raised its error with, until the receiver was built
+  (2026-12-20) and evaluated in the clause's activation
+  (`r[semantics.superclass.parenthesized-receiver]`); a stale artifact's
+  tag-17 literal meets an unknown tag (`RETIRED_LITERALS`).
 
 **A count past its field refuses the image, never aborts it, except the
 count of heap objects** (`r[image.write.limits]`). A count a

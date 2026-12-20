@@ -16,9 +16,8 @@ already selects the dialect -- `Newspeak3` or none, or `NewspeakNext`,
 whose grammar is its own where a `syntax.next.*` rule says, so far its
 class header, bodies, closures, tuples, type arguments, contextual
 words, types, bars, interpolated strings, which run as their sends,
-and the parenthesized superclass receiver, parsed and raising its gap
-where it runs, and
-Newspeak3's elsewhere -- and the formal model,
+and the parenthesized superclass receiver, evaluated with its clause,
+and Newspeak3's elsewhere -- and the formal model,
 `ns-syntax`, the dumps and the differential runs carry it, so that
 NewspeakNext's own productions are added without rebuilding them. Which
 syntax that is, is a design question, being decided with the user on
@@ -27,8 +26,10 @@ rules the grammar layer had to build where Newspeak3's syntax is
 ambiguous, the decisions taken on 2026-12-14 and 2026-12-15 -- braces,
 `extends` and `with`, the literals, a lexical structure of its own --
 and what is deferred and still open. A map literal is not part of it
-([issue 429](issues/0429-there-is-no-map-literal.md)), nor the run-time
-part of the parenthesized superclass receiver NewspeakNext takes ([issue
+([issue 429](issues/0429-there-is-no-map-literal.md)). Of the run-time
+part of the parenthesized superclass receiver NewspeakNext takes, the
+refusal of a `return` in a clause that applies mixins is still open
+([issue
 430](issues/0430-a-superclass-clause-cannot-take-a-parenthesized-receiver.md)).
 It needs its remaining decision, the class body's layout, and a plan of
 its own.

@@ -1,0 +1,72 @@
+NewspeakNext
+/// A superclass clause's parenthesized receiver is evaluated as if it
+/// stood in an instance method of the enclosing class, on the enclosing
+/// object (the book's semantics.superclass.parenthesized-receiver):
+/// `self` is the enclosing Shelf, whose private `own` a self send
+/// reaches; `super` looks up above the class that declares the nested
+/// class, Shelf, so it reaches Stand's `choice` and not Shelf's override;
+/// and `outer` names a class around the declaration, the module's own
+/// class and Shelf itself, whose enclosing objects are the module's
+/// instance and the Shelf. Each receiver answers a Named, whose own
+/// nested class Kind the superclass is, labelled as the Named is.
+class ParenthesizedReceiverSelfSuperOuter {} {
+  class Named label: text {
+    |
+      caption = text.
+    |
+  } {
+    public class Kind {} {
+      public method label {
+        return caption.
+      }
+    }
+  }
+
+  class Stand {} {
+    public method choice {
+      return Named label: 'stand'.
+    }
+  }
+
+  class Shelf extends Stand {
+    |
+      name = 'shelf'.
+    |
+  } {
+    public class BySelf extends (self own) Kind {} {}
+
+    public class BySuper extends (super choice) Kind {} {}
+
+    public class ByOuterModule extends (outer ParenthesizedReceiverSelfSuperOuter module) Kind {} {}
+
+    public class ByOuterShelf extends (outer Shelf choice) Kind {} {}
+
+    private method own {
+      return Named label: 'self is the ' , name.
+    }
+
+    public method choice {
+      return Named label: 'shelf'.
+    }
+  }
+
+  public method module {
+    return Named label: 'module'.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      shelf = Shelf new.
+    |
+    transcript
+        show: shelf BySelf new label;
+        newLine;
+        show: shelf BySuper new label;
+        newLine;
+        show: shelf ByOuterModule new label;
+        newLine;
+        show: shelf ByOuterShelf new label;
+        newLine.
+  }
+}

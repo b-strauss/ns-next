@@ -393,7 +393,6 @@ copy.
 | [350](0350-reservation-prefix-growing-back-after-protect-readwrite-has.md) | `Reservation::prefix` growing back after `protect(ReadWrite)` has no test | missing-test | memory | P3 |
 | [352](0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md) | The decoder's refusal of a wrongly sized class placeholder has no test | missing-test | image | P3 |
 | [353](0353-fresh-range-refusing-range-past-u32-and-decoded.md) | `fresh_range` refusing a range past `u32`, and a decoded closure's base write-back, have no test | missing-test | interpreter | P3 |
-| [354](0354-no-test-aims-at-superclass-clause-own-activation.md) | No test aims a `^` at a superclass clause's own activation | missing-test | image, interpreter | P3 |
 | [355](0355-the-instantiation-refusals-selector-and-receiver-are-untested.md) | The instantiation refusals' selector and receiver are untested | missing-test | interpreter | P3 |
 | [356](0356-encoder-refusal-of-class-record-without-metaclass-has.md) | The encoder's refusal of a class record without a metaclass has no test | missing-test | image | P3 |
 | [358](0358-tests-collector-rs-give-back-test-proves-little.md) | `tests/collector.rs`'s give-back test proves little and runs in debug builds only | missing-test | memory | P3 |
@@ -446,4 +445,5 @@ copy.
 | [434](0434-an-interpolated-string-makes-one-intermediate-string-per-part.md) | An interpolated string makes one intermediate `String` per part, where one join could make none | performance | compiler, jit | P3 |
 | [435](0435-optimized-code-builds-an-array-literal-through-a-frame-node.md) | Optimized code builds an array literal through a frame node, with no node of its own | performance | jit | P3 |
 | [436](0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md) | Optimized code loads a String, Symbol, `LargeInteger` or boxed `Float` literal through a frame node | performance | jit | P3 |
+| [437](0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md) | The editor does not warn of a factory parameter's name read in a superclass or mixin clause | enhancement | analyzer | P3 |
 <!-- end index -->

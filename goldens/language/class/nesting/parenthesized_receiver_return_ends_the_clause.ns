@@ -1,0 +1,90 @@
+NewspeakNext
+/// A `return` in a block of a superclass clause's parenthesized receiver
+/// ends the clause's activation, the home of the block, and the value it
+/// returns is the superclass: the name after the parentheses is never sent
+/// (the book's semantics.superclass.parenthesized-receiver). Inlined, the
+/// `ifTrue:` closure's `return` makes Inlined a subclass of Chosen; in a
+/// closure the receiver hands to a method that evaluates it, the `return`
+/// unwinds through that method, so Handed is a subclass of Chosen too,
+/// and the log shows that neither clause sent `Panel`, nor Repeated's,
+/// evaluated for five enclosing Holders, so that its clause runs often
+/// enough to run as machine code. A closure that
+/// escapes the receiver and returns once the clause has ended meets
+/// `cannotReturn`, as a block whose method has returned does.
+class ParenthesizedReceiverReturnEndsTheClause {
+  |
+    log ::= ''.
+    kept ::= nil.
+  |
+} {
+  class Chosen {} {
+    public method kind {
+      return 'chosen'.
+    }
+  }
+
+  class Other {} {
+    public method kind {
+      return 'other'.
+    }
+  }
+
+  class Source {} {
+    public method Panel {
+      outer ParenthesizedReceiverReturnEndsTheClause note: 'Panel sent '.
+      return outer ParenthesizedReceiverReturnEndsTheClause Other.
+    }
+  }
+
+  public class Inlined extends (true ifTrue: {return Chosen} ifFalse: {Source new}) Panel {} {}
+
+  public class Handed extends (evaluate: {return Chosen}) Panel {} {}
+
+  public class Escaped extends (keep: {return Chosen}) Panel {} {}
+
+  class Holder {} {
+    public class Repeated extends (evaluate: {return Chosen}) Panel {} {}
+  }
+
+  public method note: text {
+    log:: log , text.
+  }
+
+  public method evaluate: closure {
+    closure value.
+    note: 'evaluate: went on '.
+    return Source new.
+  }
+
+  public method keep: closure {
+    kept:: closure.
+    return Source new.
+  }
+
+  public method repeated: count {
+    |
+      kinds ::= ''.
+    |
+    1 to: count do: {:index | kinds:: kinds , Holder new Repeated new kind , ' '}.
+    return kinds , '[' , log , ']'.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: Inlined new kind;
+        newLine;
+        show: Handed new kind;
+        newLine;
+        show: '[' , log , ']';
+        newLine;
+        show: (repeated: 5);
+        newLine;
+        show: Escaped new kind;
+        newLine;
+        show: ({kept value} on: Error do: {:error | error messageText});
+        newLine.
+  }
+}

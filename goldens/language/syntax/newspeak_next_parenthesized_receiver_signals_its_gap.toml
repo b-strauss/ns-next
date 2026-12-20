@@ -1,6 +1,0 @@
-rules = ["semantics.gap.parenthesized-receiver", "syntax.next.inheritance-clause.parenthesized", "bytecode.instruction.load-literal"]
-stdout = '''
-a superclass clause's parenthesized receiver is not built yet
-a superclass clause's parenthesized receiver is not built yet
-0
-'''

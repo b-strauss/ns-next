@@ -1160,9 +1160,6 @@ reviewer has to catch. The same holds for the `HostResult` a host receives
 `HostSignal` and `HostError` have no `Debug` either. Tests unwrap through a
 local `expect_ok` helper.
 
-Open: [issue 354](../issues/0354-no-test-aims-at-superclass-clause-own-activation.md),
-no test aims a `^` at a superclass clause's own activation.
-
 ## Measurements
 
 `ns-next bench` times the entry send alone — parsing, resolving, bootstrapping and

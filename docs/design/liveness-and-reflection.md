@@ -1243,7 +1243,15 @@ the user on 2026-11-22 (1 to 8) and 2026-11-27 (8's interface, 9, 10 and
    its declaration was evaluated in, as part of the class that declares
    it, against the unchanged world, caching nothing into a hidden slot
    (`Mutator::clause_evaluation`, `Step::ClauseEvaluation`,
-   `interpreter/install/superclasses.rs`). A body-less declaration's
+   `interpreter/install/superclasses.rs`). A NewspeakNext clause's
+   receiver in parentheses is part of the fresh clause body, so it runs
+   here as the accessor runs it, its effects those of program code the
+   install runs, as a unary receiver naming a method of the enclosing
+   class already has; a clause whose text is unchanged is not evaluated,
+   so its receiver never runs again at an unrelated install (§2.3; the
+   golden `a_parenthesized_receiver_is_evaluated_for_every_class_object`;
+   `r[semantics.superclass.parenthesized-receiver]`, decided with the
+   user on 2026-12-20, issue 430). A body-less declaration's
    class object, the level its last clause adds, runs its clauses in its
    declaration's own scope; a metaclass and any other `<:` level runs
    none. A clause that signals ends the install with what it signals; an

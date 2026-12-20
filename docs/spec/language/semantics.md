@@ -165,6 +165,39 @@ instantiated, and must be the superclass's primary factory's selector,
 or the instantiation signals `the superclass clause of class Derived
 sends #new, but the primary factory of class Base is #withBase:`.
 
+r[semantics.superclass.parenthesized-receiver]
+A NewspeakNext superclass clause or mixin application clause may name
+its class by a unary message sent to an expression in parentheses,
+`extends (platform ui) Panel`
+([`syntax.next.inheritance-clause.parenthesized`](grammar.md#r-syntax.next.inheritance-clause.parenthesized)),
+the receiver Bracha §6.1 announces. The expression is part of the
+clause's evaluation
+([`semantics.superclass.clause`](#r-semantics.superclass.clause)):
+evaluated once per class object, when the class is made for its
+enclosing object, never again for a later send of the class's name to
+that object nor at an instantiation, as if it stood in an instance
+method without parameters of the enclosing class whose receiver is the
+enclosing object. So `self` is the enclosing object, `super` looks up
+above the class that declares the nested class, `outer N` names a class
+around the declaration -- the class being declared is none of them, and
+`outer` naming it is the resolve error
+[`semantics.outer.lexical`](#r-semantics.outer.lexical) names -- and a
+name sent to the implicit receiver is found as in that method (Bracha
+§5.7). The declaration's factory parameters are not visible in it: a
+name there that is also a parameter is the enclosing class's (Bracha
+§6.3). A declaration's clauses are evaluated from left to right, each
+receiver before the name sent to its value: the superclass clause's,
+then each mixin application clause's in turn. A `return` in a block of
+the expression ends the evaluation of the declaration's clauses, the
+block's home: without mixin application clauses the value it returns is
+the superclass, which must be a class object as any clause's answer
+must, and the name after the parentheses is not sent; a block that
+escapes the expression and returns once the evaluation has ended
+signals `cannotReturn`
+([`semantics.block.cannot-return`](#r-semantics.block.cannot-return)).
+A module's root class with such a clause is refused by the root rule
+([`semantics.module.root-rule`](#r-semantics.module.root-rule)).
+
 r[semantics.mixin.application]
 Every class is the application of its mixin -- what its declaration's
 body defines -- to its superclass. A mixin application clause, `S <: M`,
@@ -473,20 +506,6 @@ right is evaluated. An expression whose `asString` answers no string is
 refused by the concatenation that adds it, which signals its error as
 `'' , 42` does. An interpolated string nested in another's expression is
 evaluated where that expression stands.
-
-r[semantics.gap.parenthesized-receiver]
-A NewspeakNext superclass clause whose receiver is an expression in
-parentheses
-([`syntax.next.inheritance-clause.parenthesized`](grammar.md#r-syntax.next.inheritance-clause.parenthesized))
-is not evaluated yet: where the class's superclass clause is evaluated
-([`semantics.superclass.clause`](#r-semantics.superclass.clause)),
-a declaration with such a clause, its superclass's or a mixin
-application's, signals an error, `a superclass clause's parenthesized
-receiver is not built yet`, before any of its clauses' receivers is
-evaluated. It fails when its class is first reached, never when its
-module is compiled; a module's root class with such a clause is refused
-by the root rule
-([`semantics.module.root-rule`](#r-semantics.module.root-rule)).
 
 ## Actors and asynchronous sends
 

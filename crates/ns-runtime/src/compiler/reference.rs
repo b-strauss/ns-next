@@ -249,27 +249,13 @@ fn superclass_clause(
         bindings,
         super::collecting(collector, Vec::new),
     );
-    if crate::interpreter::nested::superclass_clause_unbuilt(
-        clause,
-        &declaration.mixin_applications,
-    ) {
-        // As the optimized lowering's `lower_unbuilt_return`.
-        let start = body.code.len();
-        let register = body.literal(
-            BytecodeLiteral::Unbuilt(Unbuilt::ParenthesizedReceiver),
-            None,
-        );
-        body.emit(Instruction::Return { register });
-        body.record_statement(start, clause.span);
-    } else {
-        let statements = [Statement::of_return(
-            crate::interpreter::nested::superclass_clause_expression(
-                clause,
-                &declaration.mixin_applications,
-            ),
-        )];
-        body.statements_and_end(&statements);
-    }
+    let statements = [Statement::of_return(
+        crate::interpreter::nested::superclass_clause_expression(
+            clause,
+            &declaration.mixin_applications,
+        ),
+    )];
+    body.statements_and_end(&statements);
     Some(body.finish(clause.span))
 }
 

@@ -1,0 +1,75 @@
+NewspeakNext
+/// A superclass clause's parenthesized receiver is evaluated once per
+/// enclosing object, when the class is made for it, as an instance method
+/// of the enclosing class would evaluate it (the book's
+/// semantics.superclass.parenthesized-receiver): Widget's clauses run
+/// once for each Holder, never again for a later send of `Widget` to the
+/// same Holder, and in order from left to right -- the superclass
+/// clause's receiver, then the name sent to what it answered, then the
+/// mixin application's receiver and its name. A receiver's implicit
+/// receiver send finds the module's `source:` as one in a method of
+/// Holder would. Each Holder has a Widget of its own, and both Widgets
+/// inherit from Base with Mixin applied.
+class ParenthesizedReceiverOncePerEnclosingObject {
+  |
+    log ::= ''.
+  |
+} {
+  class Base {} {
+    public method kind {
+      return 'base'.
+    }
+  }
+
+  class Mixin {} {
+    public method trait {
+      return 'mixin'.
+    }
+  }
+
+  class Source {} {
+    public method Panel {
+      outer ParenthesizedReceiverOncePerEnclosingObject note: 'Panel '.
+      return outer ParenthesizedReceiverOncePerEnclosingObject Base.
+    }
+
+    public method Trait {
+      outer ParenthesizedReceiverOncePerEnclosingObject note: 'Trait '.
+      return outer ParenthesizedReceiverOncePerEnclosingObject Mixin.
+    }
+  }
+
+  class Holder {} {
+    public class Widget extends (source: 'superclass ') Panel with (source: 'mixin ') Trait {} {}
+  }
+
+  public method note: text {
+    log:: log , text.
+  }
+
+  public method source: text {
+    note: text.
+    return Source new.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      first = Holder new.
+      second = Holder new.
+    |
+    first Widget.
+    first Widget.
+    note: '| '.
+    second Widget.
+    transcript
+        show: '[' , log , ']';
+        newLine;
+        show: (first Widget == first Widget) printString;
+        newLine;
+        show: (first Widget == second Widget) printString;
+        newLine;
+        show: first Widget new kind , ' ' , second Widget new trait;
+        newLine.
+  }
+}

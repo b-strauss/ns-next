@@ -810,9 +810,6 @@ fn encode_literal(
         Literal::Unbuilt(Unbuilt::PatternLiteral) => {
             writer.write_u8(LITERAL_UNBUILT_PATTERN_LITERAL)
         }
-        Literal::Unbuilt(Unbuilt::ParenthesizedReceiver) => {
-            writer.write_u8(LITERAL_UNBUILT_PARENTHESIZED_RECEIVER)
-        }
     }
     Ok(())
 }

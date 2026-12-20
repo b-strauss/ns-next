@@ -1,0 +1,7 @@
+rules = ["semantics.superclass.parenthesized-receiver", "semantics.outer.lexical", "semantics.superclass.clause"]
+stdout = '''
+self is the shelf
+stand
+module
+shelf
+'''

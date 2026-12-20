@@ -340,8 +340,9 @@ way in Newspeak3's syntax means, but for the constructs that have no
 Newspeak3 form: an interpolated string, which means the concatenation
 of its texts and its expressions' strings
 ([`semantics.interpolation`](../language/semantics.md#r-semantics.interpolation)),
-and a clause's parenthesized receiver, today a gap raised where it runs
-([`semantics.gap.parenthesized-receiver`](../language/semantics.md#r-semantics.gap.parenthesized-receiver)).
+and a clause's parenthesized receiver, an expression evaluated with the
+clause, as §6.1 announces it
+([`semantics.superclass.parenthesized-receiver`](../language/semantics.md#r-semantics.superclass.parenthesized-receiver)).
 Newspeak3 stays as it is, and
 both dialects are read for good.
 **Why:** most of the rules Newspeak3's grammar needs beyond a plain
@@ -369,9 +370,6 @@ Decided with the user on 2026-12-11, 2026-12-15 and 2026-12-18
   ([`semantics.gap.immutable-array`](../language/semantics.md#r-semantics.gap.immutable-array)).
 - **Pattern literals** (Bracha §5.1.9) signal an error when evaluated
   ([`semantics.gap.pattern`](../language/semantics.md#r-semantics.gap.pattern)).
-- **A superclass clause's parenthesized receiver**, NewspeakNext's,
-  signals an error when its class is first reached
-  ([`semantics.gap.parenthesized-receiver`](../language/semantics.md#r-semantics.gap.parenthesized-receiver)).
 - **Actors** (Bracha §3.7, §5.6): there are no actors, promises or far
   references, and an asynchronous send signals an error when it runs
   ([`semantics.gap.actors`](../language/semantics.md#r-semantics.gap.actors)).

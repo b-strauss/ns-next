@@ -31,7 +31,7 @@ use ns_syntax::Span;
 use ns_syntax::ast::{self, Expression, Statement, StatementKind};
 
 use crate::Symbol;
-use crate::bytecode::{BodyLimit, CallSite, CodeKind, CompiledCode, Instruction, Literal, Unbuilt};
+use crate::bytecode::{BodyLimit, CallSite, CodeKind, CompiledCode, Instruction, Literal};
 use crate::debugger::metadata::MetadataCollector;
 use crate::mixin::Mixin;
 use crate::types::Binding;
@@ -713,20 +713,12 @@ fn compile_superclass_clause(
 ) -> Option<CompiledCode> {
     let declaration = mixin.declaration.as_ref()?;
     let clause = declaration.superclass.as_ref()?;
-    let unbuilt = crate::interpreter::nested::superclass_clause_unbuilt(
-        clause,
-        &declaration.mixin_applications,
-    );
-    let statements = if unbuilt {
-        Vec::new()
-    } else {
-        vec![Statement::of_return(
-            crate::interpreter::nested::superclass_clause_expression(
-                clause,
-                &declaration.mixin_applications,
-            ),
-        )]
-    };
+    let statements = [Statement::of_return(
+        crate::interpreter::nested::superclass_clause_expression(
+            clause,
+            &declaration.mixin_applications,
+        ),
+    )];
     let root = RootBody {
         argument_count: 0,
         temporaries: &[],
@@ -746,11 +738,7 @@ fn compile_superclass_clause(
             0,
             collecting(collector, Vec::new),
         );
-        if unbuilt {
-            lowerer.lower_unbuilt_return(Unbuilt::ParenthesizedReceiver, clause.span);
-        } else {
-            lowerer.lower_body(&statements);
-        }
+        lowerer.lower_body(&statements);
         lowerer.finish(clause.span)
     }))
 }

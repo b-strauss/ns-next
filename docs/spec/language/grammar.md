@@ -1734,8 +1734,8 @@ by no name, `extends (a b) {} {}`, is refused under this rule. Newspeak3
 has no such clause: in `class W = (a b) Panel () ()` the parentheses
 are the class header, and the name, where the instance side begins, is
 refused under [`syntax.class-body`](#r-syntax.class-body). What the
-clause evaluates is the gap
-[`semantics.gap.parenthesized-receiver`](semantics.md#r-semantics.gap.parenthesized-receiver).
+clause evaluates is
+[`semantics.superclass.parenthesized-receiver`](semantics.md#r-semantics.superclass.parenthesized-receiver)'s.
 The production is `receiverClause`, which NewspeakNext's superclass
 clause and mixin applications and its object literal's clauses read
 where Newspeak3's productions read `inheritanceClause`; Newspeak3's

@@ -117,7 +117,6 @@ fn literal_tags_are_fixed() {
     assert_eq!(LITERAL_BODY_PAST_THE_INSTRUCTION_LIMIT, 13);
     assert_eq!(LITERAL_UNBUILT_ASYNCHRONOUS_SEND, 14);
     assert_eq!(LITERAL_UNBUILT_PATTERN_LITERAL, 15);
-    assert_eq!(LITERAL_UNBUILT_PARENTHESIZED_RECEIVER, 17);
 }
 
 /// Two tags sharing a number would make the encoder ambiguous and the decoder
@@ -189,14 +188,13 @@ fn no_two_tags_share_a_number() {
         LITERAL_BODY_PAST_THE_INSTRUCTION_LIMIT,
         LITERAL_UNBUILT_ASYNCHRONOUS_SEND,
         LITERAL_UNBUILT_PATTERN_LITERAL,
-        LITERAL_UNBUILT_PARENTHESIZED_RECEIVER,
     ];
     let mut sorted = literals;
     sorted.sort_unstable();
     let mut deduplicated = sorted.to_vec();
     deduplicated.dedup();
     assert_eq!(deduplicated.len(), literals.len(), "duplicate literal tag");
-    assert_eq!(RETIRED_LITERALS, [6, 7, 8, 16]);
+    assert_eq!(RETIRED_LITERALS, [6, 7, 8, 16, 17]);
     for retired in RETIRED_LITERALS {
         assert!(
             !literals.contains(&retired),

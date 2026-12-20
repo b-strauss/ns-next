@@ -208,6 +208,12 @@ pub fn nested_sends(root: &ast::ClassDeclaration) -> usize {
             .iter()
             .chain(&declaration.mixin_applications);
         for clause in clauses {
+            // A parenthesized receiver is compiled into the clause's body,
+            // its sends nesting from the clause's `^` as any expression's
+            // (`r[semantics.superclass.parenthesized-receiver]`).
+            if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+                expressions.push((expression, 1));
+            }
             let depth = clause.messages.len();
             expressions.extend(
                 clause

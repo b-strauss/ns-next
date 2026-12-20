@@ -204,9 +204,6 @@ pub const LITERAL_UNBUILT_ASYNCHRONOUS_SEND: u8 = 14;
 /// A pattern literal, which ns-next does not build yet; it raises its
 /// error when it runs. No payload.
 pub const LITERAL_UNBUILT_PATTERN_LITERAL: u8 = 15;
-/// A NewspeakNext superclass clause's parenthesized receiver, which ns-next
-/// does not build yet; it raises its error when it runs. No payload.
-pub const LITERAL_UNBUILT_PARENTHESIZED_RECEIVER: u8 = 17;
 
 /// Literal tags that no longer name anything and are never reused: 6 was the
 /// character literal, retired 2026-09-25 when `"c"` became a one-character
@@ -223,8 +220,12 @@ pub const LITERAL_UNBUILT_PARENTHESIZED_RECEIVER: u8 = 17;
 /// `Unbuilt(Interpolation)`, the deferred NewspeakNext interpolated string,
 /// until interpolation was built (2026-12-20) and became the sends of
 /// `r[semantics.interpolation]`; a stale artifact's tag-16 literal would
-/// otherwise raise the gap's error where the program now runs.
-pub const RETIRED_LITERALS: [u8; 4] = [6, 7, 8, 16];
+/// otherwise raise the gap's error where the program now runs. 17 was
+/// `Unbuilt(ParenthesizedReceiver)`, the deferred body of a NewspeakNext
+/// superclass clause whose receiver is parenthesized, until the receiver
+/// was built (2026-12-20) and ran in the clause's activation
+/// (`r[semantics.superclass.parenthesized-receiver]`), for the same reason.
+pub const RETIRED_LITERALS: [u8; 5] = [6, 7, 8, 16, 17];
 
 // ---------------------------------------------------------------------------
 // Graph-section tags. Same rule as above: assigned once, never renumbered.

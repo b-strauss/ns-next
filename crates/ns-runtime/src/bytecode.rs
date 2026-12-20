@@ -83,10 +83,6 @@ pub enum Unbuilt {
     AsynchronousSend(Symbol),
     /// A pattern literal, `<x: 1>` (§5.1.9).
     PatternLiteral,
-    /// A NewspeakNext superclass clause whose receiver is parenthesized,
-    /// `extends (platform ui) Panel` (`r[syntax.next.inheritance-clause.parenthesized]`),
-    /// loaded as its clause's whole body.
-    ParenthesizedReceiver,
 }
 
 /// The limit a body that compiled to `Literal::BodyTooLarge` passed, which
@@ -2408,9 +2404,6 @@ fn format_literal(literal: &Literal) -> String {
             format!("unbuilt asynchronous-send '{selector}'")
         }
         Literal::Unbuilt(Unbuilt::PatternLiteral) => "unbuilt pattern-literal".to_string(),
-        Literal::Unbuilt(Unbuilt::ParenthesizedReceiver) => {
-            "unbuilt parenthesized-receiver".to_string()
-        }
     }
 }
 

@@ -865,10 +865,18 @@ impl Resolver<'_> {
         clause: &ast::SuperclassClause,
         enclosing_chain: &[EnclosingClass],
     ) {
-        // A parenthesized receiver binds nothing: its clause compiles to
-        // the deferred literal that raises when it runs
-        // (`interpreter::nested::superclass_clause_unbuilt`).
-        if clause.is_parenthesized() {
+        // NewspeakNext's parenthesized receiver is an expression of an
+        // instance method of the enclosing class without parameters
+        // (§6.1): a scope of no locals over the enclosing chain, so that
+        // the declaration's factory parameters are not visible in it
+        // (§6.3) -- a name there is the enclosing class's -- and `outer`
+        // names a class around the declaration, never the declaration
+        // itself. The name after the parentheses is sent to its value and
+        // binds nothing.
+        if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+            let mut scope = ScopeStack::new();
+            scope.push(LocalScope::new(&[], &[]));
+            self.resolve_expression(expression, &mut scope, enclosing_chain);
             return;
         }
         let receiver_span = clause.name().span;

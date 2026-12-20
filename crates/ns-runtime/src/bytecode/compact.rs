@@ -3218,7 +3218,6 @@ mod tests {
                 "printString",
             ))),
             Literal::Unbuilt(crate::bytecode::Unbuilt::PatternLiteral),
-            Literal::Unbuilt(crate::bytecode::Unbuilt::ParenthesizedReceiver),
         ];
         round_trip(
             literals

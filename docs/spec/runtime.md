@@ -182,7 +182,12 @@ A nested class's accessor, sent the first time to an object *r*,
 evaluates the declaration's superclass clause with *r* as `self`, runs
 ApplyMixin for it and for each `<:` clause in turn with *r*'s
 corresponding enclosing object, and keeps the last class for *r*; every
-later send to *r* answers it.
+later send to *r* answers it. The superclass clause's and the `<:`
+clauses' receivers, a NewspeakNext clause's expression in parentheses
+among them, are evaluated in that one evaluation, from left to right,
+each receiver before the name sent to its value, and a `return` in a
+block of an expression in parentheses ends it
+([`semantics.superclass.parenthesized-receiver`](language/semantics.md#r-semantics.superclass.parenthesized-receiver)).
 
 ### Instantiate(class, arguments)
 
@@ -504,9 +509,11 @@ install begins, in the order the class objects were made -- a class
 object nothing reaches is never evaluated, however long the memory
 still holds it: each as program code in the enclosing object its
 declaration was evaluated in, as part of the class that declares it,
-against the world as it is before the install, and caching nothing. A
-clause that signals ends the install with what it signals, changing
-nothing. If an answer is no class, signal
+against the world as it is before the install, and caching nothing --
+an expression in parentheses evaluated with its clause, as the
+accessor evaluates it. A clause whose text is unchanged is not evaluated
+again. A clause that signals ends the install with what it signals,
+changing nothing. If an answer is no class, signal
 `the superclass clause of Inner answered 3, which is no class`; if its
 superclass is a metaclass, signal `the superclass clause of Inner
 answered the class Base class, a metaclass, which no class may inherit

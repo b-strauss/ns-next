@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use ns_syntax::Span;
 use ns_syntax::ast::{
     ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind, Identifier,
-    InterpolationPart, Member, MessageSend, Module, Selector, StatementKind,
+    InterpolationPart, Member, MessageSend, Module, Selector, StatementKind, SuperclassReceiver,
 };
 
 /// The local an implicit-receiver send of `message` would write, named
@@ -87,6 +87,11 @@ fn rewrite(root: Pending<'_>, writes: &HashSet<Span>) {
                     .iter_mut()
                     .chain(&mut class.mixin_applications)
                 {
+                    if let SuperclassReceiver::Parenthesized { expression, .. } =
+                        &mut clause.receiver
+                    {
+                        pending.push(Pending::Expression(expression));
+                    }
                     pending.extend(clause.messages.iter_mut().map(Pending::Message));
                 }
                 pending.push(Pending::Side(&mut class.instance_side));

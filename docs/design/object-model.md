@@ -489,6 +489,29 @@ it must do for the slot accessors anyway (decision 5 of `new` as compiled
 code, "Decisions" below). The reference lowering runs it uncached, as
 every send.
 
+**A parenthesized receiver is part of step 2.** NewspeakNext's clause
+`extends (platform ui) Panel` names its class by a unary send to an
+expression in parentheses (`r[syntax.next.inheritance-clause.parenthesized]`),
+which `interpreter::nested::superclass_clause_expression`, the one
+definition of what a clause evaluates, builds as the send of `Panel` to
+the expression, where it builds a bare identifier for every other
+receiver (`r[semantics.superclass.parenthesized-receiver]`). So the
+expression runs in the clause's activation, once per enclosing object,
+left to right with the other clauses' receivers, and the cyclic marker,
+the bulk-forward check and the second-creation check of step 5 cover the
+user code it runs as they cover a unary receiver naming a method of the
+enclosing class. The resolver resolves it as a parameterless instance
+method of the enclosing class, against the chain the unary receiver is
+resolved against, so the factory's parameters are not visible in it
+(§6.3) and `outer` names no class the clause declares. A `return` in a
+block of it ends the clause's activation, which catches it
+(`Mutator::catches_return`), and its value is the clause's answer: the
+superclass, held to step 2's check, for a declaration without `<:`. The
+application cache is untouched: receivers answering different class
+objects of one application share one application, so the display and
+the dispatch ids do not see where a superclass came from. Decided with
+the user on 2026-12-20 (issue 430).
+
 **Inherited nested declarations get their own slots.** §6 says a distinct nested
 class exists for each declaration given in the declaration of C *and its
 superclasses*, so the hidden slots are part of the absolute layout an
@@ -522,7 +545,9 @@ the rule that `vm.rs` holds no dispatch logic exists to prevent.
 
 Open: [issue 118](../issues/0118-private-nested-class-sent-from-subclass-instance-never.md),
 a private nested class sent from a subclass instance never takes the
-cached field.
+cached field; [issue 430](../issues/0430-a-superclass-clause-cannot-take-a-parenthesized-receiver.md),
+a `return` in a parenthesized receiver of a clause that applies mixins
+is not refused.
 
 ## Module loading
 

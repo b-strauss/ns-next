@@ -1,0 +1,48 @@
+NewspeakNext
+/// A superclass clause's parenthesized receiver does not see the
+/// factory's parameters (the book's
+/// semantics.superclass.parenthesized-receiver, after §6.3): the class is
+/// made before any factory runs, so `source` in Cell's receiver is the
+/// enclosing class's method, never Cell's parameter of the same name,
+/// while the clause's message and the slot initializer read the
+/// parameter. Cell inherits from Chosen, which its enclosing class's
+/// `source` names, and Base's factory receives Cell's argument.
+class ParenthesizedReceiverDoesNotSeeFactoryParameters {} {
+  class Chosen given: value {
+    |
+      given = value.
+    |
+  } {
+    public method origin {
+      return 'enclosing source, given ' , given.
+    }
+  }
+
+  class Source {} {
+    public method Base {
+      return outer ParenthesizedReceiverDoesNotSeeFactoryParameters Chosen.
+    }
+  }
+
+  public class Cell source: source extends (source) Base given: source {
+    |
+      public argument = source.
+    |
+  } {}
+
+  public method source {
+    return Source new.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      cell = Cell source: 'the argument'.
+    |
+    transcript
+        show: cell origin;
+        newLine;
+        show: cell argument;
+        newLine.
+  }
+}

@@ -866,7 +866,6 @@ impl Out {
                 self.symbol(*selector);
             }
             Literal::Unbuilt(crate::bytecode::Unbuilt::PatternLiteral) => self.u8(12),
-            Literal::Unbuilt(crate::bytecode::Unbuilt::ParenthesizedReceiver) => self.u8(14),
         }
     }
 }

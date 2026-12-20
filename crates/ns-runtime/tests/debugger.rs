@@ -1689,6 +1689,52 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A block of a NewspeakNext superclass clause's parenthesized receiver,
+/// stopped in a loop inside it while the clause runs.
+const RECEIVER_BLOCK: &str = indoc! {"
+    NewspeakNext
+    class Looping {} {
+      public class Base {} {}
+
+      public class Inner extends (evaluate: { {true} whileTrue: {}. self }) Base {} {}
+
+      public method evaluate: closure {
+        return closure value.
+      }
+
+      public method run {
+        return Inner.
+      }
+    }
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A block a superclass clause creates, and a block it creates in
+    /// turn, is named for the clause, as the clause's own frame is: its
+    /// frame's current class is the level that declares the nested class,
+    /// whose nested declaration holds the clause.
+    // spec: semantics.superclass.parenthesized-receiver
+    fn a_clause_block_is_named_for_its_clause(lowering) {
+        let frames = while_stopped_under(lowering, RECEIVER_BLOCK, stack_trace);
+        let names = frame_names(&frames);
+        let evaluating = frame_named(&frames, "Looping>>evaluate:");
+        assert_eq!(
+            names[evaluating..],
+            [
+                "Looping>>evaluate:",
+                "Looping/Inner superclass clause",
+                "Looping>>run",
+            ]
+        );
+        // The reference lowering sends `value` to the loop's blocks, which
+        // the clause's block creates in turn.
+        assert!(evaluating > 0, "the clause's block runs above `evaluate:`");
+        for name in &names[..evaluating] {
+            assert_eq!(*name, "[] in Looping/Inner superclass clause");
+        }
+    }
+}
+
 /// A block evaluated while its method runs, stopped in a loop inside it.
 const BLOCKED: &str = indoc! {"
     class Blocked = Object new () (

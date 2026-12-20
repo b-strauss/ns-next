@@ -1012,3 +1012,36 @@ fn the_editor_keeps_a_local_write_a_send_and_binds_its_target() {
 }
 
 mod support;
+
+/// A NewspeakNext superclass clause's parenthesized receiver stands in an
+/// instance method of the enclosing class (§6.1), so `outer` names a class
+/// around the declaration: the enclosing class resolves, the class being
+/// declared does not, since its clause is not part of its own body.
+// spec: semantics.superclass.parenthesized-receiver
+#[test]
+fn a_parenthesized_receiver_resolves_in_the_enclosing_class() {
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Holder {} {
+              class Widget extends (outer Holder source) Base {} {}
+
+              public method source {
+                return self.
+              }
+
+              public class Base {} {}
+            }
+        "}),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Holder {} {
+              class Widget extends (outer Widget) Base {} {}
+            }
+        "}),
+        vec!["`outer Widget` does not name a lexically enclosing class".to_string()]
+    );
+}

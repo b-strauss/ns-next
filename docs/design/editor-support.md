@@ -1178,6 +1178,11 @@ prefixed number after a sign, `-0x1F`, is NewspeakNext's own spelling of
 a negative number (`r[lex.next.number.prefix]`), one token, and gets no
 warning.
 
+Open: [issue 437](../issues/0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md),
+the server does not warn where a name read in a superclass or mixin
+clause's receiver is also a factory parameter, which §6.3 keeps out of
+scope there.
+
 ### Structure
 
 `document_symbols.rs` computes a document's symbols once per version, with

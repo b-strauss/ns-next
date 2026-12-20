@@ -114,12 +114,10 @@ may name its receiver as an expression in parentheses before the name,
 (`parse_parenthesized_receiver`;
 `r[syntax.next.inheritance-clause.parenthesized]`). An interpolated
 string lowers to the sends of `r[semantics.interpolation]`
-([compiler.md](compiler.md), "Interpolation"); the resolver and both
-lowerings take a parenthesized receiver as opaque, a superclass clause
-with one lowering to a clause body that loads
-`Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, which raises its gap
-where it runs, never where it compiles
-(`r[semantics.gap.parenthesized-receiver]`). NewspeakNext's types write a block type
+([compiler.md](compiler.md), "Interpolation"), and a parenthesized
+receiver to the unary send of the clause's name to the expression, part
+of the clause's body (`r[semantics.superclass.parenthesized-receiver]`;
+[object-model.md](object-model.md), "The nested-class accessor"). NewspeakNext's types write a block type
 in braces and a tuple type in brackets, a bound after `satisfies` --
 the word only after a type parameter's or a where clause entry's name
 (`Parser::at_bound_word`) -- and split no closing `>`
@@ -886,17 +884,6 @@ it runs, not when it compiles, so that a module with `<-:` on a path never
 taken runs on (decided with the user on 2026-11-24,
 [specification.md](specification.md), "The second batch's deviations",
 decision 4).
-
-A NewspeakNext superclass clause with a parenthesized receiver fails the
-same way (`r[semantics.gap.parenthesized-receiver]`): a declaration
-whose superclass clause or mixin application has such a receiver
-compiles its clause's body as one that loads
-`Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, which raises `a
-superclass clause's parenthesized receiver is not built yet` where the
-clause is evaluated, before any receiver of it runs
-(`interpreter::nested::superclass_clause_unbuilt`). The resolver does not
-walk it, so a name inside one is never resolved and a local it assigns
-counts as no write.
 
 A pattern literal (§5.1.9) is parsed into its structure (the AST's
 "Pattern literals" above), and lowers to

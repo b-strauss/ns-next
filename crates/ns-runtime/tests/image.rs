@@ -1455,7 +1455,9 @@ fn the_retired_load_builtin_class_tag_is_refused() {
 // spec: bytecode.verify.tags
 #[test]
 fn an_invalid_or_retired_literal_tag_is_a_decode_error_not_a_panic() {
-    let mut payloads = vec![vec![LITERAL_UNBUILT_PARENTHESIZED_RECEIVER + 1]];
+    // 18, the first number no literal has ever had: 17, the last
+    // assigned, is retired.
+    let mut payloads = vec![vec![18]];
     for tag in RETIRED_LITERALS {
         payloads.push(vec![tag, 0x41, 0x00, 0x00, 0x00]);
     }
@@ -1854,10 +1856,6 @@ fn each_unbuilt_literal_decodes_to_its_construct() {
         (
             vec![LITERAL_UNBUILT_PATTERN_LITERAL],
             Unbuilt::PatternLiteral,
-        ),
-        (
-            vec![LITERAL_UNBUILT_PARENTHESIZED_RECEIVER],
-            Unbuilt::ParenthesizedReceiver,
         ),
     ] {
         let mut writer = encode::Writer::new();
@@ -12274,6 +12272,101 @@ fn a_reloaded_superclass_clause_message_still_passes_its_arguments() {
                 panic!("expected SmallInteger(7) -- the clause's own argument -- from Base's slot")
             }
         });
+}
+
+const PARENTHESIZED_RECEIVER_MODULE: &str = indoc! {"
+    NewspeakNext
+    class Counting usingPlatform: platform {
+      |
+        ticks ::= 0.
+      |
+    } {
+      public class Base {} {
+        public method kind {
+          return 'base'.
+        }
+      }
+
+      public class Made extends (self tick) Base {} {}
+
+      public class Later extends (self tick) Base {} {}
+
+      public method tick {
+        ticks:: ticks + 1.
+        return self.
+      }
+
+      public method count {
+        return ticks.
+      }
+    }
+"};
+
+/// An image records a class whose superclass a parenthesized receiver
+/// answered as it records every class, by its superclass, and a load
+/// evaluates nothing: the receiver ran once for Made before the snapshot,
+/// so after the load the count is still 1 and Made is the same class,
+/// whose instances answer Base's `kind`; Later, not made before the
+/// snapshot, runs its reloaded clause, receiver included, at its first
+/// send, and only then the count reaches 2.
+// spec: semantics.superclass.parenthesized-receiver
+// spec: image.run
+#[test]
+fn a_parenthesized_receiver_is_not_evaluated_again_by_a_load() {
+    let (mut interpreter, class, _platform, root) =
+        instantiated_world(PARENTHESIZED_RECEIVER_MODULE);
+    let made = expect_ok(interpreter.send(&root, Symbol::intern("Made"), &[]), "Made");
+    let bytes = snapshot_world(&mut interpreter, &class, &[root, made]);
+
+    let mut loaded = image::load(&bytes).expect("load");
+    let (reloaded, reloaded_made) = match loaded.roots.as_slice() {
+        [root, made] => (root.clone(), made.clone()),
+        _ => panic!("expected the snapshotted root and Made"),
+    };
+    let count = |interpreter: &mut Interpreter, root: &Root| {
+        let count = expect_ok(
+            interpreter.send(root, Symbol::intern("count"), &[]),
+            "count",
+        );
+        interpreter.enter(|mutator| mutator.fetch(&count).as_small_integer())
+    };
+    assert_eq!(count(&mut loaded.interpreter, &reloaded), Some(1));
+    let made_again = expect_ok(
+        loaded
+            .interpreter
+            .send(&reloaded, Symbol::intern("Made"), &[]),
+        "Made after the load",
+    );
+    loaded.interpreter.enter(|mutator| {
+        assert!(
+            object(mutator.fetch(&made_again)).same(object(mutator.fetch(&reloaded_made))),
+            "the loaded root answers the class it had made"
+        );
+    });
+    let instance = expect_ok(
+        loaded.interpreter.instantiate(&made_again, &[]),
+        "instantiate Made",
+    );
+    let kind = expect_ok(
+        loaded
+            .interpreter
+            .send(&instance, Symbol::intern("kind"), &[]),
+        "kind",
+    );
+    loaded.interpreter.enter(|mutator| {
+        assert_eq!(
+            string_contents(mutator.heap(), mutator.fetch(&kind)),
+            "base"
+        );
+    });
+    assert_eq!(count(&mut loaded.interpreter, &reloaded), Some(1));
+    expect_ok(
+        loaded
+            .interpreter
+            .send(&reloaded, Symbol::intern("Later"), &[]),
+        "Later after the load",
+    );
+    assert_eq!(count(&mut loaded.interpreter, &reloaded), Some(2));
 }
 
 /// The clause's *receiver* side of the same shape: a mixin-table row that

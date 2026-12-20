@@ -138,6 +138,11 @@ fn block_spans(root: &ast::ClassDeclaration) -> Vec<Span> {
             .iter()
             .chain(&declaration.mixin_applications);
         for clause in clauses {
+            // A parenthesized receiver's blocks are real blocks of the
+            // clause's body (`r[semantics.superclass.parenthesized-receiver]`).
+            if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+                expressions.push(expression);
+            }
             expressions.extend(
                 clause
                     .messages

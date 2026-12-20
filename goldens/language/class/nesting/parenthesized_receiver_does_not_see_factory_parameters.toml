@@ -1,0 +1,5 @@
+rules = ["semantics.superclass.parenthesized-receiver", "semantics.superclass.clause", "syntax.next.inheritance-clause.parenthesized"]
+stdout = '''
+enclosing source, given the argument
+the argument
+'''
