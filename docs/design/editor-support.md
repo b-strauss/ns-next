@@ -187,8 +187,9 @@ commands are `lsp`, the language server; `dump-tokens`, for the lexer
 comparison; `dump-syntax`, for the formal model's differential run
 ([formal-model.md](formal-model.md), "The abstract syntax of a
 derivation tree"); `parse` and `parse-corpus` ([frontend.md](frontend.md)); `bench-parse`,
-which times the lexer, `parse` and `parse_for_editor` over fixed sets in a
-release build ([frontend.md](frontend.md), "Benchmarks"); `disasm`,
+which times the lexer, `parse` and `parse_for_editor` over fixed sets, or
+with `--per-file` each file on its own, in a release build
+([frontend.md](frontend.md), "Benchmarks"); `disasm`,
 which prints one compiled body ([compiler.md](compiler.md)); `inspect`,
 which prints an image's structure ([image-format.md](image-format.md),
 "Reading an artifact"); and `fmt`, the one command that writes, which
@@ -1813,7 +1814,8 @@ crate's suite holds the command-line tests (`command_line.rs`: the usage, exit
 status 2 for no command or an unknown one, `lsp` taking no argument) and the
 tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots),
 `inspect` and `bench-parse` (`bench_parse.rs`: a record a set with its counts
-and a positive median, and a debug build refused with exit status 2):
+and a positive median, `--per-file`'s CSV row a file with positive medians,
+and a debug build refused with exit status 2):
 
 - positions — byte offset to UTF-16 with non-ASCII text, umlauts and emoji
   (surrogate pairs), at line ends and at the end of the file, and back: every

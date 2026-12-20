@@ -3163,6 +3163,7 @@ ns-runtime jit::optimizing::allocate::tests::the_frame_word_rule_leaves_a_write_
 [platform]
 ns-analyzer::bench_parse a_debug_build_is_refused_with_exit_status_two
 ns-analyzer::bench_parse one_run_writes_a_record_a_set_with_its_counts_and_a_positive_median
+ns-analyzer::bench_parse per_file_writes_a_csv_row_a_file_with_positive_medians
 ns-analyzer::command_line a_file_without_a_command_prints_the_usage
 ns-analyzer::command_line an_unknown_command_prints_the_usage
 ns-analyzer::command_line dump_tokens_prints_a_files_tokens_as_json

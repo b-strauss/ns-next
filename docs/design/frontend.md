@@ -16,7 +16,7 @@
 > compiled outside any module -- the debugger's evaluated expression --
 > `parse_code_body` (`lib.rs`), a code body that is the whole input; the
 > recovery's tests in `tests/recovery.rs`, the attachment's in
-> `tests/attachment.rs`; the corpus benchmark in `benches/corpus.rs`. The
+> `tests/attachment.rs`. The
 > printer that writes a module back as source is
 > [formatting.md](formatting.md)'s.
 
@@ -441,8 +441,8 @@ Comment text is most of some sources' bytes, so the lexer crosses it eight
 bytes at a time to the next byte that can end it -- a line break, or a `(`
 or `*` in a block (`comment::first_of_either`) -- and a run of whitespace
 in one count. Measured 2026-10-17 under mimalloc (one build a side with
-the alignment pin, three runs each, the corpus benchmark of
-"Benchmarks"), that took
+the alignment pin, three runs each, every corpus module timed on its
+own as `bench-parse --per-file` times one, "Benchmarks"), that took
 lexing `Kernel.ns` from 0.30 to 0.18 ms and the corpus from 8.2 to 7.9 ms.
 
 **A string literal is `'...'` or `"..."`** (§5.1.5,
@@ -1139,16 +1139,26 @@ running, ten runs a set:
 Every file of the four directories is accepted, so that `lex` and
 `editor-clean` time the same 996 files.
 
-The corpus is also timed module by module:
-`cargo bench -p ns-syntax --bench corpus` lexes (`lex`), parses (`parse`)
-and parses for an editor (`parse_for_editor`) every module, one module
-after another in each of 20 rounds, and reports each module's median per
-phase and the minimum, median and maximum of the corpus's total
-(`crates/ns-syntax/benches/corpus.rs`, whose doc comment lists the options;
-`--csv` keeps the medians for a comparison). It is `std` alone, with no
-benchmark framework, and runs in the release profile; it finds the
-module a change slowed, where `bench-parse` says how the front end
-stands over whole sets.
+`bench-parse --per-file` times the same files one by one instead
+(`commands/bench_parse/per_file.rs`), by which a change's cost is found
+in the file it slowed: the lexer, `parse` and `parse_for_editor` each
+called once per file per round, a round going over every file for one
+operation before the next and taking the files in turn, so that a file
+is never timed with the caches its own previous run or another
+operation's run on it left warm; one uncounted round first, then 20
+unless `--rounds` says otherwise. It prints each file's median per
+operation, its bytes, its tokens, `parse`'s megabytes per second and
+nanoseconds per token, and the total's minimum, median and maximum over
+the rounds, each round's sum one sample; `--sort
+parse|lex|editor|per-token|size|name` orders the table (`parse`, the
+slowest first, by default), `--top <count>` cuts it, `--filter <text>`
+keeps the files whose name holds the text, and `--csv <path>` writes
+every file's medians in nanoseconds, by which two trees are compared. A
+directory named takes the place of the default ones, its files named
+below it. It took over from a `cargo bench` target of `ns-syntax`'s,
+removed (decided with the user 2026-12-20), which ran under the
+platform's allocator; `bench-parse` times the front end under
+mimalloc, the allocator of the analyzer, which runs it in the editor.
 
 ## Errors
 

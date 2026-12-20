@@ -2,14 +2,15 @@
 //! (`docs/design/frontend.md`, "Benchmarks").
 //!
 //! Each set is a fixed list of checked-in files `parse` accepts, read
-//! before anything is timed, and one operation of `ns-syntax`'s over each text: a pass is
-//! the operation over every text of the set. A set is warmed up by one
+//! before anything is timed, and one operation of `ns-syntax`'s over each
+//! text: a pass is the operation over every text of the set. A set is warmed up by one
 //! pass, then timed in runs of as many passes as make a run last at
 //! least `MINIMUM_RUN`, so that the clock's resolution and a run's fixed
 //! costs vanish in the run's length; a run's figure is its time divided
 //! by its passes, and a set reports the median, the minimum and the
 //! maximum of its runs and the bytes per second at the median. Nothing
-//! inside a timed run reads a file or writes a line.
+//! inside a timed run reads a file or writes a line. With `--per-file`
+//! the same files are timed one by one instead (`per_file`).
 
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,10 @@ use std::time::{Duration, Instant};
 
 use ns_syntax::ast::Dialect;
 use ns_tooling::source::collect_ns_files;
+
+mod per_file;
+
+pub(crate) use per_file::{PerFileOptions, SortKey};
 
 /// The directories whose `.ns` files the file sets take when no
 /// directory is named, relative to the current directory: the
@@ -119,8 +124,9 @@ struct Record {
 
 /// Times the chosen sets -- every set where none is chosen -- over the
 /// `.ns` files `parse` accepts below `directories`, or below
-/// `DEFAULT_DIRECTORIES` where none is named, `runs` runs each, prints a line a set and writes the
-/// figures as JSON to `json` where given. Refuses with exit status 2 in
+/// `DEFAULT_DIRECTORIES` where none is named, `runs` runs each, prints a
+/// line a set and writes the figures as JSON to `json` where given; with
+/// `per_file`, times each of those files on its own instead. Refuses with exit status 2 in
 /// a build with debug assertions, whose figures would be read as a
 /// release build's, unless `DEBUG_SWITCH` is `1`, and a named directory
 /// that is not one; fails if a file cannot be read.
@@ -129,6 +135,7 @@ pub(crate) fn execute(
     runs: usize,
     json: Option<&Path>,
     directories: &[PathBuf],
+    per_file: Option<&PerFileOptions>,
 ) -> ExitCode {
     let debug_build = cfg!(debug_assertions);
     if debug_build {
@@ -174,16 +181,27 @@ pub(crate) fn execute(
     // Correct files only: a refused file stops at its first refusal and
     // would time the way to it, not a module, so it is left out and said.
     let read_count = read.len();
-    let files: Vec<String> = read
+    let accepted: Vec<(PathBuf, String)> = read
         .into_iter()
-        .filter(|text| ns_syntax::parse(text).is_ok())
+        .filter(|(_, text)| ns_syntax::parse(text).is_ok())
         .collect();
-    if files.len() < read_count {
+    if accepted.len() < read_count {
         eprintln!(
             "note: {} files parse refuses are left out",
-            read_count - files.len()
+            read_count - accepted.len()
         );
     }
+    if let Some(options) = per_file {
+        // One directory names its files below it, as the old corpus bench
+        // did; several name each by its path as given, so that two
+        // directories' files of one name stay apart.
+        let base = match directories.as_slice() {
+            [directory] => Some(directory.as_path()),
+            _ => None,
+        };
+        return per_file::execute(accepted, base, options);
+    }
+    let files: Vec<String> = accepted.into_iter().map(|(_, text)| text).collect();
     let mut records = Vec::new();
     for set in chosen {
         let texts = texts_of(set, &files);
@@ -209,9 +227,9 @@ pub(crate) fn execute(
     ExitCode::SUCCESS
 }
 
-/// Every `.ns` file below `directories`, read, in the order of their
-/// paths.
-fn read_files(directories: &[PathBuf]) -> Result<Vec<String>, String> {
+/// Every `.ns` file below `directories` with its text, in the order of
+/// their paths.
+fn read_files(directories: &[PathBuf]) -> Result<Vec<(PathBuf, String)>, String> {
     let mut paths = Vec::new();
     for directory in directories {
         collect_ns_files(directory, &mut paths);
@@ -222,6 +240,7 @@ fn read_files(directories: &[PathBuf]) -> Result<Vec<String>, String> {
         .iter()
         .map(|path| {
             std::fs::read_to_string(path)
+                .map(|text| (path.clone(), text))
                 .map_err(|error| format!("reading {}: {error}", path.display()))
         })
         .collect()

@@ -127,3 +127,65 @@ fn a_debug_build_is_refused_with_exit_status_two() {
     );
     assert!(!json.exists());
 }
+
+/// `--per-file` over a directory of a module of each dialect, a larger
+/// one and a refused one writes a CSV row for each accepted file, named
+/// below the directory, with its bytes and positive medians for the
+/// lexer, `parse` and the editor's parse; the refused file has no row.
+#[test]
+fn per_file_writes_a_csv_row_a_file_with_positive_medians() {
+    let directory = ScratchDirectory::new("bench-parse-per-file");
+    let sources = directory.join("sources");
+    std::fs::create_dir_all(sources.join("nested")).expect("create the sources");
+    // Two hundred methods, so that even a release build's lexer takes
+    // well over the clock's resolution on it.
+    let larger = format!("class D = () (\n{})\n", "  m = ( ^1 + 2 )\n".repeat(200));
+    for (name, text) in [
+        ("A.ns", NEWSPEAK3_MODULE),
+        ("nested/B.ns", NEWSPEAKNEXT_MODULE),
+        ("C.ns", REFUSED_MODULE),
+        ("D.ns", larger.as_str()),
+    ] {
+        std::fs::write(sources.join(name), text).expect("write a module");
+    }
+    let csv = directory.join("medians.csv");
+    let output = common::target_command(env!("CARGO_BIN_EXE_ns-next-analyzer"))
+        .env(DEBUG_SWITCH, "1")
+        .arg("bench-parse")
+        .args(["--per-file", "--rounds", "3", "--sort", "name", "--csv"])
+        .arg(&csv)
+        .arg(&sources)
+        .output()
+        .expect("run ns-next-analyzer");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("total over 3 files"), "{stdout}");
+    let written = std::fs::read_to_string(&csv).expect("the CSV is written");
+    let mut lines = written.lines();
+    assert_eq!(
+        lines.next(),
+        Some("file,bytes,tokens,lex_ns,parse_ns,editor_ns")
+    );
+    let rows: Vec<Vec<&str>> = lines.map(|line| line.split(',').collect()).collect();
+    let expected = [
+        ("A.ns", NEWSPEAK3_MODULE.len()),
+        ("D.ns", larger.len()),
+        ("nested/B.ns", NEWSPEAKNEXT_MODULE.len()),
+    ];
+    assert_eq!(rows.len(), expected.len(), "{written}");
+    for (row, (name, bytes)) in rows.iter().zip(expected) {
+        assert_eq!(row[0], name, "{written}");
+        assert_eq!(row[1], bytes.to_string(), "{name}");
+        assert!(row[2].parse::<u64>().expect("tokens") > 0, "{name}");
+        for median in &row[3..] {
+            assert!(
+                median.parse::<u64>().expect("a median") > 0,
+                "{name}: {written}"
+            );
+        }
+    }
+}
