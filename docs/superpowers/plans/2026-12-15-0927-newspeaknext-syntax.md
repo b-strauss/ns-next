@@ -500,6 +500,36 @@ Inserted 2026-12-19 at the user's request, after the sub-plan's Task 17.9. The u
 
 - [ ] **Step 1: Decide with the user** (`making-design-decisions`, one question each, laid out in full in text first): when the receiver is evaluated and in which scope; whether the factory's arguments are visible in it; what `outer` and `self` mean inside the parentheses; how the complete install evaluates a changed clause again and what a receiver with effects means there; how an image records such a class. Record the answers in issue 430's body.
 - [ ] **Step 2: Write the plan's steps for the decided design into this task** (files: `crates/ns-runtime/src/interpreter/nested.rs` `build_applied_levels`, `interpreter/install/superclasses.rs`, the resolver, both lowerings, `image/` if the decision touches it; tests: goldens under `goldens/language/class/` with `rules`, an install test beside issue 406's, an image round trip) and have the user confirm them.
+  Decided with the user on 2026-12-20, steps confirmed the same day:
+  - Q1: the receiver is evaluated once per class object, when the class is
+    made for an enclosing object, in the superclass clause's existing
+    activation, as an instance method of the enclosing class `E` whose
+    receiver is the enclosing object (§6.1), left to right: the receiver,
+    then the name sent to its answer, then each mixin clause.
+  - Q2: the factory's parameters are not visible in it (§6.3); a name there
+    resolves in `E`'s scope. An analyzer warning for a clause name that is
+    also a factory parameter, for every clause form, is filed as an issue of
+    its own.
+  - Q3: `self`, `super`, `outer` and implicit receivers follow Q1 (`outer`
+    naming the class being declared stays a resolve error); a `return` in a
+    block of the receiver ends the clause's activation, its value becoming
+    the superclass, and with mixin clauses it is refused by a message naming
+    the `return`.
+  - Q4 and Q5 follow: the complete install evaluates a changed clause as
+    today (tests only); an image records the superclass reference and a load
+    evaluates nothing. Literal tag 17 (`Unbuilt(ParenthesizedReceiver)`) is
+    retired.
+  - Steps: the resolver resolves the receiver in `E`'s scope without the
+    factory's parameters; both lowerings lower it into the clause's
+    activation and drop the deferral; tag 17 joins `RETIRED_LITERALS` and the
+    book's retired rows; goldens under `goldens/language/class/` (once per
+    enclosing object and order by a counter; `self`, `super`, `outer`; a
+    factory parameter of the same name not read; `return` with and without
+    mixins), an install test (a changed parenthesized clause evaluated again,
+    a receiver that signals), an image round trip, issue 354's test written
+    from source; the rules in the book, `object-model.md` and
+    `liveness-and-reflection.md`; issue 430 records the decisions and closes;
+    the analyzer warning's issue is filed.
 - [ ] **Step 3: Implement them test first**; `docs/spec/language/semantics.md` and `runtime.md` gain the rules; `docs/design/object-model.md` and `liveness-and-reflection.md` describe it; remove Task 16's deferral for the receiver.
 - [ ] **Step 4: Run** `cargo xtask gates commit` — PASS; close issue 430 (`filing-an-issue`, `### Resolution`, `### Rationale`) and drop its clause from every `Open:` paragraph.
 - [ ] **Step 5: Commit** `feat(runtime): a superclass clause's parenthesized receiver`.
