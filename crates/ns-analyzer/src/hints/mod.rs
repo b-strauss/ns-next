@@ -530,6 +530,27 @@ mod tests {
         );
     }
 
+    /// A closure in a superclass clause's parenthesized receiver is code
+    /// like any other, and its locals get their hints.
+    // spec: syntax.next.inheritance-clause.parenthesized
+    #[test]
+    fn a_closure_in_a_parenthesized_receiver_gets_its_hints() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+              class Base {} {}
+
+              class Inner extends ({
+                |
+                  kind ::= 1.
+                |
+                Base
+              } value) Base {} {}
+            }
+        "};
+        assert_eq!(names_of(text, HintKind::ReadOnly), ["kind"]);
+    }
+
     #[test]
     fn the_first_assignment_of_a_bare_local_moves_into_its_declaration() {
         let text = indoc! {"
