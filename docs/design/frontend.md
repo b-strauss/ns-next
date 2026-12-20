@@ -1229,7 +1229,10 @@ them.
   the end this once, are added, so that the source still has an error
   (decision 16).
   `ns_syntax::editor_edits` answers the edits the editor made, by gap in
-  the lexer's tokens, which the measuring run compares. Both entries also
+  the lexer's tokens, which the measuring run compares; it and
+  `parse_but_for_object_literal_gaps`, which the exact reference reads
+  members through, exist only under the crate's feature `test-support`,
+  which its own tests turn on. Both entries also
   take a text the caller lexed already: `ns_syntax::lexed_for_editor`
   answers the lexer's tokens, comments and diagnostics in the dialect the
   text decides, `None` for a source too long for a span, and

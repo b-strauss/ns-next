@@ -76,7 +76,7 @@ pub fn parse(source: &str) -> Result<Module, Vec<Diagnostic>> {
 /// members have to come from `parse`'s own tree, never from
 /// [`parse_for_editor`], whose recovery is what the reference checks.
 /// Nothing compiles the module.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn parse_but_for_object_literal_gaps(source: &str) -> Option<Module> {
     let parsed = parse_unattached(source).ok()?;
     parsed
@@ -773,9 +773,13 @@ fn members_for_editor(
 /// diagnostics and skipped closers.
 struct RepairedParse<Read> {
     read: Read,
+    /// The parser's tokens and the closers it skipped, which only the
+    /// editor's edits read (`editor_edits`).
+    #[cfg(feature = "test-support")]
     tokens: Vec<Token>,
     repair_diagnostics: Vec<Diagnostic>,
     parser_diagnostics: Vec<Diagnostic>,
+    #[cfg(feature = "test-support")]
     skipped_closers: Vec<parser::SkippedCloser>,
     /// R's steps and the parser's.
     #[cfg(test)]
@@ -784,6 +788,7 @@ struct RepairedParse<Read> {
 
 /// R over the lexer's `tokens` of a module, then the parser over R's
 /// tokens in the editor's mode.
+#[cfg(feature = "test-support")]
 fn repaired_parse(source: &str, tokens: &[Token], dialect: ast::Dialect) -> RepairedParse<Module> {
     repaired_read(
         source,
@@ -820,6 +825,10 @@ fn repaired_read<Read>(
     #[cfg(test)]
     let steps = repaired.steps + parser.steps();
     let skipped_closers = parser.skipped_closers().to_vec();
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(unused_variables, reason = "only the editor's edits read the tokens")
+    )]
     let (tokens, parser_diagnostics) = parser.into_parts();
     // A closer R wrote that the parser passed closed a group the parser
     // had closed already, reporting it, or that its own closer ended
@@ -839,9 +848,11 @@ fn repaired_read<Read>(
         .collect();
     RepairedParse {
         read,
+        #[cfg(feature = "test-support")]
         tokens,
         repair_diagnostics,
         parser_diagnostics,
+        #[cfg(feature = "test-support")]
         skipped_closers,
         #[cfg(test)]
         steps,
@@ -866,7 +877,7 @@ fn merged_by_start(first: Vec<Diagnostic>, second: Vec<Diagnostic>) -> Vec<Diagn
 /// An edit the editor's recovery makes, a gap counted in the lexer's
 /// tokens: a closer inserted before the token at `gap`, or the token at
 /// `gap` deleted.
-#[doc(hidden)]
+#[cfg(feature = "test-support")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorEdit {
     Insert { gap: usize, kind: TokenKind },
@@ -880,7 +891,7 @@ pub enum EditorEdit {
 ///
 /// The measuring run compares them with the minimal-cost repair of the
 /// editor recovery's definition; nothing else calls it.
-#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub fn editor_edits(source: &str) -> Vec<EditorEdit> {
     if source_too_long(source.len()).is_some() {
         return Vec::new();

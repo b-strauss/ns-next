@@ -229,7 +229,9 @@ struct EditorState {
 /// parser closed earlier by its own rule.
 #[derive(Clone, Copy)]
 pub(crate) struct SkippedCloser {
-    /// Its index among the parser's tokens, and among R's.
+    /// Its index among the parser's tokens, which only the editor's edits
+    /// read (`editor_edits`), and among R's.
+    #[cfg(feature = "test-support")]
     pub(crate) index: usize,
     pub(crate) repaired: Option<usize>,
     pub(crate) span: crate::span::Span,
@@ -801,10 +803,12 @@ impl<'a> Parser<'a> {
                 rule,
             );
         }
+        #[cfg(feature = "test-support")]
         let index = self.position;
         let repaired = self.repaired_index();
         if let Some(editor) = self.editor.as_mut() {
             editor.skipped_closers.push(SkippedCloser {
+                #[cfg(feature = "test-support")]
                 index,
                 repaired,
                 span: token.span,

@@ -5,10 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# The entries only the crate's own tests call -- the editor recovery's
+# edits and the parse that lets object literals' gaps pass, which its
+# measurement and its exact reference read -- kept out of every other
+# build. The crate's dev-dependency on itself turns it on for its tests.
+test-support = []
+
 [dev-dependencies]
+ns-syntax = { path = ".", features = ["test-support"] }
 indoc.workspace = true
 insta.workspace = true
 
 [lints]
 workspace = true
-
