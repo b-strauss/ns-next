@@ -250,10 +250,8 @@ Splitting at a fast path's merge, the eleventh stage, decided on
 2026-12-08 ([issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
 is the road's next work; in the order the user decided on 2026-12-14
-([OPEN-WORK.md](OPEN-WORK.md), "Next") it comes after NewspeakNext's own
-syntax ([issue
-421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)) and before
-hot swap's batch B ([issue
+([OPEN-WORK.md](OPEN-WORK.md), "Next") it comes before hot swap's batch
+B ([issue
 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)) and the
 formal model's open work: the grammar's remaining proofs (issues 423
 and 424) and the later layers (issues 425 to 428). Open after it, in the

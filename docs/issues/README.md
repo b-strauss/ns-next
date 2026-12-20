@@ -189,7 +189,6 @@ copy.
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
 | [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
-| [421](0421-newspeaknext-has-no-syntax-of-its-own.md) | NewspeakNext has no syntax of its own | design-question | syntax | P2 |
 | [422](0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md) | The formatter spaces some tokens of types and where clauses against its rules | bug | syntax | P2 |
 | [423](0423-not-every-grammar-production-is-proved-reachable-and-productive.md) | Not every grammar production is proved reachable and productive | enhancement | syntax, tooling | P2 |
 | [424](0424-the-printers-round-trip-is-proved-by-no-formal-model.md) | The printer's round trip is proved by no formal model | enhancement | syntax, tooling | P2 |
@@ -197,6 +196,7 @@ copy.
 | [426](0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md) | The dynamic semantics have no executable reference interpreter | enhancement | interpreter, tooling | P2 |
 | [427](0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md) | The runtime's algorithms are proved by no formal model | enhancement | compiler, interpreter, jit, tooling | P2 |
 | [428](0428-no-checker-of-the-optional-types-is-proved-sound.md) | No checker of the optional types is proved sound | enhancement | compiler, tooling | P2 |
+| [438](0438-a-newspeaknext-class-bodys-layout-is-not-decided.md) | A NewspeakNext class body's layout is not decided | design-question | syntax | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |

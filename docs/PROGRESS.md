@@ -10041,9 +10041,8 @@ which closed with it ([formal-model.md](design/formal-model.md)).
   `generate-grammar` and checked current by the `lean` gate, which
   closed [issue 4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md).
 - **Left open**, the next work in the order the user decided on
-  2026-12-14 ([OPEN-WORK.md](OPEN-WORK.md), "Next"): NewspeakNext's own
-  syntax ([issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
-  then splitting at a fast path's merge
+  2026-12-14 ([OPEN-WORK.md](OPEN-WORK.md), "Next"): splitting at a fast
+  path's merge
   ([issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
   then hot swap's batch B
   ([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)),
@@ -10064,3 +10063,76 @@ which closed with it ([formal-model.md](design/formal-model.md)).
   ([issue 428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md));
   the formatter's spacing in types and where clauses
   ([issue 422](issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md)).
+
+## NewspeakNext's own syntax (2026-12-20)
+
+Plans: [newspeaknext-syntax](superpowers/plans/2026-12-15-0927-newspeaknext-syntax.md)
+and, for the editor's recovery, [editor-recovery-repair-pass](superpowers/plans/2026-12-18-1501-editor-recovery-repair-pass.md).
+Branch `feature/newspeaknext-syntax`. It closed
+[issue 421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md), whose
+`### Resolution` and `### Rationale` hold every decision with its date.
+
+- **The language** (with the user, 2026-12-14 to 2026-12-20): the
+  direction the specification announces, braces for class and method
+  bodies, the class side and closures, brackets for tuples, and where it
+  says nothing one token deciding every choice; the class header without
+  `=`, `extends` before the superclass clause and `with` before each
+  mixin application; `satisfies` before a bound; the bar read by
+  maximal munch; `method` before every method, `return` for `^` and
+  `->` before a return type; a lexical structure of its own -- digit
+  separators and base prefixes, strings in either quote with Swift's
+  escapes, multi-line strings, Rust's raw strings and interpolation with
+  `\(…)`; and the parenthesized superclass receiver §6.1 announces, the
+  one construct without a Newspeak3 form beside interpolation. Every
+  rule of NewspeakNext's own is a `lex.next.*` or `syntax.next.*` rule
+  of the book, and every Newspeak3 text reads as before.
+- **`ns-syntax`, the plugin's lexer and the formal model** together, a
+  rule at a time: the lexer decides the dialect before the first token;
+  the model's lexical structure takes the dialect, and each difference
+  of the grammar is a constructor of `Derives` and an arm of
+  `grammarTable` holding in NewspeakNext alone, every theorem of the
+  reference parser holding in both dialects; the differential runs, the
+  long inputs and the generated programs read both, without
+  disagreement. 14,551 constants, 7,404 of them theorems.
+- **The editor's recovery** rebuilt as a linear repair pass that places
+  each class's skeleton and members from evidence, the parser repairing
+  inside its placements, held to contract A's promises, and the
+  language server reparsing only the members an edit touched
+  ([frontend.md](design/frontend.md), "Recovery";
+  [editor-support.md](design/editor-support.md), "Incremental
+  recovery").
+- **The meaning**: `Object>>asString`; an interpolated string run as
+  the sends `'h' , e asString , 't'`
+  ([compiler.md](design/compiler.md), "Interpolation"); a parenthesized
+  superclass receiver, and each inheritance clause evaluated on its own
+  as an instance method of the enclosing class, a `return` in it ending
+  that clause alone ([object-model.md](design/object-model.md), "Mixin
+  application"), which closed
+  [issue 430](issues/0430-a-superclass-clause-cannot-take-a-parenthesized-receiver.md)
+  and [issue 354](issues/0354-no-test-aims-at-superclass-clause-own-activation.md).
+  Twenty goldens are written in NewspeakNext.
+- **The tools**: the printer in NewspeakNext's brackets
+  ([formatting.md](design/formatting.md), rule 26); the converter
+  between the dialects, `ns-next-analyzer fmt --to <dialect>`, the
+  language server's `newspeak.convertDialect` and the plugin's Convert
+  to NewspeakNext and Convert to Newspeak3, refusing what has no form in
+  the other dialect, every Newspeak3 golden converted running to its
+  recorded outcome ([editor-support.md](design/editor-support.md),
+  "Converting between the dialects"); NewspeakNext in the language
+  server and in the plugin's editor.
+- **Left open**: the class body's layout, which the user deferred
+  ([issue 438](issues/0438-a-newspeaknext-class-bodys-layout-is-not-decided.md));
+  a map literal ([issue 429](issues/0429-there-is-no-map-literal.md));
+  the where clause's future
+  ([issue 431](issues/0431-a-where-clause-is-a-type-language-of-its-own.md));
+  `parse`'s stack at 128 levels of open methods
+  ([issue 432](issues/0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md));
+  the members the repair pass could keep on some damaged texts
+  ([issue 433](issues/0433-the-editors-repair-pass-keeps-fewer-members-than-it-could-on-some-damaged-texts.md));
+  the machine-code paths of interpolation and literals
+  ([issue 434](issues/0434-an-interpolated-string-makes-one-intermediate-string-per-part.md)
+  to [issue 436](issues/0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md));
+  the editor's warning of a factory parameter in a clause
+  ([issue 437](issues/0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md)).
+  Next is splitting at a fast path's merge
+  ([OPEN-WORK.md](OPEN-WORK.md), "Next").

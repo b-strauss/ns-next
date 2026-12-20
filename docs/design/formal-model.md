@@ -39,7 +39,9 @@ of the book that refuses its text. The grammar is two dialects'
 Newspeak3's, and NewspeakNext's, which is Newspeak3's but where a
 `syntax.next.*` rule says otherwise -- its brackets, its class header
 with `extends` and `with`, its types, its bars, its interpolated
-strings, its object literal refused as a gap and its contextual words
+strings, its parenthesized superclass receiver, its object literal
+refused as a gap, its contextual words, its methods beginning with
+`method`, its return `return` and its return type after `->`
 (`r[syntax.dialect]`) --, each difference a constructor of `Derives`
 and an arm of `grammarTable` holding in its dialect alone, so that
 every theorem below holds in both, and every differential run, long
@@ -3246,8 +3248,6 @@ alike share one body, or one tactic closes them all.
   languages, the later layers' precedents.
 
 Open: [issue
-421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md),
-NewspeakNext has no syntax of its own; [issue
 423](../issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md),
 not every grammar production is proved reachable and productive; [issue
 424](../issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md),

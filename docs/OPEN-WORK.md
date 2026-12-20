@@ -8,27 +8,6 @@ piece of work.
 
 ## Next
 
-**NewspeakNext's own syntax** (the user's decision of 2026-12-14, after
-the formal model's grammar layer; [issue
-421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md);
-[formal-model.md](design/formal-model.md), decision 33). The language id
-already selects the dialect -- `Newspeak3` or none, or `NewspeakNext`,
-whose grammar is its own where a `syntax.next.*` rule says, so far its
-class header, bodies, closures, tuples, type arguments, contextual
-words, types, bars, interpolated strings, which run as their sends,
-and the parenthesized superclass receiver, evaluated with its clause,
-and Newspeak3's elsewhere -- and the formal model,
-`ns-syntax`, the dumps and the differential runs carry it, so that
-NewspeakNext's own productions are added without rebuilding them. Which
-syntax that is, is a design question, being decided with the user on
-the branch `feature/newspeaknext-syntax`: the issue records the special
-rules the grammar layer had to build where Newspeak3's syntax is
-ambiguous, the decisions taken on 2026-12-14 and 2026-12-15 -- braces,
-`extends` and `with`, the literals, a lexical structure of its own --
-and what is deferred and still open. A map literal is not part of it
-([issue 429](issues/0429-there-is-no-map-literal.md)). It needs its
-remaining decision, the class body's layout, and a plan of its own.
-
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
@@ -124,6 +103,19 @@ before which the where clause's future is decided ([issue
 431](issues/0431-a-where-clause-is-a-type-language-of-its-own.md)).
 Each needs its design questions decided with the user and a plan of its
 own.
+
+**The layout of a NewspeakNext class body** ([issue
+438](issues/0438-a-newspeaknext-class-bodys-layout-is-not-decided.md)):
+NewspeakNext's own syntax is built (2026-12-20; [issue
+421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md), closed),
+its class body three groups in braces as Newspeak3's are three in
+parentheses, since the user deferred how a class body is laid out --
+the three groups or one body -- and decided that everything is built
+regardless. The question waits for the user, unscheduled; its answer
+changes the class body's rule and what reads or writes it, nothing
+else. A map literal, which NewspeakNext's syntax left out, is a
+question of its own, also waiting for the user ([issue
+429](issues/0429-there-is-no-map-literal.md)).
 
 **Road step 9, an optimizing JIT with type feedback, inlining and
 deoptimization**, Strongtalk's and HotSpot's class: hot code recompiled along
