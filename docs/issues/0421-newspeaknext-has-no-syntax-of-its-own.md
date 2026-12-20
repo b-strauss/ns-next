@@ -366,7 +366,9 @@ and [issue
 **The meaning.** `Object` answers `asString` as its `printString`
 (`r[semantics.object.as-string]`; `74e1de51`, `c5dd5fa2`); an
 interpolated string runs as the sends `'h' , e asString , 't'`, both
-lowerings emitting them from one plan (`r[semantics.interpolation]`;
+lowerings emitting them from one plan, each `asString` the send `e
+asString` written out is -- a self send for `self`, an outer send for
+`outer N` -- (`r[semantics.interpolation]`;
 `3da602c2`, `ec601550`; compiler.md, "Interpolation"), the deferred
 literal's wire tag 16 retired; a parenthesized superclass receiver runs,
 and each inheritance clause is a body of its own, evaluated on the

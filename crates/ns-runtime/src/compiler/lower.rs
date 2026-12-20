@@ -2894,7 +2894,7 @@ impl<'a> Lowerer<'a> {
         interpolation: &ast::Interpolation,
         into: Option<u16>,
     ) -> u16 {
-        let plan = plan_interpolation(interpolation);
+        let plan = plan_interpolation(interpolation, self.bindings);
         let mut accumulated = self.allocate_scratch();
         self.emit(Instruction::LoadLiteral {
             destination: accumulated,
@@ -2911,22 +2911,44 @@ impl<'a> Lowerer<'a> {
                     });
                     argument_base
                 }
-                InterpolationArgument::Expression(expression) => {
-                    let receiver_register = self.lower_operand(expression, &[]);
-                    let (as_string_base, as_string_sources) =
-                        self.lower_arguments(&[receiver_register], &[]);
-                    let value = self.emit_send(
-                        Some(argument_base),
-                        step.as_string_spans(expression),
-                        |destination, call_site| Instruction::SendPublic {
-                            selector: as_string_selector(),
-                            receiver_register,
-                            argument_base: as_string_base,
-                            argument_sources: as_string_sources,
-                            destination,
-                            call_site,
-                        },
-                    );
+                InterpolationArgument::Expression {
+                    expression,
+                    as_string,
+                } => {
+                    let value = match as_string {
+                        AsStringSend::Public => {
+                            let receiver_register = self.lower_operand(expression, &[]);
+                            let (as_string_base, as_string_sources) =
+                                self.lower_arguments(&[receiver_register], &[]);
+                            self.emit_send(
+                                Some(argument_base),
+                                step.as_string_spans(expression),
+                                |destination, call_site| Instruction::SendPublic {
+                                    selector: as_string_selector(),
+                                    receiver_register,
+                                    argument_base: as_string_base,
+                                    argument_sources: as_string_sources,
+                                    destination,
+                                    call_site,
+                                },
+                            )
+                        }
+                        // `self asString` and `outer N asString` written
+                        // out: the receiver is the binding's, and nothing
+                        // is evaluated for it.
+                        AsStringSend::Lexical { depth } => {
+                            let (as_string_base, as_string_sources) =
+                                self.lower_arguments(&[], &[]);
+                            self.emit_lexical_send(
+                                depth,
+                                as_string_selector(),
+                                as_string_base,
+                                as_string_sources,
+                                Some(argument_base),
+                                step.as_string_spans(expression),
+                            )
+                        }
+                    };
                     // A block literal sent `asString` is taken by the send,
                     // as `[…] asString` written out would be.
                     if !self.blocks_by_reference {
@@ -4544,7 +4566,43 @@ pub(super) struct InterpolationStep<'module> {
 
 pub(super) enum InterpolationArgument<'module> {
     Text(&'module str),
-    Expression(&'module Expression),
+    Expression {
+        expression: &'module Expression,
+        as_string: AsStringSend,
+    },
+}
+
+/// The send `e asString` is when written out, which an expression part's
+/// `asString` send has to be, so that a private `asString` is reached
+/// exactly where the written-out sends reach it: `self asString` is a self
+/// send and `outer N asString` an outer send (§5.7, §5.9), each a lexical
+/// send whose receiver is part of its binding; every other expression's
+/// `asString` is a public send to its value. The parser refuses
+/// `"\(super)"`, so no super send arises.
+#[derive(Clone, Copy)]
+pub(super) enum AsStringSend {
+    Public,
+    Lexical { depth: u16 },
+}
+
+impl AsStringSend {
+    /// Read off what the resolver decided for the expression itself: an
+    /// explicit `self`, and a bare `outer N`, bound `EnclosingObject`, the
+    /// receiver of the outer send at its depth.
+    fn of(bindings: &HashMap<Span, Binding>, expression: &Expression) -> AsStringSend {
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier)
+                if identifier.name == "self" && !expression.synthesized =>
+            {
+                AsStringSend::Lexical { depth: 0 }
+            }
+            ExpressionKind::Send(send) => match bindings.get(&send.span) {
+                Some(Binding::EnclosingObject { depth }) => AsStringSend::Lexical { depth: *depth },
+                _ => AsStringSend::Public,
+            },
+            _ => AsStringSend::Public,
+        }
+    }
 }
 
 impl InterpolationStep<'_> {
@@ -4586,7 +4644,10 @@ pub(super) fn concatenation_selector() -> crate::Symbol {
 const OPENING_DELIMITER_LENGTH: u32 = 2;
 const CLOSING_DELIMITER_LENGTH: u32 = 1;
 
-pub(super) fn plan_interpolation(interpolation: &ast::Interpolation) -> InterpolationPlan<'_> {
+pub(super) fn plan_interpolation<'module>(
+    interpolation: &'module ast::Interpolation,
+    bindings: &HashMap<Span, Binding>,
+) -> InterpolationPlan<'module> {
     fn text_of(part: &ast::InterpolationPart) -> (&str, Span) {
         match part {
             ast::InterpolationPart::Text { value, span, .. } => (value.as_str(), *span),
@@ -4611,7 +4672,10 @@ pub(super) fn plan_interpolation(interpolation: &ast::Interpolation) -> Interpol
             text_span.start + CLOSING_DELIMITER_LENGTH,
         );
         parts.push(InterpolationStep {
-            argument: InterpolationArgument::Expression(expression),
+            argument: InterpolationArgument::Expression {
+                expression,
+                as_string: AsStringSend::of(bindings, expression),
+            },
             spelled: [delimited],
             receiver: Span::new(start, previous_end),
         });

@@ -15,8 +15,8 @@ use ns_syntax::ast::{self, Expression, ExpressionKind, Statement, StatementKind}
 
 use super::control_flow;
 use super::lower::{
-    Collecting, InterpolationArgument, SendSpans, as_string_selector, concatenation_selector,
-    lower_literal, plan_interpolation, selector_of, taken_block_spans,
+    AsStringSend, Collecting, InterpolationArgument, SendSpans, as_string_selector,
+    concatenation_selector, lower_literal, plan_interpolation, selector_of, taken_block_spans,
 };
 use super::simultaneous;
 use crate::Symbol;
@@ -1235,7 +1235,7 @@ impl<'a> Body<'a> {
     /// to the String so far with the part produced in its argument slot --
     /// a text's String, or the expression's value sent `asString`.
     fn interpolation(&mut self, interpolation: &ast::Interpolation, into: Option<u16>) -> u16 {
-        let plan = plan_interpolation(interpolation);
+        let plan = plan_interpolation(interpolation, self.bindings);
         let mut accumulated = self.literal(BytecodeLiteral::String(plan.head.to_string()), None);
         let last = plan.parts.len().saturating_sub(1);
         for (index, step) in plan.parts.iter().enumerate() {
@@ -1245,7 +1245,30 @@ impl<'a> Body<'a> {
                 InterpolationArgument::Text(text) => {
                     self.literal(BytecodeLiteral::String(text.to_string()), Some(slot));
                 }
-                InterpolationArgument::Expression(expression) => {
+                // `self asString` and `outer N asString` written out: a
+                // lexical send, its receiver the binding's.
+                InterpolationArgument::Expression {
+                    expression,
+                    as_string: AsStringSend::Lexical { depth },
+                } => {
+                    let (as_string_base, as_string_sources) = self.arguments(&[]);
+                    self.emit_send(
+                        Some(slot),
+                        step.as_string_spans(expression),
+                        |destination, call_site| Instruction::SendLexical {
+                            depth,
+                            selector: as_string_selector(),
+                            argument_base: as_string_base,
+                            argument_sources: as_string_sources,
+                            destination,
+                            call_site,
+                        },
+                    );
+                }
+                InterpolationArgument::Expression {
+                    expression,
+                    as_string: AsStringSend::Public,
+                } => {
                     let receiver_register = self.value(expression);
                     let (as_string_base, as_string_sources) = self.arguments(&[]);
                     self.emit_send(

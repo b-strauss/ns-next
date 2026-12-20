@@ -503,8 +503,11 @@ several interpolations, `"a\(x)b\(y)c"`, that of `'a' , x asString , 'b'
 , y asString , 'c'`. Each text is a `String` of the text's value
 ([`lex.next.string.interpolation`](lexical-structure.md#r-lex.next.string.interpolation)),
 each expression's string what it answers to `asString`
-([`semantics.object.as-string`](#r-semantics.object.as-string)), and
-evaluation runs from left to right: each expression is evaluated once,
+([`semantics.object.as-string`](#r-semantics.object.as-string)), sent as
+`e asString` written out sends it: `"\(self)"`'s `asString` is a self
+send and `"\(outer N)"`'s an outer send, which reach a private
+`asString`, and every other expression's a public send to its value.
+Evaluation runs from left to right: each expression is evaluated once,
 after everything to its left, and sent `asString` before anything to its
 right is evaluated. An expression whose `asString` answers no string is
 refused by the concatenation that adds it, which signals its error as

@@ -962,9 +962,16 @@ bootstrap enforces
 A NewspeakNext interpolated string, `"h\(e)t"`, is the value of `'h' , e
 asString , 't'` (`r[semantics.interpolation]`), and both lowerings emit
 exactly those sends: no instruction of its own, no leaf, nothing machine
-code has to learn, and every `,` and `asString` an ordinary `SendPublic`
-with a call site of its own, so a program's `printString` or `asString`
-runs, is cached and is inlined as anywhere else. `plan_interpolation`
+code has to learn, and every `,` and `asString` an ordinary send with a
+call site of its own, so a program's `printString` or `asString` runs, is
+cached and is inlined as anywhere else. Every `,` is a `SendPublic`, and
+each `asString` the send `e asString` is written out (`AsStringSend`):
+for an explicit `self` a `SendLexical` at depth 0, a self send, and for a
+bare `outer N`, which the resolver binds `EnclosingObject`, a
+`SendLexical` at its depth, an outer send -- either reaches a private
+`asString`, as the written-out sends do and as the converter's
+Newspeak3 text, `self asString`, does -- and for every other expression a
+`SendPublic` to its value. `plan_interpolation`
 (`compiler/lower.rs`) plans the chain once for both: the head's String,
 then for each part a `,` sent to the String so far, its argument slot
 holding the part -- a text's String literal, or the expression's value
