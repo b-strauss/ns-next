@@ -114,7 +114,7 @@ pub fn radix_signs(tokens: &[Token], text: &str) -> Vec<RadixSign> {
         let binary = index
             .checked_sub(1)
             .and_then(|previous| tokens.get(previous))
-            .is_some_and(|previous| ends_an_operand(previous.kind));
+            .is_some_and(|previous| ends_an_operand(*previous, text_of(previous), separated));
         let written = format!("-{radix_text}r{digits}");
         // NewspeakNext writes a negative number of radix 16, 8 or 2 with
         // its base prefix after the sign, the one spelling of it a sign may
@@ -188,11 +188,21 @@ fn separated_run(run: &str, separated: bool, is_digit: impl Fn(char) -> bool) ->
         .all(|part| !part.is_empty() && part.chars().all(&is_digit))
 }
 
-/// Whether a token of `kind` ends an operand, after which a `-` is a
-/// binary selector rather than a sign.
-fn ends_an_operand(kind: TokenKind) -> bool {
+/// Whether `token`, which spells `written`, ends an operand, after which
+/// a `-` is a binary selector rather than a sign, as the parser splits a
+/// negative number there (`r[lex.number.sign]`). In NewspeakNext
+/// (`next`) an identifier may be the reserved word `return`, which begins
+/// a return statement (`r[syntax.next.return]`) and ends nothing: its
+/// expression follows. Its other reserved words that lex as identifiers,
+/// `self`, `super`, `true`, `false` and `nil`, are operands, and `outer`
+/// and the contextual words never stand right before a number where the
+/// grammar reads them as such, so a name's answer holds for them.
+fn ends_an_operand(token: Token, written: &str, next: bool) -> bool {
+    if next && token.kind == TokenKind::Identifier && written == "return" {
+        return false;
+    }
     matches!(
-        kind,
+        token.kind,
         TokenKind::Identifier
             | TokenKind::Number
             | TokenKind::String
@@ -351,6 +361,50 @@ mod tests {
         let result = fixed(text);
         assert!(result.contains("return x - 0x1F"), "{result}");
         assert!(ns_syntax::parse(&result).is_ok());
+        let octal = indoc! {"
+            NewspeakNext
+            class Module {} {
+              public method value: x {
+                return x -8r17
+              }
+            }
+        "};
+        let result = fixed(octal);
+        assert!(result.contains("return x - 0o17"), "{result}");
+        assert!(ns_syntax::parse(&result).is_ok());
+    }
+
+    /// NewspeakNext's `return` begins a statement and ends no operand, so
+    /// a `-` after it is a sign, and the fix writes the negative number --
+    /// as after Newspeak3's `^` -- which reads back.
+    // spec: syntax.next.return
+    // spec: lex.next.number.prefix
+    #[test]
+    fn a_newspeaknext_minus_after_return_is_a_sign() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+              public method value {
+                return -16rFF.
+              }
+
+              public method other {
+                return -36rZ
+              }
+            }
+        "};
+        let signs = signs_of(text);
+        let meant: Vec<&str> = signs.iter().map(|sign| sign.meant.as_str()).collect();
+        assert_eq!(meant, ["-0xFF", "36r-Z"]);
+        assert!(signs[0].message().contains("sends `rFF` to -16;"));
+        let mut result = text.to_string();
+        for sign in signs.iter().rev() {
+            result = apply(&result, &sign.edits);
+        }
+        assert!(result.contains("return -0xFF."), "{result}");
+        assert!(result.contains("return 36r-Z"), "{result}");
+        assert!(ns_syntax::parse(&result).is_ok());
+        assert!(signs_of(&result).is_empty());
     }
 
     // spec: lex.next.number.separator

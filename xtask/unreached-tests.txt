@@ -78,6 +78,7 @@ ns-analyzer folding::tests::a_line_comment_block_folds_as_one_comment
 ns-analyzer folding::tests::a_method_folds_from_the_spaces_before_its_body
 ns-analyzer folding::tests::a_method_its_temporaries_and_a_closure_fold
 ns-analyzer folding::tests::a_newspeaknext_module_folds_to_its_own_brackets
+ns-analyzer folding::tests::an_object_literals_body_folds_as_a_classs
 ns-analyzer folding::tests::an_unclosed_slot_section_and_closure_fold_to_their_last_token
 ns-analyzer folding::tests::an_unterminated_comment_folds_to_the_end
 ns-analyzer folding::tests::folding_ranges_follow_braces
@@ -155,6 +156,7 @@ ns-analyzer radix_sign::tests::a_minus_after_an_interpolated_string_is_a_binary_
 ns-analyzer radix_sign::tests::a_minus_after_an_operand_is_a_binary_selector_and_gets_a_space
 ns-analyzer radix_sign::tests::a_newspeak3_radix_number_holds_no_separator
 ns-analyzer radix_sign::tests::a_newspeaknext_minus_after_an_operand_gets_the_prefixed_number
+ns-analyzer radix_sign::tests::a_newspeaknext_minus_after_return_is_a_sign
 ns-analyzer radix_sign::tests::a_newspeaknext_negative_prefixed_number_or_misplaced_separator_gets_no_warning
 ns-analyzer radix_sign::tests::a_newspeaknext_radix_number_is_written_in_its_dialect_with_its_separators
 ns-analyzer radix_sign::tests::what_is_no_radix_number_after_the_fix_gets_no_warning
@@ -177,6 +179,7 @@ ns-analyzer semantic_tokens::tests::encoding_is_relative_and_in_utf16
 ns-analyzer semantic_tokens::tests::encoding_sorts_and_drops_overlaps
 ns-analyzer semantic_tokens::tests::inherited_and_predefined_names_are_sends
 ns-analyzer semantic_tokens::tests::locals_and_parameters_in_use
+ns-analyzer semantic_tokens::tests::newspeaknext_contextual_words_as_names_are_names
 ns-analyzer semantic_tokens::tests::self_and_outer_sends_colour_the_selector_not_the_receiver
 ns-analyzer semantic_tokens::tests::semantic_tokens_mark_contextual_words_in_newspeaknext
 ns-analyzer semantic_tokens::tests::slots_in_use_are_properties

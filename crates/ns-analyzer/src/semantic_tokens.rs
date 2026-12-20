@@ -1739,6 +1739,44 @@ mod tests {
         );
     }
 
+    /// The contextual words as names keep a name's colour: a slot `with`,
+    /// a unary send `extends`, a clause's unary message `with` before a
+    /// `{` and a factory `with` before a `{`.
+    // spec: syntax.next.unreserved-word
+    #[test]
+    fn newspeaknext_contextual_words_as_names_are_names() {
+        let text = indoc::indoc! {"
+            NewspeakNext
+            class Module {} {
+              class Source with {} {}
+              class Chosen extends Source with {} {}
+              class Holder {
+                |
+                  with = 1.
+                |
+              } {
+                public method read: other {
+                  return with + other extends
+                }
+              }
+            }
+        "};
+        let keyword = Some((TokenCategory::Keyword, false));
+        assert_eq!(
+            classified_occurrences(text, "with"),
+            [
+                Some((Method, true)),
+                Some((Method, false)),
+                Some((Property, true)),
+                Some((Property, false)),
+            ]
+        );
+        assert_eq!(
+            classified_occurrences(text, "extends"),
+            [keyword, Some((Method, false))]
+        );
+    }
+
     /// An object literal is refused, a gap, but read on for the editor's
     /// tree, whose `object`, `extends` and `with` are keywords.
     // spec: syntax.next.object-literal

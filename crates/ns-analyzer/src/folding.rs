@@ -120,19 +120,32 @@ impl Collector<'_> {
     }
 
     fn class(&mut self, class: &ast::ClassDeclaration) {
-        let instance = &class.instance_side;
-        let class_side = class
-            .class_side
-            .as_ref()
-            .and_then(|class_side| class_side.delimiters);
-        // The whole class, from the header's `(` to its last `)`.
+        self.sides(
+            &class.instance_side,
+            class.class_side.as_ref(),
+            class.span.end,
+        );
+        self.clauses(class.superclass.as_ref(), &class.mixin_applications);
+    }
+
+    /// A class's or an object literal's sides: the whole, from the
+    /// header's `(` to its last `)`, the instance side's members, the
+    /// class side, the slot section, and the code inside them. `node_end`
+    /// is where the class or the literal ends.
+    fn sides(
+        &mut self,
+        instance: &ast::ClassBody,
+        class_side_body: Option<&ast::ClassBody>,
+        node_end: u32,
+    ) {
+        let class_side = class_side_body.and_then(|class_side| class_side.delimiters);
         let whole = instance.delimiters.map(|delimiters| Delimiters {
             open: delimiters.open,
             close: class_side.map_or(delimiters.close, |class_side| class_side.close),
         });
-        self.bracketed(whole, class.span.end, &self.body_placeholder());
+        self.bracketed(whole, node_end, &self.body_placeholder());
         let class_side_folds = class_side.filter(|class_side| {
-            let end = class_side.close.map_or(class.span.end, |close| close.end);
+            let end = class_side.close.map_or(node_end, |close| close.end);
             !self.on_one_line(class_side.open.start, end)
         });
         self.members(instance, class_side_folds);
@@ -143,7 +156,31 @@ impl Collector<'_> {
         for statement in &instance.initializer_expressions {
             self.statement(statement);
         }
-        for clause in class.superclass.iter().chain(&class.mixin_applications) {
+        for method in instance.methods() {
+            self.method(method);
+        }
+        for nested in instance.nested_classes() {
+            self.class(nested);
+        }
+        if let Some(class_side) = class_side_body {
+            self.bracketed(
+                class_side.delimiters,
+                class_side.span.end,
+                &self.body_placeholder(),
+            );
+            for method in class_side.methods() {
+                self.method(method);
+            }
+        }
+    }
+
+    /// The code in a class's or an object literal's clauses.
+    fn clauses(
+        &mut self,
+        superclass: Option<&ast::SuperclassClause>,
+        mixin_applications: &[ast::SuperclassClause],
+    ) {
+        for clause in superclass.into_iter().chain(mixin_applications) {
             // NewspeakNext's parenthesized receiver is code, a closure in
             // it as foldable as one anywhere else.
             if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
@@ -154,22 +191,6 @@ impl Collector<'_> {
                     .arguments
                     .iter()
                     .for_each(|argument| self.expression(argument));
-            }
-        }
-        for method in instance.methods() {
-            self.method(method);
-        }
-        for nested in instance.nested_classes() {
-            self.class(nested);
-        }
-        if let Some(class_side) = &class.class_side {
-            self.bracketed(
-                class_side.delimiters,
-                class_side.span.end,
-                &self.body_placeholder(),
-            );
-            for method in class_side.methods() {
-                self.method(method);
             }
         }
     }
@@ -282,9 +303,14 @@ impl Collector<'_> {
 
     fn expression(&mut self, expression: &ast::Expression) {
         match &expression.kind {
-            ast::ExpressionKind::Identifier(_)
-            | ast::ExpressionKind::Literal(_)
-            | ast::ExpressionKind::ObjectLiteral(_) => {}
+            ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+            // Folding is syntactic: an object literal's class body folds as
+            // a class's does, though the resolver leaves the construct a
+            // gap (`r[syntax.gap.object-literal]`).
+            ast::ExpressionKind::ObjectLiteral(literal) => {
+                self.sides(&literal.body, literal.class_side.as_ref(), literal.span.end);
+                self.clauses(literal.superclass.as_ref(), &literal.mixin_applications);
+            }
             ast::ExpressionKind::Interpolation(interpolation) => {
                 interpolation
                     .expressions()
@@ -536,6 +562,47 @@ mod tests {
                 fold(9, 11, "|...|"),
                 fold(14, 18, "{...}"),
                 fold(15, 17, " {...}"),
+            ]
+        );
+    }
+
+    /// An object literal's class body folds as a class's does: the
+    /// whole, its members, its class side and its methods' bodies.
+    // spec: syntax.next.object-literal
+    // spec: syntax.gap.object-literal
+    #[test]
+    fn an_object_literals_body_folds_as_a_classs() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+              method make {
+                return object extends Object {
+                  |
+                    first.
+                  |
+                } {
+                  method run {
+                    return first
+                  }
+                } : {
+                  method build {
+                    return self new
+                  }
+                }
+              }
+            }
+        "};
+        assert_eq!(
+            lines_of(text),
+            [
+                fold(1, 17, "{...}"),
+                fold(2, 16, " {...}"),
+                fold(3, 15, "{...}"),
+                fold(4, 6, "|...|"),
+                fold(7, 10, "{..."),
+                fold(8, 10, " {...}"),
+                fold(11, 15, "{...}"),
+                fold(12, 14, " {...}"),
             ]
         );
     }

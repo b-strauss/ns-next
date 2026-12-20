@@ -598,11 +598,13 @@ the `method` before a method's pattern, the `->` before a return type
 and the `return` that begins a return statement
 (`r[syntax.next.unreserved-word]`).
 The same word as a name -- a method `class` or `method`, a factory
-`extends` before a `{`, a clause's unary message `with` -- stands at none
-of those places and keeps a name's colour. An object literal's names stay
-uncoloured: the resolver leaves the construct unresolved, a gap
-(`r[syntax.gap.object-literal]`). An interpolation's expression is code,
-coloured as any other.
+`extends` before a `{`, a clause's unary message `with`, a slot `with`, a
+send `extends` -- stands at none of those places and keeps a name's
+colour. Inside an object literal only the names stay uncoloured, since
+colouring a name needs its binding and the resolver leaves the construct
+unresolved, a gap (`r[syntax.gap.object-literal]`); its words are
+coloured, and its body folds ("Folding"). An interpolation's expression
+is code, coloured as any other.
 A keyword message's span starts at its receiver, so the receiver's span is
 excluded when the selector's tokens are found.
 
@@ -704,7 +706,10 @@ it folds:
 - **NewspeakNext** folds the same constructs between its own brackets --
   a class, its sides and a method's body between braces, a closure between
   braces -- and collapses each to them, `{...}`, `{:x | ...}`; a closure in
-  a clause's parenthesized receiver folds as one anywhere else.
+  a clause's parenthesized receiver folds as one anywhere else. Folding is
+  syntactic, so an object literal's class body, its members, its class
+  side and its methods' bodies fold as a class's do, though the resolver
+  leaves the construct a gap.
 - Positions are a line and a UTF-16 character at each end, through the line
   index; the ranges are ordered by start, an enclosing one before those
   inside it.
@@ -1210,8 +1215,8 @@ never following a sign there either, and its own spelling of the number
 meant: a prefixed number after a sign, `-0x1F`, one token
 (`r[lex.next.number.prefix]`), which gets no warning. So the fix writes
 that spelling where the radix has a prefix -- 16, 8 or 2: `-0x1F`, and
-`- 0x1F` where an operand ends just before -- and the radix number's own
-elsewhere, `36r-Z`. Its radix and digits may hold the separators
+`- 0x1F` where an operand ends just before, never after `return`, which
+begins a statement -- and the radix number's own elsewhere, `36r-Z`. Its radix and digits may hold the separators
 `r[lex.next.number.separator]` allows, one `_` between two digits, and
 the fix keeps the digits', `-16rF_F` written `-0xF_F` and `-3_6rZ`
 written `3_6r-Z`.
