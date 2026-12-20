@@ -2188,3 +2188,133 @@ fn a_newspeaknext_return_prints_as_written() {
         }
     "});
 }
+
+/// NewspeakNext's literals print exactly as written (rule 18): an escape
+/// stays an escape, a raw string keeps its `r` and its `#`s, a quoted
+/// symbol its quotes, a number its separators and its base prefix, and a
+/// multi-line string -- raw or not, a continuation among its lines --
+/// keeps every line where it stood, so that its closing line's
+/// indentation, which the lexer takes from every line, still gives the
+/// value it gave, whether its statement stays or moves.
+// spec: lex.next.string.escape
+// spec: lex.next.string.raw
+// spec: lex.next.string.raw.multi-line
+// spec: lex.next.string.multi-line
+// spec: lex.next.string.indentation
+// spec: lex.next.string.continuation
+// spec: lex.next.symbol.quoted
+// spec: lex.next.number.separator
+// spec: lex.next.number.prefix
+#[test]
+fn newspeaknext_literals_print_as_written() {
+    prints_as_written(indoc! {r###"
+        NewspeakNext
+        class A {} {
+          method strings {
+            return [
+              'it\'s\n\t\u{41}'.
+              "say \"hi\"".
+              r'C:\temp'.
+              r#"say "hi""#.
+              r##"a"#b"##.
+              #'a b'.
+              #"c d".
+              #foo:bar:.
+            ].
+          }
+
+          method numbers {
+            return [1_000. 0x1F. 0o17. 0b1010. 16r1F. 1.5e10. 1_0.2_5].
+          }
+
+          method lines {
+            return """
+            first line \
+            continued
+              indented
+            """.
+          }
+
+          method raw {
+            return r#"""
+            raw \n "here"
+            """#.
+          }
+        }
+    "###});
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { method m: x { x at: 1 put: """
+              text
+                more
+              """. return r"""
+              \(x)
+              """ } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              method m: x {
+                x at: 1 put: """
+              text
+                more
+              """.
+                return r"""
+              \(x)
+              """.
+              }
+            }
+        "#},
+    );
+}
+
+/// An object literal, which `parse` refuses as a gap and the editor's
+/// tree holds, prints as `object`, its clauses as a class header's and its
+/// class body, its sides in braces.
+// spec: syntax.next.object-literal
+// spec: syntax.gap.object-literal
+#[test]
+fn an_object_literal_in_the_editors_tree_prints_as_a_class_after_its_name() {
+    let source = indoc! {"
+        NewspeakNext
+        class A {} {
+          method m {
+            return object extends Base new with Mixin {
+              | count = 0. |
+            } {
+              method count {
+                return count.
+              }
+            }.
+          }
+        }
+    "};
+    let parsed = ns_syntax::parse_for_editor(source);
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "syntax.gap.object-literal"),
+        "{:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(
+        ns_syntax::print_module(&parsed.module, LineEnding::LineFeed),
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m {
+                return object extends Base new with Mixin {
+                  |
+                    count = 0.
+                  |
+                } {
+                  method count {
+                    return count.
+                  }
+                }.
+              }
+            }
+        "}
+    );
+}

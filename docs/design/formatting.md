@@ -399,9 +399,18 @@ asks for nothing to be decided (a long line left long).
     out as any expression is (`r[syntax.next.interpolation]`); a parenthesized
     receiver's expression in its parentheses, one space before the
     class's name (`r[syntax.next.inheritance-clause.parenthesized]`);
-    and an object literal, which `parse` refuses but the editor's tree
+    an object literal, which `parse` refuses but the editor's tree
     holds, as `object`, its clauses as a class header's and its class
-    body (`r[syntax.next.object-literal]`). A rule that names
+    body (`r[syntax.next.object-literal]`); and every literal as rule 18
+    writes it -- an escape an escape, a raw string with its `r` and its
+    `#`s, a quoted symbol in its quotes, a number with its `_` and its
+    base prefix -- a multi-line string, raw or not, keeping each of its
+    lines where it stood, so that the indentation its closing line takes
+    from every line gives the value it gave wherever the statement
+    moves (`r[lex.next.string.escape]`, `r[lex.next.string.raw]`,
+    `r[lex.next.string.indentation]`, `r[lex.next.number.prefix]`). An
+    empty slot section, `| |` or `|| ||`, and a tuple's last `.` are left
+    out, as rule 5 and rule 17 leave them out of Newspeak3's. A rule that names
     `(`, `[` or `{` names the bracket in that role, and a method's
     opened-up body opens at the end of its header's line,
     `method foo {`.
@@ -608,12 +617,17 @@ permissions and replaces a symlink with a file.
   `a_deeply_nested_document_lays_out_and_drops_on_a_small_stack`.
 - **Idempotent.** Formatting a formatted source changes nothing:
   `formatting_is_idempotent`, over every source in `corpus/modules`,
-  `goldens`, `benchmarks` and the core library (more than 590).
+  `goldens`, `benchmarks` and the core library (more than 590), and
+  `formatting_a_newspeak_next_module_is_idempotent`, over every
+  NewspeakNext module `parse` accepts among the goldens, the formal
+  model's fixtures and the analyzer's syntax fixtures.
 - **Preserving.** The formatted source parses to the same tree as the
   original, compared by `Module::without_positions` (spans, a block
   comment's column and each comment's `Placement` erased, since they are
   layout; anchors compared; an empty part read as absent):
-  `formatting_preserves_the_module` over the same sources, and
+  `formatting_preserves_the_module` over the same sources,
+  `formatting_preserves_a_newspeak_next_module` over the NewspeakNext
+  ones -- a string's spelling, `text`, among what is compared -- and
   `comments_everywhere_keep_their_owners` over sources with comments
   around and inside every kind of node, in every placement.
 - **Deterministic.** The output depends on the tree and the line ending

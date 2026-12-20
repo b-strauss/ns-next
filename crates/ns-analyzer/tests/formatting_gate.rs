@@ -18,9 +18,13 @@ fn every_repository_source_is_formatted() {
         files.len()
     );
     let mut unformatted = Vec::new();
+    let mut newspeak_next = 0;
     for file in &files {
         let source = std::fs::read_to_string(file).expect("a readable source");
         let name = relative_name(&root, file);
+        if ns_syntax::lexer::dialect_of(&source) == ns_syntax::ast::Dialect::NewspeakNext {
+            newspeak_next += 1;
+        }
         match ns_syntax::format(&source) {
             Ok(formatted) if formatted == source => {}
             Ok(formatted) => unformatted.push(format!(
@@ -30,6 +34,13 @@ fn every_repository_source_is_formatted() {
             Err(_) => unformatted.push(format!("{name}: does not parse")),
         }
     }
+    // Both dialects are held alike: NewspeakNext's goldens stand under
+    // `goldens/` with the others, and a walk that missed them would hold
+    // Newspeak3's layout alone.
+    assert!(
+        newspeak_next >= 20,
+        "the gate found only {newspeak_next} NewspeakNext sources"
+    );
     // Run at the root, `fmt` would rewrite `corpus/` and `prior-art/` too.
     assert!(
         unformatted.is_empty(),

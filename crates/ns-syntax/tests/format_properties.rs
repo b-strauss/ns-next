@@ -98,6 +98,96 @@ fn formatting_preserves_the_module() {
     }
 }
 
+/// Every NewspeakNext module of the repository that `parse` accepts: the
+/// goldens, which `all_sources` holds too, and the formal model's fixtures
+/// and the analyzer's syntax fixtures, which hold the dialect's corners --
+/// escapes, raw and multi-line strings, interpolations, numbers, bars,
+/// headers -- written by hand and formatted by no one. A refused fixture
+/// is skipped: it pins a refusal, not a module the printer reads.
+fn newspeak_next_sources() -> Vec<(PathBuf, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for directory in [
+        "goldens",
+        "formal-model/fixtures/syntax/modules",
+        "formal-model/fixtures/lexical",
+        "crates/ns-analyzer/tests/fixtures/syntax",
+    ] {
+        collect(&root.join(directory), &mut files);
+    }
+    files.sort();
+    let sources: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .filter_map(|path| {
+            let source = std::fs::read_to_string(&path).expect("a readable source");
+            let accepted = ns_syntax::lexer::dialect_of(&source)
+                == ns_syntax::ast::Dialect::NewspeakNext
+                && ns_syntax::parse(&source).is_ok();
+            accepted.then_some((path, source))
+        })
+        .collect();
+    let goldens = sources
+        .iter()
+        .filter(|(path, _)| path.components().any(|part| part.as_os_str() == "goldens"))
+        .count();
+    assert!(goldens >= 20, "found only {goldens} NewspeakNext goldens");
+    assert!(
+        sources.len() >= 70,
+        "found only {} NewspeakNext sources",
+        sources.len()
+    );
+    sources
+}
+
+/// NewspeakNext's modules are fixed points after one format, as
+/// Newspeak3's are, their strings, interpolations and brackets included.
+// spec: syntax.next.class-body
+// spec: syntax.next.method
+// spec: syntax.next.interpolation
+// spec: lex.next.string.interpolation
+#[test]
+fn formatting_a_newspeak_next_module_is_idempotent() {
+    for (path, source) in newspeak_next_sources() {
+        let once = ns_syntax::format(&source)
+            .unwrap_or_else(|diagnostics| panic!("{} formats: {diagnostics:?}", path.display()));
+        let twice = ns_syntax::format(&once)
+            .unwrap_or_else(|diagnostics| panic!("{} reparses: {diagnostics:?}", path.display()));
+        assert!(
+            once == twice,
+            "{} is not a fixed point after one format:\n{}",
+            path.display(),
+            first_difference(&once, &twice)
+        );
+    }
+}
+
+/// A formatted NewspeakNext module says what it said: a string keeps its
+/// value and its form -- an escape stays an escape, a raw or multi-line
+/// string stays one -- and the dialect stays NewspeakNext.
+// spec: syntax.next.class-body
+// spec: syntax.next.interpolation
+// spec: lex.next.string.escape
+// spec: lex.next.string.raw
+// spec: lex.next.string.multi-line
+#[test]
+fn formatting_preserves_a_newspeak_next_module() {
+    for (path, source) in newspeak_next_sources() {
+        let before = ns_syntax::parse(&source).expect("accepted above");
+        let formatted = ns_syntax::format(&source)
+            .unwrap_or_else(|diagnostics| panic!("{} formats: {diagnostics:?}", path.display()));
+        let after = ns_syntax::parse(&formatted)
+            .unwrap_or_else(|diagnostics| panic!("{} reparses: {diagnostics:?}", path.display()));
+        let before = before.without_positions();
+        let after = after.without_positions();
+        assert!(
+            before == after,
+            "{} says something else after formatting:\n{}",
+            path.display(),
+            first_difference(&format!("{before:#?}"), &format!("{after:#?}"))
+        );
+    }
+}
+
 /// Comments where the repository's sources have none: around and inside
 /// every kind of node, in every placement, each source kept and a fixed
 /// point after one format.
