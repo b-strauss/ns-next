@@ -1,5 +1,5 @@
 ---
-title: "Editor recovery can describe one token two ways at one span"
+title: "`parse` can describe one token two ways at one span"
 kind: bug
 areas: [syntax]
 priority: P2

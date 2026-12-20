@@ -101,8 +101,8 @@ productive ([issue
 423](../issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md)),
 the printer's round trip ([issue
 424](../issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md)),
-and the later layers, which follow NewspeakNext's syntax: the static semantics ([issue
-425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
+and the later layers, which follow NewspeakNext's syntax: the static semantics
+([issue 425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
 the dynamic semantics as a reference interpreter ([issue
 426](../issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md)),
 the runtime's algorithms ([issue
@@ -595,11 +595,11 @@ production it reaches reads by `Matches` as by `PlainMatches`, `Matches`
 without the capture's and the reference's constructors
 (`matches_iff_plainMatches`), which every production but the raw
 strings' is (`withoutCaptures_closed`,
-`production_matches_iff_plainMatches`). The raw strings' productions are then printed and proved
-as every other is (`rawString_matches`, `rawMultiLineString_matches`),
-the capture read as the count of `#`s the relations name; an infinite
-family of productions, one for each count, and prose beside a
-production, which the model would print but not prove, were weighed.
+`production_matches_iff_plainMatches`). The raw strings' productions are then
+printed and proved as every other is (`rawString_matches`,
+`rawMultiLineString_matches`), the capture read as the count of `#`s the
+relations name; an infinite family of productions, one for each count, and prose
+beside a production, which the model would print but not prove, were weighed.
 Options weighed: the relations derived from
 the data, which would restate the lexer's proofs over the data's
 meaning for no gain the equivalences do not give; and the productions
@@ -959,13 +959,13 @@ named by the declarations that state it in a `-- spec:` line, about
   45): `CharacterExpression`, the lexical chapter's notation -- a
   spelling, a range, any character, a class the prose defines, a
   production by its name, a sequence, an ordered choice, `*`, `+`, `?`,
-  `!`, `&`, and a capture and its reference (decision 45) --, `production`, each of the chapter's productions as a
-  value of it, by `LexicalName`, and `Matches`, its meaning, the
-  parsing expression grammar's over a text's characters, proved to have
-  one outcome at a position (`Matches.deterministic`); each production
-  read by it is proved equal to the relation of `Segmentation.lean`
-  that states its rule -- `identifier_matches`, `keyword_matches`,
-  `setterKeyword_matches`, `lineComment_matches`,
+  `!`, `&`, and a capture and its reference (decision 45) --, `production`, each
+  of the chapter's productions as a value of it, by `LexicalName`, and
+  `Matches`, its meaning, the parsing expression grammar's over a text's
+  characters, proved to have one outcome at a position
+  (`Matches.deterministic`); each production read by it is proved equal to the
+  relation of `Segmentation.lean` that states its rule -- `identifier_matches`,
+  `keyword_matches`, `setterKeyword_matches`, `lineComment_matches`,
   `blockComment_matches`, `metadataComment_matches`,
   `symbolSelector_matches`, `binarySelector_matches`,
   `decimalNumber_matches`, `radixNumber_matches`,
@@ -1320,9 +1320,9 @@ inheritance clause or one whose receiver is an expression in
 parentheses (`r[syntax.next.inheritance-clause.parenthesized]`).
 `receiverClause` stands apart from `inheritanceClause`, which
 Newspeak3's productions read, because the class-side lemma reads the
-first shapes of both dialects as one table (`relationLookahead`): a clause that may begin with `(`
-in `inheritanceClause` would begin as Newspeak3's class body does after
-a class header's `=`, and the check of that choice would no longer be
+first shapes of both dialects as one table (`relationLookahead`): a clause that
+may begin with `(` in `inheritanceClause` would begin as Newspeak3's class body
+does after a class header's `=`, and the check of that choice would no longer be
 settled by the first token. `Derives` has one constructor for every
 alternative of every production, in the book's order, holding in both
 dialects or, where a dialect has an alternative of its own, in that
@@ -2148,10 +2148,10 @@ a dialect, which the follow and the site checks read, since NewspeakNext's
 `return` begins no expression while Newspeak3's name `return` may, and
 `relationFollow`, what each may leave in a dialect, all computed once
 and checked closed by the kernel
-(`derives_accounted`, `dialect_derives_accounted`, `follows_accounted`); a shape is a token's kind,
-an identifier or a binary selector the grammar names by its text counted
-apart (`Grammar/Shapes.lean`), and a name that is not reserved has no
-reserved word's shape (`terminalStarts`), so that the first token
+(`derives_accounted`, `dialect_derives_accounted`, `follows_accounted`); a shape
+is a token's kind, an identifier or a binary selector the grammar names by its
+text counted apart (`Grammar/Shapes.lean`), and a name that is not reserved has
+no reserved word's shape (`terminalStarts`), so that the first token
 tells it from `self`, `super`, `outer` and the literal words.
 `Grammar/Starts.lean` bounds the PEG the same way: by the first token,
 where an expression fails, reads nothing or throws (`Evaluates.obeys`),
@@ -2404,13 +2404,13 @@ stand wherever they derive (`Derives.stands`).
 
 **The literal tables.** The kernel checks the tables the analyses
 read -- `relationLookahead`, `dialectLookahead`'s and `relationFollow`'s
-table for each dialect and `grammarStarts` -- as literals, far faster than it would run the iterations that find them,
-and checks each table closed, which keeps it sound whatever it holds.
-`Grammar/Tables.lean` computes the least solution each literal must be,
-by the same iterations in Lean's interpreter, and holds every literal to
-it with `#guard`, so that a grammar change that leaves a table sound but
-no longer the least fails the build, naming the table; its last check
-then fails with the computed tables as the Lean source of the literals,
+table for each dialect and `grammarStarts` -- as literals, far faster than it
+would run the iterations that find them, and checks each table closed, which
+keeps it sound whatever it holds. `Grammar/Tables.lean` computes the least
+solution each literal must be, by the same iterations in Lean's interpreter, and
+holds every literal to it with `#guard`, so that a grammar change that leaves a
+table sound but no longer the least fails the build, naming the table; its last
+check then fails with the computed tables as the Lean source of the literals,
 which replaces them. No proof depends on the iterations.
 `FirstAlternativeExcluded` is answered at every evaluation ("The
 negative premises answered", "The class-side lemma").
@@ -2671,13 +2671,13 @@ quote, a `\` its own, a quote that fewer `#` follow inside, the empty
 ones, multi-line ones with a line feed, a carriage return and a line
 feed together and no line, a `\` and a `"""` inside -- which it reads
 as the identifier `r` before a string (`catalogueOf`), the identifier
-`r` of the catalogue followed by no quote and no `#`; the catalogue holds every kind of token the book names, every punctuation
-token, the reserved words and the words with tokens of their own, the
-words the grammar reads by their text and the language ids of both
-dialects, which the generated programs print, whitespace of each of the
-book's five characters, a carriage return and a line feed together among
-them, block, nested, metadata and line comments, characters outside
-ASCII of two, three and four bytes in strings and comments, and the near
+`r` of the catalogue followed by no quote and no `#`; the catalogue holds every
+kind of token the book names, every punctuation token, the reserved words and
+the words with tokens of their own, the words the grammar reads by their text
+and the language ids of both dialects, which the generated programs print,
+whitespace of each of the book's five characters, a carriage return and a line
+feed together among them, block, nested, metadata and line comments, characters
+outside ASCII of two, three and four bytes in strings and comments, and the near
 ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, in Newspeak3 `|||` as
 `||` and `|`, `#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each
 atom states by a
@@ -2723,8 +2723,8 @@ characters, one for each class the lexical rules tell apart
 `9`, `0`, `r`, `e`, `_`, `:`, `=`, `-`, `+`, `<`, `>`, `|`, `/`, `*`,
 `(`, `)`, `'`, `"`, `#`, `.`, a space, a line feed and `é`, and for
 NewspeakNext the base prefixes' `x`, `o` and `b` and the `\` of an
-escape besides (`reducedAlphabetOf`), 31. The gate draws 10,000 random texts of each
-dialect from a seed fresh at every run, which its log prints and
+escape besides (`reducedAlphabetOf`), 31. The gate draws 10,000 random texts of
+each dialect from a seed fresh at every run, which its log prints and
 `NS_NEXT_LEXICAL_SEED` repeats, writes every Newspeak3 text of up to
 four characters -- 631,881 files with the near misses, into
 `target/formal-model/generated/newspeak3/` -- and every NewspeakNext
@@ -2819,11 +2819,11 @@ factors, inference expressions and interpolated strings, and in
 NewspeakNext's own braces and brackets its nested classes, closures,
 tuples, block types and tuple types -- at the deepest nesting the limit
 allows and a level deeper, a NewspeakNext interpolation nested 10,000
-deep, which both parsers refuse at its 129th level, and a mebibyte each of four texts that split a token again and
-again: statements closing two patterns with one `>>`, methods whose
-annotation's `>` touches their `=`, blocks whose `||` ends their
-parameters and opens their temporaries, and subtractions of a negative
-number ([frontend.md](frontend.md), "Splitting a token"), and four
+deep, which both parsers refuse at its 129th level, and a mebibyte each of four
+texts that split a token again and again: statements closing two patterns with
+one `>>`, methods whose annotation's `>` touches their `=`, blocks whose `||`
+ends their parameters and opens their temporaries, and subtractions of a
+negative number ([frontend.md](frontend.md), "Splitting a token"), and four
 number literals of a mebibyte of digits each, a decimal integer, a
 decimal float, a radix-36 integer and a radix-7 float, which the
 runtime's reader reads into the dump and the model reads from the
@@ -2918,15 +2918,15 @@ modifier or another name as the language id, in place of the program's
 own or before its first token --, an interpolation left open, its
 string's last tail deleted or, in a program with none, a head put before
 a token, and an interpolation's `)` dropped, a middle's or a tail's or,
-in a program with neither, a `)` token deleted. No program the walk draws is so headed:
-such an id selects no dialect, and the text is refused
+in a program with neither, a `)` token deleted. No program the walk draws is so
+headed: such an id selects no dialect, and the text is refused
 (`r[syntax.language-id.unknown]`), so the headers stand among the near
 misses, beside the fixtures that pin each. And every sequence of up to
 three tokens over a reduced alphabet of 46, each token justified in
 its comment (`tokenAlphabet`) -- a name, the pseudo-variables, `lazy`,
 `_`, `where`, NewspeakNext's contextual words `extends`, `with`,
-`object`, `satisfies` and `method`, its reserved `return`, `class` and an access word,
-a keyword and a setter keyword, the literals, the binary selectors and
+`object`, `satisfies` and `method`, its reserved `return`, `class` and an access
+word, a keyword and a setter keyword, the literals, the binary selectors and
 the punctuation that is one (`-` for the sign, `->` for NewspeakNext's
 return type, `<`, `>`, `|` and `||` for the two splits),
 the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` -- one for each class
@@ -3025,6 +3025,10 @@ message pattern wherever its header reaches a class body, which refuses
 message pattern speculatively and keeps the reading each declaration
 takes by its position, so that a nest of such declarations is not read
 both ways again at every level ([frontend.md](frontend.md), "Grammar").
+
+Open: [issue 441](../issues/0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md),
+the differential runs do not hold the runner's file count to the names
+handed in.
 
 ## The book
 

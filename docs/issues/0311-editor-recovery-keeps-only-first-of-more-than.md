@@ -1,5 +1,5 @@
 ---
-title: "Editor recovery keeps only the first of more than 128 consecutive unclosed methods"
+title: "`parse`'s diagnostics stop at the depth limit in a run of more than 128 unclosed methods"
 kind: bug
 areas: [syntax]
 priority: P2

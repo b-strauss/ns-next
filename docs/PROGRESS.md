@@ -10100,7 +10100,11 @@ Branch `feature/newspeaknext-syntax`. It closed
   language server reparsing only the members an edit touched
   ([frontend.md](design/frontend.md), "Recovery";
   [editor-support.md](design/editor-support.md), "Incremental
-  recovery").
+  recovery"); `ns-next-analyzer bench-parse`, which times the lexer,
+  `parse` and `parse_for_editor` over fixed sets of correct files, and
+  with `--per-file` each file on its own, so that a change's cost is
+  found in the file it slowed ([frontend.md](design/frontend.md),
+  "Benchmarks").
 - **The meaning**: `Object>>asString`; an interpolated string run as
   the sends `'h' , e asString , 't'`
   ([compiler.md](design/compiler.md), "Interpolation"); a parenthesized

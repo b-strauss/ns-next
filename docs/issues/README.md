@@ -149,10 +149,10 @@ copy.
 | [306](0306-instance-of-program-subclass-of-string-passes-string.md) | An instance of a program's subclass of `String` passes the String checks it then fails | bug | library | P2 |
 | [307](0307-hash-that-answers-no-integer-surfaces-as-does.md) | A `hash` that answers no Integer surfaces as "does not understand `#\\`" from a `Map` or a `Set` | bug | library | P2 |
 | [310](0310-ns-root-declaring-packageusing-is-refused-with-message.md) | A `.ns` root declaring `packageUsing:` is refused with the message meant for a factory that takes the platform | bug | tooling | P2 |
-| [311](0311-editor-recovery-keeps-only-first-of-more-than.md) | Editor recovery keeps only the first of more than 128 consecutive unclosed methods | bug | syntax | P2 |
-| [312](0312-editor-recovery-work-budget-is-the-whole-parse.md) | Editor recovery's work budget is the whole parse's | bug | syntax | P2 |
+| [311](0311-editor-recovery-keeps-only-first-of-more-than.md) | `parse`'s diagnostics stop at the depth limit in a run of more than 128 unclosed methods | bug | syntax | P2 |
+| [312](0312-editor-recovery-work-budget-is-the-whole-parse.md) | `parse`'s recovery work budget is the whole parse's | bug | syntax | P2 |
 | [313](0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) | Editor recovery gives two diagnostics for the one missing `=` of `class Module () (` | bug | syntax | P2 |
-| [314](0314-editor-recovery-can-describe-one-token-two-ways.md) | Editor recovery can describe one token two ways at one span | bug | syntax | P2 |
+| [314](0314-editor-recovery-can-describe-one-token-two-ways.md) | `parse` can describe one token two ways at one span | bug | syntax | P2 |
 | [315](0315-plugin-structure-view-keeps-stale-tree-after-timeout.md) | The plugin's structure view keeps a stale tree after a timeout and sends duplicate requests | bug | plugin | P2 |
 | [316](0316-core-library-breakable-lines-need-analyzer-and-ns.md) | The core library's breakable lines need the analyzer and `ns-next` to be one build | bug | analyzer, plugin | P2 |
 | [317](0317-project-plugin-once-took-for-newspeak-project-keeps.md) | A project the plugin once took for a Newspeak project keeps its core library | bug | plugin | P2 |
@@ -196,6 +196,9 @@ copy.
 | [427](0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md) | The runtime's algorithms are proved by no formal model | enhancement | compiler, interpreter, jit, tooling | P2 |
 | [428](0428-no-checker-of-the-optional-types-is-proved-sound.md) | No checker of the optional types is proved sound | enhancement | compiler, tooling | P2 |
 | [438](0438-a-newspeaknext-class-bodys-layout-is-not-decided.md) | A NewspeakNext class body's layout is not decided | design-question | syntax | P2 |
+| [439](0439-an-install-in-a-creations-clause-leaves-the-nested-class-unobtainable.md) | An install that migrates the enclosing object inside a creation's clause leaves the nested class unobtainable | bug | interpreter, library | P2 |
+| [440](0440-the-formatter-moves-a-comment-beside-a-selector-with-type-arguments-again.md) | The formatter moves a comment beside a selector with type arguments again on a second pass | bug | syntax | P2 |
+| [441](0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md) | The differential runs do not hold the runner's file count to the names handed in | missing-test | tooling | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
@@ -444,4 +447,5 @@ copy.
 | [435](0435-optimized-code-builds-an-array-literal-through-a-frame-node.md) | Optimized code builds an array literal through a frame node, with no node of its own | performance | jit | P3 |
 | [436](0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md) | Optimized code loads a String, Symbol, `LargeInteger` or boxed `Float` literal through a frame node | performance | jit | P3 |
 | [437](0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md) | The editor does not warn of a factory parameter's name read in a superclass or mixin clause | enhancement | analyzer | P3 |
+| [442](0442-printing-diagnostics-is-quadratic-in-their-number.md) | Printing diagnostics is quadratic in their number | performance | tooling | P3 |
 <!-- end index -->

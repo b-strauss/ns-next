@@ -1629,6 +1629,9 @@ no test pins a debugger evaluation at the install's collection
 safepoint;
 [issue 405](../issues/0405-no-test-installs-from-inside-a-clause-of.md),
 no test installs from inside a clause of a creation in progress;
+[issue 439](../issues/0439-an-install-in-a-creations-clause-leaves-the-nested-class-unobtainable.md),
+an install that migrates the enclosing object inside a creation's clause
+leaves the nested class unobtainable;
 [issue 406](../issues/0406-no-test-re-parents-a-class-onto-or.md),
 no test re-parents a class onto or off a builtin with a native
 representation.

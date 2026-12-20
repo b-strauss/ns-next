@@ -380,8 +380,8 @@ asks for nothing to be decided (a long line left long).
     access modifier and a space after it, and a return type after one
     space, ` -> `, where rule 9 writes `^<Type>`
     (`r[syntax.next.return-type]`); a return written `return ` and its
-    expression where Newspeak3 writes `^` (`r[syntax.next.return]`); a class header
-    without `=`, `extends` where Newspeak3 writes `=` before the
+    expression where Newspeak3 writes `^` (`r[syntax.next.return]`); a class
+    header without `=`, `extends` where Newspeak3 writes `=` before the
     superclass clause and `with` where it writes `<:`, a class with no
     superclass clause written without either, and a header broken as
     rule 3 breaks Newspeak3's, and a body-less application as rule 24

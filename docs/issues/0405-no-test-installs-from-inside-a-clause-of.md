@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-27
 origin: "2026-11-27, the complete install (`liveness-and-reflection.md`, \"Its limits\")"
-related: [186, 406]
+related: [186, 406, 439]
 ---
 
 ### What to do

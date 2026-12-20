@@ -1,5 +1,5 @@
 ---
-title: "Editor recovery's work budget is the whole parse's"
+title: "`parse`'s recovery work budget is the whole parse's"
 kind: bug
 areas: [syntax]
 priority: P2
