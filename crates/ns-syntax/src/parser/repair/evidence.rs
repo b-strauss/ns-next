@@ -615,9 +615,7 @@ impl Pass<'_> {
         self.top_mut().class = Some(super::skeleton::Pending {
             state: super::skeleton::ClassState::AwaitInstanceSide,
             top_level,
-            equals: 0,
-            patterns: super::skeleton::ClausePatterns::default(),
-            head: super::skeleton::ClassHead::default(),
+            reader: None,
         });
     }
 
@@ -890,16 +888,12 @@ impl Pass<'_> {
                 }
             }
         };
-        let head = self
-            .heads
-            .class_head(name, &self.free_closers, &mut self.steps);
+        let reader = self.new_reader(name);
         self.top_mut().code_class = Some(CodeClass {
             pending: super::skeleton::Pending {
                 state: super::skeleton::ClassState::Head,
                 top_level: false,
-                equals: 0,
-                patterns: super::skeleton::ClausePatterns::default(),
-                head,
+                reader: Some(reader),
             },
             start,
             phase: CodeClassPhase::Head,

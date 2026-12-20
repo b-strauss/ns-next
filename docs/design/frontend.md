@@ -1382,7 +1382,7 @@ finds an error, counted by the entry's own `editor_read` -- over every
 single deletion of a closer or a `.` in every module of
 the goldens and the corpus and over the adversarial shapes on which
 `the_pass_is_linear` holds R's own steps, 130,160 texts: at most 7.50
-steps per token on a shape and 7.14 on a deletion, below
+steps per token on a shape and 6.92 on a deletion, below
 `EDITOR_STEPS_PER_TOKEN`, the measured maximum rounded up to a power of
 two. It takes a minute without debug assertions, so it runs in the
 nextest profile `release-checks` (`.config/nextest.toml`), which
@@ -1475,15 +1475,31 @@ inside a member are the parser's.
   begins -- a literal, a setter keyword, a `^` but before a return type
   and its `=`, NewspeakNext's `return` -- gets a synthetic body opener. A
   lazy slot's prefix and `::=` end a lazy slot that lost its `.`.
-- *The skeleton* (rule 3, §6). A header's opener is the first opener of
-  the body bracket after the class head outside every group opened since
-  `class`, none inside its factory's pattern; in its superclass clause a
-  `<` where an operand is expected opens a pattern literal and a `>`
-  closes one, and every other `<` and `>` is an operator, as is a
-  binary operator after the `<-:` of an asynchronous message, a group
-  after an operator or a keyword its argument (`ClausePatterns`). The
-  module's class's groups are found by one walk over the module's level
-  before the pass, which reads the class's head so. After the header's
+- *The skeleton* (rule 3, §6). A class's head has one reader,
+  `ClassReader`, which the walk that finds the module's class's groups,
+  the pass at a member level and a code group's class take: each hands
+  it the head's tokens and groups as it passes them -- a closer the pass
+  drops none, a group the text never closes where rule 1 closes it --
+  and asks it at a body bracket's opener, so that it reads a head as its
+  consumer sees it; a head's parts are decided once
+  (`Heads::class_head`), and the pass reads the module's class's head
+  only where the walk found no groups. A header's opener is the first
+  opener of the body bracket after the class head outside every group
+  opened since `class`, none inside its factory's pattern, where clause
+  included; in its superclass clause a `<` where an operand is expected
+  opens a pattern literal and a `>` closes one, and every other `<` and
+  `>` is an operator, as is a `|`, a `||` or an `=` after an operand or
+  after the `<-:` of an asynchronous message (`ClausePatterns`). A group
+  after an operator, a keyword, a `<-:` or a binary selector that closed
+  no pattern literal is the clause's argument, one after a `:` a class
+  side's or a block's, a NewspeakNext object
+  literal where an operand is expected holds its own groups, its clause
+  read as a class's, and every other group is the header: on refused
+  text a stray token before it leaves it the header. Newspeak3's group
+  right after the class's `=` is its header but where a binary factory's
+  `=` came first and a third group follows. The module's class's groups
+  are found by one walk over the module's level before the pass, counted
+  from the header on. After the header's
   closer comes the instance side; after a side's, a class side's `:` and
   opener, the end of input, or for a nested class the enclosing side's
   closer or a member's head. A `:` and an

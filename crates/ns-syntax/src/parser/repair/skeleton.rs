@@ -54,18 +54,14 @@ pub(super) struct Pending {
     /// Whether the class is the module's, at the module level: nothing may
     /// follow it but its class side and the end of the input.
     pub(super) top_level: bool,
-    /// How many `=` the member level read since the class's head.
-    pub(super) equals: u8,
-    /// The pattern literals of the class's clauses, over the output.
-    pub(super) patterns: ClausePatterns,
-    /// The parts of the class's head (`ClassHead`) while its state is
-    /// `ClassState::Head`.
-    pub(super) head: ClassHead,
+    /// The reader of the class's head in the pass's table
+    /// (`ClassReader`), while its state is `ClassState::Head` and the class
+    /// is not the module's one whose groups `RootGroups::find` found.
+    pub(super) reader: Option<usize>,
 }
 
 /// How a class's superclass clause and mixin applications read `<` and
-/// `>` -- the one reading of both the pass and the module's groups
-/// (`RootGroups::find`), each over its own positions: a `<` where an
+/// `>`, for `ClassReader`: a `<` where an
 /// operand is expected -- not after one, nor after the `<-:` that begins
 /// an asynchronous message -- opens a pattern literal, `<_>`, and a `>`,
 /// or Newspeak3's leading `>`s of a binary selector, closes the ones open
@@ -157,6 +153,341 @@ pub(super) struct ClassHead {
     pub(super) clause: Option<usize>,
 }
 
+/// The one reader of a class's head, which the module's groups
+/// (`RootGroups::find`), the pass at a member level and a code group's
+/// class take: each hands it the head's tokens and groups as it passes
+/// them, so that it reads the head as they see it, and asks it whether
+/// a group of the body bracket opens the header.
+///
+/// No group inside the factory's pattern, where clause included, is the
+/// header. In the clause a `<` where an operand is expected opens a
+/// pattern literal and a `>` closes one, every other `<` and `>` is an
+/// operator, as are a `|`, a `||`, an `=` and every token of Newspeak3's
+/// run touching a `||` that stand after an operand's end or after the
+/// `<-:` of an asynchronous message (`ClausePatterns`). A group after an
+/// operator, a keyword, a `<-:` or a binary selector that closed no
+/// pattern literal is the clause's argument, one after a `:` a class
+/// side's or a block's, a group inside a pattern
+/// literal the literal's, and a NewspeakNext object literal where an
+/// operand is expected holds its own groups -- its header, its instance
+/// side and a class side after a `:` -- its clause read as a class's
+/// (`r[syntax.next.object-literal]`); every other group of the body
+/// bracket is the header. Newspeak3's group right after the class's `=`
+/// is the header but where a second `=` read the head with a binary
+/// factory and a third group follows the one after it: `class A = p = (
+/// 1 ) ( x ) ( )` reads the clause `p = ( 1 )`.
+///
+/// A clause group is the header unless something makes it an argument,
+/// rather than only after an operand's end: on text `parse` accepts the
+/// two agree, and on refused text a stray token before the header,
+/// `class A = | ( | x | ) ( )`, leaves it the header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ClassReader {
+    /// The input position of the class's name.
+    name: usize,
+    /// The class's own head, then the object literals open in it.
+    frames: Vec<ReadFrame>,
+    /// How many `=` the class's own head read.
+    equals: u8,
+    /// How many tokens and groups the reader was handed: the position a
+    /// pattern literal's close and an operator's end are kept in, since a
+    /// closer the pass drops is handed to no reader.
+    count: usize,
+}
+
+/// A head the reader reads: the class's own, or an object literal's,
+/// `object [extends clause] { … } { … } [: { … }]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReadFrame {
+    pattern_end: usize,
+    clause: Option<usize>,
+    patterns: ClausePatterns,
+    /// The reader's position after the clause's token read last as an
+    /// operator, whose argument a group there is.
+    operator_end: Option<usize>,
+    /// The kind of the token read last, a group's closer's for a group.
+    previous: Option<TokenKind>,
+    /// Its input position, the opener's for a group.
+    previous_position: usize,
+    /// An object literal's: how many of its class body's groups were read
+    /// -- its header, its instance side, its class side.
+    object: Option<u8>,
+}
+
+impl ReadFrame {
+    fn new(pattern_end: usize, clause: Option<usize>, object: bool) -> Self {
+        ReadFrame {
+            pattern_end,
+            clause,
+            patterns: ClausePatterns::default(),
+            operator_end: None,
+            previous: None,
+            previous_position: 0,
+            object: object.then_some(0),
+        }
+    }
+
+    fn in_clause(&self, position: usize) -> bool {
+        self.clause.is_some_and(|clause| position >= clause)
+    }
+
+    /// Whether what the frame read last awaits an operand at the reader's
+    /// `count`: a keyword, a `<-:`, a binary selector that closed no
+    /// pattern literal or, in the clause, an operator -- or makes a group
+    /// no header: after a `:` it is a class side's or a block's.
+    fn awaits_argument(&self, input: usize, count: usize) -> bool {
+        match self.previous {
+            Some(TokenKind::Keyword | TokenKind::EventualSendOperator | TokenKind::Colon) => true,
+            // A binary selector of `>`s that closed pattern literals ends
+            // an operand.
+            Some(TokenKind::BinarySelector) => !self.patterns.operand_ended(count, self.previous),
+            _ => self.in_clause(input) && self.operator_end == Some(count),
+        }
+    }
+}
+
+impl ClassReader {
+    /// A reader of the head of the class whose name is at `name`.
+    pub(super) fn new(
+        heads: &mut Heads<'_>,
+        name: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> Self {
+        let head = heads.class_head(name, closers, steps);
+        let mut frame = ReadFrame::new(head.pattern_end, head.clause, false);
+        frame.previous = Some(heads.kind(name));
+        frame.previous_position = name;
+        ClassReader {
+            name,
+            frames: vec![frame],
+            equals: 0,
+            count: 0,
+        }
+    }
+
+    /// How many `=` the class's own head read: Newspeak3's header follows
+    /// the class's `=`.
+    pub(super) fn equals(&self) -> u8 {
+        self.equals
+    }
+
+    /// Reads the head's token at the input position `position`, which is
+    /// neither an opener nor a closer, and answers whether it is the
+    /// `object` of an object literal, whose groups the reader takes as the
+    /// literal's.
+    pub(super) fn token(
+        &mut self,
+        heads: &mut Heads<'_>,
+        closers: &FreeClosers,
+        position: usize,
+        steps: &mut usize,
+    ) -> bool {
+        if position <= self.name {
+            return false;
+        }
+        let kind = heads.kind(position);
+        // A literal's class body ends at what is none of it; a `:` before
+        // its class side stays in it.
+        while let Some(read) = self.frames.last().and_then(|frame| frame.object) {
+            if read == 0 {
+                break;
+            }
+            if read == 2 && kind == TokenKind::Colon {
+                self.read_last(kind, position);
+                self.count += 1;
+                return false;
+            }
+            self.end_literal(position);
+        }
+        if kind == TokenKind::Equals && self.frames.len() == 1 {
+            self.equals = self.equals.saturating_add(1);
+        }
+        let index = self.count;
+        self.count += 1;
+        let Some(&frame) = self.frames.last() else {
+            return false;
+        };
+        if frame.in_clause(position) || frame.object.is_some() {
+            // An object literal stands where an operand is expected;
+            // elsewhere `object` names a class, `extends object { }`.
+            if heads.object_literal_at(position, closers) && frame.awaits_argument(position, index)
+            {
+                let next = closers.next_non_closer(position + 1);
+                let clause = heads.is_word(next, "extends").then_some(next + 1);
+                let mut literal = ReadFrame::new(position + 1, clause, true);
+                literal.previous = Some(kind);
+                literal.previous_position = position;
+                self.frames.push(literal);
+                return true;
+            }
+            let previous = frame.previous;
+            let operator = matches!(
+                kind,
+                TokenKind::LessThan
+                    | TokenKind::GreaterThan
+                    | TokenKind::Bar
+                    | TokenKind::DoubleBar
+                    | TokenKind::Equals
+            );
+            // A `>` that closes a pattern literal ends an operand.
+            let closes_pattern = kind == TokenKind::GreaterThan
+                && frame.patterns.open > 0
+                && !frame.patterns.in_operator(position);
+            let mut updated = frame;
+            if operator
+                && !closes_pattern
+                && (frame.patterns.operand_ended(index, previous)
+                    || previous == Some(TokenKind::EventualSendOperator)
+                    || frame.patterns.in_operator(position))
+            {
+                updated.operator_end = Some(index + 1);
+            }
+            if matches!(
+                kind,
+                TokenKind::LessThan
+                    | TokenKind::GreaterThan
+                    | TokenKind::BinarySelector
+                    | TokenKind::DoubleBar
+            ) {
+                updated
+                    .patterns
+                    .read(heads, position, index, previous, steps);
+            }
+            if let Some(top) = self.frames.last_mut() {
+                *top = updated;
+            }
+        }
+        self.read_last(kind, position);
+        false
+    }
+
+    /// Whether the group of the body bracket opening at the input position
+    /// `position` is the class's header.
+    pub(super) fn opens_header(
+        &self,
+        heads: &Heads<'_>,
+        closers: &FreeClosers,
+        position: usize,
+    ) -> bool {
+        match self.frames.as_slice() {
+            [frame] => {
+                heads.kind(position) == heads.dialect.brackets().body.open
+                    && self.opens(heads, closers, frame, position)
+            }
+            _ => false,
+        }
+    }
+
+    /// Reads a group of the head that opened at the input position
+    /// `opener`, `after` the input position of the first token after it.
+    pub(super) fn group(
+        &mut self,
+        heads: &Heads<'_>,
+        closers: &FreeClosers,
+        opener: usize,
+        after: usize,
+    ) {
+        let kind = heads.kind(opener);
+        while let Some(&frame) = self.frames.last() {
+            let Some(read) = frame.object else {
+                break;
+            };
+            // The literal's header after its head, then its instance side,
+            // then a class side after a `:`.
+            let own = kind == TokenKind::LeftBrace
+                && match read {
+                    0 => self.opens(heads, closers, &frame, opener),
+                    1 => true,
+                    _ => frame.previous == Some(TokenKind::Colon),
+                };
+            if own {
+                self.count += 1;
+                let read = read + 1;
+                if read == 3 || (read == 2 && !class_side_follows(heads, closers, after)) {
+                    self.end_literal(opener);
+                } else if let Some(top) = self.frames.last_mut() {
+                    top.object = Some(read);
+                    top.previous = Some(TokenKind::RightBrace);
+                    top.previous_position = opener;
+                }
+                return;
+            }
+            if read == 0 {
+                break;
+            }
+            // A literal's class body ends at what is none of it.
+            self.end_literal(opener);
+        }
+        self.count += 1;
+        let closer = super::Group::opened_by(kind).map(super::Group::closer);
+        self.read_last(closer.unwrap_or(TokenKind::RightParenthesis), opener);
+    }
+
+    /// Whether the group of the body bracket at `position` opens the head
+    /// `frame` reads.
+    fn opens(
+        &self,
+        heads: &Heads<'_>,
+        closers: &FreeClosers,
+        frame: &ReadFrame,
+        position: usize,
+    ) -> bool {
+        if position < frame.pattern_end || frame.patterns.open > 0 {
+            return false;
+        }
+        let class_equals = frame
+            .clause
+            .is_none_or(|clause| frame.previous_position + 1 == clause);
+        if heads.dialect == Dialect::Newspeak3
+            && frame.object.is_none()
+            && frame.previous == Some(TokenKind::Equals)
+            && class_equals
+        {
+            if self.equals <= 1 {
+                return true;
+            }
+            // Both of §6's readings: the factory's ends at its instance
+            // side, the group after this one, and nothing may follow that
+            // but a class side's `:`, so a third group in a row makes the
+            // clause `p = ( … )` and the next group the header.
+            let body = heads.dialect.brackets().body.open;
+            let Some(closer) = closers.partner(position) else {
+                return true;
+            };
+            if heads.kind(closer + 1) != body {
+                return false;
+            }
+            return closers
+                .partner(closer + 1)
+                .is_none_or(|second| heads.kind(second + 1) != body);
+        }
+        !frame.awaits_argument(position, self.count)
+    }
+
+    /// The innermost object literal ended before the input position
+    /// `position`: an operand of the head it stands in.
+    fn end_literal(&mut self, position: usize) {
+        self.frames.pop();
+        self.read_last(TokenKind::RightBrace, position);
+    }
+
+    fn read_last(&mut self, kind: TokenKind, position: usize) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.previous = Some(kind);
+            frame.previous_position = position;
+        }
+    }
+}
+
+/// Whether an object literal's class side, `: {`, follows at the input
+/// position `after`.
+fn class_side_follows(heads: &Heads<'_>, closers: &FreeClosers, after: usize) -> bool {
+    let colon = closers.next_non_closer(after);
+    heads.kind(colon) == TokenKind::Colon
+        && heads.kind(closers.next_non_closer(colon + 1)) == TokenKind::LeftBrace
+}
+
 /// The token tests of the side level, over the lexer's tokens, the end of
 /// input past the last.
 ///
@@ -186,6 +517,10 @@ pub(super) struct Heads<'tokens> {
     /// that goes on from a position, a `||` split where a `|` is expected
     /// taking them as its operator; `None` while undecided.
     touching_ends: Vec<Option<usize>>,
+    /// Each class's head (`class_head`), by the position of its name, so
+    /// that the module's groups and the pass read the module's class's
+    /// head once.
+    class_heads: std::collections::HashMap<usize, ClassHead>,
 }
 
 impl<'tokens> Heads<'tokens> {
@@ -198,6 +533,7 @@ impl<'tokens> Heads<'tokens> {
             type_ends: Vec::new(),
             keyword_ends: Vec::new(),
             touching_ends: Vec::new(),
+            class_heads: std::collections::HashMap::new(),
         }
     }
 
@@ -388,6 +724,15 @@ impl<'tokens> Heads<'tokens> {
                 .is_some_and(|end| end < self.tokens.len() && self.ends_method_head(end))
     }
 
+    /// Whether NewspeakNext's `object` at `index` begins an object literal
+    /// where an operand is expected: a `{` or `extends` follows it.
+    pub(super) fn object_literal_at(&self, index: usize, closers: &FreeClosers) -> bool {
+        self.dialect == Dialect::NewspeakNext && self.is_word(index, "object") && {
+            let next = closers.next_non_closer(index + 1);
+            self.kind(next) == TokenKind::LeftBrace || self.is_word(next, "extends")
+        }
+    }
+
     /// The parts of the head of the class whose name is at `name`
     /// (`ClassHead`): the type parameters, `<[K]>` or `[E]`, then
     /// Newspeak3's factory pattern and its `=`, read with the factory
@@ -395,6 +740,21 @@ impl<'tokens> Heads<'tokens> {
     /// unless `extends` begins the clause, a return type and a where
     /// clause after either pattern, and NewspeakNext's `extends`.
     pub(super) fn class_head(
+        &mut self,
+        name: usize,
+        closers: &FreeClosers,
+        steps: &mut usize,
+    ) -> ClassHead {
+        if let Some(head) = self.class_heads.get(&name) {
+            return *head;
+        }
+        let head = self.read_class_head(name, closers, steps);
+        self.class_heads.insert(name, head);
+        head
+    }
+
+    /// `class_head`, read.
+    fn read_class_head(
         &mut self,
         name: usize,
         closers: &FreeClosers,

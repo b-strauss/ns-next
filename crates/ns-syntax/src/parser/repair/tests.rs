@@ -1037,12 +1037,30 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
     assert!(checked > 200, "the nested modules are checked");
 }
 
-/// The module's groups read its class's head as the pass does: no group
-/// inside its factory's pattern is one of its skeleton's, and its clause
-/// reads `<` and `>` by `ClausePatterns` -- a binary operator after a
-/// `<-:` is an asynchronous message's, a `<` after an operand an
+/// Whether R places every member and group of each of `heads`, every one
+/// well formed, where `parse` does, at the top level and nested.
+fn heads_placed_as_parsed(heads: &[&str]) {
+    let mut failures = Vec::new();
+    for head in heads {
+        assert!(
+            crate::parse_but_for_object_literal_gaps(head).is_some(),
+            "{head} is well formed"
+        );
+        failures.extend(placement_failures(head, head));
+        let wrapped = nested(head).expect("the class nests");
+        failures.extend(placement_failures(&format!("{head}, nested"), &wrapped));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The module's groups and the pass take a class's head from its one
+/// reader (`ClassReader`): no group inside its factory's pattern, its
+/// where clause's among them, is one of its skeleton's, and its clause
+/// reads `<` and `>` by `ClausePatterns` -- a binary operator
+/// after a `<-:` is an asynchronous message's, a `<` after an operand an
 /// operator, a `>` after a pattern literal's own `>` one -- so that a
-/// group after such an operator is its argument. A NewspeakNext argument
+/// group after such an operator is its argument, and a group after a `:`
+/// is no header. A NewspeakNext argument
 /// that holds a `.` or begins with `||`, counted as a group of the
 /// skeleton, made the three groups from it a header, an instance side and
 /// a class side that lost its colon.
@@ -1050,9 +1068,11 @@ fn on_a_well_formed_module_the_placements_are_parses_members() {
 // spec: syntax.class-declaration
 // spec: syntax.eventual-send
 // spec: syntax.binary-operator
+// spec: syntax.where-clause
+// spec: syntax.next.where-clause
 #[test]
 fn the_modules_groups_read_the_classs_clause_as_the_pass_does() {
-    let heads = [
+    heads_placed_as_parsed(&[
         "NewspeakNext class B extends S foo: x <-: > { a. b } {} {}",
         "NewspeakNext class B extends S foo: x <-: > { || y || a } {} {}",
         "NewspeakNext class B extends S foo: x <-: | { a. b } {} {}",
@@ -1067,22 +1087,70 @@ fn the_modules_groups_read_the_classs_clause_as_the_pass_does() {
         "NewspeakNext class B extends S foo: (x) = {} {} {}",
         "NewspeakNext class B extends S foo: {} = {} {} {}",
         "NewspeakNext class B extends S foo: x <-: > { a. b } with M {} {} : {}",
+        "NewspeakNext class B new: p <T> where { E satisfies B:: arg 1 } extends S {} {}",
+        "NewspeakNext class B new: p <T> where { E satisfies B:: arg 1 } {} {}",
+        "NewspeakNext class B new: p <T> -> <{:A | R}> where { E satisfies B:: arg 1 } extends S {} {}",
         "class B = S foo: x <-: > (y) ( ) ( )",
+        "class B = S foo: x = (y) ( ) ( )",
+        "class B = S foo: x <-: = (y) ( ) ( )",
+        "class B = S foo [ x ] : ( y ) ( ) ( )",
         "class B = S foo: x <-: < y > (z) ( ) ( ) : ( )",
+        "class B new: p <T> where { E <: B:: arg 1 } = S () ()",
+        "class B new: p <T> where { E <: B:: arg 1 } = ( ) ( )",
+        "class D a: dc <X class> b: w = Object new ( | x = dc. | ) ( )",
         "class A = p = ( 1 ) ( x ) ( )",
         "class A = p = ( ) ( )",
-    ];
-    let mut failures = Vec::new();
-    for head in heads {
-        assert!(
-            crate::parse_but_for_object_literal_gaps(head).is_some(),
-            "{head} is well formed"
-        );
-        failures.extend(placement_failures(head, head));
-        let wrapped = nested(head).expect("the class nests");
-        failures.extend(placement_failures(&format!("{head}, nested"), &wrapped));
+    ]);
+}
+
+/// An object literal in a NewspeakNext class's clause holds its own
+/// groups -- its header, its instance side and a class side after a `:`
+/// -- and its clause is read as a class's, so that none of them is a
+/// group of the class's skeleton: counted, the literal's two groups and
+/// the class's made a header, an instance side and a class side that lost
+/// its colon.
+// spec: syntax.next.object-literal
+// spec: syntax.next.class-declaration
+#[test]
+fn an_object_literal_in_a_classs_clause_holds_its_own_groups() {
+    heads_placed_as_parsed(&[
+        "NewspeakNext class B extends S foo: object {} {} {} {}",
+        "NewspeakNext class B extends S foo: object { a. b } {} {} {}",
+        "NewspeakNext class B extends S foo: object extends T {} {} {} {}",
+        "NewspeakNext class B extends S foo: object extends T bar: object {} {} {} {} {} {}",
+        "NewspeakNext class B extends S foo: object {} {} : {} {} {}",
+        "NewspeakNext class B extends S > object {} {} {} {}",
+        "NewspeakNext class B extends S foo: x <-: > object {} {} {} {}",
+        "NewspeakNext class B extends S foo: object {} {} bar {} {}",
+        "NewspeakNext class B extends S foo: object {} {} with M {} {}",
+        "NewspeakNext class B extends S foo: (object {} {}) {} {}",
+        "NewspeakNext class A extends object {} {}",
+    ]);
+}
+
+/// A module's class whose level holds one group of the body bracket, an
+/// empty one or one that begins with a slot section's `|` or `||`, has
+/// lost its instance side: the group is its header, in either dialect.
+// spec: syntax.class-declaration
+// spec: syntax.next.class-declaration
+// spec: syntax.slot-section
+// spec: syntax.next.slot-section
+#[test]
+fn a_lone_group_that_begins_with_a_slot_section_is_the_header() {
+    for source in [
+        "NewspeakNext class B extends S { || a = 1 || }",
+        "NewspeakNext class B extends S { | a | }",
+        "class B = S ( || )",
+        "class B = S ( | a | )",
+    ] {
+        let (_, repaired) = run(source);
+        let kinds: Vec<PlacedKind> = repaired
+            .placed
+            .iter()
+            .map(|placement| placement.kind)
+            .collect();
+        assert_eq!(kinds, [PlacedKind::Header], "{source}");
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The generated programs `parse` accepts under `directory`, sorted.

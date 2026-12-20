@@ -39,7 +39,7 @@ use crate::span::Span;
 use crate::token::{Token, TokenKind};
 use evidence::{CodeClass, CodeClassPhase, Redirect, Summary};
 use free_closers::{FreeClosers, is_bracket_closer};
-use skeleton::{ClassHead, ClassState, ClausePatterns, Heads, Pending, Role};
+use skeleton::{ClassReader, ClassState, Heads, Pending, Role};
 
 /// Where the pass starts: at a module's level, or inside a side whose
 /// members are the tokens.
@@ -133,10 +133,14 @@ pub(crate) fn repair(
             next_opener[index + 1]
         };
     }
+    // One reader of the tokens' heads, the module's groups' and the
+    // pass's, so that a class's head is read once.
+    let mut heads = Heads::new(source, tokens_before_end, dialect);
     let root = match start {
         RepairStart::Module => RootGroups::find(
             source,
             tokens_before_end,
+            &mut heads,
             &free_closers,
             dialect,
             &mut steps,
@@ -154,8 +158,10 @@ pub(crate) fn repair(
         RepairStart::Side(place) => Role::Side(place),
     };
     let mut pass = Pass {
-        heads: Heads::new(source, tokens_before_end, dialect),
+        heads,
         free_closers,
+        readers: Vec::new(),
+        reading_at: 0,
         body: dialect.brackets().body.open,
         body_closer: dialect.brackets().body.close,
         root,
@@ -216,6 +222,7 @@ impl RootGroups {
     fn find(
         source: &str,
         tokens: &[Token],
+        heads: &mut Heads<'_>,
         closers: &FreeClosers,
         dialect: Dialect,
         steps: &mut usize,
@@ -239,108 +246,60 @@ impl RootGroups {
         // Whether the token before closes a group the walk counted, after
         // which a `>` is no operator.
         let mut after_counted = false;
-        // The module's class's head, read as the pass reads it
-        // (`Heads::class_head`) once its `class` and name are read: no
-        // group inside its pattern is one of its skeleton's, and its clause
-        // reads `<` and `>` as the pass does (`ClausePatterns`) up to its
-        // first counted group, where an operator is a binary one after an
-        // operand's end or after the `<-:` of an asynchronous message.
-        let mut heads = Heads::new(source, tokens, dialect);
-        let mut head: Option<ClassHead> = None;
-        let mut in_clause = false;
-        let mut patterns = ClausePatterns::default();
-        // The position after the clause's token read last as an operator,
-        // whose argument a group there is.
-        let mut operator_end: Option<usize> = None;
+        // The module's class's head is read by the one reader of a class's
+        // head (`ClassReader`), which the pass takes for every other class:
+        // every group from its name to its header is the head's, and the
+        // header is the first group the walk counts.
+        let mut read_class = false;
         let mut position = 0;
         while position < tokens.len() {
             *steps += 1;
             let kind = tokens[position].kind;
-            let previous = position.checked_sub(1).map(|before| tokens[before].kind);
-            if head.is_none()
+            if !read_class
                 && kind == TokenKind::Class
                 && crate::parser::is_name(heads.kind(position + 1))
             {
-                let read = heads.class_head(position + 1, closers, steps);
-                in_clause = read.clause.is_some();
-                head = Some(read);
-            }
-            let clause = head
-                .and_then(|head| head.clause)
-                .is_some_and(|clause| in_clause && position >= clause);
-            if clause && Group::opened_by(kind).is_some() {
-                let closer = closers.partner(position)?;
-                let argument = operator_end == Some(position)
-                    || matches!(
-                        previous,
-                        Some(TokenKind::Keyword | TokenKind::BinarySelector)
-                    );
-                // A group inside a pattern literal is the literal's.
-                let counted = kind == body && !argument && patterns.open == 0;
-                if counted {
-                    groups.push((position, colon));
-                    colon = false;
-                    after_last = false;
-                    in_clause = false;
-                } else {
-                    after_last = true;
-                }
+                read_class = true;
+                let mut reader = ClassReader::new(heads, position + 1, closers, steps);
+                position += 2;
+                // The head's own tokens: balanced, as the module's level
+                // must be, and the class's own up to its header.
+                let header = loop {
+                    *steps += 1;
+                    let kind = heads.kind(position);
+                    if kind == TokenKind::EndOfInput
+                        || Group::closed_by(kind).is_some()
+                        || (kind == TokenKind::Class
+                            && crate::parser::is_name(heads.kind(position + 1)))
+                    {
+                        return None;
+                    }
+                    if Group::opened_by(kind).is_some() {
+                        if reader.opens_header(heads, closers, position) {
+                            break position;
+                        }
+                        let closer = closers.partner(position)?;
+                        reader.group(heads, closers, position, closer + 1);
+                        position = closer + 1;
+                    } else {
+                        reader.token(heads, closers, position, steps);
+                        position += 1;
+                    }
+                };
+                groups.push((header, false));
+                colon = false;
+                after_last = false;
                 operator_angle = false;
-                after_counted = counted;
-                position = closer + 1;
-                continue;
-            }
-            if clause {
-                if Group::closed_by(kind).is_some() {
-                    return None;
-                }
-                if kind == TokenKind::Colon {
-                    colon = true;
-                    any_colon = true;
-                }
-                let operator = matches!(
-                    kind,
-                    TokenKind::LessThan
-                        | TokenKind::GreaterThan
-                        | TokenKind::Bar
-                        | TokenKind::DoubleBar
-                ) || (dialect == Dialect::NewspeakNext && kind == TokenKind::Equals);
-                // A `>` that closes a pattern literal ends an operand; any
-                // other after one, or after a `<-:`, is an operator, as is
-                // every token of Newspeak3's run touching a `||`.
-                let closes_pattern = kind == TokenKind::GreaterThan
-                    && patterns.open > 0
-                    && !patterns.in_operator(position);
-                if operator
-                    && !closes_pattern
-                    && (patterns.operand_ended(position, previous)
-                        || previous == Some(TokenKind::EventualSendOperator)
-                        || patterns.in_operator(position))
-                {
-                    operator_end = Some(position + 1);
-                }
-                if matches!(
-                    kind,
-                    TokenKind::LessThan
-                        | TokenKind::GreaterThan
-                        | TokenKind::BinarySelector
-                        | TokenKind::DoubleBar
-                ) {
-                    patterns.read(&mut heads, position, position, previous, steps);
-                }
-                operator_angle = false;
-                after_counted = false;
-                after_last = true;
-                position += 1;
+                after_counted = true;
+                angles = 0;
+                position = closers.partner(header)? + 1;
                 continue;
             }
             if Group::opened_by(kind).is_some() {
                 let closer = closers.partner(position)?;
                 // A group after a keyword or an operator is a superclass
-                // clause's argument, and one inside the class's pattern is
-                // no group of its skeleton.
-                let argument = head.is_some_and(|head| position < head.pattern_end)
-                    || operator_angle
+                // clause's argument.
+                let argument = operator_angle
                     || position > 0
                         && matches!(
                             tokens[position - 1].kind,
@@ -739,6 +698,11 @@ enum Before {
 struct Pass<'tokens> {
     heads: Heads<'tokens>,
     free_closers: FreeClosers,
+    /// The readers of the heads of the classes the pass met, by the index
+    /// a pending class names (`Pending::reader`).
+    readers: Vec<ClassReader>,
+    /// The input position of the token being read.
+    reading_at: usize,
     /// The dialect's body bracket, `(` in Newspeak3 and `{` in
     /// NewspeakNext, and its closer.
     body: TokenKind,
@@ -848,6 +812,7 @@ impl Pass<'_> {
     fn read(&mut self, index: usize) {
         debug_assert!(self.redirect.is_none(), "a lift ends where it begins");
         self.steps += 1;
+        self.reading_at = index;
         let kind = self.kind(index);
         self.implicit_root_side(index, kind);
         self.missing_body_opener(index);
@@ -888,12 +853,10 @@ impl Pass<'_> {
                 self.emit(index);
             }
             TokenKind::LessThan => {
-                self.clause_angle(index);
                 self.type_opens(index);
                 self.emit(index);
             }
             TokenKind::GreaterThan => {
-                self.clause_angle(index);
                 self.type_closes(index, 1);
                 self.emit(index);
             }
@@ -902,12 +865,10 @@ impl Pass<'_> {
                 self.emit(index);
             }
             TokenKind::BinarySelector => {
-                self.clause_angle(index);
                 self.member_level_token(index, kind);
                 self.emit(index);
             }
             TokenKind::DoubleBar => {
-                self.clause_angle(index);
                 self.member_level_token(index, kind);
                 self.emit(index);
             }
@@ -941,13 +902,15 @@ impl Pass<'_> {
             return;
         }
         let out_index = self.out.len();
-        let object = self.dialect() == Dialect::NewspeakNext
-            && !self.top().role.is_member_level()
-            && self.heads.is_word(index, "object")
-            && {
-                let next = self.free_closers.next_non_closer(index + 1);
-                self.kind(next) == TokenKind::LeftBrace || self.heads.is_word(next, "extends")
-            };
+        // The head of the class pending in its head reads the token; at a
+        // member level an object literal stands only in such a head's
+        // clause, where its reader finds one.
+        let read = self.read_head_token(index, kind);
+        let object = if self.top().role.is_member_level() {
+            read
+        } else {
+            self.heads.object_literal_at(index, &self.free_closers)
+        };
         let return_word =
             self.dialect() == Dialect::NewspeakNext && self.heads.is_word(index, "return");
         let top = self.top_mut();
@@ -1139,6 +1102,43 @@ impl Pass<'_> {
         self.placements.len() - 1
     }
 
+    /// The reader of the head of the class the innermost entry reads in
+    /// its head: at a member level its pending class's, in a group its
+    /// code class's.
+    fn head_reader(&self) -> Option<usize> {
+        let top = self.top();
+        if top.role.is_member_level() {
+            top.class
+                .filter(|class| class.state == ClassState::Head)
+                .and_then(|class| class.reader)
+        } else {
+            top.code_class
+                .filter(|class| class.phase == CodeClassPhase::Head)
+                .and_then(|class| class.pending.reader)
+        }
+    }
+
+    /// Hands the token at `index`, no opener, to the reader of the head
+    /// the innermost entry reads (`head_reader`), and answers whether it
+    /// begins an object literal there.
+    fn read_head_token(&mut self, index: usize, kind: TokenKind) -> bool {
+        if Group::opened_by(kind).is_some() {
+            return false;
+        }
+        let Some(reader) = self.head_reader() else {
+            return false;
+        };
+        self.readers[reader].token(&mut self.heads, &self.free_closers, index, &mut self.steps)
+    }
+
+    /// A reader for the head of the class whose name is at `name`, in the
+    /// pass's table.
+    fn new_reader(&mut self, name: usize) -> usize {
+        let reader = ClassReader::new(&mut self.heads, name, &self.free_closers, &mut self.steps);
+        self.readers.push(reader);
+        self.readers.len() - 1
+    }
+
     /// Moves the skeleton of the class read at the member level on: a
     /// token that cannot continue it ends what the class awaited.
     fn advance_pending(&mut self, index: usize, kind: TokenKind) {
@@ -1192,22 +1192,15 @@ impl Pass<'_> {
             && role != Role::Side(SidePlace::Class)
         {
             let name = self.free_closers.next_non_closer(index + 1);
-            let head = self
-                .heads
-                .class_head(name, &self.free_closers, &mut self.steps);
+            // The module's class's head was read by `RootGroups::find`.
+            let reader = (role != Role::Root || self.root.is_none()).then(|| self.new_reader(name));
             let top = self.top_mut();
             top.class = Some(Pending {
                 state: ClassState::Head,
                 top_level: role == Role::Root,
-                equals: 0,
-                patterns: ClausePatterns::default(),
-                head,
+                reader,
             });
             top.lazy = false;
-        } else if kind == TokenKind::Equals {
-            if let Some(pending) = &mut self.top_mut().class {
-                pending.equals = pending.equals.saturating_add(1);
-            }
         } else if self.top().class.is_none() && self.heads.lazy_prefix_starts(index) {
             // A class's head is no lazy slot's: `class X = lazy new () ()`.
             let top = self.top_mut();
@@ -1223,38 +1216,6 @@ impl Pass<'_> {
     fn code_level_token(&mut self, index: usize, kind: TokenKind) {
         if kind == TokenKind::Class {
             self.code_class_head(index);
-        } else if kind == TokenKind::Equals
-            && let Some(class) = &mut self.top_mut().code_class
-            && class.phase == CodeClassPhase::Head
-        {
-            class.pending.equals = class.pending.equals.saturating_add(1);
-        }
-    }
-
-    /// The class whose head the innermost entry reads: at a member level
-    /// its pending class, inside a group the class rule 2 follows, while
-    /// its head is read.
-    fn head_pending(&self) -> Option<Pending> {
-        let top = self.top();
-        if top.role.is_member_level() {
-            top.class
-        } else {
-            top.code_class
-                .filter(|class| class.phase == CodeClassPhase::Head)
-                .map(|class| class.pending)
-        }
-    }
-
-    /// `head_pending`, to change.
-    fn head_pending_mut(&mut self) -> Option<&mut Pending> {
-        let top = self.top_mut();
-        if top.role.is_member_level() {
-            top.class.as_mut()
-        } else {
-            top.code_class
-                .as_mut()
-                .filter(|class| class.phase == CodeClassPhase::Head)
-                .map(|class| &mut class.pending)
         }
     }
 
@@ -1281,8 +1242,11 @@ impl Pass<'_> {
                 // Newspeak3's header follows the class's `=`: without one,
                 // `class new name` is a statement.
                 class.phase == CodeClassPhase::Head
-                    && (self.dialect() != Dialect::Newspeak3 || class.pending.equals > 0)
-                    && self.header_opener(index, class.pending.equals, class.pending.head)
+                    && class.pending.reader.is_some_and(|reader| {
+                        let reader = &self.readers[reader];
+                        (self.dialect() != Dialect::Newspeak3 || reader.equals() > 0)
+                            && reader.opens_header(&self.heads, &self.free_closers, index)
+                    })
             });
         let top = self.top();
         let mut role = Role::Code;
@@ -1305,10 +1269,8 @@ impl Pass<'_> {
                 Some(Pending {
                     state: ClassState::Head,
                     top_level: top_level_class,
-                    equals,
-                    head,
-                    ..
-                }) if self.header_opener(index, equals, head) => {
+                    reader: Some(reader),
+                }) if self.readers[reader].opens_header(&self.heads, &self.free_closers, index) => {
                     role = Role::Header;
                     top_level = top_level_class;
                 }
@@ -1340,8 +1302,10 @@ impl Pass<'_> {
             }
         }
         if role != Role::Code && role != Role::Body {
-            // The class is carried by its header's or side's entry now.
+            // The class is carried by its header's or side's entry now, and
+            // the object literals of its clause are read.
             self.top_mut().class = None;
+            self.top_mut().object_pending = false;
         }
         self.emit(index);
         let out_index = self.out.len() - 1;
@@ -1354,90 +1318,6 @@ impl Pass<'_> {
                     opener: out_index,
                 };
             }
-        }
-    }
-
-    /// Whether the body bracket at `index` opens the header of the class
-    /// whose head was read, `equals` the `=` read since the head and
-    /// `head` its parts: never inside its factory pattern or where clause,
-    /// after the class's `=` in Newspeak3, or after what can end a class's
-    /// name, factory or superclass clause -- an identifier, a literal, a
-    /// closer, or a type's `>` before the clause, where a `>` is an
-    /// operator. Newspeak3's later `=` is the class's after a binary
-    /// factory, `class A = p = ( ) ( )`, and a binary operator of the
-    /// superclass clause otherwise, `class A = p = (S) foo ( ) ( )`: the
-    /// group is the header where the instance side's opener follows its
-    /// closer and no third group follows that one's, or where the text
-    /// never closes it: `class A = p = ( 1 ) ( x ) ( )` reads the clause
-    /// `p = ( 1 )` and the header `( x )`.
-    fn header_opener(&self, index: usize, equals: u8, head: ClassHead) -> bool {
-        let Some(kind) = self.previous_kind() else {
-            return false;
-        };
-        if index < head.pattern_end {
-            return false;
-        }
-        // The equals rule reads only the `=` the head reads as the
-        // class's, the one before its clause; a later `=` is the clause's
-        // operator.
-        let class_equals = match head.clause {
-            Some(clause) => self
-                .last_written
-                .is_some_and(|written| written + 1 == clause),
-            None => true,
-        };
-        if self.dialect() == Dialect::Newspeak3 && kind == TokenKind::Equals && class_equals {
-            if equals <= 1 {
-                return true;
-            }
-            // Both of §6's readings: the factory's ends at its instance
-            // side, the group after this one, and nothing may follow that
-            // but a class side's `:`, so a third group in a row makes the
-            // clause `p = ( … )` and the next group the header.
-            let Some(closer) = self.free_closers.partner(index) else {
-                return true;
-            };
-            if self.kind(closer + 1) != self.body {
-                return false;
-            }
-            return self
-                .free_closers
-                .partner(closer + 1)
-                .is_none_or(|second| self.kind(second + 1) != self.body);
-        }
-        if head.clause.is_some_and(|clause| index > clause) {
-            return self.clause_operand_ended();
-        }
-        ends_operand(kind)
-    }
-
-    /// Whether an operand of the pending class's clause ends with the
-    /// token written last (`ClausePatterns::operand_ended`).
-    fn clause_operand_ended(&self) -> bool {
-        self.head_pending().is_some_and(|pending| {
-            pending
-                .patterns
-                .operand_ended(self.out.len(), self.previous_kind())
-        })
-    }
-
-    /// A `<` or `>` in a clause of a class pending in its head, or a
-    /// Newspeak3 `||` beginning an operator, read by `ClausePatterns`.
-    fn clause_angle(&mut self, index: usize) {
-        let Some(pending) = self.head_pending() else {
-            return;
-        };
-        if pending.state != ClassState::Head
-            || !pending.head.clause.is_some_and(|clause| index >= clause)
-        {
-            return;
-        }
-        let mut patterns = pending.patterns;
-        let written = self.out.len();
-        let previous = self.previous_kind();
-        patterns.read(&mut self.heads, index, written, previous, &mut self.steps);
-        if let Some(pending) = self.head_pending_mut() {
-            pending.patterns = patterns;
         }
     }
 
@@ -1486,6 +1366,7 @@ impl Pass<'_> {
         // Every literal's own group holds, a literal nested in another
         // one's included.
         let object_group = parent.object_pending
+            && role == Role::Code
             && group == Group::Brace
             && self.dialect() == Dialect::NewspeakNext;
         let in_object = parent.in_object || object_group;
@@ -1541,6 +1422,18 @@ impl Pass<'_> {
         if self.holders.last() == Some(&index) {
             self.holders.pop();
         }
+        // A group of a head the reader reads: the closer the pass read, or
+        // a synthetic one before the token being read.
+        if entry.role == Role::Code
+            && let Some(opener) = entry.opener
+            && let Some(reader) = self.head_reader()
+        {
+            let after = match end {
+                End::Out(_) => self.reading_at + 1,
+                End::Synthetic(_) => self.reading_at,
+            };
+            self.readers[reader].group(&self.heads, &self.free_closers, opener, after);
+        }
         // A class's header read inside a group: its own closer, right
         // before what may be its instance side's opener.
         let header = CodeClassPhase::InHeader {
@@ -1579,9 +1472,7 @@ impl Pass<'_> {
             self.top_mut().class = state.map(|state| Pending {
                 state,
                 top_level: entry.top_level,
-                equals: 0,
-                patterns: ClausePatterns::default(),
-                head: ClassHead::default(),
+                reader: None,
             });
         }
         entry
@@ -2481,21 +2372,4 @@ fn role_noun(role: Role) -> &'static str {
         Role::Body => "the method's body",
         Role::Code => "the group",
     }
-}
-
-/// Whether `kind` can end an operand: an identifier, a literal, a closer
-/// or a type's `>`.
-fn ends_operand(kind: TokenKind) -> bool {
-    crate::parser::is_name(kind)
-        || matches!(
-            kind,
-            TokenKind::Number
-                | TokenKind::String
-                | TokenKind::Symbol
-                | TokenKind::StringTail
-                | TokenKind::RightParenthesis
-                | TokenKind::RightBracket
-                | TokenKind::RightBrace
-                | TokenKind::GreaterThan
-        )
 }
