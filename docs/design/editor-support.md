@@ -419,11 +419,11 @@ part (c) of the editor's recovery).
   where a class side a region reads into becomes empty or stops being so
   -- an empty class side's `: ( )` is no node's tokens, which changes
   where the comments around its class go --, and where neither the lexer
-  nor any region's read reports an error. A region may leave groups open: its read closes
-  them at the region's end, which is what keeps the members after a
-  `class Foo = (` typed between two methods in their class; a closer of
-  a group opened before the region would end a group of the text around
-  it, which the region's read cannot see.
+  nor any region's read reports an error. A region may leave groups open:
+  its read closes them at the region's end, which is what keeps the
+  members after a `class Foo = (` typed between two methods in their
+  class; a closer of a group opened before the region would end a group
+  of the text around it, which the region's read cannot see.
 - *Decision 16* holds: an accepted text gets `parse`'s module and no
   error; a refused one an error, the lexer's or a region's, and where
   neither reports one the fallback's. Members the region's reads accept,
