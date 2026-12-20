@@ -1524,13 +1524,15 @@ inside a member are the parser's.
   its class, `class class A`, is its language id to the pass as to the
   parser (`Heads::language_id_at`). `repair/tests.rs`'s
   `a_nested_class_is_placed_as_the_modules_class` holds the rule: each
-  text of the goldens, the corpus, their deletions outside the instance
-  side's members and the generated programs, read as the module's class
-  and wrapped as a class nested in another, places the class's groups
-  alike, a text that either reading reads token by token, or whose
-  nested skeleton the pass forgot, left out; it runs over every text in
-  the nextest profile `release-checks` (794,099 texts, 437,768 compared)
-  and over every 256th in the default profile.
+  text `parse` accepts of the goldens, the corpus, their deletions
+  outside the instance side's members and the generated programs, read
+  as the module's class and wrapped as a class nested in another,
+  places the class's groups alike; it runs over every text in the
+  nextest profile `release-checks` (794,099 texts, 54,773 compared) and
+  over every 256th in the default profile. How many members the pass
+  keeps on a damaged text is best effort: such a text is held only to
+  decision 16, nothing invented, promise 3, linear time and the stack
+  bound.
   A class's head has one reader, `ClassReader`, which a class's
   skeleton, the pass at a member level and a code group's class take:
   each hands it the head's tokens and groups as it passes them -- a
@@ -1883,18 +1885,14 @@ token rather than timed; `ast.rs`'s
 `a_long_chain_of_sends_formats_on_a_small_stack` pin the link-by-link
 drop, comparison and `Debug` output.
 
-Open: [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
-editor recovery keeps only the first of more than 128 consecutive
-unclosed methods;
-[issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
-editor recovery's work budget is the whole parse's;
-[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md),
+Open: [issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md),
 editor recovery gives two diagnostics for the one missing `=` of `class
 Module () (`;
-[issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md),
-editor recovery can describe one token two ways at one span;
 [issue 348](../issues/0348-parse-for-editor-answer-to-source-too-long.md),
 `parse_for_editor`'s answer to a source too long for a span has no test;
 [issue 432](../issues/0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md),
 `parse` takes about a mebibyte of a debug build's stack for 128 nested
-classes in open methods.
+classes in open methods;
+[issue 433](../issues/0433-the-editors-repair-pass-keeps-fewer-members-than-it-could-on-some-damaged-texts.md),
+the editor's repair pass keeps fewer members than it could on some
+damaged texts, best effort.

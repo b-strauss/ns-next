@@ -6,6 +6,7 @@ priority: P1
 status: open
 opened: 2026-12-19
 origin: "Review of the editor recovery's Task 17.6, 2026-12-19, branch feature/newspeaknext-syntax; the user sent it to an issue the same day"
+related: [433]
 ---
 
 ### What happens

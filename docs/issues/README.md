@@ -149,10 +149,7 @@ copy.
 | [306](0306-instance-of-program-subclass-of-string-passes-string.md) | An instance of a program's subclass of `String` passes the String checks it then fails | bug | library | P2 |
 | [307](0307-hash-that-answers-no-integer-surfaces-as-does.md) | A `hash` that answers no Integer surfaces as "does not understand `#\\`" from a `Map` or a `Set` | bug | library | P2 |
 | [310](0310-ns-root-declaring-packageusing-is-refused-with-message.md) | A `.ns` root declaring `packageUsing:` is refused with the message meant for a factory that takes the platform | bug | tooling | P2 |
-| [311](0311-editor-recovery-keeps-only-first-of-more-than.md) | Editor recovery keeps only the first of more than 128 consecutive unclosed methods | bug | syntax | P2 |
-| [312](0312-editor-recovery-work-budget-is-the-whole-parse.md) | Editor recovery's work budget is the whole parse's | bug | syntax | P2 |
 | [313](0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) | Editor recovery gives two diagnostics for the one missing `=` of `class Module () (` | bug | syntax | P2 |
-| [314](0314-editor-recovery-can-describe-one-token-two-ways.md) | Editor recovery can describe one token two ways at one span | bug | syntax | P2 |
 | [315](0315-plugin-structure-view-keeps-stale-tree-after-timeout.md) | The plugin's structure view keeps a stale tree after a timeout and sends duplicate requests | bug | plugin | P2 |
 | [316](0316-core-library-breakable-lines-need-analyzer-and-ns.md) | The core library's breakable lines need the analyzer and `ns-next` to be one build | bug | analyzer, plugin | P2 |
 | [317](0317-project-plugin-once-took-for-newspeak-project-keeps.md) | A project the plugin once took for a Newspeak project keeps its core library | bug | plugin | P2 |
@@ -442,4 +439,5 @@ copy.
 | [416](0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md) | The emitter and the metadata take untyped words and program counters | code-quality | jit | P3 |
 | [429](0429-there-is-no-map-literal.md) | There is no map literal | enhancement | syntax, library | P3 |
 | [431](0431-a-where-clause-is-a-type-language-of-its-own.md) | A where clause is a type language of its own | design-question | syntax, tooling | P3 |
+| [433](0433-the-editors-repair-pass-keeps-fewer-members-than-it-could-on-some-damaged-texts.md) | The editor's repair pass keeps fewer members than it could on some damaged texts | enhancement | syntax | P3 |
 <!-- end index -->
