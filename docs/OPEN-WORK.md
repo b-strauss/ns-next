@@ -15,9 +15,9 @@ the formal model's grammar layer; [issue
 already selects the dialect -- `Newspeak3` or none, or `NewspeakNext`,
 whose grammar is its own where a `syntax.next.*` rule says, so far its
 class header, bodies, closures, tuples, type arguments, contextual
-words, types, bars, interpolated strings and the parenthesized
-superclass receiver, the last two parsed and raising their gaps where
-they run, and
+words, types, bars, interpolated strings, which run as their sends,
+and the parenthesized superclass receiver, parsed and raising its gap
+where it runs, and
 Newspeak3's elsewhere -- and the formal model,
 `ns-syntax`, the dumps and the differential runs carry it, so that
 NewspeakNext's own productions are added without rebuilding them. Which

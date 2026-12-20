@@ -1,0 +1,67 @@
+NewspeakNext
+/// An interpolated string's value is that of its texts and its
+/// expressions' `asString`s concatenated with `,`, left to right, each
+/// expression evaluated once (the book's semantics.interpolation): a
+/// send's value, an interpolated string nested in another, expressions
+/// with effects that run once each and in order, an object whose own
+/// `printString` its `asString` answers, a name alone, empty texts before,
+/// between and after expressions, `nil` and a Boolean. An expression whose
+/// `asString` answers no String is refused by the String concatenation
+/// that adds it, as `'' , 42` is.
+class NewspeakNextInterpolation {
+  |
+    count ::= 0.
+    log ::= ''.
+  |
+} {
+  class Point x: horizontal y: vertical {
+    |
+      x = horizontal.
+      y = vertical.
+    |
+  } {
+    public method printString {
+      return '(' , x printString , ', ' , y printString , ')'.
+    }
+  }
+
+  class Odd {} {
+    public method asString {
+      return 42.
+    }
+  }
+
+  public method next: label {
+    count:: count + 1.
+    log:: log , label.
+    return count.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      name = 'world'.
+    |
+    transcript
+        show: "x = \(3 + 4)!";
+        newLine;
+        show: "outer \("inner \(1 + 1)") end";
+        newLine;
+        show: "\(self next: 'a') then \(self next: 'b') then \(self next: 'c')";
+        newLine;
+        show: log;
+        newLine;
+        show: count printString;
+        newLine;
+        show: "at \(Point x: 1 y: 2)";
+        newLine;
+        show: "hello \(name)";
+        newLine;
+        show: "\(1)\(2)";
+        newLine;
+        show: "\(nil) and \(true)";
+        newLine;
+        show: ({"\(Odd new)"} on: Error do: {:error | error messageText});
+        newLine.
+  }
+}

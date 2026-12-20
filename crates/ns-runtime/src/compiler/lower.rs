@@ -1860,8 +1860,15 @@ impl<'a> Lowerer<'a> {
             // here, and the body it compiles to writes its own registers.
             ExpressionKind::Literal(_)
             | ExpressionKind::Block(_)
-            | ExpressionKind::Interpolation(_)
             | ExpressionKind::ObjectLiteral(_) => false,
+            // Its `asString` and `,` sends run user code, as its
+            // expressions can.
+            ExpressionKind::Interpolation(interpolation) => {
+                self.a_send_can_write(register)
+                    || interpolation
+                        .expressions()
+                        .any(|inner| self.writes_register(inner, register, inlined_depth))
+            }
             ExpressionKind::Identifier(identifier) => {
                 (self.identifier_sends(identifier) && self.a_send_can_write(register))
                     || self.split_register_read(identifier, inlined_depth) == Some(register)
@@ -2061,13 +2068,13 @@ impl<'a> Lowerer<'a> {
                 });
                 destination
             }
-            ExpressionKind::Interpolation(_) | ExpressionKind::ObjectLiteral(_) => {
-                let destination = self.target_register(into);
-                self.emit(Instruction::LoadLiteral {
-                    destination,
-                    literal: unbuilt_expression(&expression.kind),
-                });
-                destination
+            ExpressionKind::Interpolation(interpolation) => {
+                self.lower_interpolation(interpolation, into)
+            }
+            ExpressionKind::ObjectLiteral(_) => {
+                panic!(
+                    "internal: `parse` refuses an object literal (`r[syntax.gap.object-literal]`)"
+                )
             }
             ExpressionKind::Identifier(id) => self.lower_identifier_read(id, into),
             ExpressionKind::Assign { target, value, .. } => {
@@ -2899,6 +2906,78 @@ impl<'a> Lowerer<'a> {
                 result
             }
         }
+    }
+
+    /// An interpolated string as the sends `r[semantics.interpolation]`
+    /// makes it (`plan_interpolation`), lowered as `lower_send` lowers
+    /// `'h' , e asString , 't'` written out: the head's String in a scratch
+    /// register, then for each part a `,` sent to the String so far, its
+    /// one argument slot holding the part -- a text's String, or the
+    /// expression's value sent `asString`, its value produced in the slot.
+    /// The String so far is a scratch register below the slot, which no
+    /// send writes, so it needs no copy; the last `,` answers into `into`.
+    fn lower_interpolation(
+        &mut self,
+        interpolation: &ast::Interpolation,
+        into: Option<u16>,
+    ) -> u16 {
+        let plan = plan_interpolation(interpolation);
+        let mut accumulated = self.allocate_scratch();
+        self.emit(Instruction::LoadLiteral {
+            destination: accumulated,
+            literal: BytecodeLiteral::String(plan.head.to_string()),
+        });
+        let last = plan.parts.len().saturating_sub(1);
+        for (index, step) in plan.parts.iter().enumerate() {
+            let argument_base = self.allocate_argument_slots(&[accumulated], 1);
+            let argument = match step.argument {
+                InterpolationArgument::Text(text) => {
+                    self.emit(Instruction::LoadLiteral {
+                        destination: argument_base,
+                        literal: BytecodeLiteral::String(text.to_string()),
+                    });
+                    argument_base
+                }
+                InterpolationArgument::Expression(expression) => {
+                    let receiver_register = self.lower_operand(expression, &[]);
+                    let (as_string_base, as_string_sources) =
+                        self.lower_arguments(&[receiver_register], &[]);
+                    let value = self.emit_send(
+                        Some(argument_base),
+                        step.as_string_spans(expression),
+                        |destination, call_site| Instruction::SendPublic {
+                            selector: as_string_selector(),
+                            receiver_register,
+                            argument_base: as_string_base,
+                            argument_sources: as_string_sources,
+                            destination,
+                            call_site,
+                        },
+                    );
+                    // A block literal sent `asString` is taken by the send,
+                    // as `[…] asString` written out would be.
+                    if !self.blocks_by_reference {
+                        self.record_taken_blocks(Some(expression), &[], false);
+                    }
+                    value
+                }
+            };
+            let destination = if index == last { into } else { None };
+            let receiver_register = accumulated;
+            accumulated = self.emit_send(
+                destination,
+                step.concatenation_spans(),
+                |destination, call_site| Instruction::SendPublic {
+                    selector: concatenation_selector(),
+                    receiver_register,
+                    argument_base,
+                    argument_sources: vec![argument],
+                    destination,
+                    call_site,
+                },
+            );
+        }
+        accumulated
     }
 
     fn lower_cascade(&mut self, cascade: &ast::Cascade) -> u16 {
@@ -4460,19 +4539,119 @@ pub(crate) fn selector_of(message: &ast::MessageSend) -> crate::Symbol {
     }
 }
 
-/// The deferred literal an expression ns-next does not build yet lowers
-/// to, in both lowerings: an interpolation is one load that raises before
-/// any of its expressions runs (`r[semantics.gap.interpolation]`). An
-/// object literal never reaches the compiler, since `parse` refuses it
-/// (`r[syntax.gap.object-literal]`), so one here is a compiler-invariant
-/// violation.
-pub(super) fn unbuilt_expression(kind: &ExpressionKind) -> BytecodeLiteral {
-    match kind {
-        ExpressionKind::Interpolation(_) => BytecodeLiteral::Unbuilt(Unbuilt::Interpolation),
-        _ => panic!(
-            "internal: `parse` refuses an object literal, and no other expression is unbuilt"
-        ),
+/// An interpolated string as the sends `r[semantics.interpolation]` makes
+/// it, `'h' , e asString , 't'`, planned once for both lowerings: its head
+/// text, the receiver of the first `,`, and then each part the head's
+/// String is concatenated with, left to right. Every expression is a part
+/// and is sent `asString`; a middle or tail text is a part unless it is
+/// empty. Dropping one changes nothing observable: the receiver of its `,`
+/// is a String a String's `,` answered, and a String concatenated with the
+/// empty String is a String of the same code points, equal and so
+/// identical (`Value>>==`). The head is kept even when it is empty, since
+/// its `,` is what refuses an `asString` that answers no String
+/// (`docs/design/compiler.md`, "Interpolation").
+pub(super) struct InterpolationPlan<'module> {
+    pub(super) head: &'module str,
+    pub(super) parts: Vec<InterpolationStep<'module>>,
+}
+
+/// A part of an `InterpolationPlan`, the argument of one `,`, with the
+/// spans the debugger's metadata names its sends by: nothing in the source
+/// spells them, so the `asString` send is named by the interpolation's
+/// `\( … )` and the `,` by the part it adds, its receiver the string up to
+/// that part.
+pub(super) struct InterpolationStep<'module> {
+    pub(super) argument: InterpolationArgument<'module>,
+    /// `\( … )`, from the `\(` closing the text before through the `)`
+    /// opening the text after; the text's own span for a text part.
+    pub(super) spelled: [Span; 1],
+    /// From the interpolation's start through the end of the part before.
+    pub(super) receiver: Span,
+}
+
+pub(super) enum InterpolationArgument<'module> {
+    Text(&'module str),
+    Expression(&'module Expression),
+}
+
+impl InterpolationStep<'_> {
+    /// The `asString` send of an expression part.
+    pub(super) fn as_string_spans(&self, expression: &Expression) -> SendSpans<'_> {
+        SendSpans {
+            receiver: Some(expression.span),
+            selector: &self.spelled,
+            call: self.spelled[0],
+            parenthesize_receiver: false,
+            setter: false,
+        }
     }
+
+    /// The `,` that adds the part.
+    pub(super) fn concatenation_spans(&self) -> SendSpans<'_> {
+        SendSpans {
+            receiver: Some(self.receiver),
+            selector: &self.spelled,
+            call: self.receiver.merge(self.spelled[0]),
+            parenthesize_receiver: false,
+            setter: false,
+        }
+    }
+}
+
+/// The selector of each part's sends.
+pub(super) fn as_string_selector() -> crate::Symbol {
+    crate::Symbol::intern("asString")
+}
+
+pub(super) fn concatenation_selector() -> crate::Symbol {
+    crate::Symbol::intern(",")
+}
+
+/// The `\(` that closes a head or middle text and the `)` that opens a
+/// middle or tail text, each spelled as these bytes
+/// (`r[lex.next.string.interpolation]`).
+const OPENING_DELIMITER_LENGTH: u32 = 2;
+const CLOSING_DELIMITER_LENGTH: u32 = 1;
+
+pub(super) fn plan_interpolation(interpolation: &ast::Interpolation) -> InterpolationPlan<'_> {
+    fn text_of(part: &ast::InterpolationPart) -> (&str, Span) {
+        match part {
+            ast::InterpolationPart::Text { value, span, .. } => (value.as_str(), *span),
+            ast::InterpolationPart::Expression(_) => {
+                panic!("internal: an interpolation alternates its texts and expressions")
+            }
+        }
+    }
+    let (head, head_span) = text_of(&interpolation.parts[0]);
+    let start = interpolation.span.start;
+    let mut parts = Vec::new();
+    let mut previous_end = head_span.end;
+    // After the head, an expression and the text that follows it, for each
+    // `\( … )` (`ast::Interpolation`).
+    for pair in interpolation.parts[1..].chunks(2) {
+        let [ast::InterpolationPart::Expression(expression), text] = pair else {
+            panic!("internal: an interpolation alternates its texts and expressions, a text last")
+        };
+        let (value, text_span) = text_of(text);
+        let delimited = Span::new(
+            previous_end - OPENING_DELIMITER_LENGTH,
+            text_span.start + CLOSING_DELIMITER_LENGTH,
+        );
+        parts.push(InterpolationStep {
+            argument: InterpolationArgument::Expression(expression),
+            spelled: [delimited],
+            receiver: Span::new(start, previous_end),
+        });
+        if !value.is_empty() {
+            parts.push(InterpolationStep {
+                argument: InterpolationArgument::Text(value),
+                spelled: [text_span],
+                receiver: Span::new(start, delimited.end),
+            });
+        }
+        previous_end = text_span.end;
+    }
+    InterpolationPlan { head, parts }
 }
 
 pub(super) fn lower_literal(literal: &ast::Literal) -> BytecodeLiteral {

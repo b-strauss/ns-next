@@ -420,12 +420,16 @@ impl Collector {
                     self.name(identifier);
                 }
             }
-            // An interpolation's expressions run nowhere a frame could
-            // stand yet (`r[semantics.gap.interpolation]`), and `parse`
-            // refuses an object literal.
-            ast::ExpressionKind::Literal(_)
-            | ast::ExpressionKind::Interpolation(_)
-            | ast::ExpressionKind::ObjectLiteral(_) => {}
+            // `parse` refuses an object literal.
+            ast::ExpressionKind::Literal(_) | ast::ExpressionKind::ObjectLiteral(_) => {}
+            // Each interpolated expression is evaluated where the string
+            // stands (`r[semantics.interpolation]`); its texts are no
+            // expression of their own.
+            ast::ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    self.expression(inner);
+                }
+            }
             // A chain of messages is walked link by link: it nests as deep
             // as the source is long. Each link is the send up to its own
             // selector, its receiver chain included.
@@ -1011,6 +1015,31 @@ mod tests {
         assert_eq!(
             whole.range.end as usize,
             text.rfind(" 1").expect("the last argument") + 2
+        );
+    }
+
+    /// A name and a send inside an interpolation's `\( … )` are evaluated
+    /// as they would be anywhere else in the body: each is an expression
+    /// the string evaluates where it stands.
+    // spec: semantics.interpolation
+    #[test]
+    fn a_name_and_a_send_inside_an_interpolation_are_hovered() {
+        let text = indoc! {r#"
+            NewspeakNext
+            class Module {} {
+              method run: count {
+                return "seen \(count) and \(count printString size)!".
+              }
+            }
+        "#};
+        assert_eq!(hovered(text, "count)", 0).as_deref(), Some("count"));
+        assert_eq!(
+            hovered(text, "size", 0).as_deref(),
+            Some("count printString size")
+        );
+        assert_eq!(
+            hovered(text, "printString", 0).as_deref(),
+            Some("count printString")
         );
     }
 }

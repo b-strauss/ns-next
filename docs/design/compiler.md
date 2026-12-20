@@ -955,6 +955,48 @@ just as well; so `Kernel.ns` passes a literal block only as the final
 bootstrap enforces
 (`interpreter::kernel`'s `check_mirror_send_arguments`).
 
+## Interpolation
+
+A NewspeakNext interpolated string, `"h\(e)t"`, is the value of `'h' , e
+asString , 't'` (`r[semantics.interpolation]`), and both lowerings emit
+exactly those sends: no instruction of its own, no leaf, nothing machine
+code has to learn, and every `,` and `asString` an ordinary `SendPublic`
+with a call site of its own, so a program's `printString` or `asString`
+runs, is cached and is inlined as anywhere else. `plan_interpolation`
+(`compiler/lower.rs`) plans the chain once for both: the head's String,
+then for each part a `,` sent to the String so far, its argument slot
+holding the part -- a text's String literal, or the expression's value
+sent `asString` with its value produced in the slot. The optimized
+lowering's `lower_interpolation` and the reference lowering's
+`interpolation` lower it as each lowers `'h' , e asString , 't'` written
+out, register for register; the String so far is a scratch register
+below the next argument slot, which no send writes, so it needs no copy,
+and `writes_register` answers for an interpolation what it answers for a
+send, since its sends run user code.
+
+**An empty middle or tail text is dropped; the head is kept even when it
+is empty.** The receiver of a middle's or tail's `,` is the String a
+String's `,` answered, and that String concatenated with the empty String
+is a String of the same code points -- equal, and so identical, since a
+String is a value (`Value>>==`) -- so dropping it changes nothing a
+program can see and saves a send per adjacent pair of interpolations and
+per interpolation that ends the string. The head's `,` is different: its
+receiver is the head's String and its argument whatever the first
+expression's `asString` answered, and that `,` is what refuses an
+`asString` answering no String, as `'' , 42` signals; dropping it would
+answer the object itself, or send the next `,` to it.
+
+Nothing in the source spells the sends, so the debugger's metadata names
+them by what does: an `asString` by its interpolation's `\( … )`, from
+the `\(` through the `)`, its receiver the expression; a `,` by the part
+it adds, its receiver the string from its start up to that part. Every
+expression inside `\( … )` is a statement's like any other, so its sends
+are breakable, steppable and hovered (`newspeak/expressionAt` walks the
+interpolation's expressions). An interpolation nested in another's
+expression is lowered by the recursion that lowers that expression, one
+level per nesting, which the parser bounds: an interpolation's head and
+middle open a primary's level (`r[syntax.nesting-limit]`).
+
 ## Safepoints and call-site identity
 
 `statement_program_counter` maps each statement index to its instruction range. This is the
@@ -1319,7 +1361,7 @@ instruction encoding", "Verification").
 
 `Literal::Unbuilt` is a construct the language has and ns-next does not
 build yet (`r[semantics.gap.actors]`, `r[semantics.gap.pattern]`,
-`r[semantics.gap.interpolation]`, `r[semantics.gap.parenthesized-receiver]`).
+`r[semantics.gap.parenthesized-receiver]`).
 `Unbuilt::AsynchronousSend(selector)` stands for a `<-:`
 message: both lowerings evaluate its receiver and its arguments as an
 ordinary send's -- the recognizers never inline one -- and then load it into
@@ -1327,10 +1369,7 @@ the send's destination, where it raises ``asynchronous send of
 `<selector>` needs actors, which ns-next does not build yet (§5.6)``;
 `Unbuilt::PatternLiteral` stands for a pattern literal and raises `a
 pattern literal needs pattern matching, which ns-next does not build yet
-(§5.1.9)`; `Unbuilt::Interpolation` stands for a NewspeakNext
-interpolated string, none of whose expressions is lowered, and raises
-`an interpolated string needs interpolation, which ns-next does not
-build yet`; and `Unbuilt::ParenthesizedReceiver` is what the body of a
+(§5.1.9)`; and `Unbuilt::ParenthesizedReceiver` is what the body of a
 superclass clause with a parenthesized receiver, its superclass's or a
 mixin application's, loads and returns in place of every clause, and
 raises `a superclass clause's parenthesized receiver is not built yet`

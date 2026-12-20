@@ -1,0 +1,13 @@
+rules = ["semantics.interpolation", "semantics.object.as-string", "syntax.next.interpolation"]
+stdout = '''
+x = 7!
+outer inner 2 end
+1 then 2 then 3
+abc
+3
+at (1, 2)
+hello world
+12
+nil and true
+String concatenation (,) requires a String argument, got 42
+'''

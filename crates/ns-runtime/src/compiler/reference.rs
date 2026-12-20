@@ -14,7 +14,10 @@ use ns_syntax::Span;
 use ns_syntax::ast::{self, Expression, ExpressionKind, Statement, StatementKind};
 
 use super::control_flow;
-use super::lower::{Collecting, SendSpans, lower_literal, selector_of, taken_block_spans};
+use super::lower::{
+    Collecting, InterpolationArgument, SendSpans, as_string_selector, concatenation_selector,
+    lower_literal, plan_interpolation, selector_of, taken_block_spans,
+};
 use super::simultaneous;
 use crate::Symbol;
 use crate::bytecode::leftovers::{self, LeftoverRefusal};
@@ -742,8 +745,11 @@ impl<'a> Body<'a> {
     fn value_to(&mut self, expression: &Expression, into: Option<u16>) -> u16 {
         match &expression.kind {
             ExpressionKind::Literal(literal) => self.literal(lower_literal(literal), into),
-            ExpressionKind::Interpolation(_) | ExpressionKind::ObjectLiteral(_) => {
-                self.literal(super::lower::unbuilt_expression(&expression.kind), into)
+            ExpressionKind::Interpolation(interpolation) => self.interpolation(interpolation, into),
+            ExpressionKind::ObjectLiteral(_) => {
+                panic!(
+                    "internal: `parse` refuses an object literal (`r[syntax.gap.object-literal]`)"
+                )
             }
             ExpressionKind::Identifier(id) => self.read(id, into),
             ExpressionKind::Assign { target, value, .. } => self.assign(target, value, into),
@@ -1233,6 +1239,60 @@ impl<'a> Body<'a> {
     }
 
     /// The cascade's value is its last send's, produced in `into`.
+    /// An interpolated string as the sends `r[semantics.interpolation]`
+    /// makes it (`plan_interpolation`), as `send` lowers `'h' , e asString
+    /// , 't'` written out: the head's String, then for each part a `,` sent
+    /// to the String so far with the part produced in its argument slot --
+    /// a text's String, or the expression's value sent `asString`.
+    fn interpolation(&mut self, interpolation: &ast::Interpolation, into: Option<u16>) -> u16 {
+        let plan = plan_interpolation(interpolation);
+        let mut accumulated = self.literal(BytecodeLiteral::String(plan.head.to_string()), None);
+        let last = plan.parts.len().saturating_sub(1);
+        for (index, step) in plan.parts.iter().enumerate() {
+            let argument_base = self.next_register;
+            let slot = self.fresh();
+            match step.argument {
+                InterpolationArgument::Text(text) => {
+                    self.literal(BytecodeLiteral::String(text.to_string()), Some(slot));
+                }
+                InterpolationArgument::Expression(expression) => {
+                    let receiver_register = self.value(expression);
+                    let (as_string_base, as_string_sources) = self.arguments(&[]);
+                    self.emit_send(
+                        Some(slot),
+                        step.as_string_spans(expression),
+                        |destination, call_site| Instruction::SendPublic {
+                            selector: as_string_selector(),
+                            receiver_register,
+                            argument_base: as_string_base,
+                            argument_sources: as_string_sources,
+                            destination,
+                            call_site,
+                        },
+                    );
+                    // A block literal sent `asString` is taken by the send,
+                    // as `[…] asString` written out would be.
+                    self.record_taken_blocks(Some(expression), &[], false);
+                }
+            }
+            let destination = if index == last { into } else { None };
+            let receiver_register = accumulated;
+            accumulated = self.emit_send(
+                destination,
+                step.concatenation_spans(),
+                |destination, call_site| Instruction::SendPublic {
+                    selector: concatenation_selector(),
+                    receiver_register,
+                    argument_base,
+                    argument_sources: vec![slot],
+                    destination,
+                    call_site,
+                },
+            );
+        }
+        accumulated
+    }
+
     fn cascade(&mut self, cascade: &ast::Cascade, into: Option<u16>) -> u16 {
         let receiver_register = self.value(&cascade.receiver);
         let messages: Vec<&ast::MessageSend> = std::iter::once(&cascade.first)

@@ -1855,7 +1855,6 @@ fn each_unbuilt_literal_decodes_to_its_construct() {
             vec![LITERAL_UNBUILT_PATTERN_LITERAL],
             Unbuilt::PatternLiteral,
         ),
-        (vec![LITERAL_UNBUILT_INTERPOLATION], Unbuilt::Interpolation),
         (
             vec![LITERAL_UNBUILT_PARENTHESIZED_RECEIVER],
             Unbuilt::ParenthesizedReceiver,

@@ -2026,8 +2026,8 @@ nest inside it ([`syntax.nesting-limit`](#r-syntax.nesting-limit)). An
 interpolation without its expression, `'a\()b'`, or whose expression is
 followed by anything but the `)` that closes it, `'a\(x 3)b'`, is
 refused under this rule. Newspeak3 has no interpolation: its lexer reads
-`\(` as a string's text. What an interpolated string evaluates is the
-gap [`semantics.gap.interpolation`](semantics.md#r-semantics.gap.interpolation).
+`\(` as a string's text. What an interpolated string evaluates is
+[`semantics.interpolation`](semantics.md#r-semantics.interpolation)'s.
 
 <!-- generated: syntax.next.interpolation -->
 ```text

@@ -112,14 +112,14 @@ level as every primary does. A superclass clause or mixin application
 may name its receiver as an expression in parentheses before the name,
 `SuperclassReceiver::Parenthesized`, whose `(` opens no level
 (`parse_parenthesized_receiver`;
-`r[syntax.next.inheritance-clause.parenthesized]`). The resolver and
-both lowerings take an interpolation and a parenthesized receiver as
-opaque: an interpolated string lowers to
-`Literal::Unbuilt(Unbuilt::Interpolation)` and a superclass clause with
-a parenthesized receiver to a clause body that loads
-`Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, each raising its
-gap where it runs, never where it compiles (`r[semantics.gap.interpolation]`,
-`r[semantics.gap.parenthesized-receiver]`). NewspeakNext's types write a block type
+`r[syntax.next.inheritance-clause.parenthesized]`). An interpolated
+string lowers to the sends of `r[semantics.interpolation]`
+([compiler.md](compiler.md), "Interpolation"); the resolver and both
+lowerings take a parenthesized receiver as opaque, a superclass clause
+with one lowering to a clause body that loads
+`Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, which raises its gap
+where it runs, never where it compiles
+(`r[semantics.gap.parenthesized-receiver]`). NewspeakNext's types write a block type
 in braces and a tuple type in brackets, a bound after `satisfies` --
 the word only after a type parameter's or a where clause entry's name
 (`Parser::at_bound_word`) -- and split no closing `>`
@@ -887,19 +887,15 @@ taken runs on (decided with the user on 2026-11-24,
 [specification.md](specification.md), "The second batch's deviations",
 decision 4).
 
-A NewspeakNext interpolated string and a superclass clause with a
-parenthesized receiver fail the same way (`r[semantics.gap.interpolation]`,
-`r[semantics.gap.parenthesized-receiver]`): an interpolated string lowers
-to `Literal::Unbuilt(Unbuilt::Interpolation)`, which raises `an
-interpolated string needs interpolation, which ns-next does not build
-yet` before any of its expressions runs, and a declaration whose
-superclass clause or mixin application has such a receiver compiles its
-clause's body as one that loads
+A NewspeakNext superclass clause with a parenthesized receiver fails the
+same way (`r[semantics.gap.parenthesized-receiver]`): a declaration
+whose superclass clause or mixin application has such a receiver
+compiles its clause's body as one that loads
 `Literal::Unbuilt(Unbuilt::ParenthesizedReceiver)`, which raises `a
 superclass clause's parenthesized receiver is not built yet` where the
 clause is evaluated, before any receiver of it runs
-(`interpreter::nested::superclass_clause_unbuilt`). The resolver walks
-neither, so a name inside one is never resolved and a local it assigns
+(`interpreter::nested::superclass_clause_unbuilt`). The resolver does not
+walk it, so a name inside one is never resolved and a local it assigns
 counts as no write.
 
 A pattern literal (§5.1.9) is parsed into its structure (the AST's

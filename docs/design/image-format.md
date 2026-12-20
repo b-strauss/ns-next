@@ -504,8 +504,11 @@ Literals:
   it runs ([compiler.md](compiler.md), "Compilation cannot fail").
 - 15 `Unbuilt(PatternLiteral)`: no payload; a pattern literal, which
   raises its error when it runs.
-- 16 `Unbuilt(Interpolation)`: no payload; a NewspeakNext interpolated
-  string, which raises its error when it runs.
+- 16: retired. It was `Unbuilt(Interpolation)`, a NewspeakNext
+  interpolated string that raised its error when it ran, until
+  interpolation was built (2026-12-20) and compiled to the sends of
+  `r[semantics.interpolation]`; a stale artifact's tag-16 literal meets an
+  unknown tag (`RETIRED_LITERALS`).
 - 17 `Unbuilt(ParenthesizedReceiver)`: no payload; what the body of a
   superclass clause with a parenthesized receiver loads, which raises
   its error when it runs.

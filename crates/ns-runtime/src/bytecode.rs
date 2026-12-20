@@ -81,10 +81,6 @@ pub enum Unbuilt {
     AsynchronousSend(Symbol),
     /// A pattern literal, `<x: 1>` (§5.1.9).
     PatternLiteral,
-    /// A NewspeakNext interpolated string, `"x = \(x)!"`
-    /// (`r[syntax.next.interpolation]`), loaded before any of its
-    /// expressions is evaluated.
-    Interpolation,
     /// A NewspeakNext superclass clause whose receiver is parenthesized,
     /// `extends (platform ui) Panel` (`r[syntax.next.inheritance-clause.parenthesized]`),
     /// loaded as its clause's whole body.
@@ -2410,7 +2406,6 @@ fn format_literal(literal: &Literal) -> String {
             format!("unbuilt asynchronous-send '{selector}'")
         }
         Literal::Unbuilt(Unbuilt::PatternLiteral) => "unbuilt pattern-literal".to_string(),
-        Literal::Unbuilt(Unbuilt::Interpolation) => "unbuilt interpolation".to_string(),
         Literal::Unbuilt(Unbuilt::ParenthesizedReceiver) => {
             "unbuilt parenthesized-receiver".to_string()
         }

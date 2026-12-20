@@ -204,9 +204,6 @@ pub const LITERAL_UNBUILT_ASYNCHRONOUS_SEND: u8 = 14;
 /// A pattern literal, which ns-next does not build yet; it raises its
 /// error when it runs. No payload.
 pub const LITERAL_UNBUILT_PATTERN_LITERAL: u8 = 15;
-/// A NewspeakNext interpolated string, which ns-next does not build yet; it
-/// raises its error when it runs. No payload.
-pub const LITERAL_UNBUILT_INTERPOLATION: u8 = 16;
 /// A NewspeakNext superclass clause's parenthesized receiver, which ns-next
 /// does not build yet; it raises its error when it runs. No payload.
 pub const LITERAL_UNBUILT_PARENTHESIZED_RECEIVER: u8 = 17;
@@ -222,8 +219,12 @@ pub const LITERAL_UNBUILT_PARENTHESIZED_RECEIVER: u8 = 17;
 /// tag-7 bytes would otherwise decode as whatever literal took the number.
 /// 8 was `MalformedInteger`, an integer literal beyond `i64`, until every
 /// integer literal became representable (2026-09-29); it carried the
-/// literal's text, which today's `LITERAL_LARGE_INTEGER` does not.
-pub const RETIRED_LITERALS: [u8; 3] = [6, 7, 8];
+/// literal's text, which today's `LITERAL_LARGE_INTEGER` does not. 16 was
+/// `Unbuilt(Interpolation)`, the deferred NewspeakNext interpolated string,
+/// until interpolation was built (2026-12-20) and became the sends of
+/// `r[semantics.interpolation]`; a stale artifact's tag-16 literal would
+/// otherwise raise the gap's error where the program now runs.
+pub const RETIRED_LITERALS: [u8; 4] = [6, 7, 8, 16];
 
 // ---------------------------------------------------------------------------
 // Graph-section tags. Same rule as above: assigned once, never renumbered.

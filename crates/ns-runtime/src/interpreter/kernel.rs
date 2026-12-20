@@ -1036,8 +1036,14 @@ fn for_each_send(resolved: &ResolvedModule, mut visit: impl FnMut(&ast::Send)) {
                     expression(element, visit);
                 }
             }
-            // NewspeakNext's, which no kernel module is written in.
-            ast::ExpressionKind::Interpolation(_) | ast::ExpressionKind::ObjectLiteral(_) => {}
+            ast::ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    expression(inner, visit);
+                }
+            }
+            // NewspeakNext's, which no kernel module is written in, and
+            // refused by `parse` (`r[syntax.gap.object-literal]`).
+            ast::ExpressionKind::ObjectLiteral(_) => {}
         }
     }
     class(&resolved.module.root_class, &mut visit);

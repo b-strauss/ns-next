@@ -586,13 +586,13 @@ impl Resolver<'_> {
     ) {
         match &expression.kind {
             ExpressionKind::Identifier(id) => self.resolve_identifier(id, scope, chain),
-            // An interpolation compiles to the deferred literal that raises
-            // before any of its expressions runs, so nothing in it is bound
-            // (`r[semantics.gap.interpolation]`); `parse` refuses an object
-            // literal (`r[syntax.gap.object-literal]`).
-            ExpressionKind::Literal(_)
-            | ExpressionKind::Interpolation(_)
-            | ExpressionKind::ObjectLiteral(_) => {}
+            // `parse` refuses an object literal (`r[syntax.gap.object-literal]`).
+            ExpressionKind::Literal(_) | ExpressionKind::ObjectLiteral(_) => {}
+            ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    self.resolve_expression(inner, scope, chain);
+                }
+            }
             ExpressionKind::Send(send) => self.resolve_send(send, scope, chain),
             ExpressionKind::Cascade(cascade) => {
                 self.resolve_expression(&cascade.receiver, scope, chain);

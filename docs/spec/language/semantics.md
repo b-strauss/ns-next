@@ -457,13 +457,22 @@ evaluated signals an error, `a pattern literal needs pattern matching,
 which ns-next does not build yet (§5.1.9)`. It fails when it is
 evaluated, never when its module is compiled; the grammar is unchanged.
 
-r[semantics.gap.interpolation]
+r[semantics.interpolation]
 A NewspeakNext interpolated string
 ([`syntax.next.interpolation`](grammar.md#r-syntax.next.interpolation))
-is not evaluated yet: evaluating one signals an error, `an interpolated
-string needs interpolation, which ns-next does not build yet`, before
-any of its expressions is evaluated. It fails when it is evaluated,
-never when its module is compiled.
+denotes the concatenation of its texts and of its expressions' strings:
+the value of `"h\(e)t"` is that of `'h' , e asString , 't'`, and with
+several interpolations, `"a\(x)b\(y)c"`, that of `'a' , x asString , 'b'
+, y asString , 'c'`. Each text is a `String` of the text's value
+([`lex.next.string.interpolation`](lexical-structure.md#r-lex.next.string.interpolation)),
+each expression's string what it answers to `asString`
+([`semantics.object.as-string`](#r-semantics.object.as-string)), and
+evaluation runs from left to right: each expression is evaluated once,
+after everything to its left, and sent `asString` before anything to its
+right is evaluated. An expression whose `asString` answers no string is
+refused by the concatenation that adds it, which signals its error as
+`'' , 42` does. An interpolated string nested in another's expression is
+evaluated where that expression stands.
 
 r[semantics.gap.parenthesized-receiver]
 A NewspeakNext superclass clause whose receiver is an expression in

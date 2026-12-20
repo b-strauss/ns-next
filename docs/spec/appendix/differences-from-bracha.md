@@ -337,10 +337,11 @@ words, each a name wherever its tokens do not make it the word
 ([`syntax.next.unreserved-word`](../language/grammar.md#r-syntax.next.unreserved-word)).
 A NewspeakNext module means what the Newspeak3 module written the same
 way in Newspeak3's syntax means, but for the constructs that have no
-Newspeak3 form: a clause's parenthesized receiver and an interpolated
-string, each today a gap raised where it runs
-([`semantics.gap.parenthesized-receiver`](../language/semantics.md#r-semantics.gap.parenthesized-receiver),
-[`semantics.gap.interpolation`](../language/semantics.md#r-semantics.gap.interpolation)).
+Newspeak3 form: an interpolated string, which means the concatenation
+of its texts and its expressions' strings
+([`semantics.interpolation`](../language/semantics.md#r-semantics.interpolation)),
+and a clause's parenthesized receiver, today a gap raised where it runs
+([`semantics.gap.parenthesized-receiver`](../language/semantics.md#r-semantics.gap.parenthesized-receiver)).
 Newspeak3 stays as it is, and
 both dialects are read for good.
 **Why:** most of the rules Newspeak3's grammar needs beyond a plain
@@ -368,9 +369,6 @@ Decided with the user on 2026-12-11, 2026-12-15 and 2026-12-18
   ([`semantics.gap.immutable-array`](../language/semantics.md#r-semantics.gap.immutable-array)).
 - **Pattern literals** (Bracha §5.1.9) signal an error when evaluated
   ([`semantics.gap.pattern`](../language/semantics.md#r-semantics.gap.pattern)).
-- **Interpolated strings**, NewspeakNext's, signal an error when
-  evaluated
-  ([`semantics.gap.interpolation`](../language/semantics.md#r-semantics.gap.interpolation)).
 - **A superclass clause's parenthesized receiver**, NewspeakNext's,
   signals an error when its class is first reached
   ([`semantics.gap.parenthesized-receiver`](../language/semantics.md#r-semantics.gap.parenthesized-receiver)).
