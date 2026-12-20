@@ -133,6 +133,59 @@ class NewspeakOneLineMethodFoldingTest : BasePlatformTestCase() {
         assertEmpty(folds("NewspeakNext\nclass M {} {\n  size = (\n    1\n  )\n}"))
     }
 
+    /** A local named `method` stands in a method body, where no member begins, whatever its line reads. */
+    fun testAStatementSendingToALocalNamedMethodDoesNotFold() {
+        val source = """
+            NewspeakNext
+            class M {} {
+              method run {
+                | method = Array new: 1. |
+                method at: 1 put: {
+                  2
+                }
+              }
+            }
+        """.trimIndent()
+        assertEmpty(folds(source))
+    }
+
+    /** An object literal's sides and a nested class's class side hold members as the module's class does. */
+    fun testAMethodOfAnObjectLiteralOrANestedClassFolds() {
+        val source = """
+            NewspeakNext
+            class M {} {
+              method make {
+                return object {} {
+                  method size {
+                    return 1
+                  }
+                }
+              }
+              class Inner {} {
+              } : {
+                (* made *) method fresh -> <Inner> {
+                  return self new
+                }
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            listOf(" {\n        " to " { ", "\n      }" to " }", " {\n      " to " { ", "\n    }" to " }"),
+            folds(source),
+        )
+    }
+
+    /** One line of many braces is read once: a walk back to the line's start for each brace would take minutes. */
+    fun testALongLineOfManyBracesFoldsInLinearTime() {
+        val braces = 20_000
+        val source = "NewspeakNext\nclass M {} {\n  method run {\n    x: " + "{".repeat(braces) + "}".repeat(braces) +
+            "\n  }\n  method size {\n    return 1\n  }\n}"
+        val started = System.nanoTime()
+        assertEquals(2, folds(source).size)
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue("took $seconds s", seconds < 20.0)
+    }
+
     fun testCarriageReturnLineFeedsAreLineBreaks() {
         assertEquals(2, folds(oneLine.replace("\n", "\r\n")).size)
     }

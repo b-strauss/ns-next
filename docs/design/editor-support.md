@@ -764,14 +764,17 @@ by its `.`; a `)` that does not end its line is therefore no method's. A
 body with a `///` (it would hide the `)` shown after it), a body that is
 only a comment, one whose brackets do not balance, and one longer folded
 than the formatter's 100 columns stay open. A NewspeakNext method has no
-`=` and its body is in braces (`r[syntax.next.method]`), so there the
-`{` ending a line that begins with the word `method`, after an access
-modifier or none, with a pattern between, opens it, and the folds show
-` { ` and ` }`: `public method size {`, `return size_`, `}` reads as
-`public method size { return size_ }`. The lexer cannot tell the word
-from a name -- the server colours it -- so a keyword message to a local
-named `method` with a closure of one line folds too, shown as its text
-reads; a class's sides and a closure never begin such a line.
+`=` and its body is in braces (`r[syntax.next.method]`), and the folds
+show ` { ` and ` }`: `public method size {`, `return size_`, `}` reads as
+`public method size { return size_ }`. The word `method` is also a name,
+so one pass over the tokens follows the braces: a member begins with
+`method` only directly in a side -- the instance or class side of a class
+declaration, or of an object literal, `object` before `{` or `extends` --
+and never in a method body, a closure or a class's header, where a local
+named `method` stands. A pattern's type may hold a block type's braces,
+so the body is the first `{` outside the pattern's angle brackets. Each
+token's lines are counted once and a body is the one line after its
+opening's, so the folds are found in time linear in the text.
 
 ### Hover
 
@@ -1216,10 +1219,10 @@ meant: a prefixed number after a sign, `-0x1F`, one token
 (`r[lex.next.number.prefix]`), which gets no warning. So the fix writes
 that spelling where the radix has a prefix -- 16, 8 or 2: `-0x1F`, and
 `- 0x1F` where an operand ends just before, never after `return`, which
-begins a statement -- and the radix number's own elsewhere, `36r-Z`. Its radix and digits may hold the separators
-`r[lex.next.number.separator]` allows, one `_` between two digits, and
-the fix keeps the digits', `-16rF_F` written `-0xF_F` and `-3_6rZ`
-written `3_6r-Z`.
+begins a statement -- and the radix number's own elsewhere, `36r-Z`. Its
+radix and digits may hold the separators `r[lex.next.number.separator]`
+allows, one `_` between two digits, and the fix keeps the digits',
+`-16rF_F` written `-0xF_F` and `-3_6rZ` written `3_6r-Z`.
 
 Open: [issue 437](../issues/0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md),
 the server does not warn where a name read in a superclass or mixin
@@ -2059,13 +2062,13 @@ Components:
   which each of its lines is a `///` line of its own; Enter in a `///`
   comment, which continues the caret's line of a block; and the TODO
   index, which reads the highlighter's tokens against the parser
-  definition's comment set, `DOC_COMMENT` included. NewspeakNext's
-  `return`, which the parsing lexer answers as a reserved word, the
-  highlighting lexer answers as a `RETURN` of its own, mirrored as an
-  `Identifier`, coloured as Newspeak3's `^` is, the statement it begins
-  being the same (`r[syntax.next.return]`); `method` and NewspeakNext's
-  other contextual words are the server's to colour (above), since the
-  lexer cannot tell a word from a name.
+  definition's comment set, `DOC_COMMENT` included. NewspeakNext's `return`,
+  which the parsing lexer answers as a reserved word, the highlighting lexer
+  answers as a `RETURN` of its own, mirrored as an `Identifier`, coloured as
+  Newspeak3's `^` is, the statement it begins being the same
+  (`r[syntax.next.return]`); `method` and NewspeakNext's other contextual
+  words are the server's to colour ("Classification"), since the lexer cannot
+  tell a word from a name.
 - **Rendered doc comments** — every doc comment, and only those, renders in
   place as Java's do: `NewspeakInlineDocumentationProvider`, the platform's
   `inlineDocumentationProvider` extension point (every language's, so it
@@ -2089,23 +2092,25 @@ Components:
   only part is the symbols.
 - **Editor features** — a `BraceMatcher` for `()`, `[]` and `{}`, in
   NewspeakNext its bodies' and closures' braces and its tuples' and type
-  arguments' brackets too, a
-  `Commenter` for `///` lines and `(* *)` blocks, a `QuoteHandler`. Not for `<>`: `<` and `>` are
-  also binary selectors, and pairing a comparison with a type's closing
-  bracket would be worse than pairing nothing. An interpolation's `\(`
-  and `)` stand inside the string's head and tail tokens and pair with
-  nothing. The quote handler pairs and steps over the quotes of every
-  string: Newspeak3's, and NewspeakNext's of either quote, a raw string's
-  after its `r` and `#`s and before as many `#`s, and an interpolated
-  string's, opened by its head and closed by its tail, neither a head nor
-  a middle a string left open. Typing `"""` leaves the three quotes: the
-  second steps over the quote the first paired, the third pairs nothing,
-  and the closing `"""`, which needs a line of its own
-  (`lex.next.string.multi-line`), is the user's to write. Spell checking
-  reads a Newspeak3 string as it stands, having no escapes, and a
-  NewspeakNext string -- each piece around an interpolation on its own --
-  between its delimiters, its escapes read and a continuation dropped
-  (`EscapeSequenceTokenizer`), so that `'one\ntwo'` is two words. TODO markers need only a
+  arguments' brackets too, a `Commenter` for `///` lines and `(* *)` blocks, a
+  `QuoteHandler`. Not for `<>`: `<` and `>` are also binary selectors, and
+  pairing a comparison with a type's closing bracket would be worse than
+  pairing nothing. An interpolation's `\(` and `)` stand inside the string's
+  head and tail tokens and pair with nothing. The quote handler pairs and
+  steps over the quotes of every string: Newspeak3's, and NewspeakNext's of
+  either quote, a raw string's after its `r` and `#`s and before as many `#`s,
+  and an interpolated string's, opened by its head and closed by its tail,
+  neither a head nor a middle a string left open, and a NewspeakNext string
+  closed only by its own delimiter that no `\` escapes
+  (`NewspeakNextStrings`), so that a lone `"""` is left open. Typing `"""`
+  leaves the three quotes: the second steps over the quote the first paired,
+  the third pairs nothing, and the closing `"""`, which needs a line of its
+  own (`lex.next.string.multi-line`), is the user's to write. Spell checking
+  reads a Newspeak3 string as it stands, having no escapes, and a NewspeakNext
+  string -- each piece around an interpolation on its own -- between its
+  delimiters, its escapes read and a continuation dropped
+  (`EscapeSequenceTokenizer`), so that `'one\ntwo'` is two words. TODO markers
+  need only a
   `NewspeakIndexPatternBuilder` (the `indexPatternBuilder` extension point,
   pointed at the lexer's own comment tokens) — no dedicated `todoIndexer` was
   needed. Spell checking is wired the same shallow way, but as an *optional*
@@ -2224,8 +2229,9 @@ unindents, in place of a formatter -- Newspeak has no
 an `EnterBetweenBracesDelegate` for the language, makes the platform's
 `EnterBetweenBracesFinalHandler` open the pair: the platform's default takes
 only `()` and `{}` and places the closer through a formatter; this one takes
-`[]`, `|]` and NewspeakNext's `|}` too, places the closer through the line indent provider and
-reads the editor's highlighter instead of committing the document.
+`[]`, `|]` and NewspeakNext's `|}` too, places the closer through the line
+indent provider and reads the editor's highlighter instead of committing the
+document.
 `NewspeakClosingBracketTypedHandler`, a `TypedHandlerDelegate`, moves a
 typed closer: the platform does it for `)` and `}` through a formatter only,
 and for `]` not at all. All of them read the editor's highlighter, which is

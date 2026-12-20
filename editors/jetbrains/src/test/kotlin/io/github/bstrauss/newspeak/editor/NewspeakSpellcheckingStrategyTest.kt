@@ -57,6 +57,13 @@ class NewspeakSpellcheckingStrategyTest : BasePlatformTestCase() {
         )
     }
 
+    /** An escape is read as the lexer reads it, and an unterminated tail's last quote, not its head's, is text. */
+    fun testOnlyWhatTheLexerReadsAsAnEscapeOrAClosingIsOne() {
+        // The tail is left open at the end of the text, so that no line break ends it.
+        val source = "NewspeakNext\nclass M {} {\n  method run {\n    '\\u{+41}x'. \"a\\(b)c'"
+        assertEquals(listOf("\\u{+41}x", "a", "c'"), checkedTexts(source))
+    }
+
     fun testANewspeak3StringIsCheckedAsItStands() {
         assertEquals(listOf("'one\\ntwo'"), checkedTexts("class M = () (\n  run = ( ^'one\\ntwo' )\n)"))
     }

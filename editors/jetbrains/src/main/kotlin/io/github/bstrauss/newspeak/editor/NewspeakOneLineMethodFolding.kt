@@ -48,29 +48,38 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
  * by its `.`, so a `)` that does not end its line is no method's.
  *
  * A NewspeakNext method has no `=` and its body is in braces
- * (`r[syntax.next.method]`), so there the `{` ending a line that begins
- * with the word `method`, after an access modifier or none, and a pattern
- * between the two, opens it, `public method size {` folding to
- * `public method size { return size_ }`. The lexer cannot tell the word
- * from a name, so a statement sending a keyword message to a local named
- * `method` with a closure of one line is folded too -- shown as its text
- * reads, as any fold is. A class's sides and a closure have no such line.
+ * (`r[syntax.next.method]`): `public method size {` folds to
+ * `public method size { return size_ }`. The word `method` is also a name,
+ * so the braces are followed in one pass over the tokens ([methodBodies]):
+ * a member begins with `method` only directly in a side of a class or of
+ * an object literal, never in a method body, a closure or a class's
+ * header, where a local named `method` stands.
+ *
+ * Every step is linear in the tokens: each token's lines are counted once
+ * ([TokenLines]), and a body is the one line after its opening's, so no
+ * line is read for two methods.
  */
 class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
     override fun buildFoldRegions(root: PsiElement, document: Document, quick: Boolean): Array<FoldingDescriptor> {
         val tokens = root.node.getChildren(null).filter { it.elementType != TokenType.WHITE_SPACE }
         val text = document.charsSequence
         if (!NewspeakSettings.getInstance().state.collapseOneLineMethods) return emptyArray()
-        val next = dialectOf(text) == NewspeakDialect.NEWSPEAK_NEXT
+        val lines = TokenLines(tokens, text)
+        val methods = if (dialectOf(text) == NewspeakDialect.NEWSPEAK_NEXT) {
+            methodBodies(tokens).mapNotNull { opening ->
+                oneLineMethod(tokens, opening, text, lines, Types.RIGHT_BRACE, NEXT_BRACKETS)
+            }
+        } else {
+            (0 until tokens.size - 1).mapNotNull { index ->
+                if (tokens[index].elementType != Types.EQUALS || tokens[index + 1].elementType != Types.LEFT_PARENTHESIS) {
+                    null
+                } else {
+                    oneLineMethod(tokens, index + 1, text, lines, Types.RIGHT_PARENTHESIS, NEWSPEAK3_BRACKETS)
+                }
+            }
+        }
         val descriptors = mutableListOf<FoldingDescriptor>()
-        for (index in 0 until tokens.size - 1) {
-            val method = if (next) {
-                if (tokens[index + 1].elementType != Types.LEFT_BRACE || !headsAMethod(tokens, index + 1, text)) continue
-                oneLineMethod(tokens, index + 1, text, Types.RIGHT_BRACE, NEXT_BRACKETS)
-            } else {
-                if (tokens[index].elementType != Types.EQUALS || tokens[index + 1].elementType != Types.LEFT_PARENTHESIS) continue
-                oneLineMethod(tokens, index + 1, text, Types.RIGHT_PARENTHESIS, NEWSPEAK3_BRACKETS)
-            } ?: continue
+        for (method in methods) {
             val group = FoldingGroup.newGroup("one-line method")
             descriptors += FoldingDescriptor(method.opening, method.beforeBody, group, method.openingText, true, emptySet())
             descriptors += FoldingDescriptor(method.closing, method.afterBody, group, method.closingText, true, emptySet())
@@ -104,17 +113,174 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
     }
 
     /**
-     * Whether the `{` at `tokens[openingIndex]` ends a NewspeakNext method's
-     * header: its line begins with `method`, after an access modifier or
-     * none, and something -- the pattern -- stands between that and the `{`.
+     * The line each token starts and ends on, counted in one walk over the
+     * text: a document's line breaks are `\n`, whatever the file's are.
      */
-    private fun headsAMethod(tokens: List<ASTNode>, openingIndex: Int, text: CharSequence): Boolean {
-        val opening = tokens[openingIndex]
-        var first = openingIndex
-        while (first > 0 && lineBreaks(text, tokens[first - 1].startOffset, opening.startOffset) == 0) first--
-        if (tokens[first].elementType in ACCESS_MODIFIERS) first++
-        val word = tokens[first]
-        return word.elementType == Types.IDENTIFIER && word.text == METHOD_WORD && first + 1 < openingIndex
+    private class TokenLines(tokens: List<ASTNode>, text: CharSequence) {
+        val start = IntArray(tokens.size)
+        val end = IntArray(tokens.size)
+
+        init {
+            var line = 0
+            var position = 0
+            for ((index, token) in tokens.withIndex()) {
+                while (position < token.startOffset) if (text[position++] == '\n') line++
+                start[index] = line
+                while (position < token.textRange.endOffset) if (text[position++] == '\n') line++
+                end[index] = line
+            }
+        }
+    }
+
+    /** Where a NewspeakNext token stands: what its braces open, and so what a `method` there begins. */
+    private enum class Context {
+        /** Outside every brace, where the module's class is declared. */
+        TOP,
+
+        /** The instance or class side of a class or an object literal, whose members are directly in it. */
+        SIDE,
+
+        /** A method body, a closure, a class's header or a type in braces: statements and expressions, no member. */
+        STATEMENTS,
+    }
+
+    /**
+     * A class declaration or an object literal whose class body is being
+     * read: the groups of its body opened so far -- the header, the
+     * instance side, the class side after `:` -- and the parentheses open in
+     * its clauses, inside which a `{` is a closure.
+     */
+    private class Declaration {
+        var groups = 0
+        var parentheses = 0
+        var classSide = false
+    }
+
+    /** An open brace, or the text outside every brace, as [methodBodies] reads it. */
+    private class Frame(val context: Context, val methodBody: Boolean = false) {
+        /** Whether the next token begins a member: at a side's start, after a member's `.` or its body's `}`. */
+        var memberStart = true
+
+        /** Whether a member began with `method`, whose body is the next `{` outside the pattern's types. */
+        var pendingMethod = false
+        var patternTokens = 0
+        var angleDepth = 0
+
+        var declaration: Declaration? = null
+    }
+
+    /**
+     * The indices of the `{` tokens that open a NewspeakNext method's body,
+     * in one pass: a stack of the open braces, each of a [Context], and a
+     * member read as beginning with `method` only directly in a side. A
+     * side is opened by a class declaration's or an object literal's class
+     * body -- `class`, or `object` before `{` or `extends`
+     * (`r[syntax.next.object-literal]`), then the header, the instance side
+     * and after `:` the class side. The pattern's types may hold braces, a
+     * block type's, so the body is the first `{` outside its angle brackets.
+     */
+    private fun methodBodies(allTokens: List<ASTNode>): List<Int> {
+        val bodies = mutableListOf<Int>()
+        val stack = ArrayDeque<Frame>()
+        stack.addLast(Frame(Context.TOP))
+        val significant = allTokens.indices.filter { index -> allTokens[index].elementType !in COMMENTS }
+        fun pop() {
+            if (stack.size == 1) return
+            val popped = stack.removeLast()
+            val parent = stack.last()
+            if (popped.methodBody) parent.memberStart = true
+            val declaration = parent.declaration
+            if (declaration != null && declaration.groups == CLASS_BODY_GROUPS) {
+                parent.declaration = null
+                parent.memberStart = true
+            }
+        }
+        for ((position, index) in significant.withIndex()) {
+            val token = allTokens[index]
+            val type = token.elementType
+            val frame = stack.last()
+            val declaration = frame.declaration
+            if (declaration != null) {
+                if (declaration.groups == 2 && !declaration.classSide && type == Types.COLON) {
+                    declaration.classSide = true
+                    continue
+                }
+                // After the instance side only a `:` and the class side's `{` go on with the class body.
+                val ended = declaration.groups == 2 && (!declaration.classSide || type != Types.LEFT_BRACE)
+                if (!ended) {
+                    when (type) {
+                        Types.LEFT_PARENTHESIS -> declaration.parentheses++
+                        Types.RIGHT_PARENTHESIS -> if (declaration.parentheses > 0) declaration.parentheses--
+                        Types.LEFT_BRACE -> if (declaration.parentheses > 0) {
+                            stack.addLast(Frame(Context.STATEMENTS))
+                        } else {
+                            declaration.groups++
+                            stack.addLast(Frame(if (declaration.groups == 1) Context.STATEMENTS else Context.SIDE))
+                        }
+                        Types.RIGHT_BRACE -> pop()
+                    }
+                    continue
+                }
+                frame.declaration = null
+                frame.memberStart = true
+            }
+            if (type == Types.RIGHT_BRACE) {
+                pop()
+                continue
+            }
+            if (type == Types.LEFT_BRACE) {
+                if (frame.pendingMethod && frame.angleDepth == 0) {
+                    frame.pendingMethod = false
+                    bodies += index
+                    stack.addLast(Frame(Context.STATEMENTS, methodBody = true))
+                } else {
+                    stack.addLast(Frame(Context.STATEMENTS))
+                }
+                continue
+            }
+            if (frame.pendingMethod) {
+                // The pattern's first token is its selector, which may be `<` or `>` itself.
+                if (frame.patternTokens > 0) {
+                    when {
+                        type == Types.LESS_THAN -> frame.angleDepth++
+                        type == Types.GREATER_THAN -> frame.angleDepth = maxOf(frame.angleDepth - 1, 0)
+                        type == Types.BINARY_SELECTOR && token.text.all { character -> character == '>' } ->
+                            frame.angleDepth = maxOf(frame.angleDepth - token.textLength, 0)
+                    }
+                }
+                frame.patternTokens++
+                continue
+            }
+            val nextToken = significant.getOrNull(position + 1)?.let { next -> allTokens[next] }
+            if (type == Types.IDENTIFIER && token.text == OBJECT_WORD && nextToken != null &&
+                (nextToken.elementType == Types.LEFT_BRACE || nextToken.elementType == Types.IDENTIFIER && nextToken.text == EXTENDS_WORD)
+            ) {
+                frame.declaration = Declaration()
+                frame.memberStart = false
+                continue
+            }
+            when (frame.context) {
+                Context.TOP -> if (type == Types.CLASS) frame.declaration = Declaration()
+                Context.SIDE -> when {
+                    !frame.memberStart -> if (type == Types.DOT) frame.memberStart = true
+                    type == Types.CLASS -> {
+                        frame.declaration = Declaration()
+                        frame.memberStart = false
+                    }
+                    type == Types.IDENTIFIER && token.text == METHOD_WORD -> {
+                        frame.pendingMethod = true
+                        frame.patternTokens = 0
+                        frame.angleDepth = 0
+                        frame.memberStart = false
+                    }
+                    // An access modifier and `lazy` stand before what begins the member.
+                    type in ACCESS_MODIFIERS || type == Types.IDENTIFIER && token.text == LAZY_WORD -> Unit
+                    type != Types.DOT -> frame.memberStart = false
+                }
+                Context.STATEMENTS -> Unit
+            }
+        }
+        return bodies
     }
 
     /**
@@ -125,28 +291,30 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
         tokens: List<ASTNode>,
         openingIndex: Int,
         text: CharSequence,
+        lines: TokenLines,
         closingType: IElementType,
         texts: FoldTexts,
     ): OneLineMethod? {
         val opening = tokens[openingIndex]
-        val first = tokens.getOrNull(openingIndex + 1) ?: return null
-        if (lineBreaks(text, opening.textRange.endOffset, first.startOffset) != 1) return null
+        val firstIndex = openingIndex + 1
+        val first = tokens.getOrNull(firstIndex) ?: return null
+        if (lines.start[firstIndex] - lines.end[openingIndex] != 1) return null
         // The body: every token that starts on the first one's line.
-        var closingIndex = openingIndex + 1
-        while (closingIndex < tokens.size && lineBreaks(text, first.startOffset, tokens[closingIndex].startOffset) == 0) {
-            closingIndex++
-        }
+        var closingIndex = firstIndex
+        while (closingIndex < tokens.size && lines.start[closingIndex] == lines.start[firstIndex]) closingIndex++
         val closing = tokens.getOrNull(closingIndex) ?: return null
-        val last = tokens[closingIndex - 1]
-        val body = tokens.subList(openingIndex + 1, closingIndex)
+        val lastIndex = closingIndex - 1
+        val last = tokens[lastIndex]
+        val body = tokens.subList(firstIndex, closingIndex)
+        val next = closingIndex + 1
         val qualifies = closing.elementType == closingType &&
-            lineBreaks(text, last.textRange.endOffset, closing.startOffset) == 1 &&
-            lineBreaks(text, first.startOffset, last.textRange.endOffset) == 0 &&
+            lines.start[closingIndex] - lines.end[lastIndex] == 1 &&
+            lines.end[lastIndex] == lines.start[firstIndex] &&
             // A `///` would swallow the `)` shown after it; a comment alone is no statement.
             body.none { it.elementType == Types.LINE_COMMENT } &&
             body.any { it.elementType != Types.COMMENT } &&
             balanced(body) &&
-            endsItsLine(tokens.getOrNull(closingIndex + 1), closing, text)
+            (next >= tokens.size || lines.start[next] > lines.end[closingIndex])
         if (!qualifies) return null
         val lineStart = lineStartOf(text, opening.startOffset)
         val header = text.subSequence(lineStart, opening.textRange.endOffset)
@@ -180,12 +348,6 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
         return depth == 0
     }
 
-    private fun endsItsLine(next: ASTNode?, closing: ASTNode, text: CharSequence): Boolean =
-        next == null || lineBreaks(text, closing.textRange.endOffset, next.startOffset) > 0
-
-    /** A document's line breaks are `\n`, whatever the file's are. */
-    private fun lineBreaks(text: CharSequence, start: Int, end: Int): Int = (start until end).count { text[it] == '\n' }
-
     private fun lineStartOf(text: CharSequence, offset: Int): Int {
         var start = offset
         while (start > 0 && text[start - 1] != '\n') start--
@@ -204,7 +366,15 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
 
         private val ACCESS_MODIFIERS = setOf(Types.PUBLIC, Types.PROTECTED, Types.PRIVATE)
 
+        private val COMMENTS = setOf(Types.COMMENT, Types.LINE_COMMENT)
+
+        /** A class body's groups: its header, its instance side and its class side (`r[syntax.next.class-body]`). */
+        private const val CLASS_BODY_GROUPS = 3
+
         /** The word that begins every NewspeakNext method (`r[syntax.next.method]`). */
         private const val METHOD_WORD = "method"
+        private const val OBJECT_WORD = "object"
+        private const val EXTENDS_WORD = "extends"
+        private const val LAZY_WORD = "lazy"
     }
 }

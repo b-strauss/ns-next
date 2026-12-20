@@ -4,7 +4,6 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.intellij.psi.tree.IElementType
 import com.intellij.psi.util.CachedValueProvider
 import com.intellij.psi.util.CachedValuesManager
 import com.intellij.spellchecker.inspections.PlainTextSplitter
@@ -56,9 +55,10 @@ class NewspeakSpellcheckingStrategy : SpellcheckingStrategy() {
 internal object NewspeakNextStringTokenizer : EscapeSequenceTokenizer<PsiElement>() {
     override fun tokenize(element: PsiElement, consumer: TokenConsumer) {
         val text = element.text
-        val content = contentOf(element.node.elementType, text)
+        val type = element.node.elementType
+        val content = contentOf(element)
         if (content.isEmpty) return
-        if (element.node.elementType == Types.STRING && text.startsWith(RAW_PREFIX)) {
+        if (type == Types.STRING && text.startsWith(NewspeakNextStrings.RAW_PREFIX)) {
             consumer.consumeToken(element, text, false, 0, content, PlainTextSplitter.getInstance())
             return
         }
@@ -78,34 +78,36 @@ internal object NewspeakNextStringTokenizer : EscapeSequenceTokenizer<PsiElement
     }
 
     /**
-     * The range of [text], a string token of [type], between its delimiters:
-     * past its opening quote or quotes, or the `)` that closed an
-     * interpolation, and before its closing ones or an interpolation's `\(`.
-     * An unterminated string's text runs to its end.
+     * The range of [element]'s text, a string token, between its delimiters
+     * (`NewspeakNextStrings`): past its opening quote or quotes, or the `)`
+     * that closed an interpolation, and before its closing delimiter -- a
+     * tail's its head's -- or an interpolation's `\(`. A string left open
+     * runs to its end.
      */
-    fun contentOf(type: IElementType?, text: String): TextRange {
-        val (start, closing) = when (type) {
-            Types.STRING, Types.STRING_HEAD -> {
-                var prefix = 0
-                if (type == Types.STRING && text.startsWith(RAW_PREFIX)) {
-                    prefix = RAW_PREFIX.length
-                    while (prefix < text.length && text[prefix] == '#') prefix++
-                }
-                val hashes = "#".repeat(maxOf(prefix - RAW_PREFIX.length, 0))
-                val opening = when {
-                    text.startsWith(MULTI_LINE_QUOTES, prefix) -> MULTI_LINE_QUOTES
-                    else -> text.getOrNull(prefix)?.toString().orEmpty()
-                }
-                prefix + opening.length to listOf(opening + hashes)
+    fun contentOf(element: PsiElement): TextRange {
+        val text = element.text
+        val type = element.node.elementType
+        val start: Int
+        val end: Int
+        when (type) {
+            Types.STRING_HEAD, Types.STRING_MIDDLE -> {
+                start = if (type == Types.STRING_HEAD) NewspeakNextStrings.openingOf(type, text).contentStart else 1
+                val opening = NewspeakNextStrings.INTERPOLATION_OPENING
+                end = text.length - (if (text.endsWith(opening)) opening.length else 0)
             }
-            // A tail's opening quote stands in its head, so either closing is read.
-            else -> 1 to listOf(MULTI_LINE_QUOTES, "'", "\"")
-        }
-        val end = when (type) {
-            Types.STRING_HEAD, Types.STRING_MIDDLE ->
-                text.length - (if (text.endsWith(INTERPOLATION_OPENING)) INTERPOLATION_OPENING.length else 0)
-            else -> closing.firstOrNull { delimiter -> text.length - delimiter.length >= start && text.endsWith(delimiter) }
-                ?.let { delimiter -> text.length - delimiter.length } ?: text.length
+            Types.STRING_TAIL -> {
+                start = 1
+                val before = generateSequence(element.prevSibling) { sibling -> sibling.prevSibling }
+                    .map { sibling -> sibling.node.elementType to sibling }
+                val closing = NewspeakNextStrings.headBefore(before)
+                    ?.let { head -> NewspeakNextStrings.openingOf(Types.STRING_HEAD, head.text).closing }
+                end = closing?.let { NewspeakNextStrings.closedEnd(text, start, it, raw = false) } ?: text.length
+            }
+            else -> {
+                val delimiters = NewspeakNextStrings.openingOf(type, text)
+                start = delimiters.contentStart
+                end = NewspeakNextStrings.closedEnd(text, start, delimiters.closing, delimiters.raw) ?: text.length
+            }
         }
         val clampedStart = minOf(start, text.length)
         return TextRange(clampedStart, maxOf(clampedStart, end))
@@ -126,8 +128,10 @@ internal object NewspeakNextStringTokenizer : EscapeSequenceTokenizer<PsiElement
         if (letter == 'u' && index + 2 < end && text[index + 2] == '{') {
             val closing = text.indexOf('}', index + 3)
             val digits = if (closing in (index + 3) until end) text.substring(index + 3, closing) else return 0
-            val codePoint = digits.toIntOrNull(HEXADECIMAL) ?: return 0
-            if (digits.length > MAXIMUM_ESCAPE_DIGITS || !Character.isValidCodePoint(codePoint)) return 0
+            // One to six hexadecimal digits and nothing else: no sign, as the lexer reads them.
+            if (digits.isEmpty() || digits.length > MAXIMUM_ESCAPE_DIGITS || !digits.all { digit -> digit in HEXADECIMAL_DIGITS }) return 0
+            val codePoint = digits.toInt(HEXADECIMAL)
+            if (!Character.isValidCodePoint(codePoint)) return 0
             unescaped.appendCodePoint(codePoint)
             return closing + 1 - index
         }
@@ -141,9 +145,7 @@ internal object NewspeakNextStringTokenizer : EscapeSequenceTokenizer<PsiElement
         }
     }
 
-    private const val RAW_PREFIX = "r"
-    private const val MULTI_LINE_QUOTES = "\"\"\""
-    private const val INTERPOLATION_OPENING = "\\("
+    private const val HEXADECIMAL_DIGITS = "0123456789abcdefABCDEF"
     private const val HEXADECIMAL = 16
     private const val MAXIMUM_ESCAPE_DIGITS = 6
     private val SIMPLE_ESCAPES = mapOf('n' to '\n', 't' to '\t', 'r' to '\r', '0' to '\u0000', '\\' to '\\', '\'' to '\'', '"' to '"')

@@ -2,18 +2,23 @@ package io.github.bstrauss.newspeak.editor
 
 import com.intellij.codeInsight.editorActions.SimpleTokenSetQuoteHandler
 import com.intellij.openapi.editor.highlighter.HighlighterIterator
+import io.github.bstrauss.newspeak.lexer.NewspeakDialect
+import io.github.bstrauss.newspeak.lsp.dialectOf
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
 
 /**
  * Pairs and steps over the quotes of a string: Newspeak3's `'…'` and
  * `"…"`, and NewspeakNext's strings of either quote, raw ones
- * (`r'…'`, `r#"…"#`) and interpolated ones (`lex.next.string`).
+ * (`r'…'`, `r#"…"#`) and interpolated ones (`lex.next.string`), whose
+ * delimiters `NewspeakNextStrings` reads.
  *
  * An interpolated string is a head, the expression's own tokens and a tail,
  * a middle between two: the head opens the string at its quote, the tail
- * closes it, and neither the head nor a middle, which end at an
- * interpolation's `\(`, is a string left open. A raw string's quote stands
- * after its `r` and `#`s, and its closing quote before as many `#`s.
+ * closes it with the head's closing delimiter, and neither the head nor a
+ * middle, which end at an interpolation's `\(`, is a string left open. A
+ * raw string's quote stands after its `r` and `#`s, and its closing quote
+ * before as many `#`s. A NewspeakNext string is closed only by its own
+ * delimiter that no `\` escapes, so a lone `"""` is a string left open.
  *
  * Typing `"""` leaves the three quotes alone, opening a multi-line string:
  * the second `"` steps over the one the first paired, and the third pairs
@@ -30,26 +35,44 @@ class NewspeakQuoteHandler : SimpleTokenSetQuoteHandler(Types.STRING, Types.STRI
     override fun isClosingQuote(iterator: HighlighterIterator, offset: Int): Boolean = when (iterator.tokenType) {
         Types.STRING, Types.STRING_TAIL -> {
             val closingQuote = iterator.end - 1 - rawHashes(iterator)
-            closingQuote > iterator.start + rawPrefixLength(iterator) - 1 && offset == closingQuote
+            closingQuote >= iterator.start + rawPrefixLength(iterator) && offset == closingQuote
         }
         else -> false
     }
 
-    override fun isNonClosedLiteral(iterator: HighlighterIterator, chars: CharSequence): Boolean = when (iterator.tokenType) {
+    override fun isNonClosedLiteral(iterator: HighlighterIterator, chars: CharSequence): Boolean {
+        val type = iterator.tokenType
         // A head or a middle ends at an interpolation's `\(`; the tail after it says whether the string is closed.
-        Types.STRING_HEAD, Types.STRING_MIDDLE -> false
-        else -> {
-            val prefix = rawPrefixLength(iterator)
-            if (prefix == 0) {
-                super.isNonClosedLiteral(iterator, chars)
-            } else {
-                // A raw string is closed by its own quote and as many `#`s as its prefix holds.
-                val closingQuote = iterator.end - 1 - rawHashes(iterator)
-                closingQuote <= iterator.start + prefix ||
-                    chars[closingQuote] != chars[iterator.start + prefix] ||
-                    (closingQuote + 1 until iterator.end).any { index -> chars[index] != '#' }
-            }
+        if (type == Types.STRING_HEAD || type == Types.STRING_MIDDLE) return false
+        if (dialectOf(chars) != NewspeakDialect.NEWSPEAK_NEXT) return super.isNonClosedLiteral(iterator, chars)
+        val text = chars.subSequence(iterator.start, iterator.end)
+        val delimiters = if (type == Types.STRING_TAIL) {
+            val head = headOfTail(iterator) ?: return true
+            val opening = NewspeakNextStrings.openingOf(Types.STRING_HEAD, head)
+            // The tail's text begins past the `)` that closed the interpolation.
+            NewspeakNextStrings.Delimiters(1, opening.closing, raw = false)
+        } else {
+            NewspeakNextStrings.openingOf(type, text)
         }
+        return NewspeakNextStrings.closedEnd(text, delimiters.contentStart, delimiters.closing, delimiters.raw) == null
+    }
+
+    /**
+     * The text of the head the tail at [iterator] closes, found by stepping
+     * back over the string's tokens, and the iterator stepped forward again
+     * to the tail, as [hasNonClosedLiteral] goes on from there.
+     */
+    private fun headOfTail(iterator: HighlighterIterator): CharSequence? {
+        val chars = iterator.document.charsSequence
+        var steps = 0
+        val before = generateSequence {
+            iterator.retreat()
+            steps++
+            if (iterator.atEnd()) null else iterator.tokenType to chars.subSequence(iterator.start, iterator.end)
+        }
+        val head = NewspeakNextStrings.headBefore(before)
+        repeat(steps) { iterator.advance() }
+        return head
     }
 
     /**

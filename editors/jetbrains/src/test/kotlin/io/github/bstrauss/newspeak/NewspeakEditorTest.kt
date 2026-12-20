@@ -63,6 +63,41 @@ class NewspeakEditorTest : BasePlatformTestCase() {
         myFixture.checkResult(nextMethod.replace("<caret>", "r'a'<caret>"))
     }
 
+    fun testTypingASingleQuoteInNewspeakNextClosesTheString() {
+        myFixture.configureByText("Module.ns", nextMethod)
+        myFixture.type('\'')
+        myFixture.checkResult(nextMethod.replace("<caret>", "'<caret>'"))
+        myFixture.type("a'")
+        myFixture.checkResult(nextMethod.replace("<caret>", "'a'<caret>"))
+    }
+
+    fun testTypingAMultiLineRawStringsQuotesLeavesThem() {
+        myFixture.configureByText("Module.ns", nextMethod)
+        myFixture.type("r\"\"\"")
+        myFixture.checkResult(nextMethod.replace("<caret>", "r\"\"\"<caret>"))
+    }
+
+    /** Whether the quote handler finds a string left open on the line of the first string of [source]. */
+    private fun leftOpen(source: String): Boolean {
+        myFixture.configureByText("Module.ns", source)
+        val editor = myFixture.editor as com.intellij.openapi.editor.ex.EditorEx
+        val offset = source.indexOfFirst { character -> character == '"' || character == '\'' }
+        val iterator = editor.highlighter.createIterator(offset)
+        return io.github.bstrauss.newspeak.editor.NewspeakQuoteHandler().hasNonClosedLiteral(editor, iterator, offset)
+    }
+
+    /** A NewspeakNext string is closed only by its own delimiter that no `\` escapes. */
+    fun testAStringIsLeftOpenUntilItsOwnDelimiterClosesIt() {
+        assertTrue(leftOpen("NewspeakNext\nx: \"\"\""))
+        assertTrue(leftOpen("NewspeakNext\nx: 'a\\'"))
+        assertTrue(leftOpen("NewspeakNext\nx: 'a\\(b)\""))
+        assertTrue(leftOpen("NewspeakNext\nx: r#\"a\""))
+        assertFalse(leftOpen("NewspeakNext\nx: 'a\\(b)'"))
+        assertFalse(leftOpen("NewspeakNext\nx: \"a\\(b , 'c\\(d)')\"."))
+        assertFalse(leftOpen("NewspeakNext\nx: r#\"a\"#"))
+        assertFalse(leftOpen("NewspeakNext\nx: \"\"\"\n  a\n  \"\"\""))
+    }
+
     fun testTypingTheClosingQuoteOfAnInterpolatedStringStepsOverIt() {
         myFixture.configureByText("Module.ns", nextMethod.replace("<caret>", "'a\\(x)<caret>'"))
         myFixture.type('\'')
