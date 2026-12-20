@@ -588,7 +588,21 @@ recognizes, by its position before or after an access modifier. The server
 finds it among the tokens between a lazy slot's start and its name, where it
 is the only identifier; a slot or method that is merely named `lazy` stays a
 slot or a send. Until the server answers, `lazy` shows the neutral identifier
-colour, never a wrong one.
+colour, never a wrong one. A NewspeakNext module has more such words, and
+the server colours each as `keyword` where its tree reads it so, found
+among the tokens beside the node it begins: the `class` that begins a
+declaration, the `extends` before a superclass clause and the `with`
+before each mixin application, of a class or an object literal, whose
+`object` too, a type parameter's or a where clause entry's `satisfies`,
+the `method` before a method's pattern, the `->` before a return type
+and the `return` that begins a return statement
+(`r[syntax.next.unreserved-word]`).
+The same word as a name -- a method `class` or `method`, a factory
+`extends` before a `{`, a clause's unary message `with` -- stands at none
+of those places and keeps a name's colour. An object literal's names stay
+uncoloured: the resolver leaves the construct unresolved, a gap
+(`r[syntax.gap.object-literal]`). An interpolation's expression is code,
+coloured as any other.
 A keyword message's span starts at its receiver, so the receiver's span is
 excluded when the selector's tokens are found.
 
@@ -687,6 +701,10 @@ it folds:
   The server collapses nothing: whether a range starts collapsed is the
   platform's decision, from the kind and the IDE's folding settings.
 - A parenthesized expression and a tuple do not fold.
+- **NewspeakNext** folds the same constructs between its own brackets --
+  a class, its sides and a method's body between braces, a closure between
+  braces -- and collapses each to them, `{...}`, `{:x | ...}`; a closure in
+  a clause's parenthesized receiver folds as one anywhere else.
 - Positions are a line and a UTF-16 character at each end, through the line
   index; the ranges are ordered by start, an enclosing one before those
   inside it.
@@ -775,6 +793,10 @@ module declares has no hover.
 | Factory | the header's factory pattern: `usingPlatform: platform`, or `new` for a class whose header names none |
 | Slot, local | the declaration, its `.` left out; past 80 characters its initializer is `...`: `private count ::= 0` |
 | Parameter | the name and its type: `amount <Integer>` |
+
+In NewspeakNext the signature is the header as written too, up to the
+body's `{`: `class Box extends Object`, `method at: index <Integer> ->
+<Element>`.
 
 **The doc comment** is the plugin's (`NewspeakDocComments`): a block of two
 or more `///` lines, attached before the declaration (`Anchor::Before`,
@@ -958,7 +980,11 @@ Every fix preserves behaviour; where that cannot be proved from the source
 alone, no hint is given. The hints are syntactic: everything a rule needs is
 in the tree, so they need neither the resolver nor a running program, and
 only a module that parses without error gets them. The formatter stays as it
-is: it changes layout only, and these hints change code.
+is: it changes layout only, and these hints change code. A fix writes only
+what both dialects spell alike -- a slot's ` ::= value.` and its `=`, a
+statement deleted, a declaration moved within its slot section -- so every
+fix of a NewspeakNext module, its methods and closures in braces, reads
+back in NewspeakNext.
 
 **Sections.** A *section* is a code body, a method's or a closure's, with
 its temporaries and statements; the hints are given for the locals of
@@ -1171,12 +1197,16 @@ selector: `x -16r1F` is `x - (16 r1F)`. A warning rather than a hint,
 and not among "Apply all hints in this file": a hint's fix keeps what the
 program does, and this one changes a send that fails into the number
 meant. It is found on the lexer's tokens, so a file with other errors
-gets it too. In a NewspeakNext module the radix and the digits may hold
-the separators `r[lex.next.number.separator]` allows, one `_` between two
-digits, and the fix keeps them, `-1_6rF_F` written `1_6r-F_F`; a
-prefixed number after a sign, `-0x1F`, is NewspeakNext's own spelling of
-a negative number (`r[lex.next.number.prefix]`), one token, and gets no
-warning.
+gets it too. A NewspeakNext module has the same mistake, a radix number
+never following a sign there either, and its own spelling of the number
+meant: a prefixed number after a sign, `-0x1F`, one token
+(`r[lex.next.number.prefix]`), which gets no warning. So the fix writes
+that spelling where the radix has a prefix -- 16, 8 or 2: `-0x1F`, and
+`- 0x1F` where an operand ends just before -- and the radix number's own
+elsewhere, `36r-Z`. Its radix and digits may hold the separators
+`r[lex.next.number.separator]` allows, one `_` between two digits, and
+the fix keeps the digits', `-16rF_F` written `-0xF_F` and `-3_6rZ`
+written `3_6r-Z`.
 
 Open: [issue 437](../issues/0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md),
 the server does not warn where a name read in a superclass or mixin
@@ -1519,8 +1549,9 @@ for another version of the document than the client holds, a document
 changed while the answer was on its way -- its modification stamp
 compared again inside the command, so that nothing typed meanwhile is
 overwritten --, no answer in time, or no server yet applies nothing and
-says so, and a refusal is shown with its line, message and rule. The plugin parses no Newspeak, so the
-conversion is the server's, as formatting is.
+says so, and a refusal is shown with its line, message and rule. The
+plugin parses no Newspeak, so the conversion is the server's, as
+formatting is.
 
 ### Breakable lines
 
@@ -1636,7 +1667,9 @@ id is the one the loader gives the module
 (`ns_runtime::modules::declared_identity`: the `:module:` id, else the
 root class's name), the version left out, since a name without one
 covers every version; a module the loader would refuse an identity
-answers no names. The JetBrains plugin watches a method by this name
+answers no names. A NewspeakNext method's range begins at its access
+modifier or its `method`, and its name is the one the same module
+converted into Newspeak3 has. The JetBrains plugin watches a method by this name
 and decorates nothing from a parse of its own
 ([developer-tool.md](developer-tool.md), decision 23). Beside it,
 `newspeak/moduleIdentity` answers a document's `{ "id", "version" }`,

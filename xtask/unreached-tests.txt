@@ -38,6 +38,7 @@ ns-analyzer document_symbols::tests::a_slot_shows_its_accessors_and_whether_it_i
 ns-analyzer document_symbols::tests::a_symbol_is_encoded_in_utf16_on_crlf_lines
 ns-analyzer document_symbols::tests::a_temporary_shows_whether_it_is_immutable
 ns-analyzer document_symbols::tests::an_empty_file_answers_an_unnamed_class
+ns-analyzer document_symbols::tests::document_symbols_of_a_newspeaknext_module
 ns-analyzer document_symbols::tests::selections_lie_inside_their_ranges
 ns-analyzer expression_at::tests::a_binary_operator_evaluates_its_send
 ns-analyzer expression_at::tests::a_block_s_parameter_is_scoped_to_its_block
@@ -79,6 +80,7 @@ ns-analyzer folding::tests::a_method_its_temporaries_and_a_closure_fold
 ns-analyzer folding::tests::a_newspeaknext_module_folds_to_its_own_brackets
 ns-analyzer folding::tests::an_unclosed_slot_section_and_closure_fold_to_their_last_token
 ns-analyzer folding::tests::an_unterminated_comment_folds_to_the_end
+ns-analyzer folding::tests::folding_ranges_follow_braces
 ns-analyzer folding::tests::members_closed_after_a_member_on_its_line_fold_to_their_closer
 ns-analyzer folding::tests::single_line_constructs_do_not_fold
 ns-analyzer folding::tests::the_folds_after_a_half_typed_method_survive
@@ -120,6 +122,7 @@ ns-analyzer hints::tests::apply_all_moves_a_run_of_assignments_and_then_makes_th
 ns-analyzer hints::tests::apply_all_reaches_the_hints_inside_a_moved_value
 ns-analyzer hints::tests::carriage_returns_survive_a_fix
 ns-analyzer hints::tests::edits_apply_in_order_whatever_order_they_come_in
+ns-analyzer hints::tests::hints_edit_in_the_modules_dialect
 ns-analyzer hints::tests::only_the_first_statement_moves_when_its_value_is_a_send
 ns-analyzer hints::tests::the_first_assignment_of_a_bare_local_moves_into_its_declaration
 ns-analyzer hints::tests::the_last_statement_of_a_closure_keeps_its_place
@@ -127,6 +130,7 @@ ns-analyzer hints::tests::the_last_statement_of_a_method_moves
 ns-analyzer hover::tests::a_class_side_method_says_where_it_is
 ns-analyzer hover::tests::a_comment_without_tags_has_no_table
 ns-analyzer hover::tests::a_doc_comment_above_the_module_metadata_renders_over_the_class
+ns-analyzer hover::tests::a_newspeaknext_signature_reads_as_written
 ns-analyzer hover::tests::a_parameter_and_a_local_show_their_declarations
 ns-analyzer hover::tests::a_send_to_an_object_and_an_inherited_member_have_none
 ns-analyzer hover::tests::a_single_line_or_a_comment_a_blank_line_away_is_no_doc_comment
@@ -137,7 +141,9 @@ ns-analyzer hover::tests::the_factory_shows_its_signature_its_text_its_params_an
 ns-analyzer hover::tests::the_inline_summary_reads_as_its_text
 ns-analyzer hover::tests::the_tags_become_sections_after_the_description
 ns-analyzer incremental::tests::the_diff_keeps_a_longest_common_subsequence_within_the_cap
+ns-analyzer method_names::tests::method_names_of_a_newspeaknext_module
 ns-analyzer module_metadata::tests::a_module_without_metadata_and_a_well_formed_one_have_none
+ns-analyzer module_metadata::tests::a_newspeaknext_modules_metadata_is_checked_alike
 ns-analyzer module_metadata::tests::a_program_module_claiming_a_shipped_id_is_refused
 ns-analyzer module_metadata::tests::an_edited_copy_at_its_place_in_the_core_library_is_not_refused
 ns-analyzer module_metadata::tests::another_tag_is_not_checked
@@ -148,8 +154,9 @@ ns-analyzer radix_sign::tests::a_leading_minus_on_a_radix_number_is_written_afte
 ns-analyzer radix_sign::tests::a_minus_after_an_interpolated_string_is_a_binary_selector
 ns-analyzer radix_sign::tests::a_minus_after_an_operand_is_a_binary_selector_and_gets_a_space
 ns-analyzer radix_sign::tests::a_newspeak3_radix_number_holds_no_separator
+ns-analyzer radix_sign::tests::a_newspeaknext_minus_after_an_operand_gets_the_prefixed_number
 ns-analyzer radix_sign::tests::a_newspeaknext_negative_prefixed_number_or_misplaced_separator_gets_no_warning
-ns-analyzer radix_sign::tests::a_newspeaknext_radix_number_keeps_its_separators
+ns-analyzer radix_sign::tests::a_newspeaknext_radix_number_is_written_in_its_dialect_with_its_separators
 ns-analyzer radix_sign::tests::what_is_no_radix_number_after_the_fix_gets_no_warning
 ns-analyzer semantic_tokens::tests::a_bare_outer_receiver_with_no_further_message_is_not_classified
 ns-analyzer semantic_tokens::tests::a_keyword_send_that_writes_a_local_colours_the_keyword_as_the_local
@@ -163,6 +170,7 @@ ns-analyzer semantic_tokens::tests::a_slot_or_method_named_lazy_is_not_a_keyword
 ns-analyzer semantic_tokens::tests::a_superclass_clause_receiver_reaches_the_enclosing_instance_side
 ns-analyzer semantic_tokens::tests::a_write_colours_the_colons_with_the_name
 ns-analyzer semantic_tokens::tests::an_enclosing_level_is_always_an_instance_side
+ns-analyzer semantic_tokens::tests::an_object_literals_words_are_keywords_in_newspeaknext
 ns-analyzer semantic_tokens::tests::both_modifier_orders_and_both_forms_of_a_lazy_slot
 ns-analyzer semantic_tokens::tests::declarations
 ns-analyzer semantic_tokens::tests::encoding_is_relative_and_in_utf16
@@ -170,6 +178,7 @@ ns-analyzer semantic_tokens::tests::encoding_sorts_and_drops_overlaps
 ns-analyzer semantic_tokens::tests::inherited_and_predefined_names_are_sends
 ns-analyzer semantic_tokens::tests::locals_and_parameters_in_use
 ns-analyzer semantic_tokens::tests::self_and_outer_sends_colour_the_selector_not_the_receiver
+ns-analyzer semantic_tokens::tests::semantic_tokens_mark_contextual_words_in_newspeaknext
 ns-analyzer semantic_tokens::tests::slots_in_use_are_properties
 ns-analyzer semantic_tokens::tests::the_factory_is_a_member_of_the_class_side_only
 ns-analyzer semantic_tokens::tests::the_legend_lists_the_categories_in_order

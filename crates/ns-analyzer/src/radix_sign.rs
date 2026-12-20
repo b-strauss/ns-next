@@ -8,12 +8,15 @@
 //! `16r-1F` where a literal stands, `- 16r1F` where the `-` is a binary
 //! selector, as in `x -16r1F`, which the parser reads as `x - (16 r1F)`.
 //!
-//! In a NewspeakNext module the radix and the digits may hold the
-//! separators `r[lex.next.number.separator]` allows, `-1_6rF_F`, and the
-//! fix keeps them, `1_6r-F_F`; a prefixed number after a sign, `-0x1F`, is
-//! NewspeakNext's own spelling of a negative number
-//! (`r[lex.next.number.prefix]`), one token the editor has nothing to say
-//! about.
+//! A NewspeakNext module has the same mistake -- a radix number never
+//! follows a sign there either -- and its own spelling of the number
+//! meant: a prefixed number after a sign, `-0x1F`, one token
+//! (`r[lex.next.number.prefix]`), which the editor has nothing to say
+//! about. So the fix writes that spelling where the radix has a prefix,
+//! 16, 8 or 2, `-0x1F`, `- 0x1F` after an operand, and the radix number's
+//! own elsewhere, `36r-Z`. The digits may hold the separators
+//! `r[lex.next.number.separator]` allows, and the fix keeps them, `-16rF_F`
+//! written `-0xF_F` and `-3_6rZ` written `3_6r-Z`.
 //!
 //! A warning with its fix rather than a hint: a hint's fix keeps what the
 //! program does (`hints/`), and this one changes a send that fails into
@@ -37,6 +40,8 @@ pub struct RadixSign {
     pub meant: String,
     /// The fix: `written` replaced by `meant`.
     pub edits: Vec<Edit>,
+    /// Whether the `-` is a binary selector, an operand ending before it.
+    pub binary: bool,
 }
 
 impl RadixSign {
@@ -70,7 +75,7 @@ impl RadixSign {
     /// The number the selector is sent to, as the parser reads it.
     fn receiver(&self) -> &str {
         let r_position = self.written.find('r').unwrap_or(self.written.len());
-        if self.meant.starts_with('-') {
+        if self.binary {
             &self.written[1..r_position]
         } else {
             &self.written[..r_position]
@@ -111,10 +116,22 @@ pub fn radix_signs(tokens: &[Token], text: &str) -> Vec<RadixSign> {
             .and_then(|previous| tokens.get(previous))
             .is_some_and(|previous| ends_an_operand(previous.kind));
         let written = format!("-{radix_text}r{digits}");
-        let meant = if binary {
-            format!("- {radix_text}r{digits}")
+        // NewspeakNext writes a negative number of radix 16, 8 or 2 with
+        // its base prefix after the sign, the one spelling of it a sign may
+        // precede; the radix's own separators go with the radix.
+        let prefix = if separated {
+            base_prefix(&radix_text.replace('_', ""))
         } else {
-            format!("{radix_text}r-{digits}")
+            None
+        };
+        let unsigned = match prefix {
+            Some(prefix) => format!("{prefix}{digits}"),
+            None => format!("{radix_text}r{digits}"),
+        };
+        let meant = match (binary, prefix) {
+            (true, _) => format!("- {unsigned}"),
+            (false, Some(_)) => format!("-{unsigned}"),
+            (false, None) => format!("{radix_text}r-{digits}"),
         };
         let span = Span::new(number.span.start, identifier.span.end);
         found.push(RadixSign {
@@ -125,9 +142,22 @@ pub fn radix_signs(tokens: &[Token], text: &str) -> Vec<RadixSign> {
             }],
             written,
             meant,
+            binary,
         });
     }
     found
+}
+
+/// NewspeakNext's base prefix for `radix`, without separators: `0x`, `0o`
+/// or `0b` for 16, 8 and 2 (`r[lex.next.number.prefix]`), none for
+/// another radix.
+fn base_prefix(radix: &str) -> Option<&'static str> {
+    match radix {
+        "16" => Some("0x"),
+        "8" => Some("0o"),
+        "2" => Some("0b"),
+        _ => None,
+    }
 }
 
 /// Whether `radix` is a radix the lexer takes, 2 to 36, and `digits` one
@@ -248,7 +278,7 @@ mod tests {
         "};
         let signs = signs_of(text);
         assert_eq!(signs.len(), 1);
-        assert_eq!(signs[0].meant, "- 16r1F");
+        assert_eq!(signs[0].meant, "- 0x1F");
     }
 
     #[test]
@@ -265,27 +295,62 @@ mod tests {
         assert!(ns_syntax::parse(&result).is_ok());
     }
 
+    /// NewspeakNext has the mistake too, and the fix writes its own
+    /// spelling of the number meant: the base prefix after the sign for a
+    /// radix that has one, the radix number's sign after its `r` for
+    /// another, the digits' separators kept either way.
     // spec: lex.next.number.separator
+    // spec: lex.next.number.prefix
     #[test]
-    fn a_newspeaknext_radix_number_keeps_its_separators() {
+    fn a_newspeaknext_radix_number_is_written_in_its_dialect_with_its_separators() {
         let text = indoc! {"
             NewspeakNext
             class Module {} {
               public method values {
-                return [-1_6rFF. -16rF_F]
+                return [-1_6rFF. -16rF_F. -8r17. -2r1_01. -3_6rZ]
               }
             }
         "};
         let signs = signs_of(text);
         let meant: Vec<&str> = signs.iter().map(|sign| sign.meant.as_str()).collect();
-        assert_eq!(meant, ["1_6r-FF", "16r-F_F"]);
+        assert_eq!(meant, ["-0xFF", "-0xF_F", "-0o17", "-0b1_01", "3_6r-Z"]);
+        assert_eq!(
+            signs[0].message(),
+            "`-1_6rFF` is not a radix number: a radix number's sign follows its `r`, so this sends `rFF` to -1_6; write `-0xFF`"
+        );
         let mut result = text.to_string();
         for sign in signs.iter().rev() {
             result = apply(&result, &sign.edits);
         }
-        assert!(result.contains("return [1_6r-FF. 16r-F_F]"), "{result}");
+        assert!(
+            result.contains("return [-0xFF. -0xF_F. -0o17. -0b1_01. 3_6r-Z]"),
+            "{result}"
+        );
         assert!(ns_syntax::parse(&result).is_ok());
         assert!(signs_of(&result).is_empty());
+    }
+
+    /// After an operand the `-` is a binary selector in NewspeakNext too,
+    /// and the fix writes the prefixed number after it, apart.
+    // spec: lex.next.number.prefix
+    // spec: lex.number.sign
+    #[test]
+    fn a_newspeaknext_minus_after_an_operand_gets_the_prefixed_number() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+              public method value: x {
+                return x -16r1F
+              }
+            }
+        "};
+        let signs = signs_of(text);
+        assert_eq!(signs.len(), 1);
+        assert_eq!(signs[0].meant, "- 0x1F");
+        assert!(signs[0].message().contains("sends `r1F` to 16;"));
+        let result = fixed(text);
+        assert!(result.contains("return x - 0x1F"), "{result}");
+        assert!(ns_syntax::parse(&result).is_ok());
     }
 
     // spec: lex.next.number.separator

@@ -424,6 +424,79 @@ mod tests {
         assert_eq!(apply("abcdef", &edits), "YbcdXf");
     }
 
+    /// The fixes write what a NewspeakNext module reads: a local's first
+    /// value moved into its declaration inside a closure's braces and a
+    /// method's, the closure's `return` kept, and `::=` made `=`, every
+    /// round of `apply_all` parsing in the module's dialect.
+    // spec: syntax.next.block
+    // spec: syntax.next.method
+    // spec: syntax.next.return
+    // spec: syntax.next.slot-section
+    #[test]
+    fn hints_edit_in_the_modules_dialect() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+              public method run {
+                |
+                  total
+                |
+                total:: 0.
+                return {:each |
+                  |
+                    doubled
+                  |
+                  doubled:: each * 2.
+                  return doubled
+                }
+              }
+            }
+        "};
+        assert_eq!(
+            names_of(text, HintKind::InitializeInDeclaration),
+            ["total", "doubled"]
+        );
+        assert_eq!(
+            fixed(text, HintKind::InitializeInDeclaration, "doubled"),
+            indoc! {"
+                NewspeakNext
+                class Module {} {
+                  public method run {
+                    |
+                      total
+                    |
+                    total:: 0.
+                    return {:each |
+                      |
+                        doubled ::= each * 2.
+                      |
+                      return doubled
+                    }
+                  }
+                }
+            "}
+        );
+        assert_eq!(
+            apply_all(text),
+            indoc! {"
+                NewspeakNext
+                class Module {} {
+                  public method run {
+                    |
+                      total = 0.
+                    |
+                    return {:each |
+                      |
+                        doubled = each * 2.
+                      |
+                      return doubled
+                    }
+                  }
+                }
+            "}
+        );
+    }
+
     #[test]
     fn the_first_assignment_of_a_bare_local_moves_into_its_declaration() {
         let text = indoc! {"

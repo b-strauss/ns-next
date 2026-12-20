@@ -105,3 +105,73 @@ fn selector(pattern: &ast::MessagePattern) -> String {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use indoc::indoc;
+
+    /// `text`'s method names, each with the text of its range.
+    fn names_of(text: &str) -> Vec<(String, String)> {
+        let module = ns_syntax::parse(text).unwrap_or_else(|_| panic!("parses:\n{text}"));
+        let identity = module_identity(&module, text);
+        method_names(&module, identity.as_ref())
+            .into_iter()
+            .map(|name| {
+                let range = text[name.span.start as usize..name.span.end as usize].to_string();
+                (name.name, range)
+            })
+            .collect()
+    }
+
+    /// A NewspeakNext module's methods have the names the tools give the
+    /// same module in Newspeak3, each range from its access modifier or its
+    /// `method` through its body.
+    // spec: syntax.next.method
+    // spec: syntax.next.conversion
+    #[test]
+    fn method_names_of_a_newspeaknext_module() {
+        let text = indoc! {"
+            NewspeakNext
+            (* :module: com.acme.Demo@1.2.0 *)
+            class Demo {} {
+              public method run {
+                return 1
+              }
+              class Account {} {
+                method deposit: amount -> <Integer> {
+                  return amount
+                }
+              } : {
+                public method create {
+                  return self new
+                }
+              }
+            }
+        "};
+        let names = names_of(text);
+        assert_eq!(
+            names,
+            [
+                (
+                    "com.acme.Demo>>run".to_string(),
+                    "public method run {\n    return 1\n  }".to_string()
+                ),
+                (
+                    "com.acme.Demo/Account>>deposit:".to_string(),
+                    "method deposit: amount -> <Integer> {\n      return amount\n    }".to_string()
+                ),
+                (
+                    "com.acme.Demo/Account class>>create".to_string(),
+                    "public method create {\n      return self new\n    }".to_string()
+                ),
+            ]
+        );
+        let newspeak3 = ns_syntax::convert_source(text, ns_syntax::ast::Dialect::Newspeak3)
+            .unwrap_or_else(|_| panic!("converts"));
+        let tool_names = |names: Vec<(String, String)>| -> Vec<String> {
+            names.into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(tool_names(names_of(&newspeak3)), tool_names(names));
+    }
+}

@@ -144,6 +144,11 @@ impl Collector<'_> {
             self.statement(statement);
         }
         for clause in class.superclass.iter().chain(&class.mixin_applications) {
+            // NewspeakNext's parenthesized receiver is code, a closure in
+            // it as foldable as one anywhere else.
+            if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+                self.expression(expression);
+            }
             for message in &clause.messages {
                 message
                     .arguments
@@ -485,6 +490,52 @@ mod tests {
                 fold(1, 6, "{...}"),
                 fold(2, 5, " {...}"),
                 fold(3, 4, "{:each | ...}"),
+            ]
+        );
+    }
+
+    /// Every construct NewspeakNext writes in braces folds between them --
+    /// the whole class, its instance side's members, its class side, a
+    /// method's body, the header's slot section, a closure, a closure in a
+    /// clause's parenthesized receiver -- and collapses to its own brackets.
+    // spec: syntax.next.class-body
+    // spec: syntax.next.method
+    // spec: syntax.next.block
+    // spec: syntax.next.inheritance-clause.parenthesized
+    #[test]
+    fn folding_ranges_follow_braces() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {
+              |
+                first.
+              |
+            } {
+              class Inner extends ({:unused |
+                  Object} value: nil) Object {} {}
+              method run {
+                |
+                  local
+                |
+                return local
+              }
+            } : {
+              method make {
+                return self new
+              }
+            }
+        "};
+        assert_eq!(
+            lines_of(text),
+            [
+                fold(1, 18, "{...}"),
+                fold(2, 4, "|...|"),
+                fold(5, 13, "{..."),
+                fold(6, 7, "{:unused | ...}"),
+                fold(8, 13, " {...}"),
+                fold(9, 11, "|...|"),
+                fold(14, 18, "{...}"),
+                fold(15, 17, " {...}"),
             ]
         );
     }
