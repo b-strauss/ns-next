@@ -101,8 +101,8 @@ fn formatting_preserves_the_module() {
 /// The NewspeakNext fixtures `parse` accepts and refuses. Each fixture is
 /// pinned by count, so that one that turns refused -- and would leave the
 /// properties unchecked on it -- or a new one fails until it is counted.
-const ACCEPTED_FIXTURES: usize = 53;
-const REFUSED_FIXTURES: usize = 92;
+const ACCEPTED_FIXTURES: usize = 54;
+const REFUSED_FIXTURES: usize = 91;
 
 /// Every NewspeakNext module of the repository that `parse` accepts: the
 /// goldens, which `all_sources` holds too and which must all be accepted,
