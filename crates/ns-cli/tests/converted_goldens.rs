@@ -1,16 +1,18 @@
-//! Every Newspeak3 golden converted to NewspeakNext runs to its recorded
-//! outcome -- exit status, stdout and stderr -- under both lowerings: the
-//! converter writes a module that means what it meant
+//! Every golden converted into the other dialect -- a Newspeak3 golden
+//! to NewspeakNext, a NewspeakNext golden to Newspeak3 -- runs to its
+//! recorded outcome -- exit status, stdout and stderr -- under both
+//! lowerings: the converter writes a module that means what it meant
 //! (`r[syntax.next.conversion]`). One test per golden and lowering,
 //! `every_converted_golden_runs_to_its_outcome::<lowering>::<golden>`
-//! (`libtest-mimic`, `harness = false`), as in `run_goldens.rs`.
+//! (`libtest-mimic`, `harness = false`), as in `run_goldens.rs`; a
+//! golden is written in one dialect, so its name says the direction.
 //!
-//! A golden the converter refuses for a decided reason is listed in
-//! `DECIDED_REFUSALS` with the rule that refuses it, and a golden whose
-//! program holds Newspeak source as data in `SOURCE_AS_DATA`; both lists
-//! are held to being exactly those. Any other golden that runs otherwise
-//! after conversion is a defect of the converter, never an entry of a
-//! list.
+//! For each direction (`Direction`), a golden the converter refuses for a
+//! decided reason is listed with the rule that refuses it, and a golden
+//! whose program holds Newspeak source as data in a list of its own; both
+//! lists are held to being exactly those. Any other golden that runs
+//! otherwise after conversion is a defect of the converter, never an
+//! entry of a list.
 
 use std::path::{Path, PathBuf};
 
@@ -42,13 +44,93 @@ impl From<Failure> for Failed {
     }
 }
 
-/// The goldens, by name below `goldens/`, that name something `return`,
-/// which NewspeakNext reserves (`r[syntax.reserved-word]`), so that the
-/// converter refuses them.
-const DECIDED_REFUSALS: [(&str, &str); 0] = [];
+/// A direction of conversion: the goldens written in `from`, converted to
+/// `to`, with the goldens that direction refuses for a decided reason and
+/// those that hold Newspeak source as data.
+struct Direction {
+    from: Dialect,
+    to: Dialect,
+    decided_refusals: &'static [(&'static str, &'static str)],
+    source_as_data: &'static [&'static str],
+}
 
-/// The goldens, by name below `goldens/`, whose program holds Newspeak
-/// source as its data -- a declaration's text handed to the
+const DIRECTIONS: [Direction; 2] = [
+    Direction {
+        from: Dialect::Newspeak3,
+        to: Dialect::NewspeakNext,
+        decided_refusals: &TO_NEWSPEAK_NEXT_REFUSALS,
+        source_as_data: &SOURCE_AS_DATA,
+    },
+    Direction {
+        from: Dialect::NewspeakNext,
+        to: Dialect::Newspeak3,
+        decided_refusals: &TO_NEWSPEAK3_REFUSALS,
+        source_as_data: &TO_NEWSPEAK3_SOURCE_AS_DATA,
+    },
+];
+
+/// The Newspeak3 goldens, by name below `goldens/`, that name something
+/// `return`, which NewspeakNext reserves (`r[syntax.reserved-word]`), so
+/// that the converter refuses them.
+const TO_NEWSPEAK_NEXT_REFUSALS: [(&str, &str); 0] = [];
+
+/// The NewspeakNext goldens, by name below `goldens/`, that hold what has
+/// no Newspeak3 form, so that the converter refuses them: a superclass
+/// clause's parenthesized receiver
+/// (`r[syntax.next.inheritance-clause.parenthesized]`), and a string
+/// holding a code point that is neither visible nor a space, a tab or a
+/// line feed (`r[syntax.next.conversion]`).
+const TO_NEWSPEAK3_REFUSALS: [(&str, &str); 10] = [
+    (
+        "language/class/nesting/parenthesized_receiver_does_not_see_factory_parameters",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/class/nesting/parenthesized_receiver_once_per_enclosing_object",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/class/nesting/parenthesized_receiver_return_ends_only_its_clause",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/class/nesting/parenthesized_receiver_return_ends_the_clause",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/class/nesting/parenthesized_receiver_self_super_outer",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/class/nesting/the_creation_marker_spans_every_clause",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/module/root_with_a_parenthesized_receiver_is_refused",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/syntax/dialect_newspeak_next",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+    (
+        "language/syntax/newspeaknext_strings",
+        "syntax.next.conversion",
+    ),
+    (
+        "library/mirror-builder/every_clause_is_evaluated_again_in_order",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
+];
+
+/// The NewspeakNext goldens, by name below `goldens/`, whose program
+/// holds NewspeakNext source as its data, as `SOURCE_AS_DATA` holds
+/// Newspeak3's.
+const TO_NEWSPEAK3_SOURCE_AS_DATA: [&str; 1] =
+    ["library/mirror-builder/a_parenthesized_receiver_is_evaluated_for_every_class_object"];
+
+/// The Newspeak3 goldens, by name below `goldens/`, whose program holds
+/// Newspeak source as its data -- a declaration's text handed to the
 /// MirrorBuilder, which parses it in the dialect of the module it edits,
 /// or a declaration's source printed -- so that the text it holds or
 /// prints is Newspeak3's however its own module is written: converted,
@@ -148,6 +230,9 @@ fn main() {
         the_refused_goldens_are_exactly_the_decided_ones,
     )];
     for program in common::golden_programs() {
+        let Some(direction) = direction_of(&program) else {
+            continue;
+        };
         let name = common::golden_name(&program);
         let mut names: Vec<String> = LOWERINGS
             .iter()
@@ -157,19 +242,20 @@ fn main() {
         if !common::any_selected(&arguments, names.iter().map(String::as_str)) {
             continue;
         }
-        if DECIDED_REFUSALS.iter().any(|(refused, _)| *refused == name) {
+        if direction
+            .decided_refusals
+            .iter()
+            .any(|(refused, _)| *refused == name)
+        {
             continue;
         }
-        if SOURCE_AS_DATA.contains(&name.as_str()) {
+        if direction.source_as_data.contains(&name.as_str()) {
             let path = program.clone();
             let trial_name = name.clone();
             trials.push(Trial::test(
                 format!("source_as_data_runs_otherwise::{name}"),
-                move || source_as_data_runs_otherwise(&path, &trial_name),
+                move || source_as_data_runs_otherwise(&path, &trial_name, direction),
             ));
-            continue;
-        }
-        if !converts(&program) {
             continue;
         }
         let skipped = common::expectation_of(&program).skipped().is_some();
@@ -179,7 +265,10 @@ fn main() {
             trials.push(
                 Trial::test(
                     format!("{EVERY_CONVERTED_GOLDEN}::{lowering}::{name}"),
-                    move || runs_converted(&path, &trial_name, lowering).map_err(Failed::from),
+                    move || {
+                        runs_converted(&path, &trial_name, lowering, direction)
+                            .map_err(Failed::from)
+                    },
                 )
                 .with_ignored_flag(skipped),
             );
@@ -221,19 +310,28 @@ fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether `program` is Newspeak3 that `parse` accepts: a NewspeakNext
-/// golden has nothing to convert, and one whose module the parser refuses
-/// pins that refusal, the same in both dialects' runs.
-fn converts(program: &Path) -> bool {
-    sources(program).iter().all(|(_, text)| {
-        ns_syntax::lexer::dialect_of(text) == Dialect::Newspeak3 && ns_syntax::parse(text).is_ok()
+/// The direction `program` converts in: every module of it written in
+/// that direction's `from` dialect and accepted by `parse`. A golden
+/// whose module the parser refuses pins that refusal, the same in both
+/// dialects' runs, and has nothing to convert.
+fn direction_of(program: &Path) -> Option<&'static Direction> {
+    let sources = sources(program);
+    DIRECTIONS.iter().find(|direction| {
+        sources.iter().all(|(_, text)| {
+            ns_syntax::lexer::dialect_of(text) == direction.from && ns_syntax::parse(text).is_ok()
+        })
     })
 }
 
-/// `program` converted to NewspeakNext in a scratch directory -- a file
-/// of the same name, or a project's directory with every module
+/// `program` converted to `direction`'s dialect in a scratch directory --
+/// a file of the same name, or a project's directory with every module
 /// converted -- run under `lowering` and held to its recorded outcome.
-fn runs_converted(program: &Path, name: &str, lowering: &str) -> Result<(), Failure> {
+fn runs_converted(
+    program: &Path,
+    name: &str,
+    lowering: &str,
+    direction: &Direction,
+) -> Result<(), Failure> {
     let expectation = common::expectation_of(program);
     let directory =
         ScratchDirectory::new(&format!("converted-{lowering}-{}", name.replace('/', "-")));
@@ -249,14 +347,13 @@ fn runs_converted(program: &Path, name: &str, lowering: &str) -> Result<(), Fail
         } else {
             Path::new(path.file_name().expect("a file name"))
         };
-        let converted =
-            ns_syntax::convert_source(&text, Dialect::NewspeakNext).map_err(|refusals| {
-                let described: Vec<String> = refusals
-                    .iter()
-                    .map(|refusal| format!("{} ({})", refusal.message, refusal.rule))
-                    .collect();
-                Failure::Conversion(format!("{} is refused: {described:?}", path.display()))
-            })?;
+        let converted = ns_syntax::convert_source(&text, direction.to).map_err(|refusals| {
+            let described: Vec<String> = refusals
+                .iter()
+                .map(|refusal| format!("{} ({})", refusal.message, refusal.rule))
+                .collect();
+            Failure::Conversion(format!("{} is refused: {described:?}", path.display()))
+        })?;
         std::fs::write(directory.path().join(relative), converted)
             .map_err(|error| Failure::Conversion(format!("write the converted module: {error}")))?;
     }
@@ -271,20 +368,27 @@ fn runs_converted(program: &Path, name: &str, lowering: &str) -> Result<(), Fail
     common::compare(
         &output,
         &expectation,
-        &format!("converted to NewspeakNext, under the {lowering} lowering"),
+        &format!(
+            "converted to {:?}, under the {lowering} lowering",
+            direction.to
+        ),
     )
     .map_err(Failure::Outcome)
 }
 
-/// A golden of `SOURCE_AS_DATA` converts -- every module, each text
+/// A golden of a direction's source-as-data list converts -- every module, each text
 /// read back as its converted module by `convert_source`'s own check --
 /// and runs, otherwise than its recorded outcome, under the optimized
 /// lowering: its entry is still needed, and hides no defect of the
 /// conversion of its own code.
-fn source_as_data_runs_otherwise(program: &Path, name: &str) -> Result<(), Failed> {
-    match runs_converted(program, name, "optimized") {
+fn source_as_data_runs_otherwise(
+    program: &Path,
+    name: &str,
+    direction: &Direction,
+) -> Result<(), Failed> {
+    match runs_converted(program, name, "optimized", direction) {
         Ok(()) => Err(format!(
-            "{name} runs to its outcome converted: take it out of SOURCE_AS_DATA"
+            "{name} runs to its outcome converted: take it out of its source-as-data list"
         )
         .into()),
         Err(Failure::Outcome(_)) => Ok(()),
@@ -307,31 +411,35 @@ fn copy_directory(from: &Path, target_directory: &Path) {
     }
 }
 
-/// Every golden in `DECIDED_REFUSALS` is refused, each refusal naming the
-/// rule its entry records, and every other Newspeak3 golden `parse`
-/// accepts converts.
+/// Every golden in a direction's decided refusals is refused, each
+/// refusal naming the rule its entry records, and every other golden
+/// `parse` accepts converts.
 fn the_refused_goldens_are_exactly_the_decided_ones() -> Result<(), Failed> {
     let mut found = Vec::new();
     for program in common::golden_programs() {
-        if !converts(&program) {
+        let Some(direction) = direction_of(&program) else {
             continue;
-        }
+        };
         let name = common::golden_name(&program);
         for (path, text) in sources(&program) {
-            if let Err(refusals) = ns_syntax::convert_source(&text, Dialect::NewspeakNext) {
+            if let Err(refusals) = ns_syntax::convert_source(&text, direction.to) {
                 for refusal in refusals {
                     found.push((name.clone(), refusal.rule, path.display().to_string()));
                 }
             }
         }
     }
+    let decided: Vec<(&str, &str)> = DIRECTIONS
+        .iter()
+        .flat_map(|direction| direction.decided_refusals.iter().copied())
+        .collect();
     let mut unexpected = Vec::new();
     for (name, rule, path) in &found {
-        if !DECIDED_REFUSALS.contains(&(name.as_str(), *rule)) {
+        if !decided.contains(&(name.as_str(), *rule)) {
             unexpected.push(format!("{path}: {rule}"));
         }
     }
-    let unrefused: Vec<&str> = DECIDED_REFUSALS
+    let unrefused: Vec<&str> = decided
         .iter()
         .filter(|(name, rule)| {
             !found

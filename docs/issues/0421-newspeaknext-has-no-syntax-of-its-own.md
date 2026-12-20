@@ -392,10 +392,11 @@ converter, `ns_syntax::convert` and `convert_source`, writes a module of
 one dialect as the module of the other that means the same, or refuses
 what has no form there with its rule and place, and refuses its own
 output where it reads back otherwise than the converted module
-(`r[syntax.next.conversion]`; `a0927e83`, `cd97722b`); every Newspeak3
-golden converted to NewspeakNext runs to its recorded outcome under
-both lowerings, but for the goldens that hold Newspeak source as data,
-which `crates/ns-cli/tests/converted_goldens.rs` lists. It is
+(`r[syntax.next.conversion]`; `a0927e83`, `cd97722b`); every golden
+converted into the other dialect, in either direction, runs to its
+recorded outcome under both lowerings, but for the goldens refused for
+a decided reason and those that hold Newspeak source as data, which
+`crates/ns-cli/tests/converted_goldens.rs` lists. It is
 `ns-next-analyzer fmt --to <dialect>`, the language server's command
 `newspeak.convertDialect` and the plugin's Convert to NewspeakNext and
 Convert to Newspeak3 (editor-support.md, "Converting between the

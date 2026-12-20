@@ -644,11 +644,14 @@ linear in the output.
   repository converted to NewspeakNext and back says what it said, but
   for its strings' spellings and the language id, and every NewspeakNext
   module converted to Newspeak3 parses as the tree the converter made;
-  and every Newspeak3 golden converted to NewspeakNext runs to its
-  recorded outcome under both lowerings
-  (`crates/ns-cli/tests/converted_goldens.rs`), but for the goldens
-  whose program holds Newspeak source as its data, which that test lists
-  and holds to converting and running otherwise than recorded.
+  and every golden converted into the other dialect, Newspeak3 to
+  NewspeakNext and NewspeakNext to Newspeak3, runs to its recorded
+  outcome under both lowerings
+  (`crates/ns-cli/tests/converted_goldens.rs`), but for the goldens the
+  converter refuses for a decided reason and those whose program holds
+  Newspeak source as its data, which that test lists per direction and
+  holds to being refused and to converting and running otherwise than
+  recorded.
 - `ns-next-analyzer fmt --to <Newspeak3|NewspeakNext> [--check]
   [paths…]` -- as `fmt`, each module converted into the dialect first; a
   module with something that has no form there is left as it is, its
