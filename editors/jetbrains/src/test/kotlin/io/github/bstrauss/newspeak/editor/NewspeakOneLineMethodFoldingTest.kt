@@ -149,6 +149,54 @@ class NewspeakOneLineMethodFoldingTest : BasePlatformTestCase() {
         assertEmpty(folds(source))
     }
 
+    /**
+     * `lazy method = 2.` is a lazy slot named `method` (`r[syntax.next.unreserved-word]`):
+     * only access modifiers stand before a method's word. The members after it are read as ever.
+     */
+    fun testALazySlotNamedMethodIsNoMethodAndTheMembersAfterItFold() {
+        val source = """
+            NewspeakNext
+            class M {} {
+              lazy method = 2.
+              class Inner {} {
+                method size {
+                  return 1
+                }
+              }
+              method run {
+                return method
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            listOf(" {\n      " to " { ", "\n    }" to " }", " {\n    " to " { ", "\n  }" to " }"),
+            folds(source),
+        )
+    }
+
+    /** A `.` inside a slot's brackets or parentheses ends no member, so a `method` after it begins none. */
+    fun testADotInsideASlotsBracketsEndsNoMember() {
+        val source = """
+            NewspeakNext
+            class M {} {
+              x = [a. method].
+              y = (b. method).
+              class Inner {} {
+                method size {
+                  return 1
+                }
+              }
+              method run {
+                return x
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            listOf(" {\n      " to " { ", "\n    }" to " }", " {\n    " to " { ", "\n  }" to " }"),
+            folds(source),
+        )
+    }
+
     /** An object literal's sides and a nested class's class side hold members as the module's class does. */
     fun testAMethodOfAnObjectLiteralOrANestedClassFolds() {
         val source = """

@@ -150,7 +150,13 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
      * instance side, the class side after `:` -- and the parentheses open in
      * its clauses, inside which a `{` is a closure.
      */
-    private class Declaration {
+    private class Declaration(
+        /**
+         * Whether the declaration is a member of a side, after which the
+         * side's next member begins; an object literal is an expression.
+         */
+        val member: Boolean,
+    ) {
         var groups = 0
         var parentheses = 0
         var classSide = false
@@ -158,8 +164,22 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
 
     /** An open brace, or the text outside every brace, as [methodBodies] reads it. */
     private class Frame(val context: Context, val methodBody: Boolean = false) {
-        /** Whether the next token begins a member: at a side's start, after a member's `.` or its body's `}`. */
+        /**
+         * Whether the member being read has had only access modifiers, or
+         * nothing, so far: only there does `method` or `class` begin it. A
+         * member begins at a side's start, after a member's `.` at the
+         * side's own level, a method body's `}` or a nested class's body.
+         */
         var memberStart = true
+
+        /** The parentheses and brackets open in the member, inside which a `.` ends no member. */
+        var openBrackets = 0
+
+        /** The angle brackets open in a slot's type, before its `=` or `::=`. */
+        var typeAngleDepth = 0
+
+        /** Whether the member's initializer, past its `=` or `::=`, is being read, where `<` and `>` are sends. */
+        var inInitializer = false
 
         /** Whether a member began with `method`, whose body is the next `{` outside the pattern's types. */
         var pendingMethod = false
@@ -167,6 +187,14 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
         var angleDepth = 0
 
         var declaration: Declaration? = null
+
+        /** Begins the next member, at the side's own level. */
+        fun beginMember() {
+            memberStart = true
+            openBrackets = 0
+            typeAngleDepth = 0
+            inInitializer = false
+        }
     }
 
     /**
@@ -188,11 +216,11 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
             if (stack.size == 1) return
             val popped = stack.removeLast()
             val parent = stack.last()
-            if (popped.methodBody) parent.memberStart = true
+            if (popped.methodBody) parent.beginMember()
             val declaration = parent.declaration
             if (declaration != null && declaration.groups == CLASS_BODY_GROUPS) {
                 parent.declaration = null
-                parent.memberStart = true
+                if (declaration.member) parent.beginMember()
             }
         }
         for ((position, index) in significant.withIndex()) {
@@ -222,7 +250,7 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
                     continue
                 }
                 frame.declaration = null
-                frame.memberStart = true
+                if (declaration.member) frame.beginMember()
             }
             if (type == Types.RIGHT_BRACE) {
                 pop()
@@ -255,32 +283,59 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
             if (type == Types.IDENTIFIER && token.text == OBJECT_WORD && nextToken != null &&
                 (nextToken.elementType == Types.LEFT_BRACE || nextToken.elementType == Types.IDENTIFIER && nextToken.text == EXTENDS_WORD)
             ) {
-                frame.declaration = Declaration()
+                frame.declaration = Declaration(member = false)
                 frame.memberStart = false
                 continue
             }
             when (frame.context) {
-                Context.TOP -> if (type == Types.CLASS) frame.declaration = Declaration()
-                Context.SIDE -> when {
-                    !frame.memberStart -> if (type == Types.DOT) frame.memberStart = true
-                    type == Types.CLASS -> {
-                        frame.declaration = Declaration()
-                        frame.memberStart = false
-                    }
-                    type == Types.IDENTIFIER && token.text == METHOD_WORD -> {
-                        frame.pendingMethod = true
-                        frame.patternTokens = 0
-                        frame.angleDepth = 0
-                        frame.memberStart = false
-                    }
-                    // An access modifier and `lazy` stand before what begins the member.
-                    type in ACCESS_MODIFIERS || type == Types.IDENTIFIER && token.text == LAZY_WORD -> Unit
-                    type != Types.DOT -> frame.memberStart = false
-                }
+                Context.TOP -> if (type == Types.CLASS) frame.declaration = Declaration(member = true)
+                Context.SIDE -> readSideToken(frame, token)
                 Context.STATEMENTS -> Unit
             }
         }
         return bodies
+    }
+
+    /**
+     * A token directly in a side, outside a pending method's pattern and a
+     * declaration's head: a member begins with `method` or `class` only
+     * where nothing but access modifiers stands before it -- `lazy method`
+     * is a lazy slot named `method` -- and ends at a `.` at the side's own
+     * level, outside the parentheses and brackets of its initializer and the
+     * angle brackets of its type.
+     */
+    private fun readSideToken(frame: Frame, token: ASTNode) {
+        val type = token.elementType
+        when (type) {
+            Types.LEFT_PARENTHESIS, Types.LEFT_BRACKET -> frame.openBrackets++
+            Types.RIGHT_PARENTHESIS, Types.RIGHT_BRACKET -> frame.openBrackets = maxOf(frame.openBrackets - 1, 0)
+        }
+        if (!frame.inInitializer && frame.openBrackets == 0) {
+            when (type) {
+                Types.LESS_THAN -> frame.typeAngleDepth++
+                Types.GREATER_THAN -> frame.typeAngleDepth = maxOf(frame.typeAngleDepth - 1, 0)
+                Types.BINARY_SELECTOR -> if (token.text.all { character -> character == '>' }) {
+                    frame.typeAngleDepth = maxOf(frame.typeAngleDepth - token.textLength, 0)
+                }
+                Types.EQUALS, Types.COLON_COLON_EQUALS -> if (frame.typeAngleDepth == 0) frame.inInitializer = true
+            }
+        }
+        when {
+            type == Types.DOT -> if (frame.openBrackets == 0 && frame.typeAngleDepth == 0) frame.beginMember()
+            !frame.memberStart -> Unit
+            type in ACCESS_MODIFIERS -> Unit
+            type == Types.CLASS -> {
+                frame.declaration = Declaration(member = true)
+                frame.memberStart = false
+            }
+            type == Types.IDENTIFIER && token.text == METHOD_WORD -> {
+                frame.pendingMethod = true
+                frame.patternTokens = 0
+                frame.angleDepth = 0
+                frame.memberStart = false
+            }
+            else -> frame.memberStart = false
+        }
     }
 
     /**
@@ -375,6 +430,5 @@ class NewspeakOneLineMethodFolding : FoldingBuilderEx(), DumbAware {
         private const val METHOD_WORD = "method"
         private const val OBJECT_WORD = "object"
         private const val EXTENDS_WORD = "extends"
-        private const val LAZY_WORD = "lazy"
     }
 }

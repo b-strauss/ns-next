@@ -771,10 +771,14 @@ so one pass over the tokens follows the braces: a member begins with
 `method` only directly in a side -- the instance or class side of a class
 declaration, or of an object literal, `object` before `{` or `extends` --
 and never in a method body, a closure or a class's header, where a local
-named `method` stands. A pattern's type may hold a block type's braces,
-so the body is the first `{` outside the pattern's angle brackets. Each
-token's lines are counted once and a body is the one line after its
-opening's, so the folds are found in time linear in the text.
+named `method` stands. Only access modifiers may stand before the word,
+so `lazy method = 2.` is a lazy slot named `method`, and a member ends at
+a `.` at the side's own level only, never inside its initializer's
+parentheses or brackets or its type's angle brackets. A pattern's type
+may hold a block type's braces, so the body is the first `{` outside the
+pattern's angle brackets. Each token's lines are counted once and a body
+is the one line after its opening's, so the folds are found in time
+linear in the text.
 
 ### Hover
 
