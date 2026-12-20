@@ -1109,11 +1109,13 @@ A `FrameDescription` (`stack::stack_trace`) gives, innermost first:
   full one and the own part named as the full one
   (`InitializerBody::named_as`), `Foo superclass clause` and `Foo mixin
   clause 1` for its inheritance clauses' bodies, each `<:` clause's
-  numbered from 1 in source order (`nested::clause_name`), `Foo class>>new:` for a
-  factory, `top level`, `Foo` the declaration written as every tool
-  writes a class (`docs/design/modules.md`, decision 8): its module's
-  id, `@` its version whenever it has one, and `/` before the path to a
-  class inside the module -- `com.acme.util.Util@1.0.0/Inner>>run`,
+  numbered from 1 in source order (`nested::clause_name`), `Foo
+  inheritance clause` for a clause body no version holds yet, the
+  install's fresh one, `Foo class>>new:` for a factory, `top level`,
+  `Foo` the declaration written as every tool writes a class
+  (`docs/design/modules.md`, decision 8): its module's id, `@` its
+  version whenever it has one, and `/` before the path to a class
+  inside the module -- `com.acme.util.Util@1.0.0/Inner>>run`,
   `[] in Demo>>main:args:`, `newspeak.core.Kernel/Array>>do:` -- so that
   each frame names one module (`metadata::again::qualified_name`,
   `frames_are_named_with_id_and_version`); after its current class where
@@ -1150,10 +1152,11 @@ A frame's body is found by its declaration (`stack::origin_of`, a
 in the mixin carrying the body (`Heap::initializer_mixin`), a superclass
 clause's in the nested declaration whose clause it is, a factory's in its
 class's declaration, and a block's in the member of its current class's
-level whose body creates it -- never a superclass clause, which
-evaluates only the names of its receivers, its message's arguments
-lowered into the initializer --
-walked transitively through `created_blocks`. A block's member is read
+level whose body creates it, or in the clause of a nested declaration
+whose body creates it, a parenthesized receiver's block
+(`stack::clause_block_origin`) -- a clause's message's arguments are
+lowered into the initializer --, walked transitively through
+`created_blocks`. A block's member is read
 from an index of each mixin version, from every body of its members'
 families to the member holding it (`stack::MemberIndexes`), built at the
 version's first ask and kept in the metadata cache, the version held

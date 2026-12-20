@@ -12466,11 +12466,11 @@ fn an_image_with_no_superclass_clause_for_a_clause_that_needs_one_is_refused() {
 }
 
 /// The superclass clause frame kind shares `Initializer`'s shape on the wire
-/// (a class tag) but not its tag, which is what lets `image::decode`'s
-/// `frame_body` resolve it against the code table its own body actually lives
-/// in. Nothing leaves such a frame reachable from an image's roots -- a clause
-/// body contains no `MakeClosure`, so nothing can capture one -- so only a
-/// hand-written section reaches the decoder's tag-4 branch.
+/// (a class tag) but not its tag, which keeps it apart from an initializer's
+/// frame when the decoder holds the body to its kind. A hand-written section
+/// reaches the decoder's tag-4 branch with no source around it; a frame a
+/// program keeps through a parenthesized receiver's block reaches it too
+/// (`a_frame_standing_in_a_mixin_clause_round_trips`).
 // spec: image.graph.record
 #[test]
 fn the_superclass_clause_frame_kind_decodes() {
@@ -12515,6 +12515,78 @@ fn a_clause_frame_named_by_declaration_is_refused() {
     assert_eq!(
         fixture.decode_error(&bytes),
         decode::DecodeError::DeclaredBodyNotShipped
+    );
+}
+
+/// A clause frame's body says which clause it ran, so a body a mixin row
+/// names must be a clause of a declaration nested in the frame's class,
+/// the class whose instance the clause ran on: a frame of `Object`
+/// running Kept's mixin clause is refused, since `Object`'s mixin nests
+/// no declaration, and the debugger would name the frame for a class it
+/// never stood in.
+// spec: image.verify.frames
+#[test]
+fn a_clause_frame_of_a_class_not_declaring_its_clause_is_refused() {
+    let mut fixture = GraphFixture::with_source(indoc! {"
+        NewspeakNext
+        class Holder {} {
+          public class Base {} {}
+
+          public class Trait {} {}
+
+          public class Kept extends Base with Trait {} {}
+        }
+    "});
+    let clause = fixture
+        .mixins
+        .iter()
+        .find(|mixin| mixin.clause_codes.len() == 2)
+        .map(|mixin| mixin.clause_codes[1].clone())
+        .expect("Kept's mixin clause body");
+    fixture.codes = vec![clause];
+    let mut writer = one_frame_prefix();
+    writer.write_u8(FRAME_SUPERCLASS_CLAUSE);
+    writer.write_shipped(OBJECT_NAME);
+    runs_body(&mut writer, 0);
+    frame_tail(&mut writer, 0, 0);
+    writer.write_u32(0); // no roots
+    let bytes = writer.into_bytes();
+    let mixins = fixture.mixins.clone();
+    fixture.decoded(&bytes, "a clause frame of Object", |heap, graph| {
+        assert_eq!(
+            decode::verify_clause_frames(heap, graph, &mixins),
+            Err(decode::DecodeError::ClauseFrameBodyMismatch)
+        );
+    });
+}
+
+/// A row carries at most one clause body per inheritance clause it
+/// writes, none without a superclass clause: a count past that is refused
+/// as it is read, before anything is reserved for it or any id read.
+// spec: image.verify.initializers
+#[test]
+fn a_clause_body_count_past_the_rows_clauses_is_refused_as_it_is_read() {
+    let mut writer = encode::Writer::new();
+    writer.write_u32(1);
+    write_mixin_row(&mut writer, 0, &[], &[]);
+    writer.write_u32(0); // no obsolete tree
+    let mut table = writer.into_bytes();
+    // The row has no superclass clause and ends with its clause bodies'
+    // count, 0, before the obsolete count: write 2 there instead.
+    let count = table.len() - 8;
+    assert_eq!(
+        table[count..count + 4],
+        [0; 4],
+        "the row's clause body count"
+    );
+    table[count..count + 4].copy_from_slice(&2u32.to_le_bytes());
+    let mut reader = decode::Reader::new(&table);
+    assert_eq!(
+        mixins::decode(&mut reader, &table_with(&["X"]), &[]).err(),
+        Some(decode::DecodeError::ClauseBodyCountMismatch {
+            clauses: 0,
+            bodies: 2
+        })
     );
 }
 

@@ -336,10 +336,10 @@ pub enum DecodeError {
         count: u32,
     },
     /// A mixin-table row declares `<:` clauses but no superclass clause. The
-    /// grammar admits `<:` only after a superclass clause, and it is the
-    /// superclass clause's body that evaluates every clause's receiver
-    /// (`interpreter::nested::superclass_clause_expression`), so such a row
-    /// describes a declaration no source has and whose levels nothing builds.
+    /// grammar admits `<:` only after a superclass clause, and the levels
+    /// the clauses add are built over the superclass that clause answers
+    /// (`interpreter::nested::after_clause`), so such a row describes a
+    /// declaration no source has and whose levels nothing builds.
     MixinApplicationWithoutSuperclass,
     /// A mixin-table row says it has no body (`Mixin::has_body`) but
     /// declares no `<:` clause: only a mixin application may end in a dot
@@ -1930,9 +1930,7 @@ pub fn verify_mixins(mixins: &mixins::Decoded) -> Result<(), DecodeError> {
             check_code_arity(
                 code,
                 CodeKind::SuperclassClause,
-                crate::interpreter::nested::clause_name("", index)
-                    .trim_start()
-                    .to_string(),
+                crate::interpreter::nested::clause_label(index),
                 0,
             )?;
         }

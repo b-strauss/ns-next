@@ -286,7 +286,8 @@ nested class's inheritance clauses are code too, one body per clause,
 the superclass clause's first, each compiled as if it were a
 parameterless instance method of the enclosing class and evaluated by
 the accessor once per enclosing instance in an activation of its own
-([object-model.md](object-model.md), "Mixin application"); and a factory's is on its factory entry, synthesized
+([object-model.md](object-model.md), "Mixin application"); and a
+factory's is on its factory entry, synthesized
 ("The three initializer bodies" below). A clause's message has no body of
 its own: §6.2 and §6.3 evaluate its arguments on every instantiation, in
 the initializer of the declaration whose clause it is, so they are lowered

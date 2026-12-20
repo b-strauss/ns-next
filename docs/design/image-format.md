@@ -736,12 +736,15 @@ the clauses' order: the row carries exactly one per clause, none without a
 superclass clause, each of kind `SuperclassClause` taking no argument
 (`ClauseBodyCountMismatch`, `WrongCodeKind`, `CodeArityMismatch`;
 `r[image.verify.initializers]`), a count past the row's clauses refused as
-it is read, before anything is reserved for it. The list replaced the one
-optional clause body a row carried when one body evaluated every clause
-(decided with the user on 2026-12-20, issue 430); a stale image, which the
-format's rule makes disposable and `FORMAT_VERSION` does not refuse, reads
-its old optional field as a count and is refused by the count's check,
-which is how the format refuses a stale record everywhere a tag cannot.
+it is read, before anything is reserved for it. One body per clause
+because each clause is evaluated on its own (decided with the user on
+2026-12-20, issue 430). An image written before the list, disposable by
+the format's rule and not refused by `FORMAT_VERSION`, is refused nowhere
+in particular: its old optional field reads as the first bytes of a
+count, which a row's clauses may or may not bound, and what follows is
+misaligned, so the row is refused wherever its bytes stop making sense,
+or misread as no tag change would be ("A tag is assigned once" above),
+never with a panic.
 After the clauses, one boolean says whether the declaration writes a body
 (`Mixin::has_body`): a declaration that ends in a dot is the mixin
 application itself, and its row has clauses and no member, no class side
@@ -1036,7 +1039,9 @@ ran in, the declaring class, not which of the clause bodies of the
 declarations nested there it runs, so the encoder writes it by code id and
 refuses one running a shipped clause, whose body no code table carries, and
 the decoder refuses a clause frame named by declaration
-(`DeclaredKind::of_kind`; `a_clause_frame_named_by_declaration_is_refused`). A program's body is named by code id rather than
+(`DeclaredKind::of_kind`;
+`a_clause_frame_named_by_declaration_is_refused`). A program's body is
+named by code id rather than
 found through its class, because after an edit the class's current version
 carries another body and the frame runs the old one, whose code is in the
 code table too ("Edited programs in the image" below). A shipped body is
@@ -1713,7 +1718,8 @@ frame's class, the class whose instance the clause ran on
 (`ClauseFrameBodyMismatch`, `decode::verify_clause_frames`); a clause
 body no row names is an older version's, which the code table carries
 for the frames that still run it, held to its kind alone. One kind of
-body is held to the frame's class as well: a frame runs a body-less declaration's own code exactly when it runs
+body is held to the frame's class as well: a frame runs a body-less
+declaration's own code exactly when it runs
 it at that declaration's class object -- an initializer frame of the full
 body at a class object with a declaration scope, or a closure frame whose
 captured frames lead to one (`Heap::frame_runs_declaration_code`) -- and

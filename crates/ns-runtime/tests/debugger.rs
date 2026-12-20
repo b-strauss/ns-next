@@ -1735,6 +1735,51 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A block of a mixin clause's parenthesized receiver, stopped in a loop
+/// inside it while the clause runs, the superclass clause already
+/// returned.
+const MIXIN_CLAUSE_BLOCK: &str = indoc! {"
+    NewspeakNext
+    class Looping {} {
+      public class Base {} {}
+
+      public class Trait {} {}
+
+      public class Inner extends Base with (evaluate: { {true} whileTrue: {}. self }) Trait {} {}
+
+      public method evaluate: closure {
+        return closure value.
+      }
+
+      public method run {
+        return Inner.
+      }
+    }
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A mixin clause's frame and the blocks it creates are named for the
+    /// clause by its position, the clause's body saying which it is.
+    // spec: semantics.superclass.parenthesized-receiver
+    fn a_mixin_clause_and_its_block_are_named_for_the_clause(lowering) {
+        let frames = while_stopped_under(lowering, MIXIN_CLAUSE_BLOCK, stack_trace);
+        let names = frame_names(&frames);
+        let evaluating = frame_named(&frames, "Looping>>evaluate:");
+        assert_eq!(
+            names[evaluating..],
+            [
+                "Looping>>evaluate:",
+                "Looping/Inner mixin clause 1",
+                "Looping>>run",
+            ]
+        );
+        assert!(evaluating > 0, "the clause's block runs above `evaluate:`");
+        for name in &names[..evaluating] {
+            assert_eq!(*name, "[] in Looping/Inner mixin clause 1");
+        }
+    }
+}
+
 /// A block evaluated while its method runs, stopped in a loop inside it.
 const BLOCKED: &str = indoc! {"
     class Blocked = Object new () (

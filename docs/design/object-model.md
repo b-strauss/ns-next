@@ -512,8 +512,8 @@ answer meets; the clauses after it run as usual. The
 application cache is untouched: receivers answering different class
 objects of one application share one application, so the display and
 the dispatch ids do not see where a superclass came from. Decided with
-the user on 2026-12-20 (issue 430), and that each clause is evaluated
-on its own, the user, 2026-12-20, per §6.1 and §6.2 (below).
+the user on 2026-12-20 (issue 430), as is that each clause is evaluated
+on its own, per §6.1 and §6.2 (below).
 
 **Inherited nested declarations get their own slots.** §6 says a distinct nested
 class exists for each declaration given in the declaration of C *and its
@@ -1819,9 +1819,9 @@ bulk-forward recheck and the second-creation check run once, after the
 last (`after_clause`), so the class's creation is still one step for
 everything that observes it; the classes the clauses answered so far
 travel in the creation's continuation, traced. Decided with the user on
-2026-12-20 (issue 430), replacing the one activation that answered
-`{superclass. mixin…}`, in which a `return` ended every clause at once
-and a returned tuple could stand for the superclass and the mixins.
+2026-12-20 (issue 430): one activation for every clause would make a
+`return` end every clause at once, and would make what it answers a tuple
+standing for the superclass and the mixins.
 Each level is an ordinary class object
 (`Mutator::new_applied_level`) whose applied-clause field names the
 applying declaration's mixin id and the clause's position in it, packed into

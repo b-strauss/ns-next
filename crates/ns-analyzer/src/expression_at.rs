@@ -365,28 +365,24 @@ impl Collector {
     }
 
     /// The receivers of a class's superclass clause and its mixin
-    /// applications' clauses, a body of its own: they run in the clause's
-    /// one activation, whose receiver is the enclosing object, and which
+    /// applications' clauses, each a body of its own: each clause runs in
+    /// an activation of its own, as if it were an instance method of the
+    /// enclosing class, whose receiver is the enclosing object and which
     /// sees no factory parameter (`r[semantics.superclass.clause]`,
     /// `r[semantics.superclass.parenthesized-receiver]`), so its frame
-    /// stands from the first clause's start to the last one's end. A
-    /// clause's messages and their arguments are left out: they run in
+    /// stands over the clause's span, the span its body is compiled with.
+    /// A clause's messages and their arguments are left out: they run in
     /// the initializer, whose frame stands in the header
     /// (`r[semantics.mixin.clause-order]`).
     fn clauses(&mut self, class: &ast::ClassDeclaration) {
         let Some(superclass) = &class.superclass else {
             return;
         };
-        let end = class
-            .mixin_applications
-            .last()
-            .map_or(superclass.span.end, |clause| clause.span.end);
-        let span = Span::new(superclass.span.start, end);
-        self.open(span, span, false);
         for clause in std::iter::once(superclass).chain(&class.mixin_applications) {
+            self.open(clause.span, clause.span, false);
             self.clause_receiver(clause);
+            self.close();
         }
-        self.close();
     }
 
     /// A clause's receiver as the send it is: the name sent to the
@@ -1101,10 +1097,10 @@ mod tests {
 
     /// A superclass clause's and a mixin application clause's receivers
     /// are hovered as the sends they are, a parenthesized receiver's
-    /// expression as any expression, each in the clauses' one body, whose
+    /// expression as any expression, each in its own clause's body, whose
     /// frame has the enclosing object for its receiver and sees no factory
     /// parameter: the name `count` in the parentheses is the enclosing
-    /// class's, read in the clauses' frame, never the initializer's.
+    /// class's, read in the clause's frame, never the initializer's.
     // spec: semantics.superclass.parenthesized-receiver
     // spec: semantics.superclass.clause
     #[test]
@@ -1125,32 +1121,41 @@ mod tests {
             let source = |span: Span| text[span.start as usize..span.end as usize].to_string();
             (found.expression, source(found.scope))
         };
-        let widget_clauses = "(platform ui: count) Panel with (self pick: {:each | each}) Trait";
-        let clause = |expression: &str| (expression.to_string(), widget_clauses.to_string());
-        assert_eq!(hovered_at("platform"), clause("platform"));
-        assert_eq!(hovered_at("ui:"), clause("platform ui: count"));
-        assert_eq!(hovered_at("count)"), clause("count"));
-        assert_eq!(hovered_at("Panel"), clause("(platform ui: count) Panel"));
-        assert_eq!(hovered_at("pick:"), clause("self pick: {:each | each}"));
+        let superclass_clause = "(platform ui: count) Panel";
+        let mixin_clause = "(self pick: {:each | each}) Trait";
+        let scoped = |expression: &str, scope: &str| (expression.to_string(), scope.to_string());
+        assert_eq!(
+            hovered_at("platform"),
+            scoped("platform", superclass_clause)
+        );
+        assert_eq!(
+            hovered_at("ui:"),
+            scoped("platform ui: count", superclass_clause)
+        );
+        assert_eq!(hovered_at("count)"), scoped("count", superclass_clause));
+        assert_eq!(
+            hovered_at("Panel"),
+            scoped("(platform ui: count) Panel", superclass_clause)
+        );
+        assert_eq!(
+            hovered_at("pick:"),
+            scoped("self pick: {:each | each}", mixin_clause)
+        );
         assert_eq!(
             hovered_at("Trait"),
-            clause("(self pick: {:each | each}) Trait")
+            scoped("(self pick: {:each | each}) Trait", mixin_clause)
         );
         assert_eq!(hovered_at("each}").0, "each");
-        let plain_clauses = "outer Module Base with self Mixin".to_string();
         assert_eq!(
             hovered_at("Module Base"),
-            ("outer Module".to_string(), plain_clauses.clone())
+            scoped("outer Module", "outer Module Base")
         );
         assert_eq!(
             hovered_at("Base"),
-            ("outer Module Base".to_string(), plain_clauses.clone())
+            scoped("outer Module Base", "outer Module Base")
         );
-        assert_eq!(
-            hovered_at("Mixin"),
-            ("self Mixin".to_string(), plain_clauses)
-        );
+        assert_eq!(hovered_at("Mixin"), scoped("self Mixin", "self Mixin"));
         // The factory's parameter in its pattern is the initializer's.
-        assert_ne!(hovered_at("count extends").1, widget_clauses);
+        assert_ne!(hovered_at("count extends").1, superclass_clause);
     }
 }

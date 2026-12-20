@@ -105,9 +105,16 @@ pub(crate) fn inheritance_clauses<'a>(
 /// n-th after it, counted from 1 in source order -- the one spelling the
 /// debugger's frames and the trace's bodies share.
 pub(crate) fn clause_name(owner: &str, index: usize) -> String {
+    format!("{owner} {}", clause_label(index))
+}
+
+/// The clause at `index` of a declaration's inheritance clauses by itself,
+/// `superclass clause` or `mixin clause N`, as `clause_name` writes it
+/// after its owner.
+pub(crate) fn clause_label(index: usize) -> String {
     match index {
-        0 => format!("{owner} superclass clause"),
-        mixin => format!("{owner} mixin clause {mixin}"),
+        0 => "superclass clause".to_string(),
+        mixin => format!("mixin clause {mixin}"),
     }
 }
 
@@ -939,13 +946,15 @@ fn not_a_mixin_error<'gc>(name: Symbol, index: usize, value: Value<'gc>) -> Sign
 /// creation of one class object for one receiver happens exactly once, so a
 /// second entry for the same (receiver, declaration) is unconditionally a
 /// cycle. The cache slot detects it, holding the first entry's serial while its
-/// clause runs.
+/// clauses run. The message names the clauses together: the marker spans the
+/// whole creation, from the first clause's push to the last clause's return,
+/// and does not say which of them re-entered the accessor.
 fn cyclic_definition_error<'gc>(receiver: Value<'gc>, name: Symbol) -> Signal<'gc> {
     Signal::Error(NewspeakError::error(
         name,
         receiver,
         format!(
-            "cyclic class definition: evaluating the superclass clause of class {name} \
+            "cyclic class definition: evaluating the inheritance clauses of class {name} \
              requires class {name} itself"
         ),
     ))

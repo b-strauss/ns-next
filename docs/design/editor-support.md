@@ -1669,11 +1669,12 @@ slots and the initializer expressions, which see the factory's
 parameters; the factory's pattern and the superclass clause before it
 run in frames of other receivers, the class object and the enclosing
 object, and lie outside), a lazy slot's
-initializer, a declaration's clauses -- the superclass clause's and the
-mixin application clauses' receivers, from the first clause's start to
-the last one's end, evaluated in one activation whose receiver is the
-enclosing object and which sees no factory parameter
-(`r[semantics.superclass.parenthesized-receiver]`); a clause's messages
+initializer, a declaration's clause -- the superclass clause's or a
+mixin application clause's receiver, over the clause's span, each clause
+a body of its own evaluated in an activation of its own whose receiver
+is the enclosing object and which sees no factory parameter
+(`r[semantics.superclass.clause]`,
+`r[semantics.superclass.parenthesized-receiver]`); a clause's messages
 run in the initializer and are not hovered -- or a block -- that
 declares a name the expression reads,
 its own blocks' parameters left out; where it reads no body's name --

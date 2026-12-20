@@ -1,0 +1,68 @@
+NewspeakNext
+/// A class's creation is one step however many inheritance clauses it
+/// writes: the marker the first clause's push writes stands until the last
+/// clause has returned, so a later clause that reaches the class being
+/// created is a cyclic class definition, and a later clause that signals
+/// ends the creation, leaving the class to be made afresh, every clause
+/// evaluated again, at the next send (the book's
+/// semantics.superclass.clause).
+class TheCreationMarkerSpansEveryClause {
+  |
+    log ::= ''.
+    failures ::= 1.
+  |
+} {
+  public class Base {} {
+    public method kind {
+      return 'base'.
+    }
+  }
+
+  public class Trait {} {
+    public method trait {
+      return 'trait'.
+    }
+  }
+
+  public class Cyclic extends Base with (self Cyclic) Trait {} {}
+
+  public class Retried extends (self note: 'superclass ') Base with (self failOnce) Trait {} {}
+
+  public method note: text {
+    log:: log , text.
+    return self.
+  }
+
+  public method failOnce {
+    note: 'mixin '.
+    failures > 0 ifTrue: {
+      failures:: failures - 1.
+      Error signal: 'the mixin clause failed'.
+    }.
+    return self.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      retried
+    |
+    transcript
+        show: ({
+          Cyclic new.
+          'made'.
+        } on: Error do: {:error | error messageText});
+        newLine;
+        show: ({
+          Retried new.
+          'made'.
+        } on: Error do: {:error | error messageText});
+        newLine.
+    retried:: Retried new.
+    transcript
+        show: retried kind , ' ' , retried trait;
+        newLine;
+        show: '[' , log , ']';
+        newLine.
+  }
+}

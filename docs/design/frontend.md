@@ -117,7 +117,8 @@ string lowers to the sends of `r[semantics.interpolation]`
 ([compiler.md](compiler.md), "Interpolation"), and a parenthesized
 receiver to the unary send of the clause's name to the expression, part
 of the clause's body (`r[semantics.superclass.parenthesized-receiver]`;
-[object-model.md](object-model.md), "The nested-class accessor"). NewspeakNext's types write a block type
+[object-model.md](object-model.md), "The nested-class accessor").
+NewspeakNext's types write a block type
 in braces and a tuple type in brackets, a bound after `satisfies` --
 the word only after a type parameter's or a where clause entry's name
 (`Parser::at_bound_word`) -- and split no closing `>`

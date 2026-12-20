@@ -358,10 +358,10 @@ pub enum FrameKind<'gc> {
     /// §6.1's `ec`) running on the enclosing object, on behalf of the class
     /// that *declares* the clause.
     ///
-    /// Distinct from `Initializer` even though the two look alike, because
-    /// a frame kind is how `image::decode::frame_body` names the field an
-    /// activation's compiled body lives in: this one's body comes from
-    /// `Mixin::superclass_clause_code`, and verifying it against the
+    /// Distinct from `Initializer` even though the two look alike: a clause
+    /// frame's body is one of a nested declaration's clause bodies
+    /// (`Mixin::clause_codes`), found by the body itself, which says which
+    /// clause the frame ran, never by the kind, and verifying it against the
     /// class's instance initializer would reconcile a frame against a body
     /// that never ran in it.
     SuperclassClause(ClassReference<'gc>),
@@ -522,8 +522,9 @@ pub enum UnwindAction<'gc> {
 }
 
 /// A nested class being created for one enclosing object
-/// (`interpreter::nested`): what the accessor needs once the declaration's
-/// superclass clause has been evaluated.
+/// (`interpreter::nested`): what the accessor needs while the declaration's
+/// inheritance clauses are evaluated one after another, and once the last
+/// has returned.
 ///
 /// Boxed in its continuation, and owned by exactly one activation.
 #[derive(Debug, Clone)]
@@ -568,7 +569,10 @@ pub struct ClauseEvaluation<'gc> {
     pub(crate) clause: usize,
     /// What the clauses before `clause` answered.
     pub(crate) classes: Vec<Value<'gc>>,
+    /// The class object's enclosing object, each clause's receiver.
     pub(crate) enclosing: ObjectReference<'gc>,
+    /// The class that declares the class object's declaration, each
+    /// clause's activation running as part of it.
     pub(crate) declaring_class: ClassReference<'gc>,
 }
 

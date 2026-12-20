@@ -3210,7 +3210,7 @@ mod tests {
             let result = interpreter.send(&first, Symbol::intern("probe"), &[]);
             assert_eq!(
                 error_text(result, "probe"),
-                "cyclic class definition: evaluating the superclass clause of class Inner \
+                "cyclic class definition: evaluating the inheritance clauses of class Inner \
                  requires class Inner itself"
             );
         }

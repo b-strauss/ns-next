@@ -1058,7 +1058,11 @@ pub(crate) fn frame_name<'gc>(
         ActivationKind::Initializer(_, body) => initializer_name(&owner, named_as(body)),
         ActivationKind::SuperclassClause(_) => match origin.map(|origin| &origin.member) {
             Some(Member::Clause(index)) => crate::interpreter::nested::clause_name(&owner, *index),
-            _ => crate::interpreter::nested::clause_name(&owner, 0),
+            // A body no version of the declaration holds yet -- the
+            // install's fresh clause bodies while it evaluates them -- does
+            // not say which clause it is, so the frame is named for the
+            // clauses together rather than for one it may not be.
+            _ => format!("{owner} inheritance clause"),
         },
         ActivationKind::Factory(_) => {
             let selector = crate::mixin::factory_entry_selector(

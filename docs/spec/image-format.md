@@ -280,7 +280,8 @@ writes a body; its compiled methods, each with its selector, access,
 arity and body; the rows of its nested declarations and of its class
 side; the bodies of its full initializer, its initializer's own part,
 its standalone initializer, each when it has one, and of its
-inheritance clauses, one per clause, the superclass clause's first; and, in an image with source, its text. The rows form a forest, the
+inheritance clauses, one per clause, the superclass clause's first; and,
+in an image with source, its text. The rows form a forest, the
 children of a row its nested declarations and then its class side: first
 one tree per module, the module's root declaration its root, in module
 order, and then one obsolete tree per declaration an install removed

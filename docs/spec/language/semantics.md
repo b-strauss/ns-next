@@ -159,7 +159,8 @@ object as `self`, as if it stood in an instance method of the enclosing
 class (Bracha §6.1). Each inheritance clause -- the superclass clause
 and each mixin application clause (Bracha §6.2) -- is evaluated so, on
 its own, as if each were such a method, from left to right. A class
-written without a clause has `Object` as its superclass. The clause's receiver -- implicit, `self`, `super` or
+written without a clause has `Object` as its superclass. The clause's
+receiver -- implicit, `self`, `super` or
 `outer N` with a unary message -- must answer a class object, or the
 class's creation signals `the superclass clause of class Derived did
 not evaluate to a class object`; its message is sent only when the class is
