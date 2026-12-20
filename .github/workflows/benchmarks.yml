@@ -166,10 +166,11 @@ jobs:
       # The front end's sets from the repository's root, whose `corpus`,
       # `goldens`, `crates/ns-runtime/core-library` and `benchmarks` the
       # command reads when it names no directory, the files `parse`
-      # accepts; about a minute. A set that fails fails the run, a slower
-      # figure does not;
-      # it runs after the Are We Fast Yet programs whatever they answered,
-      # so that neither's failure keeps the other from being timed.
+      # accepts. At least 44 seconds by the protocol: four sets, each a
+      # calibrating run and ten timed runs of at least a second. A set
+      # that fails fails the run, a slower figure does not. It runs after
+      # the Are We Fast Yet programs whatever they answered, so that
+      # neither's failure keeps the other from being timed.
       - name: Time the parser
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:

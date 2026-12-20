@@ -40,6 +40,13 @@ pub(crate) const DEBUG_SWITCH: &str = "NS_NEXT_BENCH_PARSE_DEBUG";
 /// resolution and the run's own costs are noise.
 const MINIMUM_RUN: Duration = Duration::from_secs(1);
 
+/// How long a timed run lasts at least under `DEBUG_SWITCH`: the same
+/// warm-up, calibration and runs as a release run's, shortened so that
+/// the command's own test takes about a second. Only a build with debug
+/// assertions reads the switch, so a release run always takes
+/// `MINIMUM_RUN`.
+const DEBUG_MINIMUM_RUN: Duration = Duration::from_millis(50);
+
 /// The most a calibration step multiplies a run's passes by, so that a
 /// first run measured near zero does not ask for a run of hours.
 const MOST_GROWTH: u128 = 100;
@@ -111,8 +118,8 @@ struct Record {
 }
 
 /// Times the chosen sets -- every set where none is chosen -- over the
-/// `.ns` files `parse` accepts below `directories`, or below `DEFAULT_DIRECTORIES` where
-/// none is named, `runs` runs each, prints a line a set and writes the
+/// `.ns` files `parse` accepts below `directories`, or below
+/// `DEFAULT_DIRECTORIES` where none is named, `runs` runs each, prints a line a set and writes the
 /// figures as JSON to `json` where given. Refuses with exit status 2 in
 /// a build with debug assertions, whose figures would be read as a
 /// release build's, unless `DEBUG_SWITCH` is `1`, and a named directory
@@ -134,6 +141,11 @@ pub(crate) fn execute(
         }
         eprintln!("warning: a build with debug assertions; these figures mean nothing");
     }
+    let minimum_run = if debug_build {
+        DEBUG_MINIMUM_RUN
+    } else {
+        MINIMUM_RUN
+    };
     let mut chosen: Vec<Set> = if sets.is_empty() {
         Set::ALL.to_vec()
     } else {
@@ -176,7 +188,7 @@ pub(crate) fn execute(
     for set in chosen {
         let texts = texts_of(set, &files);
         let bytes = texts.iter().map(String::len).sum();
-        let figures = (!texts.is_empty()).then(|| measure(set, &texts, runs));
+        let figures = (!texts.is_empty()).then(|| measure(set, &texts, runs, minimum_run));
         let record = Record {
             set,
             files: texts.len(),
@@ -244,19 +256,19 @@ fn timed(set: Set, texts: &[String], passes: u64) -> Duration {
 }
 
 /// The set warmed up by a pass, its passes a run calibrated until a run
-/// lasts `MINIMUM_RUN`, then `runs` runs timed.
-fn measure(set: Set, texts: &[String], runs: usize) -> Figures {
+/// lasts `minimum_run`, then `runs` runs timed.
+fn measure(set: Set, texts: &[String], runs: usize, minimum_run: Duration) -> Figures {
     timed(set, texts, 1);
     let mut passes: u64 = 1;
     loop {
         let elapsed = timed(set, texts, passes);
-        if elapsed >= MINIMUM_RUN {
+        if elapsed >= minimum_run {
             break;
         }
         // Aim a little past the minimum, so that the next run is long
         // enough rather than just short of it again.
         let growth =
-            (MINIMUM_RUN.as_nanos() * 6 / 5 / elapsed.as_nanos().max(1)).clamp(2, MOST_GROWTH);
+            (minimum_run.as_nanos() * 6 / 5 / elapsed.as_nanos().max(1)).clamp(2, MOST_GROWTH);
         passes = passes.saturating_mul(u64::try_from(growth).unwrap_or(2));
     }
     let mut figures: Vec<Duration> = (0..runs)

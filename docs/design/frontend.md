@@ -1103,7 +1103,8 @@ measuring run's ("Recovery").
 The protocol is the `measuring-performance` skill's: a release build
 only, a build with debug assertions refused with exit status 2 (but
 under `NS_NEXT_BENCH_PARSE_DEBUG=1`, the command's own tests' switch,
-whose figures say they are a debug build's); each set warmed up by one
+whose figures say they are a debug build's and whose runs last 50 ms
+rather than a second, so that the test takes about one); each set warmed up by one
 pass over its texts, then timed in runs of as many passes as make a run
 last at least a second, ten runs unless `--runs` says otherwise, a run's
 figure its time divided by its passes. A line a set gives its files, its
