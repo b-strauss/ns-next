@@ -80,7 +80,11 @@ const TO_NEWSPEAK_NEXT_REFUSALS: [(&str, &str); 0] = [];
 /// (`r[syntax.next.inheritance-clause.parenthesized]`), and a string
 /// holding a code point that is neither visible nor a space, a tab or a
 /// line feed (`r[syntax.next.conversion]`).
-const TO_NEWSPEAK3_REFUSALS: [(&str, &str); 10] = [
+const TO_NEWSPEAK3_REFUSALS: [(&str, &str); 11] = [
+    (
+        "language/class/nesting/a_forward_between_clauses_pushes_the_next_on_the_replacement",
+        "syntax.next.inheritance-clause.parenthesized",
+    ),
     (
         "language/class/nesting/parenthesized_receiver_does_not_see_factory_parameters",
         "syntax.next.inheritance-clause.parenthesized",

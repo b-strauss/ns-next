@@ -1,0 +1,77 @@
+NewspeakNext
+/// Each inheritance clause is evaluated on the enclosing object as it is
+/// when the clause runs (the book's semantics.superclass.clause): an
+/// install between two clauses that migrates the enclosing object --
+/// Holder's slot `a` renamed `b` by its superclass clause -- forwards it,
+/// and the mixin clause after it runs on the replacement, which has `b`,
+/// still nil, where the forwarded object had only `a`. The class made is
+/// cached in the replacement, which answers it again, and it has both
+/// levels. The edit keeps Holder's slot count, so that the nested class's
+/// cache slot stays where it was.
+class AForwardBetweenClausesPushesTheNextOnTheReplacement {
+  |
+    log ::= ''.
+    edit ::= nil.
+  |
+} {
+  class Holder {
+    |
+      public a ::= 1.
+    |
+  } {
+    public class Base {} {
+      public method kind {
+        return #base.
+      }
+    }
+
+    public class Trait {} {
+      public method trait {
+        return #trait.
+      }
+    }
+
+    public class Mixed extends (self migrate) Base with (self check) Trait {} {}
+
+    public method migrate {
+      outer AForwardBetweenClausesPushesTheNextOnTheReplacement note: 'migrate'.
+      outer AForwardBetweenClausesPushesTheNextOnTheReplacement edit install.
+      return self.
+    }
+
+    public method check {
+      outer AForwardBetweenClausesPushesTheNextOnTheReplacement note: 'check ' , self b printString.
+      return self.
+    }
+  }
+
+  public method note: text {
+    log:: log , text , '; '.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      holder = Holder new.
+      mixed ::= nil.
+    |
+    edit:: (ClassMirror reflecting: Holder) mixin declaration asBuilder.
+    edit header source: 'class Holder { | public b ::= 2. | }'.
+    mixed:: {holder Mixed} on: Error do: {:error | error messageText}.
+    transcript
+        show: log;
+        newLine.
+    transcript
+        print: mixed;
+        newLine.
+    transcript
+        print: holder Mixed == mixed;
+        newLine.
+    transcript
+        print: mixed new kind;
+        show: ' ';
+        print: mixed new trait;
+        newLine.
+  }
+}

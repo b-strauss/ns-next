@@ -1,0 +1,7 @@
+rules = ["semantics.superclass.clause", "runtime.install", "runtime.forward-identity"]
+stdout = '''
+migrate; check nil; 
+Mixed
+true
+#base #trait
+'''
