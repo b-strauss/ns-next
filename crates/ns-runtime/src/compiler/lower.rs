@@ -4589,7 +4589,7 @@ impl AsStringSend {
     /// Read off what the resolver decided for the expression itself: an
     /// explicit `self`, and a bare `outer N`, bound `EnclosingObject`, the
     /// receiver of the outer send at its depth.
-    fn of(bindings: &HashMap<Span, Binding>, expression: &Expression) -> AsStringSend {
+    fn deciding(bindings: &HashMap<Span, Binding>, expression: &Expression) -> AsStringSend {
         match &expression.kind {
             ExpressionKind::Identifier(identifier)
                 if identifier.name == "self" && !expression.synthesized =>
@@ -4674,7 +4674,7 @@ pub(super) fn plan_interpolation<'module>(
         parts.push(InterpolationStep {
             argument: InterpolationArgument::Expression {
                 expression,
-                as_string: AsStringSend::of(bindings, expression),
+                as_string: AsStringSend::deciding(bindings, expression),
             },
             spelled: [delimited],
             receiver: Span::new(start, previous_end),

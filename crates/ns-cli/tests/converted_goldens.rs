@@ -44,26 +44,26 @@ impl From<Failure> for Failed {
     }
 }
 
-/// A direction of conversion: the goldens written in `from`, converted to
-/// `to`, with the goldens that direction refuses for a decided reason and
+/// A direction of conversion: the goldens written in `source`, converted to
+/// `target`, with the goldens that direction refuses for a decided reason and
 /// those that hold Newspeak source as data.
 struct Direction {
-    from: Dialect,
-    to: Dialect,
+    source: Dialect,
+    target: Dialect,
     decided_refusals: &'static [(&'static str, &'static str)],
     source_as_data: &'static [&'static str],
 }
 
 const DIRECTIONS: [Direction; 2] = [
     Direction {
-        from: Dialect::Newspeak3,
-        to: Dialect::NewspeakNext,
+        source: Dialect::Newspeak3,
+        target: Dialect::NewspeakNext,
         decided_refusals: &TO_NEWSPEAK_NEXT_REFUSALS,
         source_as_data: &SOURCE_AS_DATA,
     },
     Direction {
-        from: Dialect::NewspeakNext,
-        to: Dialect::Newspeak3,
+        source: Dialect::NewspeakNext,
+        target: Dialect::Newspeak3,
         decided_refusals: &TO_NEWSPEAK3_REFUSALS,
         source_as_data: &TO_NEWSPEAK3_SOURCE_AS_DATA,
     },
@@ -322,7 +322,7 @@ fn direction_of(program: &Path) -> Option<&'static Direction> {
     let sources = sources(program);
     DIRECTIONS.iter().find(|direction| {
         sources.iter().all(|(_, text)| {
-            ns_syntax::lexer::dialect_of(text) == direction.from && ns_syntax::parse(text).is_ok()
+            ns_syntax::lexer::dialect_of(text) == direction.source && ns_syntax::parse(text).is_ok()
         })
     })
 }
@@ -351,7 +351,7 @@ fn runs_converted(
         } else {
             Path::new(path.file_name().expect("a file name"))
         };
-        let converted = ns_syntax::convert_source(&text, direction.to).map_err(|refusals| {
+        let converted = ns_syntax::convert_source(&text, direction.target).map_err(|refusals| {
             let described: Vec<String> = refusals
                 .iter()
                 .map(|refusal| format!("{} ({})", refusal.message, refusal.rule))
@@ -374,7 +374,7 @@ fn runs_converted(
         &expectation,
         &format!(
             "converted to {:?}, under the {lowering} lowering",
-            direction.to
+            direction.target
         ),
     )
     .map_err(Failure::Outcome)
@@ -426,7 +426,7 @@ fn the_refused_goldens_are_exactly_the_decided_ones() -> Result<(), Failed> {
         };
         let name = common::golden_name(&program);
         for (path, text) in sources(&program) {
-            if let Err(refusals) = ns_syntax::convert_source(&text, direction.to) {
+            if let Err(refusals) = ns_syntax::convert_source(&text, direction.target) {
                 for refusal in refusals {
                     found.push((name.clone(), refusal.rule, path.display().to_string()));
                 }
