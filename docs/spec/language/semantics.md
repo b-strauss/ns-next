@@ -25,6 +25,12 @@ class, which determines its slots, its methods and its nested classes
 object; every object but a value object has an identity of its own,
 distinct from every other object's.
 
+r[semantics.object.as-string]
+Every object answers `asString`, which answers what its `printString` answers
+unless its class declares `asString` itself; an interpolated string asks each
+interpolated value for it. A class that declares `printString` thereby changes
+what `asString` answers for its instances.
+
 r[semantics.value]
 A *value object* is deeply immutable: nothing reachable from it can
 change. An object is a value object when it is a number, a boolean,

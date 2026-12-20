@@ -1164,6 +1164,8 @@ mod tests {
         // `hash` above, whose integer literal is none either.
         ("True", "printString"),
         ("False", "printString"),
+        // A send of `printString`, which no leaf may make.
+        ("Object", "asString"),
         ("True", "asString"),
         ("False", "asString"),
         ("UndefinedObject", "printString"),
