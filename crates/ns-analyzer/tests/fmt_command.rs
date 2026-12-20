@@ -220,8 +220,12 @@ fn fmt_to_converts_a_module_into_the_other_dialect() {
     let refused = directory.write("Refused.ns", refused_text);
     let output = run_to(&directory.path, &refused, "Newspeak3", false);
     assert_eq!(output.status.code(), Some(1));
+    // The refusal names its place, its code point and its rule.
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("U+202E"),
+        stderr.contains("Refused.ns:1:45: error: ")
+            && stderr.contains("U+202E")
+            && stderr.trim_end().ends_with("[syntax.next.conversion]"),
         "{output:?}"
     );
     assert_eq!(std::fs::read_to_string(&refused).unwrap(), refused_text);

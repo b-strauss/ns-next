@@ -41,23 +41,30 @@ class DialectConversion(private val project: Project) {
     /**
      * [document] converted into [target], asked off the event dispatch
      * thread: [Outcome.Converted] once the answered edit is applied as one
-     * undoable command, [Outcome.Refused] with the first refusal's line
-     * and message, [Outcome.Unanswered] without an answer for the text
-     * the editor holds -- no server yet, none in time, or an answer for an
-     * earlier version of the document.
+     * undoable command, [Outcome.Refused] with the first refusal's line,
+     * message and rule, [Outcome.Unanswered] without an answer for the
+     * text the editor holds -- no server yet, none in time, an answer for
+     * an earlier version of the document, or a document changed while the
+     * answer was on its way, whose new text the edit would overwrite.
      */
     fun convert(document: Document, target: NewspeakDialect): Outcome {
+        val stamp = document.modificationStamp
         val fake = server
         val answer = (if (fake != null) fake(document, target) else askServer(document, target))
             ?: return Outcome.Unanswered
         val refusal = answer.refusals.orEmpty().firstOrNull()
         if (refusal != null) {
             val line = (refusal.range?.start?.line ?: 0) + 1
-            return Outcome.Refused(NewspeakBundle.message("convert.dialect.refused", line.toString(), refusal.message.orEmpty()))
+            return Outcome.Refused(
+                NewspeakBundle.message("convert.dialect.refused", line.toString(), refusal.message.orEmpty(), refusal.rule.orEmpty()),
+            )
         }
         val edits = answer.edit?.changes?.values?.flatten().orEmpty()
         var applied = false
         ApplicationManager.getApplication().invokeAndWait {
+            // The answer is for the text as it was asked about: checked
+            // again where nothing can change the document before the edit.
+            if (document.modificationStamp != stamp) return@invokeAndWait
             WriteCommandAction.runWriteCommandAction(project, NewspeakBundle.message("convert.dialect.command"), null, {
                 applied = apply(document, edits)
             })

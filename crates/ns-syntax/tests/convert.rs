@@ -33,6 +33,23 @@ fn refusals(source: &str, target: Dialect) -> Vec<(&'static str, String)> {
     }
 }
 
+/// The refusals of converting `source` to `target`, each as its rule and
+/// the line and column, from 1, it starts at.
+fn refused_places(source: &str, target: Dialect) -> Vec<(&'static str, usize, usize)> {
+    match convert_source(source, target) {
+        Ok(converted) => panic!("{source:?} is refused, but converts to {converted:?}"),
+        Err(refusals) => refusals
+            .iter()
+            .map(|refusal| {
+                let before = &source[..refusal.span.start as usize];
+                let line = before.matches('\n').count() + 1;
+                let column = before.len() - before.rfind('\n').map_or(0, |index| index + 1) + 1;
+                (refusal.rule, line, column)
+            })
+            .collect(),
+    }
+}
+
 /// A Newspeak3 module whose root's method `test` answers `expression`.
 fn newspeak3_answering(expression: &str) -> String {
     format!("Newspeak3\nclass A = () (\n  test = (\n    ^{expression}.\n  )\n)\n")
@@ -166,6 +183,41 @@ fn an_invisible_code_point_is_refused_going_to_newspeak3() {
     assert_eq!(interpolated[0].0, "syntax.next.conversion");
     // A tab and a line feed stand as they are.
     assert_eq!(to_newspeak3_expression("'a\\tb'"), "'a\tb'");
+    // A variation selector after a visible character and a zero width
+    // joiner between two shape what an emoji shows, and stand as they
+    // are: a red heart, a family, a heart on fire.
+    for emoji in [
+        "\u{2764}\u{FE0F}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{2764}\u{FE0F}\u{200D}\u{1F525}",
+        "\u{845B}\u{E0100}",
+    ] {
+        assert_eq!(
+            to_newspeak3_expression(&format!("'{emoji}'")),
+            format!("'{emoji}'")
+        );
+    }
+    // Alone, at a string's end or after a space they shape nothing.
+    for (spelling, code) in [
+        ("'\u{FE0F}a'", "U+FE0F"),
+        ("'a \u{FE0F}'", "U+FE0F"),
+        ("'\u{2764}\u{FE0F}\u{FE0F}'", "U+FE0F"),
+        ("'a\u{200D}'", "U+200D"),
+        ("'\u{200D}a'", "U+200D"),
+        ("'a\u{200D} '", "U+200D"),
+        ("'a\u{202E}b'", "U+202E"),
+    ] {
+        let source = next_answering(spelling);
+        assert_eq!(
+            refusals(&source, Dialect::Newspeak3),
+            vec![("syntax.next.conversion", spelling.to_string())],
+        );
+        let message = convert_source(&source, Dialect::Newspeak3)
+            .expect_err("refused")
+            .remove(0)
+            .message;
+        assert!(message.contains(code), "{spelling}: {message}");
+    }
 }
 
 // spec: syntax.next.conversion
@@ -208,6 +260,7 @@ fn numbers_and_bounds_convert() {
 // spec: syntax.gap.object-literal
 // spec: syntax.next.inheritance-clause
 // spec: syntax.next.class-declaration
+// spec: syntax.access-modifier
 #[test]
 fn what_has_no_form_is_refused_with_its_place() {
     let parenthesized = indoc! {"
@@ -287,6 +340,59 @@ fn what_has_no_form_is_refused_with_its_place() {
             Dialect::NewspeakNext
         )
         .contains("class A extends {} {")
+    );
+    // An object literal is a gap of Newspeak3, with a superclass clause
+    // or without.
+    let object_literals = indoc! {"
+        NewspeakNext
+        class A {} {
+          method test {
+            return object {} { method x { return 1 } }.
+          }
+          method other {
+            return object extends Object {} {}.
+          }
+        }
+    "};
+    assert_eq!(
+        refused_places(object_literals, Dialect::Newspeak3),
+        [
+            ("syntax.gap.object-literal", 4, 12),
+            ("syntax.gap.object-literal", 7, 12),
+        ],
+    );
+    // Newspeak3 reads a member's leading `public`, `protected` or
+    // `private` as its access modifier: a unary method so named needs
+    // one of its own there, and a keyword one is no modifier.
+    let access_names = indoc! {"
+        NewspeakNext
+        class A {} {
+          method protected {
+            return 1
+          }
+          method public[T] {
+            return 2
+          }
+          method private: x {
+            return x
+          }
+          public method private {
+            return 3
+          }
+        } : {
+          method private {
+            return 4
+          }
+        }
+    "};
+    let access = "syntax.access-modifier";
+    assert_eq!(
+        refused_places(access_names, Dialect::Newspeak3),
+        [(access, 3, 10), (access, 6, 10), (access, 16, 10)],
+    );
+    assert_converts_both_ways(
+        "Newspeak3 class A = () ( private: x = ( ^x ) public private = ( ^3 ) )",
+        "NewspeakNext class A {} { method private: x { return x } public method private { return 3 } }",
     );
     // Several refusals come in source order.
     let several = indoc! {"
@@ -374,12 +480,45 @@ fn a_newspeak3_return_name_is_handled_as_decided() {
           )
         )
     "};
-    let refused = refusals(names, Dialect::NewspeakNext);
-    assert!(refused.len() >= 4, "{refused:?}");
-    for (rule, text) in &refused {
-        assert_eq!(*rule, "syntax.reserved-word");
-        assert_eq!(text, "return");
-    }
+    let reserved = "syntax.reserved-word";
+    // The slot, the parameter, the temporary, the block parameter and
+    // the name read.
+    assert_eq!(
+        refused_places(names, Dialect::NewspeakNext),
+        [
+            (reserved, 3, 3),
+            (reserved, 5, 7),
+            (reserved, 6, 7),
+            (reserved, 7, 8),
+            (reserved, 7, 17),
+        ],
+    );
+    let declarations = indoc! {"
+        Newspeak3
+        class A = () (
+          class return = () ()
+          class B = return () ()
+          class C = outer return B () ()
+          test[return] = (
+            return:: 1.
+            ^outer return
+          )
+        )
+    "};
+    // The class, the superclass, the enclosing class after `outer` in a
+    // superclass clause, the type parameter, the setter's target and
+    // the enclosing class after `outer` in an expression.
+    assert_eq!(
+        refused_places(declarations, Dialect::NewspeakNext),
+        [
+            (reserved, 3, 9),
+            (reserved, 4, 13),
+            (reserved, 5, 19),
+            (reserved, 6, 8),
+            (reserved, 7, 5),
+            (reserved, 8, 12),
+        ],
+    );
     let method = indoc! {"
         Newspeak3
         class A = () (
@@ -499,6 +638,15 @@ fn every_golden_and_corpus_module_round_trips() {
             path.display()
         );
     }
+    // Upstream's test runner holds an emoji with its variation selector,
+    // which stands as it is in both dialects.
+    assert!(
+        outcomes
+            .iter()
+            .any(|(path, outcome)| path.ends_with("NewspeakTestRunner.ns")
+                && *outcome == Outcome::Kept),
+        "NewspeakTestRunner.ns round-trips"
+    );
     assert!(count(Outcome::ReservedName) < 10);
     assert!(count(Outcome::Invisible) < 20);
 }
@@ -520,7 +668,7 @@ enum Outcome {
 /// source `parse` refuses.
 fn outcome(path: &Path, source: &str) -> Option<Outcome> {
     let original = parse(source).ok()?;
-    let refusals = match round_trip(path, original) {
+    let refusals = match round_trip(path, source, original) {
         Ok(kept) => return Some(kept),
         Err(refusals) => refusals,
     };
@@ -546,7 +694,11 @@ fn outcome(path: &Path, source: &str) -> Option<Outcome> {
 /// `original` converted to NewspeakNext and back, held to saying what it
 /// said, or refused on the way there only for a name `return`; the
 /// refusals of the way back.
-fn round_trip(path: &Path, original: Module) -> Result<Outcome, Vec<ns_syntax::Diagnostic>> {
+fn round_trip(
+    path: &Path,
+    source: &str,
+    original: Module,
+) -> Result<Outcome, Vec<ns_syntax::Diagnostic>> {
     let next = match convert(&original, Dialect::NewspeakNext) {
         Ok(next) => next,
         Err(refusals) => {
@@ -574,7 +726,25 @@ fn round_trip(path: &Path, original: Module) -> Result<Outcome, Vec<ns_syntax::D
         )
     });
     assert_same(path, "the NewspeakNext module", &next, &reparsed);
+    // The text `convert_source` answers is the one printed here, read
+    // back by its own check.
+    assert_eq!(
+        convert_source(source, Dialect::NewspeakNext).as_deref(),
+        Ok(next_source.as_str()),
+        "{}",
+        path.display()
+    );
     let back = convert(&reparsed, Dialect::Newspeak3)?;
+    if let Err(refusals) = convert_source(&next_source, Dialect::Newspeak3) {
+        panic!(
+            "{} is refused back by the text's check alone: {:?}",
+            path.display(),
+            refusals
+                .iter()
+                .map(|refusal| &refusal.message)
+                .collect::<Vec<_>>()
+        );
+    }
     let back_source = ns_syntax::print_module(&back, ns_syntax::LineEnding::LineFeed);
     let back = parse(&back_source).unwrap_or_else(|diagnostics| {
         panic!(
@@ -773,6 +943,12 @@ fn every_newspeak_next_module_converts_to_newspeak3() {
             )
         });
         assert_same(&path, "the Newspeak3 module", &newspeak3, &reparsed);
+        assert_eq!(
+            convert_source(&source, Dialect::Newspeak3).as_deref(),
+            Ok(printed.as_str()),
+            "{}",
+            path.display()
+        );
         let back = convert(&reparsed, Dialect::NewspeakNext).unwrap_or_else(|refusals| {
             panic!(
                 "{} does not convert back: {:?}",
@@ -890,7 +1066,7 @@ fn comments_keep_their_places_across_the_changed_tokens() {
     ] {
         let original = parse(source)
             .unwrap_or_else(|diagnostics| panic!("{source:?} parses: {diagnostics:?}"));
-        let kept = round_trip(Path::new(source), original)
+        let kept = round_trip(Path::new(source), source, original)
             .unwrap_or_else(|_| panic!("{source:?} converts back"));
         assert!(matches!(kept, Outcome::Kept), "{source:?}");
     }

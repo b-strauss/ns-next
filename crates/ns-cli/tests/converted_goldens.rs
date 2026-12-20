@@ -1,7 +1,8 @@
 //! Every Newspeak3 golden converted to NewspeakNext runs to its recorded
 //! outcome -- exit status, stdout and stderr -- under both lowerings: the
 //! converter writes a module that means what it meant
-//! (`r[syntax.next.conversion]`). One test per golden and lowering
+//! (`r[syntax.next.conversion]`). One test per golden and lowering,
+//! `every_converted_golden_runs_to_its_outcome::<lowering>::<golden>`
 //! (`libtest-mimic`, `harness = false`), as in `run_goldens.rs`.
 //!
 //! A golden the converter refuses for a decided reason is listed in
@@ -20,6 +21,26 @@ mod common;
 use common::ScratchDirectory;
 
 const LOWERINGS: [&str; 2] = ["optimized", "reference"];
+
+/// The name every golden's trial begins with.
+const EVERY_CONVERTED_GOLDEN: &str = "every_converted_golden_runs_to_its_outcome";
+
+/// How a converted golden failed to run to its outcome.
+enum Failure {
+    /// A module was refused, or its conversion could not be written or
+    /// run: the converter's or the harness's defect.
+    Conversion(String),
+    /// The converted program ran, otherwise than recorded.
+    Outcome(String),
+}
+
+impl From<Failure> for Failed {
+    fn from(failure: Failure) -> Failed {
+        match failure {
+            Failure::Conversion(message) | Failure::Outcome(message) => message.into(),
+        }
+    }
+}
 
 /// The goldens, by name below `goldens/`, that name something `return`,
 /// which NewspeakNext reserves (`r[syntax.reserved-word]`), so that the
@@ -130,7 +151,7 @@ fn main() {
         let name = common::golden_name(&program);
         let mut names: Vec<String> = LOWERINGS
             .iter()
-            .map(|lowering| format!("converted::{lowering}::{name}"))
+            .map(|lowering| format!("{EVERY_CONVERTED_GOLDEN}::{lowering}::{name}"))
             .collect();
         names.push(format!("source_as_data_runs_otherwise::{name}"));
         if !common::any_selected(&arguments, names.iter().map(String::as_str)) {
@@ -156,9 +177,10 @@ fn main() {
             let path = program.clone();
             let trial_name = name.clone();
             trials.push(
-                Trial::test(format!("converted::{lowering}::{name}"), move || {
-                    runs_converted(&path, &trial_name, lowering)
-                })
+                Trial::test(
+                    format!("{EVERY_CONVERTED_GOLDEN}::{lowering}::{name}"),
+                    move || runs_converted(&path, &trial_name, lowering).map_err(Failed::from),
+                )
                 .with_ignored_flag(skipped),
             );
         }
@@ -211,7 +233,7 @@ fn converts(program: &Path) -> bool {
 /// `program` converted to NewspeakNext in a scratch directory -- a file
 /// of the same name, or a project's directory with every module
 /// converted -- run under `lowering` and held to its recorded outcome.
-fn runs_converted(program: &Path, name: &str, lowering: &str) -> Result<(), Failed> {
+fn runs_converted(program: &Path, name: &str, lowering: &str) -> Result<(), Failure> {
     let expectation = common::expectation_of(program);
     let directory =
         ScratchDirectory::new(&format!("converted-{lowering}-{}", name.replace('/', "-")));
@@ -233,10 +255,10 @@ fn runs_converted(program: &Path, name: &str, lowering: &str) -> Result<(), Fail
                     .iter()
                     .map(|refusal| format!("{} ({})", refusal.message, refusal.rule))
                     .collect();
-                format!("{} is refused: {described:?}", path.display())
+                Failure::Conversion(format!("{} is refused: {described:?}", path.display()))
             })?;
         std::fs::write(directory.path().join(relative), converted)
-            .map_err(|error| format!("write the converted module: {error}"))?;
+            .map_err(|error| Failure::Conversion(format!("write the converted module: {error}")))?;
     }
     let output = common::target_command(env!("CARGO_BIN_EXE_ns-next"))
         .arg("run")
@@ -245,25 +267,28 @@ fn runs_converted(program: &Path, name: &str, lowering: &str) -> Result<(), Fail
         .arg(lowering)
         .args(common::program_arguments(program))
         .output()
-        .map_err(|error| format!("run ns-next: {error}"))?;
+        .map_err(|error| Failure::Conversion(format!("run ns-next: {error}")))?;
     common::compare(
         &output,
         &expectation,
         &format!("converted to NewspeakNext, under the {lowering} lowering"),
     )
-    .map_err(Failed::from)
+    .map_err(Failure::Outcome)
 }
 
-/// A golden of `SOURCE_AS_DATA`, converted, runs otherwise than its
-/// recorded outcome under the optimized lowering: its entry is still
-/// needed.
+/// A golden of `SOURCE_AS_DATA` converts -- every module, each text
+/// read back as its converted module by `convert_source`'s own check --
+/// and runs, otherwise than its recorded outcome, under the optimized
+/// lowering: its entry is still needed, and hides no defect of the
+/// conversion of its own code.
 fn source_as_data_runs_otherwise(program: &Path, name: &str) -> Result<(), Failed> {
     match runs_converted(program, name, "optimized") {
         Ok(()) => Err(format!(
             "{name} runs to its outcome converted: take it out of SOURCE_AS_DATA"
         )
         .into()),
-        Err(_) => Ok(()),
+        Err(Failure::Outcome(_)) => Ok(()),
+        Err(Failure::Conversion(message)) => Err(message.into()),
     }
 }
 

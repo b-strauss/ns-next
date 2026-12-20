@@ -100,6 +100,26 @@ pub fn print_diagnostics(file: &Path, source: &str, diagnostics: &[Diagnostic]) 
     }
 }
 
+/// Prints each diagnostic to stderr as `print_diagnostics` does, followed
+/// by the rule of the book it names, `file:line:column: level: message
+/// [rule]`: a conversion's refusal says which rule leaves its construct
+/// without a form in the other dialect (`r[syntax.next.conversion]`).
+pub fn print_diagnostics_with_rules(file: &Path, source: &str, diagnostics: &[Diagnostic]) {
+    for diagnostic in diagnostics {
+        let (line, column) = line_column(source, diagnostic.span.start);
+        let level = match diagnostic.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        eprintln!(
+            "{}:{line}:{column}: {level}: {} [{}]",
+            file.display(),
+            diagnostic.message,
+            diagnostic.rule
+        );
+    }
+}
+
 fn line_column(source: &str, offset: u32) -> (usize, usize) {
     let offset = offset as usize;
     let mut line = 1;

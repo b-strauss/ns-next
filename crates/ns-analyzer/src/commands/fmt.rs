@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ns_syntax::ast::Dialect;
-use ns_tooling::source::{collect_ns_files, print_diagnostics};
+use ns_tooling::source::{collect_ns_files, print_diagnostics, print_diagnostics_with_rules};
 
 /// Formats every file in `paths` (a directory stands for the `.ns` files
 /// below it; none stands for the current directory), converting each
@@ -67,7 +67,11 @@ fn format_file(file: &Path, check: bool, target: Option<Dialect>) -> bool {
     let formatted = match rewritten {
         Ok(formatted) => format!("{mark}{formatted}"),
         Err(diagnostics) => {
-            print_diagnostics(file, text, &diagnostics);
+            if target.is_some() {
+                print_diagnostics_with_rules(file, text, &diagnostics);
+            } else {
+                print_diagnostics(file, text, &diagnostics);
+            }
             return false;
         }
     };

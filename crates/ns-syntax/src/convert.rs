@@ -44,10 +44,14 @@ use crate::span::Span;
 /// separators and a base prefix as its radix, and an interpolation as
 /// the concatenation it means. Refused: a string, a quoted symbol or an
 /// interpolation's text holding a character that is neither visible nor
-/// a space, a tab or a line feed (`r[syntax.next.conversion]`), a
+/// a space, a tab or a line feed, but a variation selector after a
+/// visible character and a zero width joiner between two
+/// (`r[syntax.next.conversion]`), a
 /// parenthesized superclass receiver
-/// (`r[syntax.next.inheritance-clause.parenthesized]`) and an object
-/// literal (`r[syntax.gap.object-literal]`).
+/// (`r[syntax.next.inheritance-clause.parenthesized]`), an object
+/// literal (`r[syntax.gap.object-literal]`) and a unary method named
+/// `public`, `protected` or `private` without an access modifier, whose
+/// name Newspeak3 reads as one (`r[syntax.access-modifier]`).
 pub fn convert(module: &Module, target: Dialect) -> Result<Module, Vec<Diagnostic>> {
     if module.dialect == target {
         return Ok(module.clone());
@@ -71,14 +75,135 @@ pub fn convert(module: &Module, target: Dialect) -> Result<Module, Vec<Diagnosti
 /// `source` parsed, converted to `target` and printed, its line endings
 /// kept; the parser's refusals of `source`, or the converter's of the
 /// module (`convert`).
+///
+/// The text answered is held to its contract before it is answered: it
+/// is parsed again and must say what the converted module says, or the
+/// member whose text reads otherwise is refused (`reads_back`), so that
+/// no form the converter misses ever reaches a file or an editor as text
+/// that means something else.
 pub fn convert_source(source: &str, target: Dialect) -> Result<String, Vec<Diagnostic>> {
     let module = crate::parse(source)?;
     let converted = convert(&module, target)?;
-    Ok(print_module(&converted, LineEnding::first_in(source)))
+    let printed = print_module(&converted, LineEnding::first_in(source));
+    reads_back(&converted, &printed).map_err(|refusal| vec![refusal])?;
+    Ok(printed)
+}
+
+/// Whether `printed`, the text `converted` was printed as, parses as
+/// exactly `converted`, positions aside; otherwise the refusal of the
+/// first member -- slot, method or the header of a class whose members
+/// all read back -- that reads otherwise or does not parse, at its place
+/// in the source `converted` was converted from (`r[syntax.next.conversion]`).
+fn reads_back(converted: &Module, printed: &str) -> Result<(), Diagnostic> {
+    let (actual, parses) = match crate::parse(printed) {
+        Ok(module) => (module, true),
+        Err(_) => (crate::parse_for_editor(printed).module, false),
+    };
+    let expected = converted.without_positions();
+    let actual = actual.without_positions();
+    if parses && expected == actual {
+        return Ok(());
+    }
+    let span = if expected.root_class == actual.root_class {
+        converted.span
+    } else {
+        first_difference(
+            &converted.root_class,
+            &expected.root_class,
+            &actual.root_class,
+        )
+    };
+    let dialect = match converted.dialect {
+        Dialect::Newspeak3 => "Newspeak3",
+        Dialect::NewspeakNext => "NewspeakNext",
+    };
+    let reading = if parses {
+        "reads otherwise"
+    } else {
+        "does not parse"
+    };
+    Err(Diagnostic::refusal(
+        span,
+        format!("this has no {dialect} form the converter knows: its text {reading} there"),
+        CONVERSION,
+    ))
+}
+
+/// The place of the first part of `class` -- `expected` and `actual`
+/// being it and its reading erased of positions -- that reads otherwise:
+/// a slot or a member, a nested class's own part, or else the class
+/// itself.
+fn first_difference(
+    class: &ClassDeclaration,
+    expected: &ClassDeclaration,
+    actual: &ClassDeclaration,
+) -> Span {
+    let sides = [
+        (
+            Some(&class.instance_side),
+            Some(&expected.instance_side),
+            Some(&actual.instance_side),
+        ),
+        (
+            class.class_side.as_ref(),
+            expected.class_side.as_ref(),
+            actual.class_side.as_ref(),
+        ),
+    ];
+    for (side, expected_side, actual_side) in sides {
+        let (Some(side), Some(expected_side)) = (side, expected_side) else {
+            continue;
+        };
+        let Some(actual_side) = actual_side else {
+            return side.span;
+        };
+        let slots = expected_side
+            .header_slots
+            .iter()
+            .zip(&actual_side.header_slots);
+        if let Some(index) = slots
+            .into_iter()
+            .position(|(first, second)| first != second)
+        {
+            return side.header_slots[index].span;
+        }
+        let members = expected_side.members.iter().zip(&actual_side.members);
+        if let Some(index) = members
+            .into_iter()
+            .position(|(first, second)| first != second)
+        {
+            return match (
+                &side.members[index],
+                &expected_side.members[index],
+                &actual_side.members[index],
+            ) {
+                (Member::Class(nested), Member::Class(expected), Member::Class(actual)) => {
+                    first_difference(nested, expected, actual)
+                }
+                (member, _, _) => member_span(member),
+            };
+        }
+        let shorter = actual_side.members.len().min(expected_side.members.len());
+        if let Some(member) = side.members.get(shorter)
+            && actual_side.members.len() != expected_side.members.len()
+        {
+            return member_span(member);
+        }
+    }
+    class.span
+}
+
+fn member_span(member: &Member) -> Span {
+    match member {
+        Member::Class(class) => class.span,
+        Member::LazySlot(slot) => slot.span,
+        Member::Method(method) => method.span,
+    }
 }
 
 /// The rule a refusal names where the converter's own rule refuses: a
-/// character Newspeak3 would hold invisibly.
+/// character Newspeak3 would hold invisibly, or a text that does not
+/// read back as the converted module (`reads_back`).
 const CONVERSION: &str = "syntax.next.conversion";
 
 struct Converter {
@@ -358,6 +483,25 @@ impl Converter {
 
     fn method(&mut self, method: &mut MethodDeclaration) {
         self.pattern(&method.pattern);
+        // Newspeak3 reads a member's leading `public`, `protected` or
+        // `private` as its access modifier (`r[syntax.access-modifier]`),
+        // so a unary method of that name and the default access has no
+        // form there: `public protected = (…)` would change its access.
+        if let MessagePattern::Unary { selector, .. } = &method.pattern
+            && !self.to_next()
+            && method.access.is_none()
+            && matches!(selector.name.as_str(), "public" | "protected" | "private")
+        {
+            self.refuse(
+                selector.span,
+                format!(
+                    "a method named `{}` without an access modifier has no Newspeak3 form: \
+                     Newspeak3 reads its name as the access modifier",
+                    selector.name
+                ),
+                "syntax.access-modifier",
+            );
+        }
         // NewspeakNext's word after the access modifier, Newspeak3's `=`
         // before the body (`r[syntax.next.method]`).
         let access = u32::from(method.access.is_some());
@@ -663,12 +807,9 @@ impl Converter {
     }
 
     /// Refuses `value` for Newspeak3 if it holds a character Newspeak3
-    /// would hold as it stands, invisibly (`invisible_in_newspeak3`).
+    /// would hold as it stands, invisibly (`first_invisible`).
     fn visible_in_newspeak3(&mut self, value: &str, span: Span, what: &str) {
-        if let Some(character) = value
-            .chars()
-            .find(|&character| invisible_in_newspeak3(character))
-        {
+        if let Some(character) = first_invisible(value) {
             self.refuse(
                 span,
                 format!(
@@ -957,18 +1098,51 @@ fn newspeak3_quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Whether Newspeak3 would hold `character` in a string as it stands,
-/// unseen or read otherwise than it looks: a control character but a tab
-/// and a line feed -- a carriage return, which a checkout's line endings
-/// may change, among them --, a whitespace character but a space, a tab
-/// and a line feed, a format character such as a bidirectional override
-/// (CVE-2021-42574) and every other code point Unicode makes default
-/// ignorable (`r[syntax.next.conversion]`).
-fn invisible_in_newspeak3(character: char) -> bool {
-    if matches!(character, ' ' | '\t' | '\n') {
-        return false;
+/// The first character of `value` that Newspeak3 would hold in a string
+/// as it stands, unseen or read otherwise than it looks: a control
+/// character but a tab and a line feed -- a carriage return, which a
+/// checkout's line endings may change, among them --, a whitespace
+/// character but a space, a tab and a line feed, a format character such
+/// as a bidirectional override (CVE-2021-42574) and every other code
+/// point Unicode makes default ignorable -- but where it shapes what a
+/// visible character shows: a variation selector directly after a
+/// visible character, and a zero width joiner between two, a visible
+/// character with its variation selector counting as one, as in an
+/// emoji's sequence (`r[syntax.next.conversion]`).
+fn first_invisible(value: &str) -> Option<char> {
+    let mut characters = value.chars().peekable();
+    // Whether the character before is visible, or a variation selector
+    // after a visible one, and whether it is a visible one itself.
+    let mut after_visible = false;
+    let mut after_base = false;
+    while let Some(character) = characters.next() {
+        let seen = visible(character);
+        let shaping = if is_variation_selector(character) {
+            after_base
+        } else if character == '\u{200D}' {
+            after_visible && characters.peek().copied().is_some_and(visible)
+        } else {
+            false
+        };
+        if !seen && !shaping && !matches!(character, ' ' | '\t' | '\n') {
+            return Some(character);
+        }
+        after_base = seen;
+        after_visible = seen || (shaping && character != '\u{200D}');
     }
-    character.is_control() || character.is_whitespace() || invisible_code_point(character)
+    None
+}
+
+/// Whether `character` is visible: neither a space, a tab nor a line
+/// feed, nor a control, whitespace, format or default ignorable one.
+fn visible(character: char) -> bool {
+    !(character.is_control() || character.is_whitespace() || invisible_code_point(character))
+}
+
+/// Whether `character` is a variation selector, which chooses how the
+/// character before it is shown: U+FE00 to U+FE0F and U+E0100 to U+E01EF.
+fn is_variation_selector(character: char) -> bool {
+    matches!(u32::from(character), 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
 }
 
 /// Whether `character` is of Unicode's general category Cf, a format
@@ -1131,4 +1305,64 @@ fn hashes_needed(value: &str, quote: &str) -> String {
         hashes.push('#');
     }
     hashes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use indoc::indoc;
+
+    /// The module `public protected = (…)` declares, its method's access
+    /// left out as a converter that missed `r[syntax.access-modifier]`'s
+    /// refusal would leave it, and the method's place.
+    fn access_lost() -> (Module, Span) {
+        let mut module = crate::parse(indoc! {"
+            Newspeak3
+            class A = () (
+              public protected = (
+                ^1
+              )
+            )
+        "})
+        .expect("a module");
+        let Member::Method(method) = &mut module.root_class.instance_side.members[0] else {
+            panic!("a method");
+        };
+        method.access = None;
+        let span = method.span;
+        (module, span)
+    }
+
+    /// The net under every conversion: a converted module whose text
+    /// does not parse, or parses as another module, is refused at the
+    /// member that reads otherwise, never answered.
+    // spec: syntax.next.conversion
+    #[test]
+    fn a_text_that_does_not_read_back_is_refused_at_its_member() {
+        let (module, span) = access_lost();
+        let printed = print_module(&module, LineEnding::LineFeed);
+        let refusal = reads_back(&module, &printed).expect_err("refused");
+        assert_eq!(refusal.rule, CONVERSION);
+        assert_eq!(refusal.span, span);
+        assert!(
+            refusal.message.contains("does not parse"),
+            "{}",
+            refusal.message
+        );
+
+        let mut module = module;
+        let Member::Method(method) = &mut module.root_class.instance_side.members[0] else {
+            panic!("a method");
+        };
+        method.access = Some(AccessModifier::Public);
+        let printed = print_module(&module, LineEnding::LineFeed);
+        assert!(reads_back(&module, &printed).is_ok());
+        let refusal = reads_back(&module, &printed.replace("^1", "^2")).expect_err("refused");
+        assert_eq!(refusal.span, span);
+        assert!(
+            refusal.message.contains("reads otherwise"),
+            "{}",
+            refusal.message
+        );
+    }
 }

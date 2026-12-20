@@ -632,8 +632,12 @@ linear in the output.
   `\'`, raw where it holds a `\`, and multi-line where it holds a line
   break, its closing `"""` at the start of its line so that no line of
   the value is read as indentation. `convert_source` parses, converts and
-  prints with the source's line ending; converting into the module's own
-  dialect answers it as it is. Two properties hold it
+  prints with the source's line ending, then parses its own text again
+  and refuses, under `r[syntax.next.conversion]` and at the first slot,
+  method or class header that differs, a text that does not parse or
+  says otherwise than the converted module (`reads_back`), so that a
+  form the converter misses is refused rather than written; converting
+  into the module's own dialect answers it as it is. Two properties hold it
   (`crates/ns-syntax/tests/convert.rs`): every Newspeak3 module of the
   repository converted to NewspeakNext and back says what it said, but
   for its strings' spellings and the language id, and every NewspeakNext
@@ -641,11 +645,13 @@ linear in the output.
   and every Newspeak3 golden converted to NewspeakNext runs to its
   recorded outcome under both lowerings
   (`crates/ns-cli/tests/converted_goldens.rs`), but for the goldens
-  whose program holds Newspeak source as its data, which that test lists.
+  whose program holds Newspeak source as its data, which that test lists
+  and holds to converting and running otherwise than recorded.
 - `ns-next-analyzer fmt --to <Newspeak3|NewspeakNext> [--check]
   [paths…]` -- as `fmt`, each module converted into the dialect first; a
   module with something that has no form there is left as it is, its
-  refusals printed with their places, and the exit status is 1.
+  refusals printed with their places and rules, `file:line:column:
+  error: message [rule]`, and the exit status is 1.
 - `workspace/executeCommand` `newspeak.convertDialect` -- the server's
   conversion of an open document ([editor-support.md](editor-support.md),
   "Converting between the dialects").

@@ -1515,9 +1515,11 @@ The plugin's "Convert to NewspeakNext" and "Convert to Newspeak3"
 source written in the other dialect -- the plugin's lexer decides the
 dialect as `dialect_of` does --, send the command off the event dispatch
 thread and apply the answered edit as one undoable command; an answer
-for another version of the document than the client holds, no answer in
-time, or no server yet applies nothing and says so, and a refusal is
-shown with its line and message. The plugin parses no Newspeak, so the
+for another version of the document than the client holds, a document
+changed while the answer was on its way -- its modification stamp
+compared again inside the command, so that nothing typed meanwhile is
+overwritten --, no answer in time, or no server yet applies nothing and
+says so, and a refusal is shown with its line, message and rule. The plugin parses no Newspeak, so the
 conversion is the server's, as formatting is.
 
 ### Breakable lines

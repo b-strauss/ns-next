@@ -2138,11 +2138,17 @@ an interpolation's text holding a character that is neither visible nor
 a space, a tab or a line feed -- a control character, a carriage return
 among them, a whitespace character, a format character such as a
 bidirectional override, and every other default ignorable code point --,
-which Newspeak3 would hold as it stands, unseen, under this rule; a
-superclass clause's parenthesized receiver
+which Newspeak3 would hold as it stands, unseen, under this rule, but a
+variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF) directly after
+a visible character and a zero width joiner (U+200D) between two, a
+visible character with its variation selector counting as one, which
+shape what an emoji shows; a superclass clause's parenthesized receiver
 ([`syntax.next.inheritance-clause.parenthesized`](#r-syntax.next.inheritance-clause.parenthesized));
-and an object literal
-([`syntax.gap.object-literal`](#r-syntax.gap.object-literal)). A
+an object literal
+([`syntax.gap.object-literal`](#r-syntax.gap.object-literal)); and a
+unary method named `public`, `protected` or `private` without an access
+modifier, whose name Newspeak3 reads as one
+([`syntax.access-modifier`](#r-syntax.access-modifier)). A
 selector of bars, `|||`, `||=` or `|>`, is one in both dialects
 ([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)) and
 converts as it is. A comment between tokens one dialect writes and the
@@ -2150,7 +2156,11 @@ other does not stands where the other dialect's attachment puts it: one
 before a class's `=` without a superclass clause leads the class body,
 and one between a method's `=` and its body stands before the
 NewspeakNext body's `{`. Converting into the dialect a module is
-written in answers it as it is.
+written in answers it as it is. The converted text is parsed again
+before it is answered, and where it does not parse or says otherwise
+than the converted module, its first slot, method or class header that
+does is refused under this rule, so that no conversion answers text
+that means something else.
 
 ## Gaps
 

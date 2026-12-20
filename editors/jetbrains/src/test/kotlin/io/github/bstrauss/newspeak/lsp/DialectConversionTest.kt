@@ -1,7 +1,10 @@
 package io.github.bstrauss.newspeak.lsp
 
 import com.google.gson.JsonParser
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.command.undo.UndoManager
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.fileEditor.impl.text.TextEditorProvider
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.bstrauss.newspeak.NewspeakBundle
 import io.github.bstrauss.newspeak.lexer.NewspeakDialect
@@ -43,6 +46,22 @@ class DialectConversionTest : BasePlatformTestCase() {
         }
         assertEquals(DialectConversion.Outcome.Converted, conversion.convert(document, NewspeakDialect.NEWSPEAK_NEXT))
         assertEquals(next, document.text)
+        val undoManager = UndoManager.getInstance(project)
+        val textEditor = TextEditorProvider.getInstance().getTextEditor(myFixture.editor)
+        assertTrue(undoManager.isUndoAvailable(textEditor))
+        undoManager.undo(textEditor)
+        assertEquals("class Module = () ()\n", document.text)
+    }
+
+    fun testAnAnswerForTextChangedMeanwhileIsNotApplied() {
+        val document = document("class Module = () ()\n")
+        val typed = "class Module = () ( x = () )\n"
+        conversion.server = { asked, _ ->
+            WriteCommandAction.runWriteCommandAction(project) { asked.setText(typed) }
+            wholeText(asked, "NewspeakNext\nclass Module {} {}\n")
+        }
+        assertEquals(DialectConversion.Outcome.Unanswered, conversion.convert(document, NewspeakDialect.NEWSPEAK_NEXT))
+        assertEquals(typed, document.text)
     }
 
     fun testARefusalIsShownWithItsLineAndLeavesTheTextAsItIs() {
@@ -55,7 +74,9 @@ class DialectConversionTest : BasePlatformTestCase() {
             )
         }
         assertEquals(
-            DialectConversion.Outcome.Refused(NewspeakBundle.message("convert.dialect.refused", "2", "a string holding U+000D")),
+            DialectConversion.Outcome.Refused(
+                NewspeakBundle.message("convert.dialect.refused", "2", "a string holding U+000D", "syntax.next.conversion"),
+            ),
             conversion.convert(document, NewspeakDialect.NEWSPEAK3),
         )
         assertEquals(text, document.text)
