@@ -19,14 +19,14 @@ pub(super) struct FreeClosers {
     /// For each opener, the position of the closer it pops from the top
     /// of the scan's stack; `u32::MAX` for every other token.
     partner: Vec<u32>,
-    /// For each bracket, whether it shifts the pairs around it: an opener
-    /// no closer of its kind follows, which the pass keeps open, or a
-    /// closer no opener takes, which closes a group before the one the
-    /// text pairs it with.
-    shifting: Vec<bool>,
-    /// For each position, how many brackets at or after it shift the
-    /// pairs around them (`FreeClosers::count_shifting`).
-    shifting_after: Vec<u32>,
+    /// For each position, the first position at or after it whose token
+    /// opens a group.
+    next_opener: Vec<u32>,
+    /// The last bracket that shifts the pairs around it: an opener no
+    /// closer of its kind follows, which the pass keeps open, or a closer
+    /// no opener takes, which closes a group before the one the text pairs
+    /// it with.
+    last_shifting: Option<usize>,
 }
 
 impl FreeClosers {
@@ -34,32 +34,51 @@ impl FreeClosers {
     /// pops its own group where it is on top, pops down to it where it is
     /// deeper and pops nothing where it is absent, and the stack's size at
     /// a position is the count there. Each token is pushed and popped at
-    /// most once, which `steps` counts.
-    pub(super) fn count(tokens: &[Token], steps: &mut usize) -> FreeClosers {
+    /// most once, which `steps` counts. Inside each of `head_types`, a
+    /// type a head's `>` ends (`Heads::head_types`), an opener pairs only
+    /// with a closer in the type: the pass closes the groups still open
+    /// in it at its `>`, so that such an opener shifts no pair.
+    pub(super) fn count(
+        tokens: &[Token],
+        head_types: &[(usize, usize)],
+        steps: &mut usize,
+    ) -> FreeClosers {
         let length = tokens.len();
         let mut closers_after = vec![0; length + 1];
         let mut closers_after_of = vec![[0; 3]; length + 1];
         let mut next_non_closer = vec![0; length + 1];
         next_non_closer[length] = to_u32(length);
         let mut partner = vec![u32::MAX; length];
-        let mut shifting = vec![false; length];
+        let mut next_opener = vec![to_u32(length); length + 1];
+        let mut last_shifting = None;
         let mut stack: Vec<(Group, usize)> = Vec::new();
         let mut on_stack = [0usize; Group::COUNT];
+        let mut types = head_types.iter().rev().peekable();
+        // The head's type the scan is in: its `<`, and the closers of each
+        // group on the stack where the scan entered it at its `>`.
+        let mut in_type: Option<(usize, [usize; Group::COUNT])> = None;
         for index in (0..length).rev() {
             *steps += 1;
+            if let Some(&(angle, end)) = types.next_if(|(_, end)| *end == index) {
+                debug_assert!(in_type.is_none() && angle < end, "head types do not nest");
+                in_type = Some((angle, on_stack));
+            }
             let kind = tokens[index].kind;
             // A middle closes the interpolation before it and opens the
             // next: read backwards, it opens first.
             if let Some(group) = Group::opened_by(kind) {
-                if let Some((_, closer)) = stack.last().filter(|(top, _)| *top == group) {
-                    partner[index] = to_u32(*closer);
-                }
+                let base = in_type.map_or(0, |(_, base)| base[group.slot()]);
                 // A closer of another kind it pops is a group's whose
                 // opener the text lost inside the opener's group: the
                 // opener stays unpaired, and the pairs around both hold.
-                if on_stack[group.slot()] == 0 {
-                    shifting[index] = true;
+                if on_stack[group.slot()] == base {
+                    if in_type.is_none() {
+                        last_shifting = last_shifting.max(Some(index));
+                    }
                 } else {
+                    if let Some((_, closer)) = stack.last().filter(|(top, _)| *top == group) {
+                        partner[index] = to_u32(*closer);
+                    }
                     while let Some((top, _)) = stack.pop() {
                         *steps += 1;
                         on_stack[top.slot()] -= 1;
@@ -82,17 +101,27 @@ impl FreeClosers {
             } else {
                 to_u32(index)
             };
+            next_opener[index] = if Group::opened_by(kind).is_some() {
+                to_u32(index)
+            } else {
+                next_opener[index + 1]
+            };
+            if in_type.is_some_and(|(angle, _)| angle == index) {
+                in_type = None;
+            }
         }
-        for &(_, closer) in &stack {
-            shifting[closer] = true;
+        // The stack holds its closers innermost last, the last position
+        // first.
+        if let Some(&(_, closer)) = stack.first() {
+            last_shifting = last_shifting.max(Some(closer));
         }
         FreeClosers {
             closers_after,
             closers_after_of,
             next_non_closer,
             partner,
-            shifting,
-            shifting_after: Vec::new(),
+            next_opener,
+            last_shifting,
         }
     }
 
@@ -124,21 +153,14 @@ impl FreeClosers {
 
     /// Whether no bracket at or after `from` shifts the pairs around it.
     pub(super) fn pairs_hold_from(&self, from: usize) -> bool {
-        self.shifting_after
-            .get(from)
-            .is_none_or(|count| *count == 0)
+        self.last_shifting.is_none_or(|last| last < from)
     }
 
-    /// Counts, for the position `index`, the brackets at or after it that
-    /// shift the pairs around them, the positions after it counted
-    /// already: a walk back over the tokens the pass makes anyway takes
-    /// it, so that it costs no step of its own.
-    pub(super) fn count_shifting(&mut self, index: usize) {
-        if self.shifting_after.is_empty() {
-            self.shifting_after = vec![0; self.partner.len() + 1];
-        }
-        self.shifting_after[index] =
-            self.shifting_after[index + 1] + u32::from(self.shifting[index]);
+    /// The first position at or after `index` whose token opens a group.
+    pub(super) fn next_opener(&self, index: usize) -> usize {
+        self.next_opener
+            .get(index)
+            .map_or(index, |position| *position as usize)
     }
 
     /// The first position at or after `index` whose token is no bracket

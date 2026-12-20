@@ -72,6 +72,21 @@ pub(crate) struct Placed {
     pub(crate) end: usize,
 }
 
+/// A class nested in a side and the groups the pass placed for it, so
+/// that the parser skips to them as to the module's class's: indices into
+/// `Repaired::tokens`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlacedClass {
+    /// Its `class`.
+    pub(crate) class: usize,
+    /// Its header's opener.
+    pub(crate) header: Option<usize>,
+    /// Its instance side's opener and closer.
+    pub(crate) side: Option<(usize, usize)>,
+    /// Its class side's opener.
+    pub(crate) class_side: Option<usize>,
+}
+
 /// The tokens the parser reads for an editor, the repair's diagnostics
 /// and the placements.
 pub(crate) struct Repaired {
@@ -85,6 +100,8 @@ pub(crate) struct Repaired {
     pub(crate) synthetic_of: Vec<Option<usize>>,
     /// Sorted by `start`, an enclosing placement before those inside it.
     pub(crate) placed: Vec<Placed>,
+    /// Each class nested in a side, with the groups placed for it.
+    pub(crate) classes: Vec<PlacedClass>,
     /// The work the pass did: each token read, pushed and popped, each
     /// position the free-closer scan passed and each token a head test
     /// walked.
@@ -126,24 +143,13 @@ pub(crate) fn repair(
         }
     });
     let mut steps = 0;
-    let mut free_closers = FreeClosers::count(tokens_before_end, &mut steps);
-    // Each position's first opener at or after it, the module's class's
-    // closer rule asks where the next group begins; and the brackets
-    // after it that shift the pairs around them, which a class's skeleton
-    // asks.
-    let mut next_opener = vec![tokens_before_end.len(); tokens_before_end.len() + 1];
-    for index in (0..tokens_before_end.len()).rev() {
-        steps += 1;
-        free_closers.count_shifting(index);
-        next_opener[index] = if Group::opened_by(tokens_before_end[index].kind).is_some() {
-            index
-        } else {
-            next_opener[index + 1]
-        };
-    }
     // One reader of the tokens' heads, the module's groups' and the
-    // pass's, so that a class's head is read once.
+    // pass's, so that a class's head is read once; the types a head's `>`
+    // ends, which pair their groups among themselves, read first.
     let mut heads = Heads::new(source, tokens_before_end, dialect);
+    heads.module = start == RepairStart::Module;
+    let head_types = heads.head_types(&mut steps);
+    let free_closers = FreeClosers::count(tokens_before_end, &head_types, &mut steps);
     let root = match start {
         RepairStart::Module => root_skeleton(&mut heads, &free_closers, &mut steps),
         RepairStart::Side(_) => None,
@@ -161,11 +167,12 @@ pub(crate) fn repair(
     let mut pass = Pass {
         heads,
         free_closers,
+        head_types,
+        classes: Vec::new(),
         readers: Vec::new(),
         reading_at: 0,
         body: dialect.brackets().body.open,
         body_closer: dialect.brackets().body.close,
-        next_opener,
         root_side_closer,
         stack: vec![Entry {
             skeleton: root,
@@ -367,6 +374,13 @@ struct Entry {
     /// At a member level, the class whose head was read there last and
     /// whose skeleton is not done.
     class: Option<Pending>,
+    /// At a member level, where the factory's pattern of the class whose
+    /// head was read there last ends (`ClassHead::pattern_end`): a type
+    /// before it is a parameter's.
+    class_pattern_end: usize,
+    /// At a side's level, the record in `Pass::classes` of the class whose
+    /// head was read there last.
+    class_record: Option<usize>,
     /// At a member level, whether a lazy slot is being read, whose value
     /// a group may follow without being a method's body.
     lazy: bool,
@@ -436,6 +450,8 @@ impl Entry {
             out_index,
             in_type,
             class: None,
+            class_pattern_end: 0,
+            class_record: None,
             lazy: false,
             fresh: true,
             parameters: false,
@@ -493,6 +509,14 @@ struct Placement {
     end: Option<End>,
 }
 
+/// A class nested in a side, while the pass reads it (`PlacedClass`).
+struct ClassRecord {
+    class: usize,
+    header: Option<usize>,
+    side: Option<usize>,
+    class_side: Option<usize>,
+}
+
 /// The diagnostics' places: what each stands before.
 enum Before {
     NextMember,
@@ -505,6 +529,12 @@ enum Before {
 struct Pass<'tokens> {
     heads: Heads<'tokens>,
     free_closers: FreeClosers,
+    /// The types a head's `>` ends (`Heads::head_types`), as `(<, >)`, in
+    /// order.
+    head_types: Vec<(usize, usize)>,
+    /// Each class nested in a side: its `class`'s output index, and its
+    /// header's, instance side's and class side's placements.
+    classes: Vec<ClassRecord>,
     /// The readers of the heads of the classes the pass met, by the index
     /// a pending class names (`Pending::reader`).
     readers: Vec<ClassReader>,
@@ -514,8 +544,6 @@ struct Pass<'tokens> {
     /// NewspeakNext, and its closer.
     body: TokenKind,
     body_closer: TokenKind,
-    /// For each position, the first opener at or after it.
-    next_opener: Vec<usize>,
     /// The closer of the module's class's instance side, where the
     /// module's level ends with a closer of no group before its class
     /// side (`root_side_closer`).
@@ -760,18 +788,25 @@ impl Pass<'_> {
         }
         let top = self.top();
         let after_name = self.previous_kind().is_some_and(crate::parser::is_name);
-        let in_head = top.role.is_member_level()
+        // In a class's head, a type only in its factory's pattern -- its
+        // type parameters, a parameter's type, its return type --, where
+        // the head's reader reads one (`Heads::reads_type`): a `<` after
+        // the class's name may be a binary pattern's.
+        let in_class_head = matches!(
+            top.class,
+            Some(Pending {
+                state: ClassState::Head,
+                ..
+            })
+        );
+        let in_pattern = index < top.class_pattern_end;
+        let member_head = top.role.is_member_level()
             && !top.lazy
-            && !matches!(
-                top.class,
-                Some(Pending {
-                    state: ClassState::Head,
-                    ..
-                })
-            )
             && top.pattern_start != Some(index)
             && (after_name || self.after_return_arrow());
         let in_parameters = top.parameters && after_name;
+        let in_head = member_head
+            && (!in_class_head || (in_pattern && self.heads.reads_type(index, &mut self.steps)));
         if in_head || in_parameters {
             self.types.push(TypeAnnotation { height, angles: 1 });
         }
@@ -799,14 +834,7 @@ impl Pass<'_> {
     /// --: no group of a head holds that, so the group lost its closer
     /// before the `>`, rather than the `>` being one too many.
     fn type_closes(&mut self, index: usize, count: usize) {
-        let ends_head = {
-            let token = self.token(index);
-            let text = token.span.text(self.heads.source);
-            let next = self.kind(index + 1);
-            next == self.body
-                || (self.dialect() == Dialect::Newspeak3
-                    && (next == TokenKind::Equals || text.ends_with('=')))
-        };
+        let ends_head = self.heads.type_ends_head(index);
         let Some(open) = self.types.last_mut() else {
             return;
         };
@@ -898,6 +926,20 @@ impl Pass<'_> {
         top.pattern_start = Some(pattern_start);
         top.body_missing_at = body_missing_at;
         top.method_head = method_head;
+    }
+
+    /// Whether the input position `opener` lies in a type a head's `>`
+    /// ends.
+    fn in_head_type(&self, opener: Option<usize>) -> bool {
+        let Some(opener) = opener else {
+            return false;
+        };
+        let after = self
+            .head_types
+            .partition_point(|(angle, _)| *angle < opener);
+        after
+            .checked_sub(1)
+            .is_some_and(|before| opener < self.head_types[before].1)
     }
 
     /// Records a placement starting at the output's index `start`.
@@ -1026,6 +1068,7 @@ impl Pass<'_> {
         // A `class` that names the class before it, `class class`, or
         // stands after an access modifier that does, begins no head.
         let a_name = self.heads.names_a_class(index)
+            || self.heads.language_id_at(index)
             || (index > 0
                 && self.heads.is_access(index - 1)
                 && self.heads.names_a_class(index - 1));
@@ -1045,6 +1088,10 @@ impl Pass<'_> {
                 _ => self.nested_skeleton(index, name),
             };
             let reader = skeleton.is_none().then(|| self.new_reader(name));
+            let pattern_end = self
+                .heads
+                .class_head(name, &self.free_closers, &mut self.steps)
+                .pattern_end;
             #[cfg(test)]
             self.counted_classes.push((index, skeleton.is_some()));
             let height = self.stack.len() - 1;
@@ -1064,7 +1111,19 @@ impl Pass<'_> {
                 top_level: role == Role::Root,
                 reader,
             });
+            top.class_pattern_end = pattern_end;
+            top.class_record = None;
             top.lazy = false;
+            if matches!(role, Role::Side(_)) {
+                let record = self.classes.len();
+                self.classes.push(ClassRecord {
+                    class: self.out.len(),
+                    header: None,
+                    side: None,
+                    class_side: None,
+                });
+                self.top_mut().class_record = Some(record);
+            }
         } else if self.top().class.is_none() && self.heads.lazy_prefix_starts(index) {
             // A class's head is no lazy slot's: `class X = lazy new () ()`.
             let top = self.top_mut();
@@ -1258,6 +1317,18 @@ impl Pass<'_> {
             Role::Root | Role::Code => None,
         };
         let placed = kind.map(|kind| self.place(kind, out_index));
+        // A header or a side of the class read last at a side's level.
+        if let (Some(placement), Some(record)) = (placed, self.top().class_record)
+            && matches!(role, Role::Header | Role::Side(_))
+        {
+            let record = &mut self.classes[record];
+            let slot = match role {
+                Role::Header => &mut record.header,
+                Role::Side(SidePlace::Instance) => &mut record.side,
+                _ => &mut record.class_side,
+            };
+            slot.get_or_insert(placement);
+        }
         let mut entry = Entry::new(Some(group), role, top_level, out_index, in_type);
         entry.placed = placed;
         entry.opener = Some(opener);
@@ -1296,11 +1367,14 @@ impl Pass<'_> {
         // side and still open reads the rest of its head and sides by the
         // pending state. The module's class keeps its skeleton: its groups
         // are the module level's, which rule 3's closer of its instance
-        // side (`root_side_closer`) and the parser's reading of the module's
-        // groups (`Parser::root_side_ahead`) hold to the text's pairs. Each
+        // side (`root_side_closer`) and the parser's reading of each class's
+        // groups (`Parser::class_side_ahead`) hold to the text's pairs. Each
         // skeleton is forgotten once, so that the forgetting costs a step a
         // counted class.
-        if entry.group.is_some() {
+        // A group opened in a type a head's `>` ends closes by that `>` at
+        // the latest, whatever closer the text gives it: the pairs outside
+        // the type hold (`FreeClosers::count`).
+        if entry.group.is_some() && !(entry.in_type && self.in_head_type(entry.opener)) {
             let paired = matches!(end, End::Out(_))
                 && entry.opener.is_some_and(|opener| {
                     self.free_closers.partner(opener) == Some(self.reading_at)
@@ -1416,9 +1490,8 @@ impl Pass<'_> {
                 // its opener, and the group after it is the instance side
                 // -- unless two groups follow, its header and its side.
                 let body_closer = self.body_closer;
-                let next_opener = |pass: &Self, position: usize| {
-                    pass.next_opener.get(position).copied().unwrap_or(position)
-                };
+                let next_opener =
+                    |pass: &Self, position: usize| pass.free_closers.next_opener(position);
                 let mut next = next_opener(self, index + 1);
                 // Type parameters and arguments in the head, `A[K]`, are
                 // neither of the two groups.
@@ -2136,6 +2209,34 @@ impl Pass<'_> {
                 end: translate(placement.end.unwrap_or(End::Out(self.out.len() - 1))),
             })
             .collect();
+        let classes = self
+            .classes
+            .iter()
+            .map(|record| {
+                let start = |placement: Option<usize>| {
+                    placement.map(|placement| {
+                        let placement = &self.placements[placement];
+                        placement
+                            .synthetic_start
+                            .map_or(merged_out[placement.start], |recorded| {
+                                merged_insertion[recorded]
+                            })
+                    })
+                };
+                PlacedClass {
+                    class: merged_out[record.class],
+                    header: start(record.header),
+                    side: start(record.side).map(|opener| {
+                        let side = &self.placements[record.side.expect("a side placed")];
+                        (
+                            opener,
+                            translate(side.end.unwrap_or(End::Out(self.out.len() - 1))),
+                        )
+                    }),
+                    class_side: start(record.class_side),
+                }
+            })
+            .collect();
         placed.sort_by_key(|placement| placement.start);
         self.insertions.sort_by_key(|insertion| insertion.index);
         let mut tokens = Vec::with_capacity(self.out.len() + self.insertions.len());
@@ -2176,6 +2277,7 @@ impl Pass<'_> {
                 .collect(),
             synthetic_of,
             placed,
+            classes,
             #[cfg(test)]
             steps: self.steps,
             #[cfg(test)]

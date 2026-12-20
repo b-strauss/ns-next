@@ -196,13 +196,17 @@ struct EditorState {
     group_end: Vec<usize>,
     /// For each token, the kind of the placed group it opens.
     group_kind: Vec<Option<repair::PlacedKind>>,
-    /// The openers of the module's class's header, instance side and class
-    /// side, as R placed them, R's indices.
-    root_header: Option<usize>,
-    root_side: Option<usize>,
-    root_class_side: Option<usize>,
-    /// The closer of the module's class's instance side, R's index.
-    root_side_end: Option<usize>,
+    /// The module's class's groups as R placed them; none for a side's
+    /// members read alone.
+    root: ClassGroups,
+    /// Each nested class's groups as R placed them, by the index of its
+    /// `class` among R's tokens (`repair::PlacedClass`).
+    nested: std::collections::HashMap<usize, ClassGroups>,
+    /// The groups of each class declaration being read, innermost last; an
+    /// object literal's none.
+    classes: Vec<ClassGroups>,
+    /// Whether the next class declaration read is the module's class.
+    module_class_next: bool,
     /// For each of R's tokens, the index of the token that ends the reach
     /// of the placed member it begins, `NOT_PLACED` where it begins none.
     member_end: Vec<usize>,
@@ -249,6 +253,18 @@ struct EditorBound {
     /// where no group inside expects it, ends the group there
     /// (`Parser::push_group_bound`).
     early_closer: Option<TokenKind>,
+}
+
+/// A class's groups as R placed them, R's indices: the openers of its
+/// header, instance side and class side, and its instance side's closer.
+/// The parser skips what stands before each, read where its cursor is
+/// before it (`Parser::class_body_ahead`).
+#[derive(Clone, Copy, Default)]
+struct ClassGroups {
+    header: Option<usize>,
+    side: Option<usize>,
+    class_side: Option<usize>,
+    side_end: Option<usize>,
 }
 
 /// A placement's index meaning none.
@@ -355,7 +371,11 @@ impl<'a> Parser<'a> {
     /// local repair" says, no statement is looked at again and no budget is
     /// spent. With no placements it reads a source as `parse` does, but
     /// for the statements' re-look, which it never makes.
-    pub(crate) fn reading_repaired_stream(mut self, placed: &[repair::Placed]) -> Parser<'a> {
+    pub(crate) fn reading_repaired_stream(
+        mut self,
+        placed: &[repair::Placed],
+        classes: &[repair::PlacedClass],
+    ) -> Parser<'a> {
         let count = self.tokens.len();
         let mut group_end = vec![NOT_PLACED; count];
         let mut group_kind = vec![None; count];
@@ -391,13 +411,31 @@ impl<'a> Parser<'a> {
         let root_class_side = root_side
             .and_then(|side| first_after(repair::PlacedKind::ClassSide, side.end))
             .map(|side| side.start);
+        let root = ClassGroups {
+            header: root_header.map(|header| header.start),
+            side: root_side.map(|side| side.start),
+            class_side: root_class_side,
+            side_end: root_side.map(|side| side.end),
+        };
+        let nested = classes
+            .iter()
+            .map(|class| {
+                let groups = ClassGroups {
+                    header: class.header,
+                    side: class.side.map(|(start, _)| start),
+                    class_side: class.class_side,
+                    side_end: class.side.map(|(_, end)| end),
+                };
+                (class.class, groups)
+            })
+            .collect();
         self.editor = Some(Box::new(EditorState {
             group_end,
             group_kind,
-            root_header: root_header.map(|header| header.start),
-            root_side: root_side.map(|side| side.start),
-            root_class_side,
-            root_side_end: root_side.map(|side| side.end),
+            root,
+            nested,
+            classes: Vec::new(),
+            module_class_next: true,
             member_end,
             open_closers: Vec::new(),
             open_counts: [0; CLOSER_SLOTS],
@@ -412,13 +450,15 @@ impl<'a> Parser<'a> {
     /// of a side's members standing alone (`repair::RepairStart::Side`):
     /// no placement is the module's class's, so that a nested class among
     /// the members is read as the nested class it is.
-    pub(crate) fn reading_repaired_side(self, placed: &[repair::Placed]) -> Parser<'a> {
-        let mut parser = self.reading_repaired_stream(placed);
+    pub(crate) fn reading_repaired_side(
+        self,
+        placed: &[repair::Placed],
+        classes: &[repair::PlacedClass],
+    ) -> Parser<'a> {
+        let mut parser = self.reading_repaired_stream(placed, classes);
         if let Some(editor) = parser.editor.as_mut() {
-            editor.root_header = None;
-            editor.root_side = None;
-            editor.root_class_side = None;
-            editor.root_side_end = None;
+            editor.root = ClassGroups::default();
+            editor.module_class_next = false;
         }
         parser
     }
@@ -496,12 +536,61 @@ impl<'a> Parser<'a> {
         *editor.group_kind.get(index)?
     }
 
-    /// In the editor's mode, where the module's class's first group --
-    /// its header, or its instance side where R placed no header --
-    /// stands, while the cursor is before it: the parser's index.
-    pub(super) fn root_body_ahead(&self) -> Option<usize> {
+    /// The groups of the class declaration being read: the innermost
+    /// one entered, or the module's class before it is entered.
+    fn class_groups(&self) -> Option<ClassGroups> {
         let editor = self.editor.as_ref()?;
-        self.ahead(editor.root_header.or(editor.root_side)?)
+        Some(editor.classes.last().copied().unwrap_or(editor.root))
+    }
+
+    /// In the editor's mode, enters the class declaration whose access
+    /// modifier or `class` stands at the cursor: its groups as R placed
+    /// them, the module's class's for the first one a module reads.
+    /// Answers whether it entered one, for `leave_class_groups`.
+    pub(super) fn enter_class_groups(&mut self) -> bool {
+        let class = if self.at_kind(TokenKind::Class) {
+            self.repaired_index()
+        } else {
+            self.repaired_index().map(|index| index + 1)
+        };
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        let groups = if editor.module_class_next {
+            editor.module_class_next = false;
+            editor.root
+        } else {
+            class
+                .and_then(|class| editor.nested.get(&class).copied())
+                .unwrap_or_default()
+        };
+        editor.classes.push(groups);
+        true
+    }
+
+    /// In the editor's mode, enters an object literal's class body, whose
+    /// groups R places none of.
+    pub(super) fn enter_no_class_groups(&mut self) -> bool {
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        editor.classes.push(ClassGroups::default());
+        true
+    }
+
+    /// Leaves the class declaration `enter_class_groups` entered.
+    pub(super) fn leave_class_groups(&mut self, entered: bool) {
+        if entered && let Some(editor) = self.editor.as_mut() {
+            editor.classes.pop();
+        }
+    }
+
+    /// In the editor's mode, where the first group of the class being
+    /// read -- its header, or its instance side where R placed no header
+    /// -- stands, while the cursor is before it: the parser's index.
+    pub(super) fn class_body_ahead(&self) -> Option<usize> {
+        let groups = self.class_groups()?;
+        self.ahead(groups.header.or(groups.side)?)
     }
 
     /// The kind of the token at `index`, the parser's, as written where
@@ -520,36 +609,33 @@ impl<'a> Parser<'a> {
             .map_or(kind, |original| original.kind)
     }
 
-    /// `root_body_ahead` for the module's class's instance side.
-    pub(super) fn root_side_ahead(&self) -> Option<usize> {
-        self.ahead(self.editor.as_ref()?.root_side?)
+    /// `class_body_ahead` for the instance side of the class being read.
+    pub(super) fn class_side_ahead(&self) -> Option<usize> {
+        self.ahead(self.class_groups()?.side?)
     }
 
-    /// `root_body_ahead` for the module's class's class side, while the
-    /// cursor is past the instance side's closer: a nested class's class
-    /// side stands before it.
-    pub(super) fn root_class_side_ahead(&self) -> Option<usize> {
-        let editor = self.editor.as_ref()?;
-        let side_end = editor.root_side_end?;
+    /// `class_body_ahead` for the class side of the class being read,
+    /// while the cursor is past its instance side's closer: a nested
+    /// class's class side stands before it.
+    pub(super) fn class_class_side_ahead(&self) -> Option<usize> {
+        let groups = self.class_groups()?;
+        let side_end = groups.side_end?;
         if self.repaired_index()? <= side_end {
             return None;
         }
-        self.ahead(editor.root_class_side?)
+        self.ahead(groups.class_side?)
     }
 
-    /// Whether the cursor stands on the opener of the module's class's
-    /// class side R placed.
-    pub(super) fn at_root_class_side(&self) -> bool {
-        let Some(editor) = self.editor.as_ref() else {
+    /// Whether the cursor stands on the opener of the class side R placed
+    /// for the class being read.
+    pub(super) fn at_class_class_side(&self) -> bool {
+        let Some(groups) = self.class_groups() else {
             return false;
         };
         let Some(index) = self.repaired_index() else {
             return false;
         };
-        editor.root_class_side == Some(index)
-            && editor
-                .root_side_end
-                .is_some_and(|side_end| index > side_end)
+        groups.class_side == Some(index) && groups.side_end.is_some_and(|side_end| index > side_end)
     }
 
     /// The parser's index of R's token `repaired`, where it lies after the
@@ -1703,6 +1789,20 @@ pub(super) const SELECTOR_ROLE: &str = "be a message selector";
 /// tokens of their own only so the declarations can find them; this is the
 /// one place that says they are names too (`docs/design/frontend.md`, "Words
 /// that are not reserved").
+/// Whether the tokens from a position on, `kind_at` answering the kind at
+/// each offset from it, open a `toplevelClass`: a category, or `class` and
+/// the class's name, an access modifier before it included -- which makes
+/// a name before them the module's language id (`Parser::parse_module`,
+/// and the repair pass's module level, `repair::Heads::language_id_at`).
+pub(super) fn toplevel_class_starts(kind_at: impl Fn(usize) -> TokenKind) -> bool {
+    let class_offset = match kind_at(0) {
+        TokenKind::String => return true,
+        TokenKind::Public | TokenKind::Protected | TokenKind::Private => 1,
+        _ => 0,
+    };
+    kind_at(class_offset) == TokenKind::Class && is_name(kind_at(class_offset + 1))
+}
+
 pub(super) fn is_name(kind: TokenKind) -> bool {
     matches!(
         kind,

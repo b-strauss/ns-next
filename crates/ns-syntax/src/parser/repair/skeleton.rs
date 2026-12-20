@@ -817,6 +817,9 @@ pub(super) struct Heads<'tokens> {
     pub(super) source: &'tokens str,
     pub(super) tokens: &'tokens [Token],
     pub(super) dialect: Dialect,
+    /// Whether the tokens are a module's, whose first may be its language
+    /// id, rather than a side's members.
+    pub(super) module: bool,
     /// Where the member's head starting at a position ends -- the
     /// position of its last token, `Some(None)` where no head starts
     /// there; `None` while undecided.
@@ -847,6 +850,7 @@ impl<'tokens> Heads<'tokens> {
             source,
             tokens,
             dialect,
+            module: true,
             heads: Vec::new(),
             type_ends: Vec::new(),
             keyword_ends: Vec::new(),
@@ -933,7 +937,7 @@ impl<'tokens> Heads<'tokens> {
     /// Whether a nested class's head starts at `index`: `[access] class
     /// Name`, starting at the access modifier where one stands.
     pub(super) fn class_head_starts(&self, index: usize) -> bool {
-        if self.names_a_class(index) {
+        if self.names_a_class(index) || self.language_id_at(index) {
             return false;
         }
         if self.is_access(index) {
@@ -941,13 +945,25 @@ impl<'tokens> Heads<'tokens> {
         }
         self.kind(index) == TokenKind::Class
             && is_name(self.kind(index + 1))
-            && !(index > 0 && self.is_access(index - 1))
+            && !(index > 0 && self.is_access(index - 1) && !self.language_id_at(index - 1))
+    }
+
+    /// Whether the token at `index` is the module's language id, as the
+    /// parser reads it: the module's first token, a name, where a
+    /// `toplevelClass` follows it (`parser::toplevel_class_starts`) --
+    /// `class class A` is the id `class` and the class `A`.
+    pub(super) fn language_id_at(&self, index: usize) -> bool {
+        index == 0
+            && self.module
+            && is_name(self.kind(0))
+            && (self.kind(0) == TokenKind::Identifier
+                || crate::parser::toplevel_class_starts(|offset| self.kind(1 + offset)))
     }
 
     /// Whether the token at `index` is the name of a class whose `class`
     /// stands right before it: `class class`, `class public` name classes.
     pub(super) fn names_a_class(&self, index: usize) -> bool {
-        index > 0 && self.kind(index - 1) == TokenKind::Class
+        index > 0 && self.kind(index - 1) == TokenKind::Class && !self.language_id_at(index - 1)
     }
 
     /// Whether a lazy slot's prefix starts at `index`: `lazy [access]
@@ -1395,10 +1411,78 @@ impl<'tokens> Heads<'tokens> {
         }
     }
 
+    /// Whether the `>` at `index` that ends a type ends a member's or a
+    /// class's head too: the body's opener or Newspeak3's `=` follows it,
+    /// or touches it, `>=`. No group of a head holds that, so that a group
+    /// still open in the type lost its closer before the `>`.
+    pub(super) fn type_ends_head(&self, index: usize) -> bool {
+        let next = self.kind(index + 1);
+        next == self.dialect.brackets().body.open
+            || (self.dialect == Dialect::Newspeak3
+                && (next == TokenKind::Equals
+                    || self
+                        .tokens
+                        .get(index)
+                        .is_some_and(|token| token.span.text(self.source).ends_with('='))))
+    }
+
+    /// Every type a head's `>` ends (`type_ends_head`), its `<` after a
+    /// name or a return type's `^` or `->`, as `(<, >)`: the pass closes
+    /// every group still open in it at its `>`, so that the groups it
+    /// holds pair among themselves. One walk over the tokens, each type
+    /// read once (`type_end`).
+    pub(super) fn head_types(&mut self, steps: &mut usize) -> Vec<(usize, usize)> {
+        let mut found = Vec::new();
+        let mut position = 1;
+        while position < self.tokens.len() {
+            *steps += 1;
+            if self.kind(position) == TokenKind::LessThan
+                && self.type_may_open(position)
+                && let Some(end) = self.type_end(position, steps)
+                && end > position + 1
+                && self.type_ends_head(end - 1)
+            {
+                found.push((position, end - 1));
+                position = end;
+                continue;
+            }
+            position += 1;
+        }
+        found
+    }
+
+    /// Whether a type begins at the `<` at `index` and ends: in a class's
+    /// head, where the pass reads its factory's pattern's types as the
+    /// head's reader does.
+    pub(super) fn reads_type(&mut self, index: usize, steps: &mut usize) -> bool {
+        self.type_end(index, steps).is_some()
+    }
+
+    /// Whether the `<` at `index` may begin a type: after a name, or after
+    /// a return type's `^` in Newspeak3 and `->` in NewspeakNext
+    /// (`r[syntax.next.return-type]`).
+    fn type_may_open(&self, index: usize) -> bool {
+        let Some(before) = index.checked_sub(1) else {
+            return false;
+        };
+        let kind = self.kind(before);
+        is_name(kind)
+            || match self.dialect {
+                Dialect::Newspeak3 => kind == TokenKind::Caret,
+                Dialect::NewspeakNext => {
+                    kind == TokenKind::BinarySelector
+                        && self.tokens[before].span.text(self.source) == "->"
+                }
+            }
+    }
+
     /// The position after the type whose `<` is at `index`: its `>`s
     /// counted against its `<`s and its brackets balanced; `None` where a
     /// token no type holds comes first. One walk decides every `<` it
-    /// passes, each against the brackets open where it stands.
+    /// passes, each against the brackets open where it stands. The type's
+    /// last `>` ends it with brackets still open where it ends a head
+    /// (`type_ends_head`), as the pass reads it: the pass closes every
+    /// group the type opened there (`Pass::type_closes`).
     fn type_end(&mut self, index: usize, steps: &mut usize) -> Option<usize> {
         if self.type_ends.is_empty() {
             self.type_ends = vec![None; self.tokens.len() + 1];
@@ -1410,6 +1494,9 @@ impl<'tokens> Heads<'tokens> {
         let mut open: Vec<(usize, usize)> = vec![(index, 0)];
         let mut brackets = 0usize;
         let mut position = index + 1;
+        let closes_open = |heads: &Self, open: &[(usize, usize)], position: usize| {
+            open.len() == 1 && heads.type_ends_head(position)
+        };
         let failed = loop {
             *steps += 1;
             let Some(token) = self.tokens.get(position) else {
@@ -1426,7 +1513,7 @@ impl<'tokens> Heads<'tokens> {
                     None => open.push((position, brackets)),
                 },
                 TokenKind::GreaterThan => {
-                    if brackets != base {
+                    if brackets != base && !closes_open(self, &open, position) {
                         break true;
                     }
                     if let Some((angle, _)) = open.pop() {
@@ -1443,11 +1530,11 @@ impl<'tokens> Heads<'tokens> {
                     if self.dialect == Dialect::Newspeak3
                         && token.span.text(self.source).starts_with('>') =>
                 {
-                    if brackets != base {
-                        break true;
-                    }
                     let text = token.span.text(self.source);
                     let angles = text.bytes().take_while(|byte| *byte == b'>').count();
+                    if brackets != base && !(angles == 1 && closes_open(self, &open, position)) {
+                        break true;
+                    }
                     for closed in 0..angles {
                         let Some((angle, _)) = open.pop() else {
                             break;

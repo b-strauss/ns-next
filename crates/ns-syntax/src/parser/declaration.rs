@@ -1163,7 +1163,7 @@ impl<'a> Parser<'a> {
         // In the editor's mode, what stands before the module's class and
         // cannot begin the module -- a language id, a category, an access
         // modifier or `class` -- is skipped up to the class R read.
-        if let Some(body) = self.root_body_ahead()
+        if let Some(body) = self.class_body_ahead()
             && !matches!(
                 self.peek(),
                 TokenKind::Identifier
@@ -1266,17 +1266,11 @@ impl<'a> Parser<'a> {
     /// category, or `class` and the class's name, an access modifier before
     /// it included (refused afterwards, but a declaration all the same).
     fn toplevel_class_starts_at(&self, position: usize) -> bool {
-        let kind_at = |offset: usize| {
+        super::toplevel_class_starts(|offset| {
             self.tokens
                 .get(position + offset)
                 .map_or(TokenKind::EndOfInput, |token| token.kind)
-        };
-        let class_offset = match kind_at(0) {
-            TokenKind::String => return true,
-            TokenKind::Public | TokenKind::Protected | TokenKind::Private => 1,
-            _ => 0,
-        };
-        kind_at(class_offset) == TokenKind::Class && super::is_name(kind_at(class_offset + 1))
+        })
     }
 
     /// The real Newspeak3 class grammar
@@ -1305,6 +1299,17 @@ impl<'a> Parser<'a> {
     /// `initializer_expressions`, and G2's members, in source order, in
     /// `members`. `class_side` is G3.
     pub(crate) fn parse_class_declaration(&mut self) -> Box<ClassDeclaration> {
+        let entered = self.enter_class_groups();
+        let declaration = self.parse_class_declaration_entered();
+        self.leave_class_groups(entered);
+        declaration
+    }
+
+    /// `parse_class_declaration` with the class's groups entered (`Parser::
+    /// enter_class_groups`), in a frame of its own, the depth guard's
+    /// stack paying for one of the two a level (`MAX_DEPTH`).
+    #[inline(never)]
+    fn parse_class_declaration_entered(&mut self) -> Box<ClassDeclaration> {
         let head = self.parse_class_head();
         if self.dialect == Dialect::NewspeakNext {
             return self.parse_next_class_declaration_rest(head);
@@ -1506,7 +1511,7 @@ impl<'a> Parser<'a> {
     /// (`Parser::parse_class_head`).
     #[inline(never)]
     fn parse_class_inheritance(&mut self, with_factory: bool) -> Box<ClassInheritance> {
-        let root_body = self.root_body_ahead();
+        let root_body = self.class_body_ahead();
         if let Some(body) = root_body {
             self.push_bound(body);
         }
@@ -1618,7 +1623,7 @@ impl<'a> Parser<'a> {
     /// (`Parser::parse_class_head`).
     #[inline(never)]
     fn parse_next_class_inheritance(&mut self) -> Box<ClassInheritance> {
-        let root_body = self.root_body_ahead();
+        let root_body = self.class_body_ahead();
         if let Some(body) = root_body {
             self.push_bound(body);
         }
@@ -1774,7 +1779,7 @@ impl<'a> Parser<'a> {
         body_rule: &'static str,
     ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
         let header = self.parse_class_header(body_rule);
-        if let Some(side) = self.root_side_ahead() {
+        if let Some(side) = self.class_side_ahead() {
             self.skip_to_index(
                 side,
                 "unexpected tokens before the instance side",
@@ -1970,7 +1975,7 @@ impl<'a> Parser<'a> {
         // the class side R placed, but for the class side's `:`, is
         // skipped with one diagnostic.
         let mut colon = false;
-        if let Some(class_side) = self.root_class_side_ahead() {
+        if let Some(class_side) = self.class_class_side_ahead() {
             let mut reported = false;
             while self.position < class_side && !self.at_kind(TokenKind::EndOfInput) {
                 if self.at_kind(TokenKind::Colon) {
@@ -1988,7 +1993,7 @@ impl<'a> Parser<'a> {
             }
         }
         // R placed a class side whose `:` the text lost.
-        if !colon && self.at_root_class_side() {
+        if !colon && self.at_class_class_side() {
             let token = self.current();
             self.push_refusal(
                 token.span,

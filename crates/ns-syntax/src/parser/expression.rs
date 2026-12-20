@@ -358,7 +358,9 @@ impl<'a> Parser<'a> {
                 span: word.span.merge(end),
             })));
         }
+        let entered = self.enter_no_class_groups();
         let (body, class_side, end) = self.parse_class_sides("syntax.next.class-body");
+        self.leave_class_groups(entered);
         bare(ExpressionKind::ObjectLiteral(Box::new(ObjectLiteral {
             superclass,
             mixin_applications,

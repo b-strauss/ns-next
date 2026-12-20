@@ -807,8 +807,12 @@ fn repaired_read<Read>(
     let repaired = parser::repair::repair(source, tokens, dialect, start);
     let parser = parser::Parser::in_dialect(source, repaired.tokens, dialect).at_depth(depth);
     let mut parser = match start {
-        parser::repair::RepairStart::Module => parser.reading_repaired_stream(&repaired.placed),
-        parser::repair::RepairStart::Side(_) => parser.reading_repaired_side(&repaired.placed),
+        parser::repair::RepairStart::Module => {
+            parser.reading_repaired_stream(&repaired.placed, &repaired.classes)
+        }
+        parser::repair::RepairStart::Side(_) => {
+            parser.reading_repaired_side(&repaired.placed, &repaired.classes)
+        }
     };
     let read = read(&mut parser);
     #[cfg(test)]

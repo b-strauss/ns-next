@@ -222,15 +222,17 @@ fn reach_of(tokens: &[Token], module: &Module, entries: &[Entry], edit: Edit) ->
     }
     match innermost(&holds) {
         Some(damaged) => {
-            // A deletion from a nested class's skeleton past its name that
-            // leaves its extent closed -- no bracket deleted -- reaches what
-            // the same deletion from the module's class's reaches; any other
-            // damage inside a member, the whole member. An insertion is not
-            // promised so: the parser skips a stray token before a side only
-            // for the module's class (`Parser::root_side_ahead`).
+            // A damage to a nested class's skeleton past its name that
+            // leaves its extent closed -- no bracket deleted or inserted --
+            // reaches what the same damage to the module's class's reaches:
+            // the parser skips a stray token before each class's groups
+            // (`Parser::class_side_ahead`). A `.` inserted in its head ends
+            // it, a body-less declaration's (§6.2), which the module's class,
+            // the module's one class, never is. Any other damage inside a
+            // member reaches the whole member.
             let skeleton = (entries[damaged].kind == Kind::Class
-                && edit.kind == EditKind::Delete
-                && !edits_a_bracket(tokens, edit))
+                && !edits_a_bracket(tokens, edit)
+                && edit.kind != EditKind::Insert(Inserted::Dot))
             .then(|| nested_class(tokens, &module.root_class, entries[damaged].first))
             .flatten()
             // Its name kept: its members' places name it.

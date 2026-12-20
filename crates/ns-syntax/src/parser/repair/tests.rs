@@ -936,12 +936,29 @@ fn member_end_failures(repaired: &Repaired) -> Vec<String> {
     failures
 }
 
+/// The `class` that begins the module's class declaration: the first,
+/// but a `class` the module begins with that is its language id, where a
+/// `toplevelClass` follows it (`toplevel_class_starts`).
+fn declared_class(tokens: &[Token]) -> Option<&Token> {
+    let kind = |index: usize| {
+        tokens
+            .get(index)
+            .map_or(TokenKind::EndOfInput, |token| token.kind)
+    };
+    let language_id = crate::parser::is_name(kind(0))
+        && crate::parser::toplevel_class_starts(|offset| kind(1 + offset));
+    tokens
+        .iter()
+        .skip(usize::from(language_id))
+        .find(|token| token.kind == TokenKind::Class)
+}
+
 /// `source`'s class declared again as the one member of an outer class's
 /// instance side, in its dialect, where `parse` accepts the result: every
 /// class head the modules write is placed nested as well as at the top.
 fn nested(source: &str) -> Option<String> {
     let (tokens, _) = run(source);
-    let class = tokens.iter().find(|token| token.kind == TokenKind::Class)?;
+    let class = declared_class(&tokens)?;
     let split = class.span.start as usize;
     let (prefix, declaration) = source.split_at(split);
     let wrapped = if dialect_of(source) == crate::ast::Dialect::NewspeakNext {
@@ -2577,7 +2594,7 @@ fn a_source_whose_brackets_do_not_balance_is_refused() {
 /// `source` and in it.
 fn wrapped_in_outer(source: &str) -> Option<(String, usize, usize)> {
     let (tokens, _) = run(source);
-    let class = tokens.iter().find(|token| token.kind == TokenKind::Class)?;
+    let class = declared_class(&tokens)?;
     let split = class.span.start as usize;
     let (prefix, declaration) = source.split_at(split);
     let opening = if dialect_of(source) == crate::ast::Dialect::NewspeakNext {
@@ -2659,8 +2676,9 @@ fn class_placements(
 /// every single deletion of a token outside its class's instance side's
 /// members -- its head, its header, the instance side's brackets and what
 /// follows them --, and every generated program under `random/` and
-/// `exhaustive/` of `target/formal-model/generated-programs` where the
-/// `lean` gate wrote them.
+/// `exhaustive/` of `NS_NEXT_REPAIR_PROGRAMS` or else
+/// `target/formal-model/generated-programs`, where the `lean` gate wrote
+/// them.
 fn nesting_texts(sample: usize) -> (Vec<(String, String)>, usize) {
     let mut texts = Vec::new();
     let mut count = 0usize;
@@ -2702,7 +2720,10 @@ fn nesting_texts(sample: usize) -> (Vec<(String, String)>, usize) {
             }
         }
     }
-    let generated = repository().join("target/formal-model/generated-programs");
+    let generated = std::env::var("NS_NEXT_REPAIR_PROGRAMS").map_or_else(
+        |_| repository().join("target/formal-model/generated-programs"),
+        PathBuf::from,
+    );
     for part in ["random", "exhaustive"] {
         for path in modules_under(&generated.join(part)) {
             if take(&mut count)
@@ -2859,4 +2880,110 @@ fn a_group_in_a_damaged_head_before_the_skeleton_is_no_header() {
         assert!(top_counted && nested_counted, "{top}");
         assert_eq!(at_top, nested, "{top}");
     }
+}
+
+/// The corpus's modules each with one token deleted where a factory's
+/// parameter type lost a bracket -- `withGlobals: globals_ <Map [Symbol,
+/// Object>` without its `]`, and `supplier: ms <[{Symbol | {String. ]}}]>`
+/// without a `[` -- keep the members the undamaged module's editor parse
+/// keeps: the pass reads a class head's factory type as it reads a member
+/// head's, closing at the type's `>` the groups still open in it, and the
+/// static pairs read the type as the pass does (`Heads::head_types`), so
+/// that the module's class keeps its skeleton and a nested class counted
+/// before the type is not forgotten. `VictoryFuel.ns` keeps every member
+/// outside the damaged class; `HopscotchForCroquet.ns` keeps every member
+/// of the damaged class `Menu`, whose skeleton was counted.
+// spec: syntax.class-declaration
+#[test]
+fn a_factory_type_that_lost_a_bracket_closes_it_at_its_angle() {
+    // The module, the token deleted, and the path whose members are held:
+    // outside it, or inside it.
+    for (module, deleted, path, outside) in [
+        ("VictoryFuel.ns", 186, "/VictoryFuel/Deserializer", true),
+        ("VictoryFuel.ns", 2054, "/VictoryFuel/Serializer", true),
+        (
+            "HopscotchForCroquet.ns",
+            3223,
+            "/HopscotchForCroquet/Hopscotch/Menu",
+            false,
+        ),
+    ] {
+        let source = std::fs::read_to_string(repository().join("corpus/modules").join(module))
+            .expect("the module reads");
+        let (tokens, _) = run(&source);
+        let span = tokens[deleted].span;
+        let damaged = format!(
+            "{} {}",
+            &source[..span.start as usize],
+            &source[span.end as usize..]
+        );
+        let before = members_named(&source);
+        let after = members_named(&damaged);
+        let held = |name: &&String| name.starts_with(path) != outside;
+        assert!(before.iter().filter(held).count() > 1, "{module}: {path}");
+        let lost: Vec<&String> = before
+            .iter()
+            .filter(held)
+            .filter(|name| !after.contains(name))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "{module} without the token at {deleted} loses {lost:?}"
+        );
+    }
+}
+
+/// A module whose first token, a name, stands before a class declaration
+/// -- `class class A`, `public class A` -- begins with its language id, as
+/// the parser reads it: the pass places the class after it and every
+/// member is kept, the unknown id the one error.
+// spec: syntax.language-id
+#[test]
+fn a_name_before_the_modules_class_is_its_language_id() {
+    for source in [
+        "class class A = ( | x = 1. | ) ( m = ( ^x ) n = ( ^x ) )",
+        "public class A = ( | x = 1. | ) ( m = ( ^x ) n = ( ^x ) )",
+    ] {
+        let editor = crate::parse_for_editor(source);
+        assert_eq!(editor.diagnostics.len(), 1, "{source}");
+        assert_eq!(members_named(source), ["/A", "/A>>m", "/A>>n"], "{source}");
+    }
+}
+
+/// The classes and methods `parse_for_editor` keeps in `source`, each by
+/// its path of classes: `/A/B` a class, `/A/B class>>m` a method.
+fn members_named(source: &str) -> Vec<String> {
+    fn visit(class: &crate::ast::ClassDeclaration, path: &str, names: &mut Vec<String>) {
+        let path = format!("{path}/{}", class.name.name);
+        names.push(path.clone());
+        for (side, body) in [
+            ("", Some(&class.instance_side)),
+            (" class", class.class_side.as_ref()),
+        ] {
+            let Some(body) = body else {
+                continue;
+            };
+            for method in body.methods() {
+                let selector = match &method.pattern {
+                    crate::ast::MessagePattern::Unary { selector, .. }
+                    | crate::ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
+                    crate::ast::MessagePattern::Keyword { parts, .. } => parts
+                        .iter()
+                        .map(|part| format!("{}:", part.keyword.name))
+                        .collect(),
+                };
+                names.push(format!("{path}{side}>>{selector}"));
+            }
+            for nested in body.nested_classes() {
+                visit(nested, &path, names);
+            }
+        }
+    }
+    let mut names = Vec::new();
+    visit(
+        &crate::parse_for_editor(source).module.root_class,
+        "",
+        &mut names,
+    );
+    names
 }
