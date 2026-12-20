@@ -1297,9 +1297,9 @@ position, the first the one whose token comes first. `parse_for_editor`
 answers the lexer's diagnostics, then the repair pass's and the
 parser's merged by their start offsets -- the repair pass's first at
 one offset, and none for a closer of R's the parser passed by because
-it closed that group itself or skipped it in a run it reported once -- the conditions of a source that fails to
-derive among them, since an editor shows each where it stands; where
-neither the repair pass nor the parser reports one on a refused text,
+it closed that group itself or skipped it in a run it reported once --
+the conditions of a source that fails to derive among them, since an
+editor shows each where it stands; where neither the repair pass nor the parser reports one on a refused text,
 `parse`'s plain refusals are added, so that a refused text never comes
 back without an error.
 
@@ -1890,9 +1890,15 @@ token rather than timed; `ast.rs`'s
 `a_long_chain_of_sends_formats_on_a_small_stack` pin the link-by-link
 drop, comparison and `Debug` output.
 
-Open: [issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md),
+Open: [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
+`parse`'s diagnostics after the first stop at the 128th unclosed method;
+[issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
+`parse`'s recovery work budget is the whole parse's;
+[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md),
 editor recovery gives two diagnostics for the one missing `=` of `class
 Module () (`;
+[issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md),
+`parse` can describe one token two ways at one span;
 [issue 348](../issues/0348-parse-for-editor-answer-to-source-too-long.md),
 `parse_for_editor`'s answer to a source too long for a span has no test;
 [issue 432](../issues/0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md),

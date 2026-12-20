@@ -59,6 +59,17 @@ Each residual is a separate piece, in the order the review found them:
   `frontend.md`, "Recovery", rule 7 may be low by one frame per class
   level, on `parse` as well as the editor's entry; see issue
   [432](0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md).
+- One error flood remains on the incremental path: damage 13 of the
+  generic-class golden, `class Map <[K,  [ V]> new: ...`, reads 26
+  errors against 11 for the whole read, with the same first error. R
+  places the stray `[` differently when the nested class's region is
+  read alone, since the region ends before the next member. Accepted as
+  best effort.
+- In 44 cases of the incremental shapes the first error lands in another
+  member than the whole read's, each at or nearer the typed damage,
+  because a region is read in isolation and its read blames the member
+  that left a group open where the whole read runs on. Accepted as best
+  effort.
 
 ### Where
 

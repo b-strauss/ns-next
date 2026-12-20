@@ -537,9 +537,9 @@ Rust 1.100.0, edition 2024, seven crates:
   that `give_back` undoes), falling back to `parse_for_editor` when the
   region would cover more than 80% of the text (`REGION_SHARE_PERCENT`)
   or the change touches a header, a delimiter or the dialect
-  (`editor-support.md`, "Incremental recovery"), a negative radix number written with a
-  leading `-` as a warning with the fix that writes the sign after the
-  `r` (`radix_sign.rs`), and a hover with a declaration's signature,
+  (`editor-support.md`, "Incremental recovery"), a negative radix number
+  written with a leading `-` as a warning with the fix that writes the
+  sign after the `r` (`radix_sign.rs`), and a hover with a declaration's signature,
   doc comment and `:module:`);
   `dump-tokens`, which the JetBrains plugin's lexer is checked against;
   `dump-syntax`, each file's abstract syntax or refusal as one JSON line
