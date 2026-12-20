@@ -575,14 +575,14 @@ fn a_metadata_comment_inside_a_type_is_kept() {
 #[test]
 fn every_type_form_prints_back_as_itself() {
     // The layout is the formatter's (`docs/design/formatting.md`, rule 20):
-    // a tuple type's braces and dots are spaced as they always were.
+    // a tuple type's braces and dots are spaced as a tuple expression's.
     let source = indoc! {"
         class Map <[K, V]> new: c <Integer> = (
           |
             a <JS Array[String]>.
             b <[:A :B | R]>.
             c <[]>.
-            d < { A.B }>.
+            d <{A. B}>.
             e <Integer | nil>.
             f <[:Class: Symbol]>.
           |

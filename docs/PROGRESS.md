@@ -10112,7 +10112,10 @@ Branch `feature/newspeaknext-syntax`. It closed
   and [issue 354](issues/0354-no-test-aims-at-superclass-clause-own-activation.md).
   Twenty goldens are written in NewspeakNext.
 - **The tools**: the printer in NewspeakNext's brackets
-  ([formatting.md](design/formatting.md), rule 26); the converter
+  ([formatting.md](design/formatting.md), rule 26), and a type's tokens
+  spaced by rule 20 in both dialects, which closed
+  [issue 422](issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md);
+  the converter
   between the dialects, `ns-next-analyzer fmt --to <dialect>`, the
   language server's `newspeak.convertDialect` and the plugin's Convert
   to NewspeakNext and Convert to Newspeak3, refusing what has no form in

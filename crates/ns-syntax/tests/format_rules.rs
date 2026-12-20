@@ -2377,3 +2377,109 @@ fn a_newspeaknext_class_header_breaks_when_too_wide_and_joins_when_it_fits() {
         "},
     );
 }
+
+/// An inference expression's tokens are spaced as an expression's (rule
+/// 20): a space between `arg`'s number and the unary `of` after it, and
+/// between `arg` and a negative number.
+// spec: syntax.where-clause
+#[test]
+fn rule_20_an_inference_spaces_its_numbers_in_newspeak3() {
+    formats_to_the_same_tree(
+        "class A = () ( m: p <Object> where { E <: B :: arg 1  of (arg 2), F :: arg  -3 } = ( ^p ) )\n",
+        indoc! {"
+            class A = () (
+              m: p <Object> where { E <: B :: arg 1 of (arg 2), F :: arg -3 } = (
+                ^p.
+              )
+            )
+        "},
+    );
+}
+
+/// NewspeakNext's inference expressions are spaced as Newspeak3's.
+// spec: syntax.next.where-clause
+#[test]
+fn rule_20_an_inference_spaces_its_numbers_in_newspeaknext() {
+    formats_to_the_same_tree(
+        "NewspeakNext class A {} { method m: p <Object> where { E satisfies B :: arg 1  of (arg 2), F :: arg  -3 } { return p } }\n",
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m: p <Object> where { E satisfies B :: arg 1 of (arg 2), F :: arg -3 } {
+                return p.
+              }
+            }
+        "},
+    );
+}
+
+/// A tuple type is spaced as a tuple expression is (rules 17 and 20):
+/// nothing inside its braces or the angles, a space after each `.`.
+// spec: syntax.type
+#[test]
+fn rule_20_a_tuple_type_is_spaced_as_a_tuple_in_newspeak3() {
+    formats_to_the_same_tree(
+        "class A = () ( m: p < { A.B } > n: q <{ }> = ( ^p ) )\n",
+        indoc! {"
+            class A = () (
+              m: p <{A. B}> n: q <{}> = (
+                ^p.
+              )
+            )
+        "},
+    );
+}
+
+/// NewspeakNext's tuple type, in brackets, is spaced as Newspeak3's is,
+/// in an annotation, a return type and a where clause's bound alike.
+// spec: syntax.next.type
+// spec: syntax.next.where-clause
+#[test]
+fn rule_20_a_tuple_type_is_spaced_as_a_tuple_in_newspeaknext() {
+    formats_to_the_same_tree(
+        "NewspeakNext class A {} { method m: p < [ A.B ] > -> <[ ]> where { E satisfies [ A.B ] :: arg 1 } { return p } }\n",
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m: p <[A. B]> -> <[]> where { E satisfies [A. B] :: arg 1 } {
+                return p.
+              }
+            }
+        "},
+    );
+}
+
+/// A parenthesized type is spaced as an expression in parentheses: `;`
+/// with a space after it and none before (rule 25), and a space between
+/// it and the type applied to it.
+// spec: syntax.type
+#[test]
+fn rule_20_a_parenthesized_type_is_spaced_from_its_terms_in_newspeak3() {
+    formats_to_the_same_tree(
+        "class A = () ( m: p <(A;B / C)JS Array[String]> = ( ^p ) )\n",
+        indoc! {"
+            class A = () (
+              m: p <(A; B / C) JS Array[String]> = (
+                ^p.
+              )
+            )
+        "},
+    );
+}
+
+/// NewspeakNext's parenthesized type is spaced as Newspeak3's.
+// spec: syntax.next.type
+#[test]
+fn rule_20_a_parenthesized_type_is_spaced_from_its_terms_in_newspeaknext() {
+    formats_to_the_same_tree(
+        "NewspeakNext class A {} { method m: p <(A;B / C)JS Array[String]> { return p } }\n",
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m: p <(A; B / C) JS Array[String]> {
+                return p.
+              }
+            }
+        "},
+    );
+}

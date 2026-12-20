@@ -149,10 +149,12 @@ enum Item {
 #[derive(Clone)]
 struct Written {
     kind: TokenKind,
-    /// The kind Newspeak3 writes the token's role as, which the spacing
-    /// reads: a NewspeakNext block type's braces are spaced as Newspeak3's
-    /// brackets are, and its tuple type's brackets as Newspeak3's braces,
-    /// so that both dialects lay a type out alike (rule 26).
+    /// The kind the spacing reads the token as: a block type's and a tuple
+    /// type's brackets, in either dialect's spelling, are both read as
+    /// Newspeak3's block type brackets, with no space inside, so that both
+    /// dialects lay a type out alike (rule 26) and a tuple type is spaced
+    /// as a tuple expression is (rule 17); only a `where` clause's braces
+    /// are read as braces, with a space inside.
     role: TokenKind,
     text: String,
 }
@@ -287,7 +289,7 @@ impl Writer {
             }
             TypeExpressionKind::Tuple(elements) => {
                 let bracket = self.dialect.brackets().tuple;
-                self.bracket(tokens.next_opener(), bracket.open, TokenKind::LeftBrace);
+                self.bracket(tokens.next_opener(), bracket.open, TokenKind::LeftBracket);
                 for (index, element) in elements.iter().enumerate() {
                     if index > 0 {
                         // A `.` right after a child goes with it, and is not
@@ -297,7 +299,7 @@ impl Writer {
                     self.child(element);
                     tokens.child();
                 }
-                self.bracket(tokens.next_closer(), bracket.close, TokenKind::RightBrace);
+                self.bracket(tokens.next_closer(), bracket.close, TokenKind::RightBracket);
             }
             TypeExpressionKind::Parenthesized(inner) => {
                 self.token(tokens.next_opener(), TokenKind::LeftParenthesis, "(");
@@ -460,11 +462,13 @@ fn operator_kind(operator: &str) -> TokenKind {
 
 /// Whether one space separates `previous` from `next` inside a type, from
 /// the tokens alone: rule 20's spaces, the spacing expressions have (after
-/// a keyword, around a binary operator, a `where` clause's `::` and its
-/// braces), and a space wherever the two written together would lex as
-/// something else, so a reprinted type always reads back the same. The
-/// token before `previous` tells the second `:` of `::` from a block
-/// type's `:`.
+/// a keyword, around a binary operator, after a tuple's `.` and a `;`,
+/// between an operand and the word or number after it -- two types one
+/// after the other, an inference's unary word after its number, a number
+/// after its word -- a `where` clause's `::` and its braces), and a space
+/// wherever the two written together would lex as something else, so a
+/// reprinted type always reads back the same. The token before `previous`
+/// tells the second `:` of `::` from a block type's `:`.
 fn spaced(
     dialect: Dialect,
     before_previous: Option<&Written>,
@@ -472,8 +476,9 @@ fn spaced(
     next: &Written,
 ) -> bool {
     use TokenKind::{
-        Bar, BinarySelector, Colon, DoubleBar, Identifier, Keyword, LeftBrace, LeftBracket,
-        LeftParenthesis, LessThan, MixinOperator, RightBrace, RightBracket,
+        Bar, BinarySelector, Colon, Dot, DoubleBar, Identifier, Keyword, LeftBrace, LeftBracket,
+        LeftParenthesis, LessThan, MixinOperator, Number, RightBrace, RightBracket,
+        RightParenthesis, Semicolon,
     };
     let is_comma = |token: &Written| token.kind == BinarySelector && token.text == ",";
     let is_double_colon = before_previous.is_some_and(|before| before.kind == Colon);
@@ -483,10 +488,15 @@ fn spaced(
         true
     } else {
         match (previous.role, next.role) {
-            (Bar | DoubleBar | MixinOperator | BinarySelector | Keyword | LeftBrace, _)
+            (
+                Bar | DoubleBar | MixinOperator | BinarySelector | Keyword | LeftBrace | Dot
+                | Semicolon,
+                _,
+            )
             | (_, Bar | DoubleBar | MixinOperator | BinarySelector | LeftBrace | RightBrace) => {
                 true
             }
+            (Identifier | Number | RightParenthesis | RightBracket, Identifier | Number) => true,
             (Identifier | RightBracket, LessThan) | (Identifier, LeftParenthesis) => true,
             (LeftBracket | LeftParenthesis, Colon) => false,
             (_, Colon) => true,

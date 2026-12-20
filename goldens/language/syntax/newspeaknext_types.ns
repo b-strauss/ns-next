@@ -27,7 +27,7 @@ class NewspeakNextTypes {
       tally <Integer | nil> ::= nil.
     |
   } {
-    public method asTuple -> < [ A.B ]> {
+    public method asTuple -> <[A. B]> {
       return [first. second].
     }
 
@@ -40,7 +40,7 @@ class NewspeakNextTypes {
       return swaps.
     }
 
-    public method -> other -> < [ A.B.B ]> {
+    public method -> other -> <[A. B. B]> {
       return [first. second. other].
     }
   }
@@ -62,7 +62,7 @@ class NewspeakNextTypes {
       return action value: key value: key.
     }
 
-    public method none -> < [ ]> {
+    public method none -> <[]> {
       return [].
     }
 

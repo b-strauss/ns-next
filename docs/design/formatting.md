@@ -283,9 +283,13 @@ asks for nothing to be decided (a long line left long).
 20. **Type annotations.** One space before `<`, none inside: `name <String>`,
     `at: index <Integer>`, `size ^<Integer> = (`. Inside a type: `List[String]`,
     `Map[K, V]` (a space after the comma, none before), `String | Nil`
-    (spaces around `|`), `[:Integer | Boolean]`. Beyond these, the tokens of
-    a type are spaced as an expression's are -- a space after a keyword and
-    around a binary operator or the bound operator `<:` -- a `where` clause
+    (spaces around `|`), `[:Integer | Boolean]`, a tuple type as a tuple
+    is (rule 17), `{A. B}`, `{}`. Beyond these, the tokens of
+    a type are spaced as an expression's are -- a space after a keyword,
+    around a binary operator or the bound operator `<:`, after a `;` and
+    none before it (rule 25), and between an operand and the word or
+    number after it: two types one after the other, `(A; B) JS Array[T]`,
+    and an inference's numbers, `arg 1 of (arg 2)`, `arg -3` -- a `where` clause
     has a space inside its braces and around its `::`
     (`where { E <: Number }`), and two tokens that written together would lex
     as something else are always separated, so a reprinted type reads back
@@ -294,7 +298,7 @@ asks for nothing to be decided (a long line left long).
     type stays where it stood among its tokens. *Why:* the type is printed
     from its structure ([frontend.md](frontend.md), "AST"), which decides
     the tokens; their spacing is decided from the tokens alone, as it was
-    when types were kept as tokens, so that no formatted source changes.
+    when types were kept as tokens.
 21. **Comments** stay with the node they are attached to
     ([frontend.md](frontend.md), "Comments"): a *leading* comment on its own
     lines belongs to the node after it and moves with it; a *trailing* one,
@@ -426,9 +430,6 @@ asks for nothing to be decided (a long line left long).
     NewspeakNext splits none. *Why:* the dialect
     changes the brackets and nothing the layout decides; one layout for
     both keeps a module's shape when it moves to NewspeakNext.
-
-Open: [issue 422](../issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md),
-some tokens of a type or a `where` clause are spaced against rule 20.
 
 ## How the printer works
 

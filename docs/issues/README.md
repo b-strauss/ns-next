@@ -189,7 +189,6 @@ copy.
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
 | [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
-| [422](0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md) | The formatter spaces some tokens of types and where clauses against its rules | bug | syntax | P2 |
 | [423](0423-not-every-grammar-production-is-proved-reachable-and-productive.md) | Not every grammar production is proved reachable and productive | enhancement | syntax, tooling | P2 |
 | [424](0424-the-printers-round-trip-is-proved-by-no-formal-model.md) | The printer's round trip is proved by no formal model | enhancement | syntax, tooling | P2 |
 | [425](0425-the-static-semantics-are-checked-by-no-formal-model.md) | The static semantics are checked by no formal model | enhancement | compiler, tooling | P2 |

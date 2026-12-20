@@ -75,7 +75,7 @@ class DialectNewspeakNext extends Object new {} {
 
   class Tally[E satisfies Object] {
     |
-      last < [ Integer.Integer ]> ::= [0. 0].
+      last <[Integer. Integer]> ::= [0. 0].
     |
   } {
     public method add: item <E>
