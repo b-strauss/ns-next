@@ -41,8 +41,37 @@ fn well_formed_modules() -> Vec<(String, String)> {
             (*source).to_string(),
         ));
     }
+    modules.push((
+        "a multi-line string in the middle member".to_string(),
+        MULTI_LINE_STRING_IN_THE_MIDDLE.to_string(),
+    ));
     modules
 }
+
+/// A NewspeakNext module whose middle member holds a multi-line string:
+/// typing that member back leaves an opening `"""` which pairs with the
+/// next member's and turns the code between them into a string, the lexical change outside the edit that the
+/// oracle exempts (`changes_the_tokens_after`).
+const MULTI_LINE_STRING_IN_THE_MIDDLE: &str = indoc! {"
+    NewspeakNext
+    class WithMultiLineString {
+    } {
+      method a { return 1. }
+      method b { return 2. }
+      method c {
+        return \"\"\"
+          one
+          two
+          \"\"\".
+      }
+      method d {
+    return \"\"\"
+      four
+      \"\"\".
+  }
+      method e { return 5. }
+    }
+"};
 
 /// Modules whose block comments stand beside code, before and after
 /// tokens on their lines and against them, in both dialects: their
@@ -410,6 +439,9 @@ struct Tally {
     from_last_accepted: usize,
     pure: usize,
     kept_members: usize,
+    /// Steps read from the kept version whose edit changed the tokens
+    /// after it, so that the members after the edit were not demanded.
+    lexically_non_local: usize,
 }
 
 /// The module of `kept`, its comments removed.
@@ -417,6 +449,34 @@ fn kept_module(kept: &AcceptedVersion) -> Module {
     let mut module = kept.module().expect("the module is given back").clone();
     module.clear_comments();
     module
+}
+
+/// Whether the edit changes the tokens outside the edited range: the
+/// tokens of the kept text that start at or after the end of the changed
+/// bytes are not, in the same order, the tokens of the new text from the
+/// same place, each of the same kind and the same length, moved by the
+/// change. A text edit is usually lexically local; it is not where it
+/// opens or closes a construct that swallows what follows -- a NewspeakNext
+/// `\"\"\"` lexes the rest of the text as one string. The later members
+/// are then gone from the new text's tokens and no parser can keep them, so
+/// the oracle demands them only where the tokens after the edit are
+/// unchanged. Every other check of a step is held regardless.
+fn changes_the_tokens_after(old_text: &str, new_text: &str, change: &Change) -> bool {
+    let after = |text: &str, from: i64| {
+        lexed(text)
+            .into_iter()
+            .filter(|token| i64::from(token.span.start) >= from)
+            .collect::<Vec<_>>()
+    };
+    let from = i64::from(change.tokens.end);
+    let old_tokens = after(old_text, from);
+    let new_tokens = after(new_text, from + change.delta);
+    old_tokens.len() != new_tokens.len()
+        || old_tokens.iter().zip(&new_tokens).any(|(old, new)| {
+            old.kind != new.kind
+                || i64::from(new.span.start) - i64::from(old.span.start) != change.delta
+                || new.span.end - new.span.start != old.span.end - old.span.start
+        })
 }
 
 /// One step of a script: `text` answered from `kept`, held to decision 16,
@@ -458,7 +518,15 @@ fn check_step(label: &str, kept: &mut AcceptedVersion, text: &str, tally: &mut T
                 whole == parse.module,
                 "{label}: the comments are attached as over the whole module\n{text}"
             );
-            for member in kept_members(&old_module, &shifted, &change) {
+            // Member-keeping on damaged text is best effort: a step whose
+            // edit changes the lexing of the rest keeps no member demanded.
+            let members = if changes_the_tokens_after(kept.text(), text, &change) {
+                tally.lexically_non_local += 1;
+                Vec::new()
+            } else {
+                kept_members(&old_module, &shifted, &change)
+            };
+            for member in members {
                 let old_span = member_span(&member.old);
                 let new_span = member_span(&member.shifted);
                 assert_eq!(
@@ -925,8 +993,12 @@ fn edit_scripts_keep_every_member_the_edit_does_not_touch() {
     let mut tally = Tally::default();
     every_script(|label, source, texts| run_script(label, source, texts, &mut tally));
     println!(
-        "{} accepted, {} from the last accepted version, {} pure, {} members kept",
-        tally.accepted, tally.from_last_accepted, tally.pure, tally.kept_members
+        "{} accepted, {} from the last accepted version ({} exempted as lexically non-local), {} pure, {} members kept",
+        tally.accepted,
+        tally.from_last_accepted,
+        tally.lexically_non_local,
+        tally.pure,
+        tally.kept_members
     );
     // The small modules' members often hold most of their tokens, which
     // the pure entry reads (`REGION_SHARE_PERCENT`): about half the refused
