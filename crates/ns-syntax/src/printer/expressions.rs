@@ -152,7 +152,7 @@ fn interpolated(
 ) -> Document {
     let one_line = match interpolation.parts.first() {
         Some(InterpolationPart::Text { text: head, .. }) => {
-            !head.starts_with(crate::literal_values::MULTI_LINE_QUOTES)
+            !head.starts_with(crate::lexer::MULTI_LINE_QUOTES)
         }
         _ => true,
     };

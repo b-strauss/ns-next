@@ -3,6 +3,7 @@
 //! parser production decodes a spelling of its own.
 
 use crate::ast::Dialect;
+use crate::lexer::MULTI_LINE_QUOTES;
 
 /// A string literal's value, over the spelling of a token the lexer read.
 ///
@@ -97,8 +98,18 @@ const INTERPOLATION_OPENING: &str = "\\(";
 /// one without `indentation`, its escapes read, joined by a line feed or,
 /// after a continuation, by nothing.
 fn segment_value(segment: &str, indentation: &str, begins_a_line: bool) -> String {
-    let mut value = String::with_capacity(segment.len());
-    let mut rest = segment;
+    joined_lines(segment, indentation, begins_a_line, false)
+}
+
+/// The lines of a multi-line string's `text` read: each without
+/// `indentation` -- a line of indentation alone read as empty -- but a
+/// first line `first_begins_a_line` does not say begins one, which stands
+/// as it is; each line's escapes read, or none in a `raw` string; joined
+/// by a line feed whatever line break stands between them, or by nothing
+/// after a continuation.
+fn joined_lines(text: &str, indentation: &str, first_begins_a_line: bool, raw: bool) -> String {
+    let mut value = String::with_capacity(text.len());
+    let mut rest = text;
     let mut first = true;
     loop {
         let (line, after) = match rest.find(['\n', '\r']) {
@@ -109,7 +120,7 @@ fn segment_value(segment: &str, indentation: &str, begins_a_line: bool) -> Strin
             }
             None => (rest, None),
         };
-        let unindented = if first && !begins_a_line {
+        let unindented = if first && !first_begins_a_line {
             line
         } else {
             match line.strip_prefix(indentation) {
@@ -119,7 +130,12 @@ fn segment_value(segment: &str, indentation: &str, begins_a_line: bool) -> Strin
             }
         };
         first = false;
-        let continued = unescape_into(&mut value, unindented);
+        let continued = if raw {
+            value.push_str(unindented);
+            false
+        } else {
+            unescape_into(&mut value, unindented)
+        };
         match after {
             Some(after) => {
                 if !continued {
@@ -131,9 +147,6 @@ fn segment_value(segment: &str, indentation: &str, begins_a_line: bool) -> Strin
         }
     }
 }
-
-/// The quotes that open and close a NewspeakNext multi-line string.
-pub(crate) const MULTI_LINE_QUOTES: &str = "\"\"\"";
 
 /// A NewspeakNext multi-line string's value (`r[lex.next.string.multi-line]`):
 /// its lines, each without the closing line's indentation
@@ -170,38 +183,7 @@ fn multi_line_value(after_opening: &str, closing: &str, raw: bool) -> String {
         }
         None => (content, ""),
     };
-    let mut value = String::with_capacity(lines.len());
-    let mut rest = lines;
-    loop {
-        let (line, after) = match rest.find(['\n', '\r']) {
-            Some(line_break) => {
-                let length =
-                    crate::lexer::line_break_length(rest.as_bytes(), line_break).unwrap_or(1);
-                (&rest[..line_break], Some(&rest[line_break + length..]))
-            }
-            None => (rest, None),
-        };
-        let unindented = match line.strip_prefix(indentation) {
-            Some(unindented) => unindented,
-            None if line.bytes().all(is_indentation) => "",
-            None => line,
-        };
-        let continued = if raw {
-            value.push_str(unindented);
-            false
-        } else {
-            unescape_into(&mut value, unindented)
-        };
-        match after {
-            Some(after) => {
-                if !continued {
-                    value.push('\n');
-                }
-                rest = after;
-            }
-            None => return value,
-        }
-    }
+    joined_lines(lines, indentation, true, raw)
 }
 
 /// A NewspeakNext raw string's value, over its spelling past its `r`

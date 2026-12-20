@@ -453,7 +453,7 @@ impl<'a> Lexer<'a> {
             _ if byte == b'_' || byte.is_ascii_alphabetic() => self.lex_word(),
             _ if byte.is_ascii_digit() => self.lex_number(),
             b'"' if self.dialect == Dialect::NewspeakNext
-                && self.stands_at(0, MULTI_LINE_QUOTES) =>
+                && self.stands_at(0, MULTI_LINE_QUOTES.as_bytes()) =>
             {
                 match self.scan_multi_line_string(start, MultiLineForm::ESCAPED) {
                     (TextEnd::Interpolation, Some(text)) => {
@@ -784,7 +784,7 @@ impl<'a> Lexer<'a> {
             // `#` no symbol's form follows.
             Some(b'\'' | b'"')
                 if self.dialect == Dialect::NewspeakNext
-                    && !self.stands_at(0, MULTI_LINE_QUOTES) =>
+                    && !self.stands_at(0, MULTI_LINE_QUOTES.as_bytes()) =>
             {
                 let opening = self.position;
                 let quote = self.bytes[opening];
@@ -991,7 +991,7 @@ impl<'a> Lexer<'a> {
             self.position += 1;
         }
         let hashes = self.position - hashes_start;
-        if self.stands_at(0, MULTI_LINE_QUOTES) {
+        if self.stands_at(0, MULTI_LINE_QUOTES.as_bytes()) {
             self.scan_multi_line_string(opening, MultiLineForm { raw: true, hashes });
             return;
         }
@@ -1035,7 +1035,7 @@ impl<'a> Lexer<'a> {
     /// Whether a multi-line string of `form` closes at the cursor: `"""`,
     /// and after a raw string's `"""` as many `#` as its opening has.
     fn closing_stands(&self, form: MultiLineForm) -> bool {
-        self.stands_at(0, MULTI_LINE_QUOTES)
+        self.stands_at(0, MULTI_LINE_QUOTES.as_bytes())
             && self.hashes_stand(MULTI_LINE_QUOTES.len(), form.hashes)
     }
 
@@ -1245,7 +1245,7 @@ impl<'a> Lexer<'a> {
 }
 
 /// The quotes that open and close a NewspeakNext multi-line string.
-const MULTI_LINE_QUOTES: &[u8] = b"\"\"\"";
+pub(crate) const MULTI_LINE_QUOTES: &str = "\"\"\"";
 
 /// A multi-line string's text as far as it is read: its opening `"""`,
 /// its form, and the indentation the lines read so far share, which its
