@@ -1,0 +1,28 @@
+stdout = '''
+animal someone on 4 legs
+animal Rex on 4 legs
+animal anonymous on 4 legs
+tail of 3
+...
+woof
+animal Fido on 4 legs!
+yip, woof
+animal Bit on 4 legs!
+animal Tom on 4 legs!
+...
+psst
+animal Two on 4 legs
+made
+source
+class default
+method default
+lazy default
+extends default
+with default
+object default
+satisfies default
+class x
+slot method and slot object
+lazy slot method
+'''
+rules = ["syntax.next.class-declaration", "syntax.next.inheritance-clause", "syntax.next.mixin-application", "syntax.next.class-body", "syntax.next.method", "syntax.next.unreserved-word", "semantics.class-side", "semantics.mixin.application"]

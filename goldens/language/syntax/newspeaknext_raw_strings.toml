@@ -1,0 +1,24 @@
+stdout = '''
+C:\temp\new
+11
+C:\temp\new
+1
+2
+\u{41}
+\(x)
+\(x) \(y)
+say "hi"
+a"#b
+a\
+true
+0
+0
+C:\temp\new \(x)
+  \
+said "hi" and ""
+three """ quotes
+a \ joins nothing
+37
+34
+'''
+rules = ["lex.next.string.raw", "lex.next.string.raw.multi-line", "lex.next.string.indentation", "lex.next.dialect"]

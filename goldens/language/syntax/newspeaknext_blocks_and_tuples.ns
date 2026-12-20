@@ -1,0 +1,98 @@
+NewspeakNext
+/// NewspeakNext's closures and tuples (the book's syntax.next.block,
+/// syntax.next.tuple, syntax.next.vertical-bar and
+/// syntax.next.type-arguments): a closure is written in braces, its
+/// parameters `:x` before a `|` that is a token alone, its temporaries
+/// between two further bars, and braces holding expressions are a
+/// closure whatever they hold, `{1. 2}` one of two statements; a tuple is
+/// written in brackets, its elements apart by single dots, a dot after the
+/// last allowed, and a `[` after an operator, a keyword or a statement's
+/// start begins one, while parentheses only group. Each line prints what
+/// a closure answers or a tuple holds.
+class NewspeakNextBlocksAndTuples {
+  |
+    transcript ::= nil.
+  |
+} {
+  method report: text {
+    transcript
+        show: text printString;
+        newLine.
+  }
+
+  method reportTuple: tuple {
+    transcript show: 'tuple ' , tuple size printString.
+    tuple do: {:each | transcript show: ' ' , each printString}.
+    transcript newLine.
+  }
+
+  public method main: platform args: arguments {
+    |
+      sum ::= 0.
+      nested = [[1. 2]. [3]. []].
+    |
+    transcript:: platform transcript.
+    report: {} value.
+    report: {
+      1.
+      2.
+    } value.
+    report: {:x | x} numArgs.
+    report: ({:x | x + 1} value: 4).
+    report: ({:a :b | a * b} value: 6 value: 7).
+    report: ({:x |
+      |
+        double
+      |
+      double:: x * 2.
+      double + 1.
+    } value: 5).
+    report: ({:x |
+      |
+        t = 3.
+        u ::= 4.
+      |
+      u:: u + x.
+      t + u.
+    } value: 10).
+    report: ({:x | -1} value: 5).
+    report: ({:x | x - 1} value: 5).
+    report: {
+      |
+        t = 8.
+      |
+      t * t.
+    } value.
+    report: {
+      ||
+        a = 1.
+        b = 2.
+      ||
+      a + b.
+    } value.
+    report: ({:x |
+      ||
+        a = x + 1.
+        b = a * 2.
+      ||
+      a + b.
+    } value: 3).
+    [1. 2. 3] do: {:each | sum:: sum + each}.
+    report: sum.
+    reportTuple: [].
+    reportTuple: [1. 2].
+    reportTuple: [1. 2].
+    reportTuple: [1 + 1. 2 * 3. 'three'].
+    report: nested size.
+    reportTuple: (nested at: 1).
+    reportTuple: (nested at: 3).
+    report: (3 + 4) * 2.
+    reportTuple: (Array new: 2).
+    reportTuple: ([1. 2. 3] , [4]).
+    report: ([5. 6. 7] at: 2).
+    report: [5. 6. 7] size + 1.
+    reportTuple: (Array[Integer] new: 1).
+    report: (sum > 5 ifTrue: {'big'} ifFalse: {'small'}).
+    report: (({:x | {:y | x + y}} value: 1) value: 2).
+  }
+}

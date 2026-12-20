@@ -1,0 +1,31 @@
+stdout = '''
+nil
+2
+1
+5
+42
+11
+17
+-1
+4
+64
+3
+12
+6
+tuple 0
+tuple 2 1 2
+tuple 2 1 2
+tuple 3 2 6 'three'
+3
+tuple 2 1 2
+tuple 0
+14
+tuple 2 nil nil
+tuple 4 1 2 3 4
+6
+4
+tuple 1 nil
+'big'
+3
+'''
+rules = ["syntax.next.block", "syntax.next.tuple", "syntax.next.vertical-bar", "syntax.next.type-arguments"]

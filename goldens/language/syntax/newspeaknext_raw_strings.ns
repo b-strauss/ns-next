@@ -1,0 +1,76 @@
+NewspeakNext
+/// NewspeakNext's raw strings (the book's lex.next.string.raw): `r'...'`,
+/// `r"..."`, `r#"..."#` with as many `#` as the text needs, no `\` an
+/// escape in them and no `\(` an interpolation, so that a value is the
+/// characters between the delimiters as they stand. `r'\'` is one
+/// backslash, `r#"say "hi""#` holds its quotes and `r##"a"#b"##` a `"#`.
+/// The sizes show that no escape was read. A raw string may span lines
+/// (lex.next.string.raw.multi-line), `r"""` and `r#"""` before a line
+/// break and a closing line of its own, the closing line's indentation
+/// taken from every line, `\` and `\(` and a `"""` the `#`s do not follow
+/// standing as they are, and no continuation.
+class NewspeakNextRawStrings {} {
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: r'C:\temp\new';
+        newLine;
+        show: r'C:\temp\new' size printString;
+        newLine;
+        show: r"C:\temp\new";
+        newLine;
+        show: r'\' size printString;
+        newLine;
+        show: r'\n' size printString;
+        newLine;
+        show: r'\u{41}';
+        newLine;
+        show: r'\(x)';
+        newLine;
+        show: r"\(x) \(y)";
+        newLine;
+        show: r#"say "hi""#;
+        newLine;
+        show: r##"a"#b"##;
+        newLine;
+        show: r#"a\"#;
+        newLine;
+        show: (r'a\b' = 'a\\b') printString;
+        newLine;
+        show: r'' size printString;
+        newLine;
+        show: r"" size printString;
+        newLine;
+        show: texts plain;
+        newLine;
+        show: texts hashed;
+        newLine;
+        show: texts plain size printString;
+        newLine;
+        show: texts hashed size printString;
+        newLine.
+  }
+
+  method texts {
+    return Texts new.
+  }
+
+  class Texts {} {
+    public method plain {
+      return r"""
+        C:\temp\new \(x)
+          \
+        said "hi" and ""
+        """.
+    }
+
+    public method hashed {
+      return r#"""
+        three """ quotes
+        a \ joins nothing
+        """#.
+    }
+  }
+}

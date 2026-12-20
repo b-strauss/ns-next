@@ -1,0 +1,114 @@
+NewspeakNext
+/// NewspeakNext's return and return type (the book's syntax.next.return
+/// and syntax.next.return-type): `return` and an expression ends a method
+/// with that answer, in a closure it ends the method the closure was
+/// written in, from any depth, and a method with no `return` answers its
+/// receiver. The arrow `->` and a type follow a method's pattern, a
+/// binary method's, whose first `->` is its selector, and a factory's;
+/// a handler leaves an exception with `error return: value`. `return` is a
+/// selector where a selector stands, `Probe`'s method of that name.
+/// Each line prints what the method or closure answered.
+class NewspeakNextReturns {
+  |
+    transcript ::= nil.
+  |
+} {
+  class Probe size: given -> <Probe> {
+    |
+      size = given.
+    |
+  } {
+    public method answer -> <Integer> {
+      return size.
+    }
+
+    public method early: flag -> <String> {
+      flag ifTrue: {return 'early'}.
+      return 'late'.
+    }
+
+    public method find: target in: items -> <String> {
+      items do: {:each | each = target ifTrue: {return 'found ' , each printString}}.
+      return 'missing'.
+    }
+
+    public method deep: limit -> <Integer> {
+      [1. 2. 3] do: {:factor |
+        {:term | factor * term = limit ifTrue: {return factor * 100 + term}} value: factor + 1.
+      }.
+      return 0.
+    }
+
+    public method -> other -> <Integer> {
+      return size + other.
+    }
+
+    public method + other -> <Probe> {
+      return Probe size: size + other.
+    }
+
+    public method silent {
+      size.
+    }
+
+    public method return {
+      return 'return was sent'.
+    }
+
+    public method closureValue {
+      |
+        block = {:x | x + 1}.
+      |
+      return block value: size.
+    }
+
+    public method ended {
+      |
+        block = {return 'from the closure'}.
+      |
+      block value.
+      return 'not reached'.
+    }
+  } : {
+    public method standard -> <Probe> {
+      return self size: 4.
+    }
+  }
+
+  method report: text {
+    transcript
+        show: text printString;
+        newLine.
+  }
+
+  public method main: platform args: arguments {
+    |
+      probe = Probe size: 7.
+    |
+    transcript:: platform transcript.
+    report: probe answer.
+    report: (probe early: true).
+    report: (probe early: false).
+    report: (probe find: 3 in: [1. 2. 3. 4]).
+    report: (probe find: 9 in: [1. 2. 3. 4]).
+    report: (probe deep: 6).
+    report: (probe deep: 5).
+    report: (probe -> 10).
+    report: (probe + 5) answer.
+    report: (probe silent == probe).
+    report: probe return.
+    report: probe closureValue.
+    report: probe ended.
+    report: Probe standard answer.
+    report: ({
+      Error new signal: 'boom'.
+      'after'.
+    } on: Error do: {:error | error return: 'handled'}).
+    report: ({
+      Error new signal: 'boom'.
+      'after'.
+    } on: Error do: {:error | error return: nil}).
+    report: ({'fine'} on: Error do: {:error | error return: 'unused'}).
+    report: ({Error new signal: 'boom'} on: Error do: {:error | error messageText}).
+  }
+}

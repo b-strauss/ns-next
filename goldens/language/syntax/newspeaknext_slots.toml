@@ -1,0 +1,21 @@
+stdout = '''
+11
+10
+5
+10
+14
+21
+15
+16
+''
+'eager;'
+'second first'
+'eager;first;second first;'
+'first'
+'hidden'
+'hidden'
+'eager;first;second first;hidden;'
+'assigned'
+'eager;first;second first;hidden;'
+'''
+rules = ["syntax.next.slot-section", "syntax.next.vertical-bar", "syntax.lazy-slot", "semantics.slot.lazy", "semantics.slot.simultaneous"]

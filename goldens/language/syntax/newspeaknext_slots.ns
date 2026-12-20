@@ -1,0 +1,109 @@
+NewspeakNext
+/// NewspeakNext's slot sections and lazy slots (the book's
+/// syntax.next.slot-section and syntax.next.vertical-bar): a sequential
+/// section is written between two tokens `|`, a simultaneous one between
+/// two tokens `||`; a lazy slot is a member, `lazy` and its definition, whose
+/// initializer runs on the first read only. Simultaneous slots read one
+/// another whichever is written first, as a code body's simultaneous
+/// temporaries do. Each line prints a slot's value or the order the lazy
+/// slots ran in.
+class NewspeakNextSlots {
+  |
+    transcript ::= nil.
+    trace ::= ''.
+  |
+} {
+  class Simultaneous {
+    ||
+      public first = second + 1.
+      public second = third * 2.
+      public third = 5.
+    ||
+  } {}
+
+  class Sequential {
+    |
+      public base = 10.
+      public derived ::= base + 1.
+      private hidden = 3.
+      protected shared = 4.
+    |
+    derived:: derived + hidden.
+  } {
+    public method sum {
+      return derived + hidden + shared.
+    }
+
+    public method bump {
+      derived:: derived + 1.
+      return derived.
+    }
+  }
+
+  class Lazy {
+    |
+      public eager = mark: 'eager'.
+    |
+  } {
+    public lazy first = mark: 'first'.
+
+    public lazy second = mark: 'second ' , first.
+
+    private lazy hidden = mark: 'hidden'.
+
+    public lazy counter ::= mark: 'counter'.
+
+    public method reveal {
+      return hidden.
+    }
+
+    method mark: tag {
+      outer NewspeakNextSlots recorded: tag.
+      return tag.
+    }
+  }
+
+  method recorded: tag {
+    trace:: trace , tag , ';'.
+  }
+
+  method report: text {
+    transcript
+        show: text printString;
+        newLine.
+  }
+
+  public method main: platform args: arguments {
+    ||
+      simultaneous = Simultaneous new.
+      sequential = Sequential new.
+    ||
+    transcript:: platform transcript.
+    report: simultaneous first.
+    report: simultaneous second.
+    report: simultaneous third.
+    report: sequential base.
+    report: sequential derived.
+    report: sequential sum.
+    report: sequential bump.
+    report: sequential bump.
+    report: trace.
+    self lazies.
+  }
+
+  method lazies {
+    |
+      lazy = Lazy new.
+    |
+    report: trace.
+    report: lazy second.
+    report: trace.
+    report: lazy first.
+    report: lazy reveal.
+    report: lazy reveal.
+    report: trace.
+    lazy counter: 'assigned'.
+    report: lazy counter.
+    report: trace.
+  }
+}

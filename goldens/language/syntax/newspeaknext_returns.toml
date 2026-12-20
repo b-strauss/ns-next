@@ -1,0 +1,21 @@
+stdout = '''
+7
+'early'
+'late'
+'found 3'
+'missing'
+203
+0
+17
+12
+true
+'return was sent'
+8
+'from the closure'
+4
+'handled'
+nil
+'fine'
+'boom'
+'''
+rules = ["syntax.next.return", "syntax.next.return-type", "syntax.next.method", "lex.next.reserved-words"]

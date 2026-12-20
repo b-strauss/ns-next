@@ -1,0 +1,187 @@
+NewspeakNext
+/// NewspeakNext's classes (the book's syntax.next.class-declaration,
+/// syntax.next.inheritance-clause, syntax.next.mixin-application,
+/// syntax.next.class-body, syntax.next.method and
+/// syntax.next.unreserved-word): a class's header without `=`, its three
+/// groups -- the slots and initializer statements, the instance side's
+/// members and, after `:`, the class side -- a superclass clause after
+/// `extends` and a mixin application after each `with`, ended by a class
+/// body or by `.`, and nested classes. Animal's class side has a `new`
+/// and an `anonymous`; Dog and Cat apply Loud, Twice applies Loud and
+/// then Quiet, which overrides it, and Puppy extends Dog. `extends` before
+/// a `{` is Maker's factory and `with` before a `{` the unary message
+/// Source's factory answers, so that Chosen's superclass is the class
+/// that factory makes. Words names methods `class`, `method`, `lazy`,
+/// `extends`, `with`, `object` and `satisfies`, and Names slots `method`
+/// and `object` and a lazy slot `with`, which run as any name does.
+class NewspeakNextClasses {
+  |
+    transcript ::= nil.
+  |
+} {
+  class Animal name: given {
+    |
+      name = given.
+      legs ::= 3.
+    |
+    legs:: legs + 1.
+  } {
+    public method describe {
+      return 'animal ' , name , ' on ' , legs printString , ' legs'.
+    }
+
+    public method sound {
+      return '...'.
+    }
+
+    class Tail length: given {
+      |
+        length = given.
+      |
+    } {
+      public method describe {
+        return 'tail of ' , length printString.
+      }
+    }
+
+    public method tail {
+      return Tail length: 3.
+    }
+  } : {
+    public method new {
+      return self name: 'someone'.
+    }
+
+    public method anonymous {
+      return self name: 'anonymous'.
+    }
+  }
+
+  class Loud {} {
+    public method shout {
+      return describe , '!'.
+    }
+  }
+
+  class Quiet {} {
+    public method shout {
+      return 'psst'.
+    }
+  }
+
+  class Dog name: given extends Animal name: given with Loud {} {
+    public method sound {
+      return 'woof'.
+    }
+  }
+
+  class Puppy name: given extends Dog name: given {} {
+    public method sound {
+      return 'yip, ' , super sound.
+    }
+  }
+
+  class Cat name: given extends Animal name: given with Loud.
+
+  class Twice name: given extends Animal name: given with Loud with Quiet {} {}
+
+  class Maker extends {} {
+    public method made {
+      return 'made'.
+    }
+  }
+
+  class Source with {} {
+    public method source {
+      return 'source'.
+    }
+  }
+
+  class Chosen extends Source with {} {}
+
+  class Words of: given {
+    |
+      text = given.
+    |
+  } {
+    public method class {
+      return 'class ' , text.
+    }
+
+    public method method {
+      return 'method ' , text.
+    }
+
+    public method lazy {
+      return 'lazy ' , text.
+    }
+
+    public method extends {
+      return 'extends ' , text.
+    }
+
+    public method with {
+      return 'with ' , text.
+    }
+
+    public method object {
+      return 'object ' , text.
+    }
+
+    public method satisfies {
+      return 'satisfies ' , text.
+    }
+  } : {
+    public method new {
+      return self of: 'default'.
+    }
+  }
+
+  class Names {
+    |
+      method = 'slot method'.
+      object = 'slot object'.
+    |
+  } {
+    public lazy with = 'lazy ' , method.
+
+    public method both {
+      return method , ' and ' , object.
+    }
+  }
+
+  method report: text {
+    transcript
+        show: text;
+        newLine.
+  }
+
+  public method main: platform args: arguments {
+    transcript:: platform transcript.
+    report: Animal new describe.
+    report: (Animal name: 'Rex') describe.
+    report: Animal anonymous describe.
+    report: (Animal name: 'Rex') tail describe.
+    report: (Animal name: 'Rex') sound.
+    report: (Dog name: 'Fido') sound.
+    report: (Dog name: 'Fido') shout.
+    report: (Puppy name: 'Bit') sound.
+    report: (Puppy name: 'Bit') shout.
+    report: (Cat name: 'Tom') shout.
+    report: (Cat name: 'Tom') sound.
+    report: (Twice name: 'Two') shout.
+    report: (Twice name: 'Two') describe.
+    report: Maker extends made.
+    report: Chosen new source.
+    report: Words new class.
+    report: Words new method.
+    report: Words new lazy.
+    report: Words new extends.
+    report: Words new with.
+    report: Words new object.
+    report: Words new satisfies.
+    report: (Words of: 'x') class.
+    report: Names new both.
+    report: Names new with.
+  }
+}

@@ -1,0 +1,57 @@
+NewspeakNext
+/// NewspeakNext's numbers (the book's lex.next.number.separator and
+/// lex.next.number.prefix): a `_` between two digits is no part of the
+/// value, in a decimal's integer part, its fraction, its exponent and a
+/// radix number's digits, and `0x`, `0o` and `0b` begin an integer in
+/// base 16, 8 and 2, which a sign may precede. Each line prints a literal
+/// and, where the separator or the prefix only respells a number, whether
+/// it is the number it respells.
+class NewspeakNextNumbers {} {
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      dotted ::= 0.
+    |
+    dotted:: 0x1F.
+    5.
+    transcript
+        show: 1_000 printString;
+        newLine;
+        show: 1_000_000 printString;
+        newLine;
+        show: 16rFF_FF printString;
+        newLine;
+        show: 1_6rF_F printString;
+        newLine;
+        show: (1_6rF_F = 16rFF) printString;
+        newLine;
+        show: 1_000.000_1 printString;
+        newLine;
+        show: (1e1_0 = 1e10) printString;
+        newLine;
+        show: 0x1F printString;
+        newLine;
+        show: 0xFF_FF printString;
+        newLine;
+        show: 0xDEAD_BEEF printString;
+        newLine;
+        show: 0o17 printString;
+        newLine;
+        show: 0b1010 printString;
+        newLine;
+        show: 0b1111_0000 printString;
+        newLine;
+        show: (0x1F = 16r1F) printString;
+        newLine;
+        show: (0o17 = 8r17) printString;
+        newLine;
+        show: (0b1010 = 2r1010) printString;
+        newLine;
+        show: -0x1F printString;
+        newLine;
+        show: (-0x1F + 31) printString;
+        newLine;
+        show: dotted printString;
+        newLine.
+  }
+}
