@@ -55,7 +55,8 @@ struct Target {
 
 /// A code body a frame runs: a method, a class's initializer -- its
 /// header, the factory's parameters, the slots and the initializer
-/// expressions -- a lazy slot's initializer, or a block.
+/// expressions -- a lazy slot's initializer, a declaration's clauses'
+/// receivers, or a block.
 #[derive(Debug, Clone)]
 struct Scope {
     /// Where a frame of the body stands: a block's past its `[`, since a
@@ -298,10 +299,10 @@ impl Collector {
         self.name(name);
     }
 
-    /// A class's initializer, lazy slots, methods and nested classes.
-    /// Neither its name nor its superclass clause is evaluated: the clause
-    /// runs before the instance it would read exists.
+    /// A class's superclass clause, initializer, lazy slots, methods and
+    /// nested classes. Its name is not evaluated.
     fn class(&mut self, class: &ast::ClassDeclaration) {
+        self.clauses(class);
         let instance = &class.instance_side;
         // Only a private slot's name reads the slot itself: any other
         // slot's getter a subclass may override (`r[semantics.slot.accessors]`).
@@ -361,6 +362,61 @@ impl Collector {
             self.class_slots.pop();
         }
         self.class_slots.pop();
+    }
+
+    /// The receivers of a class's superclass clause and its mixin
+    /// applications' clauses, a body of its own: they run in the clause's
+    /// one activation, whose receiver is the enclosing object, and which
+    /// sees no factory parameter (`r[semantics.superclass.clause]`,
+    /// `r[semantics.superclass.parenthesized-receiver]`), so its frame
+    /// stands from the first clause's start to the last one's end. A
+    /// clause's messages and their arguments are left out: they run in
+    /// the initializer, whose frame stands in the header
+    /// (`r[semantics.mixin.clause-order]`).
+    fn clauses(&mut self, class: &ast::ClassDeclaration) {
+        let Some(superclass) = &class.superclass else {
+            return;
+        };
+        let end = class
+            .mixin_applications
+            .last()
+            .map_or(superclass.span.end, |clause| clause.span.end);
+        let span = Span::new(superclass.span.start, end);
+        self.open(span, span, false);
+        for clause in std::iter::once(superclass).chain(&class.mixin_applications) {
+            self.clause_receiver(clause);
+        }
+        self.close();
+    }
+
+    /// A clause's receiver as the send it is: the name sent to the
+    /// implicit receiver a name read, a name after a prefix or after a
+    /// parenthesized expression the send from the clause's start --
+    /// `self Panel`, `outer Module Panel`, `(platform ui) Panel` -- and
+    /// `outer N` over `N`, as elsewhere; the parenthesized expression is
+    /// walked as any expression.
+    fn clause_receiver(&mut self, clause: &ast::SuperclassClause) {
+        let name = clause.name();
+        let send = Span::new(clause.span.start, name.span.end);
+        match &clause.receiver {
+            ast::SuperclassReceiver::Name { prefix: None, name } => self.name(name),
+            ast::SuperclassReceiver::Name {
+                prefix: Some(prefix),
+                name,
+            } => {
+                if let ast::SuperclassPrefix::Outer(enclosing) = prefix {
+                    self.push(
+                        enclosing.span,
+                        Span::new(clause.span.start, enclosing.span.end),
+                    );
+                }
+                self.push(name.span, send);
+            }
+            ast::SuperclassReceiver::Parenthesized { expression, name } => {
+                self.expression(expression);
+                self.push(name.span, send);
+            }
+        }
     }
 
     /// A pattern's parameters, each a read of its argument; its selector
@@ -1041,5 +1097,60 @@ mod tests {
             hovered(text, "printString", 0).as_deref(),
             Some("count printString")
         );
+    }
+
+    /// A superclass clause's and a mixin application clause's receivers
+    /// are hovered as the sends they are, a parenthesized receiver's
+    /// expression as any expression, each in the clauses' one body, whose
+    /// frame has the enclosing object for its receiver and sees no factory
+    /// parameter: the name `count` in the parentheses is the enclosing
+    /// class's, read in the clauses' frame, never the initializer's.
+    // spec: semantics.superclass.parenthesized-receiver
+    // spec: semantics.superclass.clause
+    #[test]
+    fn a_clause_s_receivers_are_hovered_in_the_clause_s_frame() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+              public class Widget count: count extends (platform ui: count) Panel with (self pick: {:each | each}) Trait {} {}
+
+              public class Plain extends outer Module Base with self Mixin {} {}
+            }
+        "};
+        let analysis = crate::analysis::analyze(text);
+        let hovered_at = |needle: &str| {
+            let offset = text.find(needle).expect("the needle") as u32;
+            let found =
+                expression_at(&analysis.expression_index, text, offset).expect("an expression");
+            let source = |span: Span| text[span.start as usize..span.end as usize].to_string();
+            (found.expression, source(found.scope))
+        };
+        let widget_clauses = "(platform ui: count) Panel with (self pick: {:each | each}) Trait";
+        let clause = |expression: &str| (expression.to_string(), widget_clauses.to_string());
+        assert_eq!(hovered_at("platform"), clause("platform"));
+        assert_eq!(hovered_at("ui:"), clause("platform ui: count"));
+        assert_eq!(hovered_at("count)"), clause("count"));
+        assert_eq!(hovered_at("Panel"), clause("(platform ui: count) Panel"));
+        assert_eq!(hovered_at("pick:"), clause("self pick: {:each | each}"));
+        assert_eq!(
+            hovered_at("Trait"),
+            clause("(self pick: {:each | each}) Trait")
+        );
+        assert_eq!(hovered_at("each}").0, "each");
+        let plain_clauses = "outer Module Base with self Mixin".to_string();
+        assert_eq!(
+            hovered_at("Module Base"),
+            ("outer Module".to_string(), plain_clauses.clone())
+        );
+        assert_eq!(
+            hovered_at("Base"),
+            ("outer Module Base".to_string(), plain_clauses.clone())
+        );
+        assert_eq!(
+            hovered_at("Mixin"),
+            ("self Mixin".to_string(), plain_clauses)
+        );
+        // The factory's parameter in its pattern is the initializer's.
+        assert_ne!(hovered_at("count extends").1, widget_clauses);
     }
 }

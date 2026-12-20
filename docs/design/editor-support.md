@@ -1657,11 +1657,10 @@ receiver.
 | `outer N` | `outer N` over `N`, an outer send with its message |
 | the target of an assignment, a slot's, a temporary's or a parameter's name in its declaration | the name, a read of what it declares |
 | a cascade on `self`, `super`, `outer N` or the implicit receiver | nothing: alone, its message would be a self, super or outer send, which reaches members the cascade's ordinary send does not (`r[semantics.send.cascade]`) |
-| `super` or `outer` alone, a literal, a comment, a string, a symbol, a pattern's selector, a class's name, a superclass clause, punctuation | nothing |
+| the name of a superclass or mixin application clause | the clause's receiver send from the clause's start: `Panel` in `extends (platform ui) Panel` is `(platform ui) Panel`, `Base` in `extends outer Module Base` is `outer Module Base`, a name without a prefix the name; a parenthesized receiver's expression as any expression |
+| `super` or `outer` alone, a literal, a comment, a string, a symbol, a pattern's selector, a class's name, punctuation | nothing |
 
-A literal needs no evaluation: the editor shows its value already. A
-superclass clause runs before the instance it would read exists, in no
-frame the debugger stops in.
+A literal needs no evaluation: the editor shows its value already.
 
 **The scope.** An expression means what its text means only in a frame
 that reads its names as the text does. Its scope is the innermost code
@@ -1670,7 +1669,13 @@ slots and the initializer expressions, which see the factory's
 parameters; the factory's pattern and the superclass clause before it
 run in frames of other receivers, the class object and the enclosing
 object, and lie outside), a lazy slot's
-initializer, or a block -- that declares a name the expression reads,
+initializer, a declaration's clauses -- the superclass clause's and the
+mixin application clauses' receivers, from the first clause's start to
+the last one's end, evaluated in one activation whose receiver is the
+enclosing object and which sees no factory parameter
+(`r[semantics.superclass.parenthesized-receiver]`); a clause's messages
+run in the initializer and are not hovered -- or a block -- that
+declares a name the expression reads,
 its own blocks' parameters left out; where it reads no body's name --
 only slots, members, `self` -- the method, initializer or lazy slot it
 stands in, since a frame of another may have another receiver's class.
@@ -1694,8 +1699,8 @@ yet, a guess from the text would evaluate a selector without its
 receiver, or a word in a comment ([debugger.md](debugger.md), "The
 JetBrains plugin"). Tested in `expression_at.rs` (every row of the
 table, the scopes and shadows of a block's parameter, a shadowed
-temporary, a slot and a factory's parameter, a broken source, a chain
-of 20,000 links), `tests/protocol.rs`
+temporary, a slot and a factory's parameter, a clause's receivers, a
+broken source, a chain of 20,000 links), `tests/protocol.rs`
 (`expression_at_answers_the_send_a_selector_belongs_to`) and the
 plugin's `testEvaluateAnswersALocalsValue` (a frame outside the scope,
 in a shadow and in another file shown nothing, and no hint where no
