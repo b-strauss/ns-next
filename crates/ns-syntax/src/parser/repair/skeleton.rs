@@ -565,18 +565,17 @@ impl Skeleton {
     /// there moves no group. The instance side is the last candidate, or
     /// the one before a class side's; the header the candidate before the
     /// instance side; three candidates and no `:`, the first holding no
-    /// parenthesized expression (`no_expression`) or the second a member's
-    /// head (`holds_member_head`), which no header holds, are a header, an
+    /// parenthesized expression (`no_expression`), are a header, an
     /// instance side and a class side that lost its colon; and a lone
     /// candidate, empty or beginning with a slot section's `|` or `||`, is
     /// a header whose instance side is missing, as `parse` reads it.
     ///
     /// The work is one step a token of the extent's level and one a group
     /// jumped, beside the head tests and the level's stops, which `Heads`
-    /// decides once a position, and the group tests (`no_expression`,
-    /// `holds_member_head`), each reading the top level of one of the last
-    /// three candidates once, so that a token is read by at most the tests
-    /// of the class whose candidate holds it: extents of one level are
+    /// decides once a position, and the group test (`no_expression`),
+    /// reading the top level of the third candidate from the end once, so
+    /// that a token is read by at most the test of the class whose
+    /// candidate holds it: extents of one level are
     /// disjoint, each ending at the next member, and an extent that meets a
     /// closer of a deeper or shallower level than its own ends there, so
     /// that no token is walked by two extents and the count adds a bounded
@@ -705,15 +704,12 @@ impl Skeleton {
                 .checked_sub(back)
                 .map(|index| candidates[index].0)
         };
-        // Three candidates and no `:`: a header that holds no expression,
-        // or an instance side that holds a member's head, makes the last a
-        // class side that lost its colon rather than the first a group
-        // before the header.
+        // Three candidates and no `:`: a header that holds no expression
+        // makes the last a class side that lost its colon rather than the
+        // first a group before the header.
         if !any_colon
             && candidates.len() >= 3
-            && (from_end(3).is_some_and(|first| no_expression(heads, closers, first, steps))
-                || from_end(2)
-                    .is_some_and(|second| holds_member_head(heads, closers, second, steps)))
+            && from_end(3).is_some_and(|first| no_expression(heads, closers, first, steps))
         {
             return Some(Skeleton {
                 header: from_end(3),
@@ -735,33 +731,6 @@ impl Skeleton {
             }
         })
     }
-}
-
-/// Whether the group opened at `opener` holds a member's head at its top
-/// level by the side level's token test, which no header holds.
-fn holds_member_head(
-    heads: &mut Heads<'_>,
-    closers: &FreeClosers,
-    opener: usize,
-    steps: &mut usize,
-) -> bool {
-    let Some(closer) = closers.partner(opener) else {
-        return false;
-    };
-    let mut position = opener + 1;
-    while position < closer {
-        *steps += 1;
-        if heads.member_head_at(position, closers, steps) {
-            return true;
-        }
-        match closers.partner(position) {
-            Some(partner) if super::Group::opened_by(heads.kind(position)).is_some() => {
-                position = partner + 1;
-            }
-            _ => position += 1,
-        }
-    }
-    false
 }
 
 /// Whether the group opened at `opener` holds no parenthesized

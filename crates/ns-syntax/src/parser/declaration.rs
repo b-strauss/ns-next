@@ -1511,23 +1511,22 @@ impl<'a> Parser<'a> {
     /// (`Parser::parse_class_head`).
     #[inline(never)]
     fn parse_class_inheritance(&mut self, with_factory: bool) -> Box<ClassInheritance> {
-        let root_body = self.class_body_ahead();
-        if let Some(body) = root_body {
+        let body_ahead = self.class_body_ahead();
+        if let Some(body) = body_ahead {
             self.push_bound(body);
         }
         let inheritance = self.parse_class_inheritance_inner(with_factory);
-        if root_body.is_some() {
-            self.leave_root_head();
+        if body_ahead.is_some() {
+            self.leave_class_head();
         }
         inheritance
     }
 
-    /// In the editor's mode, the end of the module's class's head, read
-    /// with its first group as the end of input: what the head's parse
-    /// left before the group is skipped, with one diagnostic, and the
-    /// bound lifted. A token there that cannot continue the head moves
+    /// In the editor's mode, the end of a class's head, read with its
+    /// first group as the end of input: what the head's parse left before
+    /// the group is skipped, with one diagnostic, and the bound lifted. A token there that cannot continue the head moves
     /// neither the header nor the sides R placed.
-    fn leave_root_head(&mut self) {
+    fn leave_class_head(&mut self) {
         if !self.at_kind(TokenKind::EndOfInput) {
             let token = self.current();
             self.push_refusal(
@@ -1623,13 +1622,13 @@ impl<'a> Parser<'a> {
     /// (`Parser::parse_class_head`).
     #[inline(never)]
     fn parse_next_class_inheritance(&mut self) -> Box<ClassInheritance> {
-        let root_body = self.class_body_ahead();
-        if let Some(body) = root_body {
+        let body_ahead = self.class_body_ahead();
+        if let Some(body) = body_ahead {
             self.push_bound(body);
         }
         let inheritance = self.parse_next_class_inheritance_inner();
-        if root_body.is_some() {
-            self.leave_root_head();
+        if body_ahead.is_some() {
+            self.leave_class_head();
         }
         inheritance
     }

@@ -2956,6 +2956,18 @@ fn a_factory_type_that_lost_a_bracket_closes_it_at_its_angle() {
     }
 }
 
+/// A Newspeak3 header's slot with an initializer, `| y = 2. |`, after a
+/// clause that lost its keyword, `S (1)`, leaves the method after the
+/// header on the instance side: the argument, the header and the instance
+/// side are three groups without a `:`, and the header holds an
+/// expression, so no class side that lost its colon is read.
+// spec: syntax.class-declaration
+#[test]
+fn a_header_slots_initializer_leaves_the_method_on_the_instance_side() {
+    let source = "class A = S (1) ( | y = 2. | ) ( m = ( ^y ) )";
+    assert_eq!(members_named(source), ["/A", "/A>>m"], "{source}");
+}
+
 /// A module whose first token, a name, stands before a class declaration
 /// -- `class class A`, `public class A` -- begins with its language id, as
 /// the parser reads it: the pass places the class after it and every

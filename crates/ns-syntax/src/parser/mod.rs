@@ -594,8 +594,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The kind of the token at `index`, the parser's, as written where
-    /// the innermost bound stands on it: the module's class's head asks
-    /// whether its header's opener follows, which its bound stands on.
+    /// the innermost bound stands on it: a class's head asks whether its
+    /// header's opener follows, which its bound stands on.
     pub(super) fn kind_beyond_bound(&self, index: usize) -> TokenKind {
         let kind = self.kind_at(index);
         if kind != TokenKind::EndOfInput {
@@ -1780,15 +1780,6 @@ pub(crate) fn reserved_words(dialect: Dialect) -> &'static [&'static str] {
 /// `return` is reserved as a name alone.
 pub(super) const SELECTOR_ROLE: &str = "be a message selector";
 
-/// Whether a token of this kind is an `id` (§4.2). §4.1 reserves only its six
-/// words, and the grammar is a PEG with no separate scanner, so `class`,
-/// `public`, `protected` and `private` are ids like any other: the
-/// productions that start with one (`classToken`, `accessModifier`) try it
-/// first, and wherever the grammar takes an `identifier` -- a name declared,
-/// read, written or sent -- it is a name. The lexer gives the four words
-/// tokens of their own only so the declarations can find them; this is the
-/// one place that says they are names too (`docs/design/frontend.md`, "Words
-/// that are not reserved").
 /// Whether the tokens from a position on, `kind_at` answering the kind at
 /// each offset from it, open a `toplevelClass`: a category, or `class` and
 /// the class's name, an access modifier before it included -- which makes
@@ -1803,6 +1794,15 @@ pub(super) fn toplevel_class_starts(kind_at: impl Fn(usize) -> TokenKind) -> boo
     kind_at(class_offset) == TokenKind::Class && is_name(kind_at(class_offset + 1))
 }
 
+/// Whether a token of this kind is an `id` (§4.2). §4.1 reserves only its six
+/// words, and the grammar is a PEG with no separate scanner, so `class`,
+/// `public`, `protected` and `private` are ids like any other: the
+/// productions that start with one (`classToken`, `accessModifier`) try it
+/// first, and wherever the grammar takes an `identifier` -- a name declared,
+/// read, written or sent -- it is a name. The lexer gives the four words
+/// tokens of their own only so the declarations can find them; this is the
+/// one place that says they are names too (`docs/design/frontend.md`, "Words
+/// that are not reserved").
 pub(super) fn is_name(kind: TokenKind) -> bool {
     matches!(
         kind,

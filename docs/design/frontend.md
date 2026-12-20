@@ -1326,8 +1326,10 @@ with the minimal repair below is no defect as such.
    its name that deletes or inserts no bracket, which reaches what it
    reaches on the top-level class's, since the parser skips a stray
    token before each class's groups (`Parser::class_side_ahead`) -- a
-   `.` inserted in its head ending it, as a body-less declaration's,
-   reaches the whole class; the header's slots for a
+   `.` inserted anywhere in the class outside its members, its head, its
+   header or between its members, reaches the whole class, though only
+   one in its head ends it, as a body-less declaration's; the header's
+   slots for a
    damage to the top-level class's head, clause or header; a side's
    members for a damage to its opener, or to the class side's `:`; and,
    where `D` leaves a group open
@@ -1444,10 +1446,13 @@ inside a member are the parser's.
   closer and closes before the `>`, in a member's head and in a class's
   head up to its factory's pattern's end alike; and NewspeakNext's body
   opener after a whole type at a member level, `<{:A | B} {`, ends the
-  type with a synthetic `>`. A closer of a group around an interpolation the text
-  never ends ends the interpolation first. A backward scan before the pass counts, for each position, the
-  closers after it that close a group opened before it
-  (`free_closers.rs`): `missing` -- the groups open that the text never
+  type with a synthetic `>`. A Newspeak3 head whose type lost its `>` is
+  not repaired: `class A < Integer = (` is a valid binary factory pattern
+  in its own right, so a synthetic `>` would guess between two readings.
+  A closer of a group around an interpolation the text never ends ends
+  the interpolation first. A backward scan before the pass counts, for
+  each position, the closers after it that close a group opened before
+  it (`free_closers.rs`): `missing` -- the groups open that the text never
   closes -- decides every closing R does, so that a head inside a group
   the text closes later stays a statement.
 - *Closers* (rule 1). A closer of no open group is dropped at a side's or
@@ -1505,8 +1510,10 @@ inside a member are the parser's.
   stray token in the head moves no group. The last candidate is the
   instance side, or the class side where a `:` came before it; the one
   before the instance side the header; three without a `:`, the first
-  holding no parenthesized expression or the second a member's head, a
-  header, an instance side and a class side that lost its colon. Where
+  holding no parenthesized expression, a header, an instance side and a
+  class side that lost its colon. A class side that lost its colon is
+  not recognised otherwise: its three groups are read as a group before
+  the header, the header and the instance side. Where
   the extent does not close, the head is read token by token by its
   reader, as below; where the pass closes a group otherwise than the
   text pairs it -- a synthetic closer, a closer of another group, but
@@ -1522,7 +1529,7 @@ inside a member are the parser's.
   and wrapped as a class nested in another, places the class's groups
   alike, a text that either reading reads token by token, or whose
   nested skeleton the pass forgot, left out; it runs over every text in
-  the nextest profile `release-checks` (794,099 texts, 438,236 compared)
+  the nextest profile `release-checks` (794,099 texts, 437,768 compared)
   and over every 256th in the default profile.
   A class's head has one reader, `ClassReader`, which a class's
   skeleton, the pass at a member level and a code group's class take:
@@ -1584,6 +1591,15 @@ it.
   `unexpected `]`: it closes no open group`. A zero-width closer R wrote
   for a group the parser closed already is passed silently, and a real
   closer of the group's kind ends a group R's zero-width closer bounds.
+- *A class's groups.* Each class declaration is read with the groups R
+  placed for it (`ClassGroups`, R's `PlacedClass`, looked up by the
+  index of its `class`; none for an object literal): what its head's
+  parse leaves before its header is skipped with one diagnostic, as is
+  what stands between the header and the instance side, and what stands
+  between the instance side and the class side but its `:`, which is
+  taken as written, with one refusal, where R placed a class side that
+  lost it (`Parser::class_body_ahead`, `class_side_ahead`,
+  `class_class_side_ahead`).
 - *Off in this mode*: rule 1's statement re-look below, its speculative
   member parses, its memo and its budget, and a skip stopping at a member
   start that is no placed member's first token.
