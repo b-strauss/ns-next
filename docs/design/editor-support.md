@@ -394,7 +394,14 @@ part (c) of the editor's recovery).
   region are counted afresh (`ns_syntax::attach_read_members_comments`),
   so that the module holds what `attach_comments_for_editor` would
   attach to the whole of it. Its tokens and comments are the new text's
-  lexer's, its diagnostics the lexer's, then each region's.
+  lexer's, its diagnostics the lexer's, then each region's. A region's
+  read ends at an end of input that is no end of the text, where R
+  closes every group the region left open, each with a diagnostic; where
+  the member loop skips the run those groups stand in, its one
+  diagnostic covers them and R's go with the closers
+  (`docs/design/frontend.md`, "The parser's local repair"), so that an
+  unbalanced bracket typed into a member shows one error, as the whole
+  module's read does, not one per bracket.
 - *Every fallback.* The answer is `parse_for_editor`'s where there is no
   kept version (a document opened or read from disk with errors, and
   changed into no accepted text since), where the language id's dialect

@@ -2565,10 +2565,25 @@ impl<'a> Parser<'a> {
         let token = self.current();
         self.push_refusal(token.span, message, rule);
         loop {
-            self.bump();
+            self.pass_skipped_token(rule);
             if self.at_kind(TokenKind::EndOfInput) || self.placed_member_end().is_some() {
                 break;
             }
+        }
+    }
+
+    /// Passes one token of a run skipped with one diagnostic. A zero-width
+    /// closer R wrote there closes a group the run opened, which the run's
+    /// diagnostic already reports: it is passed as a skipped closer, so
+    /// that R's diagnostic for it is dropped (`repaired_read`), and a run
+    /// whose groups R closed at the end of input -- a region's read, whose
+    /// end is no end of the text -- shows one error, not one per group.
+    fn pass_skipped_token(&mut self, rule: &'static str) {
+        let token = self.current();
+        if super::is_group_closer(token.kind) && token.span.start == token.span.end {
+            self.skip_stray_closer(rule);
+        } else {
+            self.bump();
         }
     }
 
@@ -2590,7 +2605,7 @@ impl<'a> Parser<'a> {
         let token = self.current();
         self.push_refusal(token.span, message, rule);
         while !self.at_kind(TokenKind::EndOfInput) {
-            self.bump();
+            self.pass_skipped_token(rule);
         }
     }
 

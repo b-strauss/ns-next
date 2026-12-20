@@ -1164,6 +1164,7 @@ them.
   are the lexer's, then R's and the parser's merged by start offset, R's
   first at one offset; a closer R wrote that the parser passed as one it
   had closed already, or that a real closer of the group's kind ended,
+  or that lies in a run the parser skipped with one diagnostic,
   takes its diagnostic with it, and where R and the parser report nothing
   for a refused source the refusals of the parser's plain read, read to
   the end this once, are added, so that the source still has an error
@@ -1296,7 +1297,7 @@ position, the first the one whose token comes first. `parse_for_editor`
 answers the lexer's diagnostics, then the repair pass's and the
 parser's merged by their start offsets -- the repair pass's first at
 one offset, and none for a closer of R's the parser passed by because
-it closed that group itself -- the conditions of a source that fails to
+it closed that group itself or skipped it in a run it reported once -- the conditions of a source that fails to
 derive among them, since an editor shows each where it stands; where
 neither the repair pass nor the parser reports one on a refused text,
 `parse`'s plain refusals are added, so that a refused text never comes
@@ -1584,7 +1585,11 @@ it.
   token ending its reach so standing (`push_bound`, the token's kind
   replaced by `EndOfInput` for the one call); what a member's parse leaves
   before its bound is skipped with one diagnostic, and a token at a
-  side's level that starts no placed member likewise, up to the next.
+  side's level that starts no placed member likewise, up to the next;
+  a zero-width closer R wrote in such a run is passed as a skipped one,
+  so that R's diagnostic for it goes with it and the run shows one
+  error, not one per group it left open
+  (`Parser::pass_skipped_token`).
 - *Closers.* The parser keeps the closers its open groups expect
   (`open_closers`). A production expecting its closer that meets a bound,
   the end of input or a closer an enclosing group expects inserts a

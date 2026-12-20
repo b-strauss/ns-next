@@ -465,3 +465,56 @@ fn a_line_break_of_the_same_length_moved_keeps_no_stale_column() {
         }
     }
 }
+
+/// An unbalanced `[` typed back into a member, which the member loop skips
+/// as one run: R closes each bracket at the end of the region's read, which
+/// is no end of the text, and the run's one error covers them, so the
+/// answer read from the history shows that one error, as the whole
+/// module's read does, however deep the brackets nest.
+// spec: syntax.next.class-body
+// spec: syntax.instance-side
+#[test]
+fn an_unbalanced_bracket_typed_back_reports_no_flood_of_errors() {
+    let errors = |diagnostics: &[ns_syntax::Diagnostic]| -> Vec<&'static str> {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == ns_syntax::Severity::Error)
+            .map(|diagnostic| diagnostic.rule)
+            .collect()
+    };
+    // The kept text, and the text typed with the brackets between the
+    // two halves, and the rule of the one error.
+    let cases = [
+        (
+            "NewspeakNext class A {} { method a { return 1. } }",
+            (
+                "NewspeakNext class A {} { method a { return 1. } method m -> <",
+                " }",
+            ),
+            "syntax.next.class-body",
+        ),
+        (
+            "class A = () ( a = ( ^1 ) )",
+            ("class A = () ( a = ( ^1 ) m <", " = ( ^1 ) )"),
+            "syntax.instance-side",
+        ),
+    ];
+    for (kept_text, (before, after), rule) in cases {
+        let (accepted, answered) = parse_with_history(None, kept_text);
+        assert_eq!(answered, Answered::Accepted, "the kept text");
+        for depth in [1, 4, 32] {
+            let text = format!("{before}{}{after}", "[".repeat(depth));
+            let mut kept = AcceptedVersion::copied_from(kept_text, &accepted);
+            let (parse, answered) = parse_with_history(Some(&mut kept), &text);
+            assert_eq!(answered, Answered::FromLastAccepted, "{text:?}");
+            let whole = errors(&ns_syntax::parse_for_editor(&text).diagnostics);
+            assert_eq!(whole, [rule], "{text:?} read whole");
+            assert_eq!(
+                errors(&parse.diagnostics),
+                whole,
+                "{text:?} read from the history"
+            );
+            kept.give_back(parse.module);
+        }
+    }
+}
