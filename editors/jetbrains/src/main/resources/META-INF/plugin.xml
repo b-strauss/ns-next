@@ -82,6 +82,9 @@
                                implementationClass="io.github.bstrauss.newspeak.parser.NewspeakParserDefinition"/>
         <lang.syntaxHighlighterFactory language="Newspeak"
                                        implementationClass="io.github.bstrauss.newspeak.highlighting.NewspeakSyntaxHighlighterFactory"/>
+        <!-- The incremental highlighter, relexing the whole text when an edit changes its dialect. -->
+        <editorHighlighterProvider filetype="Newspeak"
+                                   implementationClass="io.github.bstrauss.newspeak.highlighting.NewspeakEditorHighlighterProvider"/>
         <platform.backend.documentation.inlineDocumentationProvider
                 implementation="io.github.bstrauss.newspeak.editor.NewspeakInlineDocumentationProvider"/>
         <colorSettingsPage implementation="io.github.bstrauss.newspeak.highlighting.NewspeakColorSettingsPage"/>

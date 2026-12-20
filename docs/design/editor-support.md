@@ -2017,7 +2017,14 @@ Components:
   every interpolation and stops it only at a token whose interpolations
   the edit left as they were; a start in such a state, which the editor
   asks only where no token in state 0 stands before the offset, lexes the
-  buffer from its start to the offset to find them again. A `///` comment is one token per
+  buffer from its start to the offset to find them again. No state holds
+  the dialect: the platform's highlighter stores no lexer state but
+  whether a token may be restarted at, so an edit of the language id
+  would stop its relex at the line break after it and leave the rest in
+  the old dialect's tokens. The editor's highlighter,
+  `NewspeakEditorHighlighter` (an `editorHighlighterProvider`), relexes
+  the whole text when an edit changes the dialect the text's start
+  decides, and otherwise as the platform does. A `///` comment is one token per
   line, of its own type `LINE_COMMENT`: this lexer -- the parser's, the
   PSI's, the TODO search's -- mirrors the Rust lexer token for token, which
   the lexer comparison holds, so it merges nothing and leaves blocks to the
@@ -2853,7 +2860,10 @@ The server's own tests are described under its section, above ("Testing").
   entries and marks one whose file is gone;
 - restart (`LexerRestartTest`) — lexing from any token boundary answers the
   same tokens, the platform test framework's standard check, inside
-  interpolations too;
+  interpolations too, and an edit of the first line between the dialects,
+  relexed as the platform relexes incrementally but wholly where the
+  dialect changes, answers a full lex's tokens, which the editor's own
+  highlighter does too (`NewspeakEditorHighlighterTest`);
 - the highlighting lexer (`NewspeakHighlightingLexerTest`) — which `///`
   lines merge into a doc comment (a block of two and of three, at the
   text's start and end, and not a single line, a block split by a blank
