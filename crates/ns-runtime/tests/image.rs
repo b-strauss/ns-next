@@ -12369,6 +12369,59 @@ fn a_parenthesized_receiver_is_not_evaluated_again_by_a_load() {
     assert_eq!(count(&mut loaded.interpreter, &reloaded), Some(2));
 }
 
+/// A block a mixin clause's receiver creates keeps that clause's frame, its
+/// home, so a program can carry it into an image: a frame standing in a
+/// `<:` clause, of the declaring class, written by code id and loaded,
+/// its body checked to be a clause of a declaration nested in the frame's
+/// class -- Kept's mixin clause -- and its kind a clause's.
+// spec: image.verify.frames
+// spec: semantics.superclass.parenthesized-receiver
+#[test]
+fn a_frame_standing_in_a_mixin_clause_round_trips() {
+    let source = indoc! {"
+        NewspeakNext
+        class Keeping usingPlatform: platform {
+          |
+            public kept ::= nil.
+          |
+        } {
+          public class Base {} {}
+
+          public class Trait {} {}
+
+          public class Kept extends Base with (keep: {return 7}) Trait {} {}
+
+          public method keep: block {
+            kept:: block.
+            return self.
+          }
+        }
+    "};
+    let (mut interpreter, class, _platform, root) = instantiated_world(source);
+    expect_ok(interpreter.send(&root, Symbol::intern("Kept"), &[]), "Kept");
+    let block = expect_ok(interpreter.send(&root, Symbol::intern("kept"), &[]), "kept");
+    let bytes = snapshot_world(&mut interpreter, &class, &[root, block]);
+    let mut loaded = image::load(&bytes).expect("load");
+    let (reloaded, block) = match loaded.roots.as_slice() {
+        [root, block] => (root.clone(), block.clone()),
+        _ => panic!("expected the snapshotted root and the block"),
+    };
+    loaded.interpreter.enter(|mutator| {
+        let heap = mutator.heap();
+        let home = heap
+            .closure_home(object(mutator.fetch(&block)))
+            .expect("the block's home, the clause's frame");
+        let FrameKind::SuperclassClause(frame_class) = heap.frame_kind(home) else {
+            panic!("the block's home is a clause's frame")
+        };
+        let root_class = heap.object_class(object(mutator.fetch(&reloaded)));
+        assert!(
+            frame_class.same(root_class),
+            "the clause ran in the declaring class"
+        );
+    });
+}
+
 /// The clause's *receiver* side of the same shape: a mixin-table row that
 /// declares a superclass clause, in an image carrying no compiled code for
 /// it, would panic when the first nested-class access pushes the clause's
@@ -12442,6 +12495,27 @@ fn the_superclass_clause_frame_kind_decodes() {
             FrameKind::SuperclassClause(_)
         ));
     });
+}
+
+/// A clause's frame names the class it ran in, the declaring class, and not
+/// which clause body of the declarations nested there it runs, so it is
+/// never named by declaration: the decoder refuses one so named, even on a
+/// shipped class, rather than hand it a body it never ran.
+// spec: image.verify.frames
+#[test]
+fn a_clause_frame_named_by_declaration_is_refused() {
+    let mut writer = one_frame_prefix();
+    writer.write_u8(FRAME_SUPERCLASS_CLAUSE);
+    writer.write_shipped(OBJECT_NAME);
+    writer.write_u8(FRAME_BODY_DECLARED);
+    frame_tail(&mut writer, 0, 0);
+    writer.write_u32(0); // no roots
+    let bytes = writer.into_bytes();
+    let mut fixture = GraphFixture::new();
+    assert_eq!(
+        fixture.decode_error(&bytes),
+        decode::DecodeError::DeclaredBodyNotShipped
+    );
 }
 
 // ---------------------------------------------------------------------------

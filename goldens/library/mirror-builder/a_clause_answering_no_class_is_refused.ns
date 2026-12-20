@@ -1,6 +1,7 @@
 /// A new superclass clause that answers something other than a class is
 /// refused, naming what it answered, and nothing is installed: so is a
-/// `<:` clause whose receiver answers no class.
+/// `<:` clause whose receiver answers no class, the refusal naming the
+/// clause by its position, since each clause answers on its own.
 class AClauseAnsweringNoClassIsRefused = Object new () (
   class Holder = Object new () (
     public class Base = Object new () (

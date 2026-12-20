@@ -3805,13 +3805,17 @@ pub(crate) enum DeclaredKind<'gc> {
     /// A factory's body, derived from the class it runs on, whatever
     /// declared it.
     Factory(ClassReference<'gc>),
-    SuperclassClause(ClassReference<'gc>),
 }
 
 impl<'gc> DeclaredKind<'gc> {
     /// `kind`'s, with `current_class` for a method; `None` for a closure or
     /// a top-level frame, and a method frame with no current class, none of
-    /// which a declaration names.
+    /// which a declaration names -- nor a clause's frame: its kind names the
+    /// class it ran in, the declaring class, and not which of the clause
+    /// bodies of the declarations nested there it runs, so naming one by
+    /// declaration would hand the frame a body it never ran. The encoder
+    /// refuses a frame of a shipped clause, whose body no code table
+    /// carries.
     pub(crate) fn of_kind(
         kind: &FrameKind<'gc>,
         current_class: Option<ClassReference<'gc>>,
@@ -3820,8 +3824,9 @@ impl<'gc> DeclaredKind<'gc> {
             FrameKind::Method(method) => DeclaredKind::Method(current_class?, method.selector),
             FrameKind::Initializer(class, body) => DeclaredKind::Initializer(*class, *body),
             FrameKind::Factory(class) => DeclaredKind::Factory(*class),
-            FrameKind::SuperclassClause(class) => DeclaredKind::SuperclassClause(*class),
-            FrameKind::Closure(_) | FrameKind::TopLevel => return None,
+            FrameKind::SuperclassClause(_) | FrameKind::Closure(_) | FrameKind::TopLevel => {
+                return None;
+            }
         })
     }
 
@@ -3833,9 +3838,7 @@ impl<'gc> DeclaredKind<'gc> {
     fn declaration(&self, heap: &Heap<'gc>) -> Option<Rc<crate::mixin::Mixin>> {
         match self {
             DeclaredKind::Initializer(class, body) => heap.initializer_mixin(*class, *body),
-            DeclaredKind::Method(class, _)
-            | DeclaredKind::Factory(class)
-            | DeclaredKind::SuperclassClause(class) => heap
+            DeclaredKind::Method(class, _) | DeclaredKind::Factory(class) => heap
                 .class_application(*class)
                 .map(|application| application.mixin.clone()),
         }
@@ -3886,9 +3889,6 @@ pub(crate) fn declared_body<'gc>(
         DeclaredKind::Initializer(_, body) => declared
             .declaration(heap)
             .and_then(|mixin| body.code_of(&mixin)),
-        DeclaredKind::SuperclassClause(_) => declared
-            .declaration(heap)
-            .and_then(|mixin| mixin.clause_codes.first().cloned()),
     };
     found.ok_or(DecodeError::FrameCodeMismatch)
 }

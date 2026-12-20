@@ -222,7 +222,14 @@ impl<'gc> Mutator<'gc> {
         let superclass = superclass_of(elements[0])?;
         let mut applied = Vec::with_capacity(elements.len() - 1);
         for (index, element) in elements[1..].iter().enumerate() {
-            class_of(*element)?;
+            // Each clause answered on its own, so its own refusal names it.
+            class_of(*element).map_err(|_| {
+                format!(
+                    "mixin clause {} of {name} answered {}, which is no class",
+                    index + 1,
+                    self.heap.describe(*element)
+                )
+            })?;
             applied.push((index, *element));
         }
         Ok((superclass, applied))

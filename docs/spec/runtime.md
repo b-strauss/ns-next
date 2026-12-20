@@ -518,7 +518,8 @@ the accessor evaluates them. A declaration whose clauses' text is
 unchanged evaluates none of them again. A clause that signals ends the
 install with what it signals, changing nothing. If an answer is no
 class, signal `the superclass clause of Inner answered 3, which is no
-class`; if its
+class`, or for a `<:` clause `mixin clause 1 of Inner answered 3, which
+is no class`, the clause numbered from 1 in source order; if its
 superclass is a metaclass, signal `the superclass clause of Inner
 answered the class Base class, a metaclass, which no class may inherit
 from`; if it

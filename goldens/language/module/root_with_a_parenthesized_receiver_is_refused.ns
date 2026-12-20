@@ -1,0 +1,14 @@
+NewspeakNext
+/// A module's root class has no enclosing object, so an expression in
+/// parentheses before a clause's name has nothing to be evaluated in, as
+/// newspeak-spec.pdf 6.1 says of every clause outside an enclosing class:
+/// the root rule refuses it as every other root clause but its forms, a
+/// resolve error, before anything runs, and the error says why
+/// (`r[semantics.superclass.parenthesized-receiver]`).
+class RootWithAParenthesizedReceiver extends (self kind) Base {} {
+  public method main: platform args: arguments {
+    platform transcript
+        show: 'unreachable';
+        newLine.
+  }
+}

@@ -1028,10 +1028,15 @@ with the bytes after it as a body (`RETIRED_OBJECT_BODIES` is 4, 5, 9 and
 `FRAME_BODY_CODE` (1) and its `u32` code id; a body of a shipped declaration
 is `FRAME_BODY_DECLARED` (2), found through the frame's kind in the
 declaration of the class it resolves through -- a method by selector in the
-current class's mixin, the initializer body the kind names and the
-first clause body in the mixin of the kind's class (for an initializer,
-`Heap::initializer_mixin`: a body-less declaration's for its class object),
-and a factory's body on the kind's class's metaclass. A program's body is named by code id rather than
+current class's mixin, the initializer body the kind names (for an
+initializer, `Heap::initializer_mixin`: a body-less declaration's for its
+class object), and a factory's body on the kind's class's metaclass. A
+clause's frame is never named by declaration: its kind names the class it
+ran in, the declaring class, not which of the clause bodies of the
+declarations nested there it runs, so the encoder writes it by code id and
+refuses one running a shipped clause, whose body no code table carries, and
+the decoder refuses a clause frame named by declaration
+(`DeclaredKind::of_kind`; `a_clause_frame_named_by_declaration_is_refused`). A program's body is named by code id rather than
 found through its class, because after an edit the class's current version
 carries another body and the frame runs the old one, whose code is in the
 code table too ("Edited programs in the image" below). A shipped body is

@@ -263,6 +263,38 @@ fn a_closer_that_closes_nothing_is_dropped() {
     assert_eq!(repaired.diagnostics[0].rule, "syntax.compilation-unit");
 }
 
+/// A closer that closes nothing in the module's class's head, before a
+/// NewspeakNext clause's receiver in parentheses, leaves the header and the
+/// instance side after it as they are: the parenthesized group is the
+/// clause's, as the class's head reads it, and no header lost its opener.
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_dropped_closer_before_a_parenthesized_receiver_keeps_the_header() {
+    let source = indoc! {"
+        NewspeakNext
+        class R extends } (self kind) Base {} {
+          public method main { }
+        }
+    "};
+    let (tokens, diagnostics) = repaired(source);
+    assert_eq!(
+        tokens,
+        "NewspeakNext class R extends ( self kind ) Base { } { public method main { } }"
+    );
+    assert_eq!(diagnostics, ["unexpected `}`: it closes no open group"]);
+    let (_, result) = run(source);
+    let kinds: Vec<PlacedKind> = result.placed.iter().map(|placed| placed.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            PlacedKind::Header,
+            PlacedKind::InstanceSide,
+            PlacedKind::Member,
+            PlacedKind::Body
+        ]
+    );
+}
+
 /// A closer inside a member closes its group, the code groups above it
 /// left open, and a closer of no open group inside a member is kept: both
 /// are the parser's to repair, and the method's body ends at its own

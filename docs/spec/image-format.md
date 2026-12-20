@@ -681,7 +681,10 @@ r[image.verify.frames]
       - a top-level frame names none;
       - a factory frame names its body by declaration, the factory its
         class derives;
-      - a closure frame names a body of the code table;
+      - a closure frame and a superclass clause frame name a body of the
+        code table, since a clause frame's kind names the class it ran
+        in and not which clause body of the declarations nested there it
+        runs, so an image carries no frame of a shipped clause;
       - every other kind names a body of the code table, or names it by
         declaration when it is a shipped declaration's body.
     - Its body is one its kind runs: a method frame's is a method body of

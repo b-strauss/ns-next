@@ -1494,8 +1494,13 @@ impl Pass<'_> {
                     |pass: &Self, position: usize| pass.free_closers.next_opener(position);
                 let mut next = next_opener(self, index + 1);
                 // Type parameters and arguments in the head, `A[K]`, are
-                // neither of the two groups.
-                while self.kind(next) == TokenKind::LeftBracket
+                // neither of the two groups, nor is a NewspeakNext clause's
+                // receiver or argument in parentheses, `extends (e) Base`,
+                // which the class's head reads as the clause's, never as a
+                // body.
+                while (self.kind(next) == TokenKind::LeftBracket
+                    || (self.dialect() == Dialect::NewspeakNext
+                        && self.kind(next) == TokenKind::LeftParenthesis))
                     && let Some(closer) = self.free_closers.partner(next)
                 {
                     self.steps += 1;
