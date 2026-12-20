@@ -1207,7 +1207,7 @@ nests no deeper than its module lets it
 its stack per level is `parse_for_editor`'s, and its work is counted
 with the editor's: `editor_work_per_token_stays_below_the_bound` holds
 the region of each text's instance side to `REGION_STEPS_PER_TOKEN`
-(16): at most 7.50 steps per token on a shape and 8.00 over every
+(16): at most 7.50 steps per token on a shape and 8.33 over every
 deletion, the corpus's `CommitTest.ns` without the `.` ending its one
 lazy slot, whose first read meets the failure at the region's last token
 and so reads all of it before R and the parser read it again. Each pass
@@ -1322,9 +1322,14 @@ with the minimal repair below is no defect as such.
    damage hits the top-level class's skeleton, or what stands before the
    class -- its language id included, a damage to which reaches every
    member -- or after it. The reach is the damaged member and every
-   member inside it; the header's slots for a damage to the top-level
-   class's head, clause or header; a side's members for a damage to its
-   opener, or to the class side's `:`; and, where `D` leaves a group open
+   member inside it, but for a deletion of a token other than a bracket
+   from a nested class's skeleton past its name, which reaches what it
+   reaches on the top-level class's (an insertion there reaches the whole
+   class: the parser skips a stray token before a side for the module's
+   class only, `Parser::root_side_ahead`); the header's slots for a
+   damage to the top-level class's head, clause or header; a side's
+   members for a damage to its opener, or to the class side's `:`; and,
+   where `D` leaves a group open
    that `M` closes, the members after the damage in its side up to the
    first certain head where the innermost such group lies in a method or
    a lazy slot, every member after the damage otherwise; where `D` closes
@@ -1382,7 +1387,7 @@ finds an error, counted by the entry's own `editor_read` -- over every
 single deletion of a closer or a `.` in every module of
 the goldens and the corpus and over the adversarial shapes on which
 `the_pass_is_linear` holds R's own steps, 130,160 texts: at most 7.50
-steps per token on a shape and 6.92 on a deletion, below
+steps per token on a shape and 7.21 on a deletion, below
 `EDITOR_STEPS_PER_TOKEN`, the measured maximum rounded up to a power of
 two. It takes a minute without debug assertions, so it runs in the
 nextest profile `release-checks` (`.config/nextest.toml`), which
@@ -1475,15 +1480,49 @@ inside a member are the parser's.
   begins -- a literal, a setter keyword, a `^` but before a return type
   and its `=`, NewspeakNext's `return` -- gets a synthetic body opener. A
   lazy slot's prefix and `::=` end a lazy slot that lost its `.`.
-- *The skeleton* (rule 3, §6). A class's head has one reader,
-  `ClassReader`, which the walk that finds the module's class's groups,
-  the pass at a member level and a code group's class take: each hands
-  it the head's tokens and groups as it passes them -- a closer the pass
-  drops none, a group the text never closes where rule 1 closes it --
-  and asks it at a body bracket's opener, so that it reads a head as its
-  consumer sees it; a head's parts are decided once
-  (`Heads::class_head`), and the pass reads the module's class's head
-  only where the walk found no groups. A header's opener is the first
+- *The skeleton* (rule 3, §6). The module's class and a class nested in
+  a side take one rule (`Skeleton::count`): where the text closes the
+  class's extent, its groups are counted from the extent's end. The
+  extent runs from the class's name over its level, each group jumped to
+  its partner, to the level's end -- the end of input, or the closer of
+  the side the class stands in -- or to where the next member begins: a
+  class's head, a member's head once a group of the skeleton was read, a
+  method's body past the instance side, a `.` in a named class's head
+  before the skeleton, as a body-less declaration's; tokens of no member
+  after the last candidate up to the level's end describe no skeleton.
+  It closes where the rest of the level reaches the level's end too,
+  every group in it has its partner, no closer of the level stands in
+  it, no group around a nested class is left open, and no bracket from
+  the name on shifts the pairs around it -- an opener the text never
+  closes, a closer no opener takes (`FreeClosers`). The class's reader
+  classifies the head's groups up to the first candidate for the
+  skeleton; from there every group of the body bracket is one, so that a
+  stray token in the head moves no group. The last candidate is the
+  instance side, or the class side where a `:` came before it; the one
+  before the instance side the header; three without a `:`, the first
+  holding no parenthesized expression or the second a member's head, a
+  header, an instance side and a class side that lost its colon. Where
+  the extent does not close, the head is read token by token by its
+  reader, as below; where the pass closes a group otherwise than the
+  text pairs it -- a synthetic closer, a closer of another group -- the
+  skeletons of the classes nested in a side still open are forgotten and
+  read on by the pending state, the module's class's kept, since its
+  groups are the module level's (`Pass::pop`). `repair/tests.rs`'s
+  `a_nested_class_is_placed_as_the_modules_class` holds the rule: each
+  text of the goldens, the corpus, their deletions outside the instance
+  side's members and the generated programs, read as the module's class
+  and wrapped as a class nested in another, places the class's groups
+  alike, a text that either reading reads token by token, or whose
+  nested skeleton the pass forgot, left out; it runs over every text in
+  the nextest profile `release-checks` (794,099 texts, 437,615 compared)
+  and over every 256th in the default profile.
+  A class's head has one reader, `ClassReader`, which a class's
+  skeleton, the pass at a member level and a code group's class take:
+  each hands it the head's tokens and groups as it passes them -- a
+  closer the pass drops none, a group the text never closes where rule 1
+  closes it -- and asks it at a body bracket's opener, so that it reads a
+  head as its consumer sees it; a head's parts are decided once
+  (`Heads::class_head`). A header's opener is the first
   opener of the body bracket after the class head outside every group
   opened since `class`, none inside its factory's pattern, where clause
   included; in its superclass clause a `<` where an operand is expected
@@ -1497,9 +1536,7 @@ inside a member are the parser's.
   read as a class's, and every other group is the header: on refused
   text a stray token before it leaves it the header. Newspeak3's group
   right after the class's `=` is its header but where a binary factory's
-  `=` came first and a third group follows. The module's class's groups
-  are found by one walk over the module's level before the pass, counted
-  from the header on. After the header's
+  `=` came first and a third group follows. After the header's
   closer comes the instance side; after a side's, a class side's `:` and
   opener, the end of input, or for a nested class the enclosing side's
   closer or a member's head. A `:` and an

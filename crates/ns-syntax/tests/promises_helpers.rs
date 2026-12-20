@@ -115,8 +115,13 @@ fn the_reach_of_a_damage_is_the_damaged_member_and_what_the_damage_leaves_open()
     let header = "class A = () ( a = ( ^0 ) class G = Object () ( g = ( ^1 ) ) d = ( ^3 ) )";
     assert_eq!(
         members_outside_reach(header, deleted(gap_of(header, "Object", 0))),
-        members(&[("/A instance", "method a"), ("/A instance", "method d")]),
-        "a token of G's superclass clause deleted"
+        members(&[
+            ("/A instance", "method a"),
+            ("/A instance", "class G"),
+            ("/A/G instance", "method g"),
+            ("/A instance", "method d"),
+        ]),
+        "a token of G's superclass clause deleted: G's extent closes, so its skeleton places its groups"
     );
 
     let slots = "class A = ( | x = 1. | ) ( m = ( ^1 ) ) : ( k = ( ^3 ) )";

@@ -222,14 +222,55 @@ fn reach_of(tokens: &[Token], module: &Module, entries: &[Entry], edit: Edit) ->
     }
     match innermost(&holds) {
         Some(damaged) => {
-            for (index, entry) in entries.iter().enumerate() {
-                if within(entry, &entries[damaged]) {
-                    reach[index] = true;
+            // A deletion from a nested class's skeleton past its name that
+            // leaves its extent closed -- no bracket deleted -- reaches what
+            // the same deletion from the module's class's reaches; any other
+            // damage inside a member, the whole member. An insertion is not
+            // promised so: the parser skips a stray token before a side only
+            // for the module's class (`Parser::root_side_ahead`).
+            let skeleton = (entries[damaged].kind == Kind::Class
+                && edit.kind == EditKind::Delete
+                && !edits_a_bracket(tokens, edit))
+            .then(|| nested_class(tokens, &module.root_class, entries[damaged].first))
+            .flatten()
+            // Its name kept: its members' places name it.
+            .filter(|(class, _)| {
+                tokens
+                    .iter()
+                    .position(|token| token.span.start == class.name.span.start)
+                    .is_some_and(|name| gap > name)
+            })
+            .and_then(|(class, path)| {
+                let outer = &entries[damaged];
+                skeleton_reach(
+                    tokens,
+                    class,
+                    &path,
+                    (outer.first, outer.last),
+                    entries,
+                    edit,
+                )
+            });
+            match skeleton {
+                Some(added) => {
+                    for index in added {
+                        reach[index] = true;
+                    }
+                }
+                None => {
+                    for (index, entry) in entries.iter().enumerate() {
+                        if within(entry, &entries[damaged]) {
+                            reach[index] = true;
+                        }
+                    }
                 }
             }
         }
         None => {
-            for index in skeleton_reach(tokens, module, entries, edit) {
+            let root = &module.root_class;
+            let path = format!("/{}", root.name.name);
+            let skeleton = skeleton_reach(tokens, root, &path, (0, usize::MAX), entries, edit);
+            for index in skeleton.unwrap_or_default() {
                 reach[index] = true;
             }
         }
@@ -269,12 +310,22 @@ fn reach_of(tokens: &[Token], module: &Module, entries: &[Entry], edit: Edit) ->
     reach
 }
 
-/// The entries a damage to the top-level class's skeleton adds to the
-/// reach: the header's slots for its head, superclass clause, mixin
-/// applications or header, a side's members for the side's opener, the
-/// class side's for its `:`.
-fn skeleton_reach(tokens: &[Token], module: &Module, entries: &[Entry], edit: Edit) -> Vec<usize> {
-    let root = &module.root_class;
+/// The entries a damage to a class's skeleton adds to the reach: the
+/// header's slots for its head, superclass clause, mixin applications or
+/// header, a side's members for the side's opener, the class side's for
+/// its `:` -- for the module's class and, where its extent stays closed,
+/// a nested one, whose tokens span `extent` and whose place is `path`.
+/// `None` where the damage stands inside one of its sides rather than on
+/// its skeleton.
+fn skeleton_reach(
+    tokens: &[Token],
+    class: &ClassDeclaration,
+    path: &str,
+    extent: (usize, usize),
+    entries: &[Entry],
+    edit: Edit,
+) -> Option<Vec<usize>> {
+    let (start, end) = extent;
     let index_of = |span: Span| {
         tokens
             .iter()
@@ -282,41 +333,62 @@ fn skeleton_reach(tokens: &[Token], module: &Module, entries: &[Entry], edit: Ed
     };
     let gap = edit.gap;
     let deleted = edit.kind == EditKind::Delete;
-    let header_open = root
+    // Whether the gap stands strictly inside the group from `open` to
+    // `close`, between its members.
+    let inside = |open: usize, close: usize| {
+        if deleted {
+            open < gap && gap < close
+        } else {
+            open < gap && gap <= close
+        }
+    };
+    let header_open = class
         .instance_side
         .delimiters
         .and_then(|delimiters| index_of(delimiters.open));
-    let members_open = root
+    let members_open = class
         .instance_side
         .members_delimiters
         .and_then(|delimiters| index_of(delimiters.open));
+    let members_close = class
+        .instance_side
+        .delimiters
+        .and_then(|delimiters| delimiters.close)
+        .and_then(index_of)
+        .unwrap_or(tokens.len());
+    let class_side = class
+        .class_side
+        .as_ref()
+        .and_then(|side| side.delimiters)
+        .and_then(|delimiters| {
+            Some((
+                index_of(delimiters.open)?,
+                delimiters.close.and_then(index_of).unwrap_or(tokens.len()),
+            ))
+        });
+    if members_open.is_some_and(|open| inside(open, members_close))
+        || class_side.is_some_and(|(open, close)| inside(open, close))
+    {
+        return None;
+    }
     let mut added = Vec::new();
-    let header_slots = |added: &mut Vec<usize>| {
-        added.extend(
-            entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.place == format!("/{} header", root.name.name))
-                .map(|(index, _)| index),
-        );
-    };
     if let (Some(header_open), Some(members_open)) = (header_open, members_open) {
         let header_close = members_open - 1;
         let in_head_or_header = if deleted {
-            gap <= header_close
+            start <= gap && gap <= header_close
         } else {
-            0 < gap && gap <= header_close
+            start < gap && gap <= header_close
         };
         if in_head_or_header && header_open <= members_open {
-            header_slots(&mut added);
+            added.extend(
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| entry.place == format!("{path} header"))
+                    .map(|(index, _)| index),
+            );
         }
         if deleted && gap == members_open {
-            let members_close = root
-                .instance_side
-                .delimiters
-                .and_then(|delimiters| delimiters.close)
-                .and_then(index_of)
-                .unwrap_or(tokens.len());
             added.extend(
                 entries
                     .iter()
@@ -326,11 +398,7 @@ fn skeleton_reach(tokens: &[Token], module: &Module, entries: &[Entry], edit: Ed
             );
         }
     }
-    if let Some(class_open) = root
-        .class_side
-        .as_ref()
-        .and_then(|side| side.delimiters)
-        .and_then(|delimiters| index_of(delimiters.open))
+    if let Some((class_open, _)) = class_side
         && deleted
         && (gap == class_open || gap + 1 == class_open)
     {
@@ -338,11 +406,60 @@ fn skeleton_reach(tokens: &[Token], module: &Module, entries: &[Entry], edit: Ed
             entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| entry.first > class_open)
+                .filter(|(_, entry)| entry.first > class_open && entry.last <= end)
                 .map(|(index, _)| index),
         );
     }
-    added
+    Some(added)
+}
+
+/// Whether `edit` inserts or deletes a bracket, which leaves the extent of
+/// every class around it unclosed.
+fn edits_a_bracket(tokens: &[Token], edit: Edit) -> bool {
+    let bracket = |kind: TokenKind| {
+        matches!(
+            kind,
+            TokenKind::LeftParenthesis
+                | TokenKind::LeftBracket
+                | TokenKind::LeftBrace
+                | TokenKind::RightParenthesis
+                | TokenKind::RightBracket
+                | TokenKind::RightBrace
+        )
+    };
+    match edit.kind {
+        EditKind::Delete => bracket(tokens[edit.gap].kind),
+        EditKind::Insert(inserted) => bracket(inserted.kind()),
+    }
+}
+
+/// The class nested in `class` at any depth whose first token is at
+/// `first`, with its place's path.
+fn nested_class<'module>(
+    tokens: &[Token],
+    class: &'module ClassDeclaration,
+    first: usize,
+) -> Option<(&'module ClassDeclaration, String)> {
+    let mut pending = vec![(class, format!("/{}", class.name.name))];
+    while let Some((current, path)) = pending.pop() {
+        let sides = std::iter::once(&current.instance_side).chain(current.class_side.iter());
+        for side in sides {
+            for member in &side.members {
+                if let Member::Class(nested) = member {
+                    let nested_path = format!("{path}/{}", nested.name.name);
+                    if tokens
+                        .iter()
+                        .position(|token| token.span.start >= nested.span.start)
+                        == Some(first)
+                    {
+                        return Some((nested, nested_path));
+                    }
+                    pending.push((nested, nested_path));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Whether `edit` closes a group of `M` early: a plain stack over the

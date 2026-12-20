@@ -19,6 +19,14 @@ pub(super) struct FreeClosers {
     /// For each opener, the position of the closer it pops from the top
     /// of the scan's stack; `u32::MAX` for every other token.
     partner: Vec<u32>,
+    /// For each bracket, whether it shifts the pairs around it: an opener
+    /// no closer of its kind follows, which the pass keeps open, or a
+    /// closer no opener takes, which closes a group before the one the
+    /// text pairs it with.
+    shifting: Vec<bool>,
+    /// For each position, how many brackets at or after it shift the
+    /// pairs around them (`FreeClosers::count_shifting`).
+    shifting_after: Vec<u32>,
 }
 
 impl FreeClosers {
@@ -34,6 +42,7 @@ impl FreeClosers {
         let mut next_non_closer = vec![0; length + 1];
         next_non_closer[length] = to_u32(length);
         let mut partner = vec![u32::MAX; length];
+        let mut shifting = vec![false; length];
         let mut stack: Vec<(Group, usize)> = Vec::new();
         let mut on_stack = [0usize; Group::COUNT];
         for index in (0..length).rev() {
@@ -42,10 +51,15 @@ impl FreeClosers {
             // A middle closes the interpolation before it and opens the
             // next: read backwards, it opens first.
             if let Some(group) = Group::opened_by(kind) {
-                if stack.last().is_some_and(|(top, _)| *top == group) {
-                    partner[index] = stack.last().map_or(u32::MAX, |(_, closer)| to_u32(*closer));
+                if let Some((_, closer)) = stack.last().filter(|(top, _)| *top == group) {
+                    partner[index] = to_u32(*closer);
                 }
-                if on_stack[group.slot()] > 0 {
+                // A closer of another kind it pops is a group's whose
+                // opener the text lost inside the opener's group: the
+                // opener stays unpaired, and the pairs around both hold.
+                if on_stack[group.slot()] == 0 {
+                    shifting[index] = true;
+                } else {
                     while let Some((top, _)) = stack.pop() {
                         *steps += 1;
                         on_stack[top.slot()] -= 1;
@@ -69,11 +83,16 @@ impl FreeClosers {
                 to_u32(index)
             };
         }
+        for &(_, closer) in &stack {
+            shifting[closer] = true;
+        }
         FreeClosers {
             closers_after,
             closers_after_of,
             next_non_closer,
             partner,
+            shifting,
+            shifting_after: Vec::new(),
         }
     }
 
@@ -101,6 +120,25 @@ impl FreeClosers {
             .get(index)
             .filter(|position| **position != u32::MAX)
             .map(|position| *position as usize)
+    }
+
+    /// Whether no bracket at or after `from` shifts the pairs around it.
+    pub(super) fn pairs_hold_from(&self, from: usize) -> bool {
+        self.shifting_after
+            .get(from)
+            .is_none_or(|count| *count == 0)
+    }
+
+    /// Counts, for the position `index`, the brackets at or after it that
+    /// shift the pairs around them, the positions after it counted
+    /// already: a walk back over the tokens the pass makes anyway takes
+    /// it, so that it costs no step of its own.
+    pub(super) fn count_shifting(&mut self, index: usize) {
+        if self.shifting_after.is_empty() {
+            self.shifting_after = vec![0; self.partner.len() + 1];
+        }
+        self.shifting_after[index] =
+            self.shifting_after[index + 1] + u32::from(self.shifting[index]);
     }
 
     /// The first position at or after `index` whose token is no bracket

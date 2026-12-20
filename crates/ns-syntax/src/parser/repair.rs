@@ -39,7 +39,7 @@ use crate::span::Span;
 use crate::token::{Token, TokenKind};
 use evidence::{CodeClass, CodeClassPhase, Redirect, Summary};
 use free_closers::{FreeClosers, is_bracket_closer};
-use skeleton::{ClassReader, ClassState, Heads, Pending, Role};
+use skeleton::{ClassReader, ClassState, Heads, Pending, Role, Skeleton};
 
 /// Where the pass starts: at a module's level, or inside a side whose
 /// members are the tokens.
@@ -98,6 +98,11 @@ pub(crate) struct Repaired {
     /// classifies its content as no parenthesized expression's.
     #[cfg(test)]
     pub(crate) group_classes: Vec<(usize, bool)>,
+    /// Each class head read at a member level, its `class` a lexer index,
+    /// and whether its skeleton was counted (`Skeleton::count`) and kept
+    /// (`Pass::pop`) rather than read token by token.
+    #[cfg(test)]
+    pub(crate) counted_classes: Vec<(usize, bool)>,
 }
 
 /// The bracket-repair pass over `tokens`, the lexer's tokens of `source`
@@ -121,12 +126,15 @@ pub(crate) fn repair(
         }
     });
     let mut steps = 0;
-    let free_closers = FreeClosers::count(tokens_before_end, &mut steps);
+    let mut free_closers = FreeClosers::count(tokens_before_end, &mut steps);
     // Each position's first opener at or after it, the module's class's
-    // closer rule asks where the next group begins.
+    // closer rule asks where the next group begins; and the brackets
+    // after it that shift the pairs around them, which a class's skeleton
+    // asks.
     let mut next_opener = vec![tokens_before_end.len(); tokens_before_end.len() + 1];
     for index in (0..tokens_before_end.len()).rev() {
         steps += 1;
+        free_closers.count_shifting(index);
         next_opener[index] = if Group::opened_by(tokens_before_end[index].kind).is_some() {
             index
         } else {
@@ -137,19 +145,12 @@ pub(crate) fn repair(
     // pass's, so that a class's head is read once.
     let mut heads = Heads::new(source, tokens_before_end, dialect);
     let root = match start {
-        RepairStart::Module => RootGroups::find(
-            source,
-            tokens_before_end,
-            &mut heads,
-            &free_closers,
-            dialect,
-            &mut steps,
-        ),
+        RepairStart::Module => root_skeleton(&mut heads, &free_closers, &mut steps),
         RepairStart::Side(_) => None,
     };
     let root_side_closer = match start {
         RepairStart::Module if root.is_none() => {
-            RootGroups::side_closer(tokens_before_end, &free_closers, dialect, &mut steps)
+            root_side_closer(tokens_before_end, &free_closers, dialect, &mut steps)
         }
         _ => None,
     };
@@ -164,11 +165,14 @@ pub(crate) fn repair(
         reading_at: 0,
         body: dialect.brackets().body.open,
         body_closer: dialect.brackets().body.close,
-        root,
         next_opener,
         root_side_closer,
-        stack: vec![Entry::new(None, bottom, false, 0, false)],
+        stack: vec![Entry {
+            skeleton: root,
+            ..Entry::new(None, bottom, false, 0, false)
+        }],
         holders: vec![0],
+        counted: Vec::new(),
         redirect: None,
         pending_evidence: None,
         open_of: Default::default(),
@@ -187,6 +191,8 @@ pub(crate) fn repair(
         evidence: Vec::new(),
         #[cfg(test)]
         group_classes: Vec::new(),
+        #[cfg(test)]
+        counted_classes: Vec::new(),
     };
     for index in 0..end_of_input {
         pass.position = index;
@@ -197,289 +203,79 @@ pub(crate) fn repair(
     pass.finish(end_token)
 }
 
-/// The groups of the module's class, read off the module's level from its
-/// end: the module holds one class, whose instance side is its last group
-/// of the body bracket, or the one before a `:` and the class side, and
-/// whose header is the group right before the instance side -- a
-/// superclass clause's groups, `Foo new: (1)`, stand before the header.
-/// So a token the head or the module's level holds that cannot stand
-/// there moves none of them. Found where the module's level is balanced:
-/// each group it opens is closed and no closer stands at it -- a surplus
-/// closer pairs every group before it wrongly, and rule 1 decides which
-/// one is surplus --; otherwise the header and the sides are found as a
-/// nested class's are.
-#[derive(Clone, Copy)]
-struct RootGroups {
-    /// The openers' indices in the input.
-    header: Option<usize>,
-    instance_side: usize,
-    class_side: Option<usize>,
-}
-
-impl RootGroups {
-    /// One walk over the module's level, jumping from each opener to its
-    /// partner.
-    fn find(
-        source: &str,
-        tokens: &[Token],
-        heads: &mut Heads<'_>,
-        closers: &FreeClosers,
-        dialect: Dialect,
-        steps: &mut usize,
-    ) -> Option<RootGroups> {
-        let body = dialect.brackets().body.open;
-        // Each closed group of the body bracket, its opener and closer, and
-        // whether a `:` stands between it and the one before.
-        let mut groups: Vec<(usize, bool)> = Vec::new();
-        let mut colon = false;
-        let mut any_colon = false;
-        // Whether a token stands after the last group: then the module's
-        // level ends with no group of its class.
-        let mut after_last = false;
-        // How many types the walk stands in: a group inside one is the
-        // type's.
-        let mut angles = 0usize;
-        // Whether the token before is a `>` that closed no type, or a `|`
-        // or `||`, after an operand that is no counted group: an operator
-        // whose argument a group after it is.
-        let mut operator_angle = false;
-        // Whether the token before closes a group the walk counted, after
-        // which a `>` is no operator.
-        let mut after_counted = false;
-        // The module's class's head is read by the one reader of a class's
-        // head (`ClassReader`), which the pass takes for every other class:
-        // every group from its name to its header is the head's, and the
-        // header is the first group the walk counts.
-        let mut read_class = false;
-        let mut position = 0;
-        while position < tokens.len() {
-            *steps += 1;
-            let kind = tokens[position].kind;
-            if !read_class
-                && kind == TokenKind::Class
-                && crate::parser::is_name(heads.kind(position + 1))
-            {
-                read_class = true;
-                let mut reader = ClassReader::new(heads, position + 1, closers, steps);
-                position += 2;
-                // The head's own tokens: balanced, as the module's level
-                // must be, and the class's own up to its header.
-                let header = loop {
-                    *steps += 1;
-                    let kind = heads.kind(position);
-                    if kind == TokenKind::EndOfInput
-                        || Group::closed_by(kind).is_some()
-                        || (kind == TokenKind::Class
-                            && crate::parser::is_name(heads.kind(position + 1)))
-                    {
-                        return None;
-                    }
-                    if Group::opened_by(kind).is_some() {
-                        if reader.opens_header(heads, closers, position) {
-                            break position;
-                        }
-                        let closer = closers.partner(position)?;
-                        reader.group(heads, closers, position, closer + 1);
-                        position = closer + 1;
-                    } else {
-                        reader.token(heads, closers, position, steps);
-                        position += 1;
-                    }
-                };
-                groups.push((header, false));
-                colon = false;
-                after_last = false;
-                operator_angle = false;
-                after_counted = true;
-                angles = 0;
-                position = closers.partner(header)? + 1;
-                continue;
-            }
-            if Group::opened_by(kind).is_some() {
-                let closer = closers.partner(position)?;
-                // A group after a keyword or an operator is a superclass
-                // clause's argument.
-                let argument = operator_angle
-                    || position > 0
-                        && matches!(
-                            tokens[position - 1].kind,
-                            TokenKind::Keyword | TokenKind::BinarySelector
-                        )
-                    // In NewspeakNext's clause, `operand = {` is the
-                    // operator's argument: no header follows an `=`.
-                    || (dialect == Dialect::NewspeakNext
-                        && position > 1
-                        && tokens[position - 1].kind == TokenKind::Equals
-                        && tokens[position - 2].kind == TokenKind::Identifier);
-                let counted = kind == body && !argument && angles == 0;
-                if counted {
-                    groups.push((position, colon));
-                    colon = false;
-                    after_last = false;
-                } else {
-                    after_last = true;
-                }
-                operator_angle = false;
-                after_counted = counted;
-                position = closer + 1;
-                continue;
-            }
-            if Group::closed_by(kind).is_some() {
-                return None;
-            }
-            if kind == TokenKind::Colon {
-                colon = true;
-                any_colon = true;
-            }
-            // A `|` or `||` after an operand is a binary operator too.
-            operator_angle = (kind == TokenKind::GreaterThan
-                || matches!(kind, TokenKind::Bar | TokenKind::DoubleBar))
-                && angles == 0
-                && !after_counted
-                && position > 0
-                && evidence::ends_operand(tokens[position - 1].kind);
-            after_counted = false;
-            match kind {
-                TokenKind::LessThan => angles += 1,
-                TokenKind::GreaterThan => angles = angles.saturating_sub(1),
-                TokenKind::BinarySelector => {
-                    let text = tokens[position].span.text(source);
-                    if text.bytes().all(|byte| byte == b'>') {
-                        angles = angles.saturating_sub(text.len());
-                    }
-                }
-                _ => {}
-            }
-            after_last = true;
-            position += 1;
+/// The skeleton of the module's class (`Skeleton::count`), whose extent
+/// begins at the first class head of the module's level, or at the level's
+/// start where none stands. Counted where the level is balanced up to that
+/// head -- each group it opens closed and no closer at it -- and the
+/// extent closes; otherwise the pass reads the head token by token.
+fn root_skeleton(
+    heads: &mut Heads<'_>,
+    closers: &FreeClosers,
+    steps: &mut usize,
+) -> Option<Skeleton> {
+    let mut position = 0;
+    loop {
+        *steps += 1;
+        let kind = heads.kind(position);
+        if kind == TokenKind::EndOfInput {
+            return Skeleton::count(heads, closers, None, None, steps);
         }
-        if after_last {
+        if heads.class_head_starts(position) {
+            let name = position + if heads.is_access(position) { 2 } else { 1 };
+            return Skeleton::count(heads, closers, Some(name), None, steps);
+        }
+        if Group::opened_by(kind).is_some() {
+            position = closers.partner(position)? + 1;
+        } else if Group::closed_by(kind).is_some() {
             return None;
-        }
-        let (last, before_last) = *groups.last()?;
-        // One group that is empty or begins with a slot section -- a `|`,
-        // or a `||`, an empty or a simultaneous one -- is the header, as
-        // `parse` reads it, and the instance side is missing.
-        if groups.len() == 1
-            && closers.partner(last).is_some_and(|closer| {
-                closer == last + 1
-                    || matches!(tokens[last + 1].kind, TokenKind::Bar | TokenKind::DoubleBar)
-            })
-        {
-            return None;
-        }
-        // Three groups and no `:`, the first no parenthesized superclass
-        // receiver: the class side lost its colon.
-        if !any_colon
-            && groups.len() >= 3
-            && Self::no_expression(tokens, closers, groups[groups.len() - 3].0, steps)
-        {
-            return Some(RootGroups {
-                header: Some(groups[groups.len() - 3].0),
-                instance_side: groups[groups.len() - 2].0,
-                class_side: Some(last),
-            });
-        }
-        if before_last && groups.len() >= 2 {
-            let instance_side = groups[groups.len() - 2].0;
-            Some(RootGroups {
-                header: groups.len().checked_sub(3).map(|index| groups[index].0),
-                instance_side,
-                class_side: Some(last),
-            })
         } else {
-            Some(RootGroups {
-                header: groups.len().checked_sub(2).map(|index| groups[index].0),
-                instance_side: last,
-                class_side: None,
-            })
+            position += 1;
         }
     }
 }
 
-impl RootGroups {
-    /// Where the module's level ends with a closer of no group, a `:` and
-    /// a group of the body bracket -- the module's class's class side --,
-    /// that closer: the instance side's own, every closer of it before
-    /// being surplus.
-    fn side_closer(
-        tokens: &[Token],
-        closers: &FreeClosers,
-        dialect: Dialect,
-        steps: &mut usize,
-    ) -> Option<usize> {
-        #[derive(Clone, Copy)]
-        enum Tail {
-            Other,
-            Closer(usize),
-            Colon(usize),
-            ClassSide(usize),
-        }
-        let body = dialect.brackets().body;
-        let mut tail = Tail::Other;
-        let mut position = 0;
-        while position < tokens.len() {
-            *steps += 1;
-            let kind = tokens[position].kind;
-            if Group::opened_by(kind).is_some() {
-                let closer = closers.partner(position)?;
-                tail = match tail {
-                    Tail::Colon(free) if kind == body.open => Tail::ClassSide(free),
-                    _ => Tail::Other,
-                };
-                position = closer + 1;
-                continue;
-            }
+/// Where the module's level ends with a closer of no group, a `:` and a
+/// group of the body bracket -- the module's class's class side --, that
+/// closer: the instance side's own, every closer of it before being
+/// surplus.
+fn root_side_closer(
+    tokens: &[Token],
+    closers: &FreeClosers,
+    dialect: Dialect,
+    steps: &mut usize,
+) -> Option<usize> {
+    #[derive(Clone, Copy)]
+    enum Tail {
+        Other,
+        Closer(usize),
+        Colon(usize),
+        ClassSide(usize),
+    }
+    let body = dialect.brackets().body;
+    let mut tail = Tail::Other;
+    let mut position = 0;
+    while position < tokens.len() {
+        *steps += 1;
+        let kind = tokens[position].kind;
+        if Group::opened_by(kind).is_some() {
+            let closer = closers.partner(position)?;
             tail = match tail {
-                _ if kind == body.close => Tail::Closer(position),
-                Tail::Closer(free) if kind == TokenKind::Colon => Tail::Colon(free),
+                Tail::Colon(free) if kind == body.open => Tail::ClassSide(free),
                 _ => Tail::Other,
             };
-            position += 1;
+            position = closer + 1;
+            continue;
         }
-        match tail {
-            Tail::ClassSide(free) => Some(free),
-            _ => None,
-        }
-    }
-
-    /// Whether the group opened at `opener` holds no parenthesized
-    /// expression: it is empty, begins with `|`, or holds a `.` or a `^`
-    /// at its top level.
-    fn no_expression(
-        tokens: &[Token],
-        closers: &FreeClosers,
-        opener: usize,
-        steps: &mut usize,
-    ) -> bool {
-        let Some(closer) = closers.partner(opener) else {
-            return false;
+        tail = match tail {
+            _ if kind == body.close => Tail::Closer(position),
+            Tail::Closer(free) if kind == TokenKind::Colon => Tail::Colon(free),
+            _ => Tail::Other,
         };
-        if closer == opener + 1
-            || matches!(
-                tokens[opener + 1].kind,
-                TokenKind::Bar | TokenKind::DoubleBar
-            )
-        {
-            return true;
-        }
-        let mut position = opener + 1;
-        while position < closer {
-            *steps += 1;
-            let kind = tokens[position].kind;
-            if Group::opened_by(kind).is_some() {
-                let Some(partner) = closers.partner(position) else {
-                    return false;
-                };
-                position = partner + 1;
-                continue;
-            }
-            if matches!(kind, TokenKind::Dot | TokenKind::Caret) {
-                return true;
-            }
-            position += 1;
-        }
-        false
+        position += 1;
+    }
+    match tail {
+        Tail::ClassSide(free) => Some(free),
+        _ => None,
     }
 }
 
@@ -612,6 +408,14 @@ struct Entry {
     object_pending: bool,
     /// Inside a group, the class whose head was read there last.
     code_class: Option<CodeClass>,
+    /// At a member level, the skeleton of the class whose head was read
+    /// there last, where its extent closes (`Skeleton::count`): the
+    /// module's class's at the bottom, counted before the pass.
+    skeleton: Option<Skeleton>,
+    /// The place in the record of the counted classes of the class whose
+    /// skeleton `skeleton` holds.
+    #[cfg(test)]
+    counted_class: Option<usize>,
     /// For a NewspeakNext body opened inside a group, the output index of
     /// its head, whose lift the text refused.
     evidence_head: Option<usize>,
@@ -647,6 +451,9 @@ impl Entry {
             object_group: false,
             object_pending: false,
             code_class: None,
+            skeleton: None,
+            #[cfg(test)]
+            counted_class: None,
             evidence_head: None,
         }
     }
@@ -707,14 +514,11 @@ struct Pass<'tokens> {
     /// NewspeakNext, and its closer.
     body: TokenKind,
     body_closer: TokenKind,
-    /// The module's class's header, instance side and class side, where
-    /// the module's level ends with groups the text closes.
-    root: Option<RootGroups>,
     /// For each position, the first opener at or after it.
     next_opener: Vec<usize>,
     /// The closer of the module's class's instance side, where the
     /// module's level ends with a closer of no group before its class
-    /// side (`RootGroups::side_closer`).
+    /// side (`root_side_closer`).
     root_side_closer: Option<usize>,
     stack: Vec<Entry>,
     /// For each group, the stack indices of its open entries, innermost
@@ -726,6 +530,9 @@ struct Pass<'tokens> {
     /// bottom, a side, a group directly inside a header -- innermost last:
     /// a lift's target.
     holders: Vec<usize>,
+    /// The stack indices of the side entries holding the counted skeleton
+    /// of a class nested there, innermost last (`Pass::pop`).
+    counted: Vec<usize>,
     /// The lift under way, if one is.
     redirect: Option<Redirect>,
     /// NewspeakNext's body opener of a head whose lift the text refused,
@@ -752,6 +559,8 @@ struct Pass<'tokens> {
     evidence: Vec<usize>,
     #[cfg(test)]
     group_classes: Vec<(usize, bool)>,
+    #[cfg(test)]
+    counted_classes: Vec<(usize, bool)>,
     /// The index of the lexer's token written last.
     last_written: Option<usize>,
 }
@@ -1131,6 +940,30 @@ impl Pass<'_> {
         self.readers[reader].token(&mut self.heads, &self.free_closers, index, &mut self.steps)
     }
 
+    /// The skeleton of the class nested in the side the pass stands in,
+    /// whose `class` is at `index` and name at `name`, where its extent
+    /// closes (`Skeleton::count`) and the text closes every group open
+    /// around it: its level ends at the side's closer, the end of input for
+    /// a pass started in a side.
+    fn nested_skeleton(&mut self, index: usize, name: usize) -> Option<Skeleton> {
+        // A group open around the class that the text never closes makes
+        // rule 1 and the lifts pair its brackets otherwise than the text.
+        if name != index + 1 || self.missing(index) > 0 {
+            return None;
+        }
+        let level_end = match self.top().opener {
+            Some(opener) => Some(self.free_closers.partner(opener)?),
+            None => None,
+        };
+        Skeleton::count(
+            &mut self.heads,
+            &self.free_closers,
+            Some(name),
+            level_end,
+            &mut self.steps,
+        )
+    }
+
     /// A reader for the head of the class whose name is at `name`, in the
     /// pass's table.
     fn new_reader(&mut self, name: usize) -> usize {
@@ -1170,8 +1003,12 @@ impl Pass<'_> {
             ClassState::AwaitClassSide { colon: true } => kind == body,
         };
         // The module holds one class: a token that cannot continue the
-        // module's class's skeleton is no end of it.
-        if !keep && !pending.top_level {
+        // module's class's skeleton is no end of it. A counted skeleton's
+        // groups are its class's up to the last.
+        let counted = top
+            .skeleton
+            .is_some_and(|skeleton| index <= skeleton.last());
+        if !keep && !pending.top_level && !counted {
             top.class = None;
         }
     }
@@ -1186,15 +1023,42 @@ impl Pass<'_> {
         }
         let in_head =
             self.top().method_head && self.top().head_until.is_some_and(|until| index <= until);
+        // A `class` that names the class before it, `class class`, or
+        // stands after an access modifier that does, begins no head.
+        let a_name = self.heads.names_a_class(index)
+            || (index > 0
+                && self.heads.is_access(index - 1)
+                && self.heads.names_a_class(index - 1));
         if kind == TokenKind::Class
             && !in_head
+            && !a_name
             && crate::parser::is_name(self.kind(self.free_closers.next_non_closer(index + 1)))
             && role != Role::Side(SidePlace::Class)
         {
             let name = self.free_closers.next_non_closer(index + 1);
-            // The module's class's head was read by `RootGroups::find`.
-            let reader = (role != Role::Root || self.root.is_none()).then(|| self.new_reader(name));
+            // The module's class's skeleton was counted before the pass;
+            // a class nested in a side is counted at its head. Where its
+            // extent does not close, its reader reads its head token by
+            // token.
+            let skeleton = match role {
+                Role::Root => self.top().skeleton,
+                _ => self.nested_skeleton(index, name),
+            };
+            let reader = skeleton.is_none().then(|| self.new_reader(name));
+            #[cfg(test)]
+            self.counted_classes.push((index, skeleton.is_some()));
+            let height = self.stack.len() - 1;
+            if role != Role::Root && skeleton.is_some() && self.counted.last() != Some(&height) {
+                self.counted.push(height);
+            }
+            #[cfg(test)]
+            let place = self.counted_classes.len() - 1;
             let top = self.top_mut();
+            top.skeleton = skeleton;
+            #[cfg(test)]
+            {
+                top.counted_class = Some(place);
+            }
             top.class = Some(Pending {
                 state: ClassState::Head,
                 top_level: role == Role::Root,
@@ -1251,18 +1115,17 @@ impl Pass<'_> {
         let top = self.top();
         let mut role = Role::Code;
         let mut top_level = false;
-        if top.role == Role::Root
+        if top.role.is_member_level()
             && kind == self.body
             && self.types.is_empty()
-            && let Some(root) = self.root
+            && let Some(skeleton) = top.skeleton
+            && (top.role == Role::Root || index <= skeleton.last())
         {
-            top_level = true;
-            if root.header == Some(index) {
-                role = Role::Header;
-            } else if root.instance_side == index {
-                role = Role::Side(SidePlace::Instance);
-            } else if root.class_side == Some(index) {
-                role = Role::Side(SidePlace::Class);
+            // The class's counted skeleton decides each group up to its
+            // last; the module's class's every group of the module's level.
+            if let Some(found) = skeleton.role_at(index) {
+                role = found;
+                top_level = top.role == Role::Root;
             }
         } else if top.role.is_member_level() && kind == self.body && self.types.is_empty() {
             match top.class {
@@ -1421,6 +1284,37 @@ impl Pass<'_> {
         let index = self.stack.len();
         if self.holders.last() == Some(&index) {
             self.holders.pop();
+        }
+        if self.counted.last() == Some(&index) {
+            self.counted.pop();
+        }
+        // A group closed otherwise than by the closer the text pairs its
+        // opener with -- a synthetic closer, a closer of a deeper or
+        // shallower group, an opener the pass set or kept from a dropped
+        // closer's partner -- pairs the brackets after it otherwise than
+        // every skeleton counted before it did: each class nested in a
+        // side and still open reads the rest of its head and sides by the
+        // pending state. The module's class keeps its skeleton: its groups
+        // are the module level's, which rule 3's closer of its instance
+        // side (`root_side_closer`) and the parser's reading of the module's
+        // groups (`Parser::root_side_ahead`) hold to the text's pairs. Each
+        // skeleton is forgotten once, so that the forgetting costs a step a
+        // counted class.
+        if entry.group.is_some() {
+            let paired = matches!(end, End::Out(_))
+                && entry.opener.is_some_and(|opener| {
+                    self.free_closers.partner(opener) == Some(self.reading_at)
+                });
+            if !paired {
+                for holder in self.counted.drain(..) {
+                    self.steps += 1;
+                    self.stack[holder].skeleton = None;
+                    #[cfg(test)]
+                    if let Some(place) = self.stack[holder].counted_class {
+                        self.counted_classes[place].1 = false;
+                    }
+                }
+            }
         }
         // A group of a head the reader reads: the closer the pass read, or
         // a synthetic one before the token being read.
@@ -2288,6 +2182,8 @@ impl Pass<'_> {
             evidence,
             #[cfg(test)]
             group_classes: self.group_classes,
+            #[cfg(test)]
+            counted_classes: self.counted_classes,
         }
     }
 

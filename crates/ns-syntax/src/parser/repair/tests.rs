@@ -1255,6 +1255,23 @@ fn on_generated_programs_the_placements_are_parses_members() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A class's type parameters closed by the first `>` of a `>>` end inside
+/// that token: the second `>` is the factory's binary pattern, and its
+/// parameter's type holds a group that is no header.
+// spec: syntax.class-declaration
+#[test]
+fn a_type_closed_inside_a_double_angle_ends_where_the_pattern_begins() {
+    let source = "class A <[B]>> of <{C} | D ; (E) F> = Object new <: M.";
+    assert!(
+        crate::parse_but_for_object_literal_gaps(source).is_some(),
+        "{source}"
+    );
+    let mut failures = placement_failures(source, source);
+    let wrapped = nested(source).expect("a nesting");
+    failures.extend(placement_failures(&wrapped, &wrapped));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A skeleton group's closer dropped because a code group stands open
 /// above it is named for the skeleton group it would end too early, and
 /// stands under that group's rule.
@@ -2552,4 +2569,294 @@ fn a_source_whose_brackets_do_not_balance_is_refused() {
         }
     }
     assert!(deletions > 1_000, "only {deletions} closers were deleted");
+}
+
+/// `source`'s class from its `class` on declared again as the one member
+/// of an outer class's instance side, in its dialect, whatever `parse`
+/// says of either: the wrapped text and the offsets of the declaration in
+/// `source` and in it.
+fn wrapped_in_outer(source: &str) -> Option<(String, usize, usize)> {
+    let (tokens, _) = run(source);
+    let class = tokens.iter().find(|token| token.kind == TokenKind::Class)?;
+    let split = class.span.start as usize;
+    let (prefix, declaration) = source.split_at(split);
+    let opening = if dialect_of(source) == crate::ast::Dialect::NewspeakNext {
+        "class Outer {} { "
+    } else {
+        "class Outer = () ( "
+    };
+    let closing = if dialect_of(source) == crate::ast::Dialect::NewspeakNext {
+        "\n}"
+    } else {
+        "\n)"
+    };
+    let wrapped = format!("{prefix}{opening}{declaration}{closing}");
+    Some((wrapped, split, split + opening.len()))
+}
+
+/// The placements of the class whose `class` stands at the byte `offset`
+/// of `source` -- its skeleton's groups and every placement inside them,
+/// its members and their bodies at every depth -- as byte offsets from
+/// it, each end past the class's `length` bytes taken as its end, and
+/// whether the pass counted its skeleton (`Skeleton::count`).
+fn class_placements(
+    source: &str,
+    offset: usize,
+    length: usize,
+) -> (Vec<(PlacedKind, usize, usize)>, bool) {
+    let (tokens, repaired) = run(source);
+    let relative = |index: usize| {
+        let start = repaired.tokens[index].span.start as usize;
+        start.saturating_sub(offset).min(length)
+    };
+    let counted = repaired
+        .counted_classes
+        .iter()
+        .any(|(class, counted)| *counted && tokens[*class].span.start as usize == offset);
+    let mut placements: Vec<(PlacedKind, usize, usize)> = repaired
+        .placed
+        .iter()
+        .filter(|placement| {
+            let start = repaired.tokens[placement.start].span.start as usize;
+            start >= offset
+                && start < offset + length
+                && !(placement.kind == PlacedKind::Member && start == offset)
+        })
+        .map(|placement| {
+            (
+                placement.kind,
+                relative(placement.start),
+                relative(placement.end),
+            )
+        })
+        .collect();
+    placements.sort_by_key(|placement| (placement.1, placement.0 as u8, placement.2));
+    // The class's own groups are its skeleton's, inside no other: what
+    // follows its extent is a member of the outer class nested, and of no
+    // class at the top.
+    let inside = |inner: &(PlacedKind, usize, usize), outer: &(PlacedKind, usize, usize)| {
+        outer.1 < inner.1 && inner.1 < outer.2
+    };
+    let own: Vec<(PlacedKind, usize, usize)> = placements
+        .iter()
+        .filter(|placement| {
+            matches!(
+                placement.0,
+                PlacedKind::Header | PlacedKind::InstanceSide | PlacedKind::ClassSide
+            ) && !placements.iter().any(|other| inside(placement, other))
+        })
+        .copied()
+        .collect();
+    placements.retain(|placement| {
+        own.iter()
+            .any(|group| group == placement || inside(placement, group))
+    });
+    (placements, counted)
+}
+
+/// Every `sample`th of the texts `check_nesting` reads, and how many
+/// there are: every `.ns` under `goldens/` and `corpus/`, each also with
+/// every single deletion of a token outside its class's instance side's
+/// members -- its head, its header, the instance side's brackets and what
+/// follows them --, and every generated program under `random/` and
+/// `exhaustive/` of `target/formal-model/generated-programs` where the
+/// `lean` gate wrote them.
+fn nesting_texts(sample: usize) -> (Vec<(String, String)>, usize) {
+    let mut texts = Vec::new();
+    let mut count = 0usize;
+    let take = |count: &mut usize| {
+        *count += 1;
+        (*count - 1).is_multiple_of(sample)
+    };
+    for directory in ["goldens", "corpus"] {
+        for path in modules_under(&repository().join(directory)) {
+            let source = std::fs::read_to_string(&path).expect("the source reads");
+            let label = path
+                .strip_prefix(repository())
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            if let Some(module) = crate::parse_but_for_object_literal_gaps(&source)
+                && let Some(delimiters) = module.root_class.instance_side.members_delimiters
+            {
+                let members_start = delimiters.open.end;
+                let members_end = delimiters.close.map_or(u32::MAX, |close| close.start);
+                let (tokens, _) = Lexer::new(&source, dialect_of(&source)).run();
+                for token in &tokens {
+                    if token.kind == TokenKind::EndOfInput
+                        || (token.span.start >= members_start && token.span.start < members_end)
+                        || !take(&mut count)
+                    {
+                        continue;
+                    }
+                    let start = token.span.start as usize;
+                    let end = token.span.end as usize;
+                    texts.push((
+                        format!("{label} without the token at {start}"),
+                        format!("{} {}", &source[..start], &source[end..]),
+                    ));
+                }
+            }
+            if take(&mut count) {
+                texts.push((label, source));
+            }
+        }
+    }
+    let generated = repository().join("target/formal-model/generated-programs");
+    for part in ["random", "exhaustive"] {
+        for path in modules_under(&generated.join(part)) {
+            if take(&mut count)
+                && let Ok(source) = std::fs::read_to_string(&path)
+            {
+                texts.push((path.display().to_string(), source));
+            }
+        }
+    }
+    (texts, count)
+}
+
+/// A class nested as the one member of an outer class's instance side is
+/// placed as the module's class it was -- its header, its sides, its
+/// members and their bodies, at every depth, at the same offsets from its
+/// `class` -- wherever the pass counted its skeleton both times: the one
+/// rule (`Skeleton::count`) reads the module's class and a nested one
+/// alike. Where the class's extent does not close in one of the two texts
+/// -- an unpaired bracket in it, or a closer at its level other than its
+/// side's --, the pass reads its head token by token, where the module's
+/// class is never ended early and a nested one is, so that the two differ
+/// by construction; those texts, and only they, are left out. Over every
+/// `sample`th of `nesting_texts`.
+fn check_nesting(sample: usize) {
+    let (texts, count) = nesting_texts(sample);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    let failures = std::sync::Mutex::new(Vec::new());
+    let compared = std::sync::atomic::AtomicUsize::new(0);
+    let token_by_token = std::sync::atomic::AtomicUsize::new(0);
+    let modules_token_by_token = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((label, source)) = texts.get(index) else {
+                        break;
+                    };
+                    let Some((wrapped, top_offset, nested_offset)) = wrapped_in_outer(source)
+                    else {
+                        continue;
+                    };
+                    let length = source[top_offset..].trim_end().len();
+                    let (top, top_counted) = class_placements(source, top_offset, length);
+                    let (nested, nested_counted) =
+                        class_placements(&wrapped, nested_offset, length);
+                    if !(top_counted && nested_counted) {
+                        token_by_token.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if !label.contains("generated-programs") {
+                            modules_token_by_token
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        continue;
+                    }
+                    compared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if top != nested {
+                        failures
+                            .lock()
+                            .expect("the failures")
+                            .push(format!("{label}: at the top {top:?}, nested {nested:?}"));
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().expect("the failures");
+    if let Ok(path) = std::env::var("NS_NEXT_NESTING_FAILURES") {
+        std::fs::write(path, failures.join("\n")).expect("the failures write");
+    }
+    println!(
+        "{} of {count} texts, {} compared, {} read token by token ({} of the modules'), {} failures",
+        texts.len(),
+        compared.into_inner(),
+        token_by_token.into_inner(),
+        modules_token_by_token.into_inner(),
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures[..failures.len().min(40)].join("\n")
+    );
+}
+
+/// `check_nesting` over every 256th text; the profile `release-checks`
+/// reads every one
+/// (`a_nested_class_is_placed_as_the_modules_class_on_every_text`).
+// spec: syntax.class-declaration
+// spec: syntax.next.class-declaration
+#[test]
+fn a_nested_class_is_placed_as_the_modules_class() {
+    check_nesting(256);
+}
+
+/// `check_nesting` over every text, in the nextest profile
+/// `release-checks` only (`.config/nextest.toml`).
+// spec: syntax.class-declaration
+// spec: syntax.next.class-declaration
+#[test]
+fn a_nested_class_is_placed_as_the_modules_class_on_every_text() {
+    check_nesting(1);
+}
+
+/// A group of the body bracket inside a factory's pattern that lost its
+/// type's `>`, or after a type parameter's `<` the clause never closes,
+/// is no header: counted from the extent's end, the class's header and
+/// instance side are its last two groups, nested as at the top.
+// spec: syntax.class-declaration
+// spec: syntax.next.class-declaration
+// spec: syntax.next.type
+#[test]
+fn a_group_in_a_damaged_head_before_the_skeleton_is_no_header() {
+    for (source, expected) in [
+        (
+            "NewspeakNext class O {} { class A f: x <{:Integer | Integer} {} { method m { return 1 } } }",
+            [
+                (PlacedKind::Header, 17),
+                (PlacedKind::InstanceSide, 19),
+                (PlacedKind::Member, 20),
+                (PlacedKind::Body, 22),
+            ],
+        ),
+        (
+            "class O = () ( class B < ( x ) = S ( ) ( m = ( ^1 ) ) )",
+            [
+                (PlacedKind::Header, 14),
+                (PlacedKind::InstanceSide, 16),
+                (PlacedKind::Member, 17),
+                (PlacedKind::Body, 19),
+            ],
+        ),
+    ] {
+        let (_, repaired) = run(source);
+        let placed: Vec<(PlacedKind, usize)> = repaired
+            .placed
+            .iter()
+            .skip(3)
+            .map(|placement| (placement.kind, placement.start))
+            .collect();
+        assert_eq!(placed, expected, "{source}");
+        // The same class at the top is placed alike.
+        let start = source.find("{ class ").or_else(|| source.find("( class "));
+        let declaration = &source[start.expect("an outer side") + 2..source.len() - 2];
+        let top = if source.starts_with("NewspeakNext") {
+            format!("NewspeakNext {declaration}")
+        } else {
+            declaration.to_string()
+        };
+        let (wrapped, top_offset, nested_offset) = wrapped_in_outer(&top).expect("the class nests");
+        let length = top[top_offset..].trim_end().len();
+        let (at_top, top_counted) = class_placements(&top, top_offset, length);
+        let (nested, nested_counted) = class_placements(&wrapped, nested_offset, length);
+        assert!(top_counted && nested_counted, "{top}");
+        assert_eq!(at_top, nested, "{top}");
+    }
 }

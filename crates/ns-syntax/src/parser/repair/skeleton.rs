@@ -55,8 +55,8 @@ pub(super) struct Pending {
     /// follow it but its class side and the end of the input.
     pub(super) top_level: bool,
     /// The reader of the class's head in the pass's table
-    /// (`ClassReader`), while its state is `ClassState::Head` and the class
-    /// is not the module's one whose groups `RootGroups::find` found.
+    /// (`ClassReader`), while its state is `ClassState::Head` and no
+    /// skeleton was counted for the class (`Skeleton::count`).
     pub(super) reader: Option<usize>,
 }
 
@@ -153,8 +153,8 @@ pub(super) struct ClassHead {
     pub(super) clause: Option<usize>,
 }
 
-/// The one reader of a class's head, which the module's groups
-/// (`RootGroups::find`), the pass at a member level and a code group's
+/// The one reader of a class's head, which a class's skeleton
+/// (`Skeleton::count`), the pass at a member level and a code group's
 /// class take: each hands it the head's tokens and groups as it passes
 /// them, so that it reads the head as they see it, and asks it whether
 /// a group of the body bracket opens the header.
@@ -488,6 +488,321 @@ fn class_side_follows(heads: &Heads<'_>, closers: &FreeClosers, after: usize) ->
         && heads.kind(closers.next_non_closer(colon + 1)) == TokenKind::LeftBrace
 }
 
+/// The groups of a class's skeleton, by their openers' input positions,
+/// counted from the end of the class's extent (`Skeleton::count`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Skeleton {
+    pub(super) header: Option<usize>,
+    pub(super) instance_side: Option<usize>,
+    pub(super) class_side: Option<usize>,
+}
+
+impl Skeleton {
+    /// The opener of the skeleton's last group: past it, the class awaits
+    /// nothing its extent holds.
+    pub(super) fn last(&self) -> usize {
+        self.class_side
+            .or(self.instance_side)
+            .or(self.header)
+            .unwrap_or(0)
+    }
+
+    /// The role of the group of the body bracket opening at `opener`, if
+    /// it is one of the skeleton's.
+    pub(super) fn role_at(&self, opener: usize) -> Option<Role> {
+        if self.header == Some(opener) {
+            Some(Role::Header)
+        } else if self.instance_side == Some(opener) {
+            Some(Role::Side(SidePlace::Instance))
+        } else if self.class_side == Some(opener) {
+            Some(Role::Side(SidePlace::Class))
+        } else {
+            None
+        }
+    }
+
+    /// The skeleton of the class whose name is at `name` -- or, with none,
+    /// of the class whose head the module's level lost, read from the
+    /// level's start --, counted from the end of its extent, where the text
+    /// closes that extent: the module's class and a class nested in a side
+    /// take this one rule (`r[syntax.class-declaration]`, §6).
+    ///
+    /// The extent runs from the name over the class's level, each group
+    /// jumped from its opener to its partner, to the level's end -- the end
+    /// of input at the module's level, `level_end`, the closer of the side
+    /// the class stands in, otherwise -- or to where the next member
+    /// begins: another class's head anywhere; once a group of the skeleton
+    /// was read, any member's head by the side level's token test
+    /// (`Heads::member_head_at`), since no clause goes on past its header;
+    /// past an instance side, a group of the body bracket after other
+    /// tokens and no `:`, a method's body; after a class side, the next
+    /// class side's candidate; and before the skeleton, a `.` in a named
+    /// class's head, as a body-less declaration's, `class C = S <: M.`
+    /// (§6.2), ends it. Where the extent
+    /// ends early, the rest of its level must reach the level's end as
+    /// well, `Heads::level_stop`. The extent closes where every group it
+    /// opens has a partner within it, no closer but `level_end` stands at
+    /// its level, and no bracket from the name to the end of input shifts
+    /// the pairs around it (`FreeClosers::pairs_hold_from`): an opener the
+    /// text never closes, or a closer no opener takes, pairs the extent's
+    /// groups otherwise than rule 1 does. Tokens that begin no member after
+    /// the last candidate, up to the level's end, leave the level with no
+    /// group of the class, which no count describes. Otherwise there is no
+    /// skeleton to count and the pass reads the head token by token
+    /// (`ClassReader`). A closer of another kind inside a group, whose
+    /// opener a damage took, is rule 1's to drop or the parser's to skip;
+    /// where the pass still closes a group otherwise than the text pairs
+    /// it, the skeletons of the classes nested in a side forget their count
+    /// (`Pass::pop`).
+    ///
+    /// The class's reader classifies the groups of its head up to the first
+    /// of the skeleton: a clause's argument, an object literal's own group,
+    /// a group inside the factory's pattern -- or a candidate for the
+    /// skeleton, as `ClassReader::opens_header` answers. From the first
+    /// candidate on, every group of the body bracket is one, a class side's
+    /// where a `:` stands between it and the one before: nothing but the
+    /// skeleton follows the header, so a token there that cannot stand
+    /// there moves no group. The instance side is the last candidate, or
+    /// the one before a class side's; the header the candidate before the
+    /// instance side; three candidates and no `:`, the first holding no
+    /// parenthesized expression (`no_expression`) or the second a member's
+    /// head (`holds_member_head`), which no header holds, are a header, an
+    /// instance side and a class side that lost its colon; and a lone
+    /// candidate, empty or beginning with a slot section's `|` or `||`, is
+    /// a header whose instance side is missing, as `parse` reads it.
+    ///
+    /// The work is one step a token of the extent's level and one a group
+    /// jumped, beside the head tests and the level's stops, which `Heads`
+    /// decides once a position, and the group tests (`no_expression`,
+    /// `holds_member_head`), each reading the top level of one of the last
+    /// three candidates once, so that a token is read by at most the tests
+    /// of the class whose candidate holds it: extents of one level are
+    /// disjoint, each ending at the next member, and an extent that meets a
+    /// closer of a deeper or shallower level than its own ends there, so
+    /// that no token is walked by two extents and the count adds a bounded
+    /// number of steps a token to the pass. Whether the pairs hold is one
+    /// lookup of a count the pass's walk back over the tokens wrote.
+    pub(super) fn count(
+        heads: &mut Heads<'_>,
+        closers: &FreeClosers,
+        name: Option<usize>,
+        level_end: Option<usize>,
+        steps: &mut usize,
+    ) -> Option<Skeleton> {
+        let body = heads.dialect.brackets().body.open;
+        // A head that lost its `class` and name has no clause to read: its
+        // every group of the body bracket is a candidate.
+        let mut reader = name.map(|name| ClassReader::new(heads, name, closers, steps));
+        // Each candidate's opener, and whether a `:` stands between it and
+        // the one before.
+        let mut candidates: Vec<(usize, bool)> = Vec::new();
+        let mut colon = false;
+        let mut any_colon = false;
+        // Whether a token or a group stands since the last candidate.
+        let mut since_last = false;
+        let start = name.map_or(0, |name| name + 1);
+        let mut position = start;
+        let level_stop = level_end.unwrap_or(heads.tokens.len());
+        loop {
+            *steps += 1;
+            if position == level_stop {
+                // Tokens after the last candidate up to the level's end
+                // are no member's: the level ends with no group of the
+                // class, which the candidates do not describe.
+                if since_last && !candidates.is_empty() {
+                    return None;
+                }
+                break;
+            }
+            let kind = heads.kind(position);
+            // Past an instance side, only a class side goes on: after a
+            // `:`, or right after it where the `:` was lost.
+            let past_sides = kind == body && candidates.len() >= 2 && since_last && !colon;
+            // A `.` in a named class's head before the skeleton ends it,
+            // as it ends the head the pass reads token by token: a
+            // body-less declaration's, `class C = S <: M.` (§6.2).
+            let body_less = kind == TokenKind::Dot && reader.is_some() && candidates.is_empty();
+            if past_sides
+                || body_less
+                || heads.class_head_starts(position)
+                || (!candidates.is_empty() && heads.member_head_at(position, closers, steps))
+            {
+                // The level must close past the extent too, so that the
+                // pass pairs the extent's groups as the text does.
+                if heads.level_stop(closers, position, steps) != Some(level_stop) {
+                    return None;
+                }
+                break;
+            }
+            if super::Group::opened_by(kind).is_some() {
+                let closer = closers.partner(position)?;
+                let candidate = kind == body
+                    && (!candidates.is_empty()
+                        || reader
+                            .as_ref()
+                            .is_none_or(|reader| reader.opens_header(heads, closers, position)));
+                since_last = !candidate;
+                if candidate {
+                    candidates.push((position, colon));
+                    colon = false;
+                } else if candidates.is_empty() {
+                    if let Some(reader) = &mut reader {
+                        reader.group(heads, closers, position, closer + 1);
+                    }
+                    colon = false;
+                }
+                position = closer + 1;
+                // A class side ends the class.
+                if candidate
+                    && candidates.len() >= 2
+                    && candidates
+                        .last()
+                        .is_some_and(|(_, after_colon)| *after_colon)
+                {
+                    if heads.level_stop(closers, position, steps) != Some(level_stop) {
+                        return None;
+                    }
+                    break;
+                }
+                continue;
+            }
+            if super::Group::closed_by(kind).is_some() || kind == TokenKind::EndOfInput {
+                return None;
+            }
+            if kind == TokenKind::Colon {
+                colon = true;
+                any_colon = true;
+            }
+            since_last = true;
+            if candidates.is_empty()
+                && let Some(reader) = &mut reader
+            {
+                reader.token(heads, closers, position, steps);
+            }
+            position += 1;
+        }
+        // No bracket from the name on shifts the pairs around it, which
+        // would pair the extent's groups otherwise than rule 1 does.
+        if !closers.pairs_hold_from(start) {
+            return None;
+        }
+        let &(last, before_last) = candidates.last()?;
+        if candidates.len() == 1
+            && closers.partner(last).is_some_and(|closer| {
+                closer == last + 1
+                    || matches!(heads.kind(last + 1), TokenKind::Bar | TokenKind::DoubleBar)
+            })
+        {
+            return Some(Skeleton {
+                header: Some(last),
+                instance_side: None,
+                class_side: None,
+            });
+        }
+        let from_end = |back: usize| {
+            candidates
+                .len()
+                .checked_sub(back)
+                .map(|index| candidates[index].0)
+        };
+        // Three candidates and no `:`: a header that holds no expression,
+        // or an instance side that holds a member's head, makes the last a
+        // class side that lost its colon rather than the first a group
+        // before the header.
+        if !any_colon
+            && candidates.len() >= 3
+            && (from_end(3).is_some_and(|first| no_expression(heads, closers, first, steps))
+                || from_end(2)
+                    .is_some_and(|second| holds_member_head(heads, closers, second, steps)))
+        {
+            return Some(Skeleton {
+                header: from_end(3),
+                instance_side: from_end(2),
+                class_side: Some(last),
+            });
+        }
+        Some(if before_last && candidates.len() >= 2 {
+            Skeleton {
+                header: from_end(3),
+                instance_side: from_end(2),
+                class_side: Some(last),
+            }
+        } else {
+            Skeleton {
+                header: from_end(2),
+                instance_side: Some(last),
+                class_side: None,
+            }
+        })
+    }
+}
+
+/// Whether the group opened at `opener` holds a member's head at its top
+/// level by the side level's token test, which no header holds.
+fn holds_member_head(
+    heads: &mut Heads<'_>,
+    closers: &FreeClosers,
+    opener: usize,
+    steps: &mut usize,
+) -> bool {
+    let Some(closer) = closers.partner(opener) else {
+        return false;
+    };
+    let mut position = opener + 1;
+    while position < closer {
+        *steps += 1;
+        if heads.member_head_at(position, closers, steps) {
+            return true;
+        }
+        match closers.partner(position) {
+            Some(partner) if super::Group::opened_by(heads.kind(position)).is_some() => {
+                position = partner + 1;
+            }
+            _ => position += 1,
+        }
+    }
+    false
+}
+
+/// Whether the group opened at `opener` holds no parenthesized
+/// expression: it is empty, begins with `|`, or holds a `.` or a `^` at
+/// its top level.
+fn no_expression(
+    heads: &Heads<'_>,
+    closers: &FreeClosers,
+    opener: usize,
+    steps: &mut usize,
+) -> bool {
+    let Some(closer) = closers.partner(opener) else {
+        return false;
+    };
+    if closer == opener + 1
+        || matches!(
+            heads.kind(opener + 1),
+            TokenKind::Bar | TokenKind::DoubleBar
+        )
+    {
+        return true;
+    }
+    let mut position = opener + 1;
+    while position < closer {
+        *steps += 1;
+        let kind = heads.kind(position);
+        if super::Group::opened_by(kind).is_some() {
+            let Some(partner) = closers.partner(position) else {
+                return false;
+            };
+            position = partner + 1;
+            continue;
+        }
+        if matches!(kind, TokenKind::Dot | TokenKind::Caret) {
+            return true;
+        }
+        position += 1;
+    }
+    false
+}
+
 /// The token tests of the side level, over the lexer's tokens, the end of
 /// input past the last.
 ///
@@ -521,6 +836,9 @@ pub(super) struct Heads<'tokens> {
     /// that the module's groups and the pass read the module's class's
     /// head once.
     class_heads: std::collections::HashMap<usize, ClassHead>,
+    /// Where the walk over a position's level stops (`level_stop`), by
+    /// each position a walk passed.
+    level_stops: std::collections::HashMap<usize, Option<usize>>,
 }
 
 impl<'tokens> Heads<'tokens> {
@@ -534,7 +852,49 @@ impl<'tokens> Heads<'tokens> {
             keyword_ends: Vec::new(),
             touching_ends: Vec::new(),
             class_heads: std::collections::HashMap::new(),
+            level_stops: std::collections::HashMap::new(),
         }
+    }
+
+    /// Where a walk over the level of the position `from`, each group
+    /// jumped from its opener to its partner, stops: at the level's first
+    /// closer, at the end of input (`tokens.len()`), or -- `None` -- at an
+    /// opener the text does not close. Every position a walk passes keeps
+    /// the answer, which is the same from each, so that no position is
+    /// walked twice.
+    pub(super) fn level_stop(
+        &mut self,
+        closers: &FreeClosers,
+        from: usize,
+        steps: &mut usize,
+    ) -> Option<usize> {
+        let mut passed = Vec::new();
+        let mut position = from;
+        let stop = loop {
+            if let Some(stop) = self.level_stops.get(&position) {
+                break *stop;
+            }
+            *steps += 1;
+            passed.push(position);
+            let kind = self.kind(position);
+            if kind == TokenKind::EndOfInput {
+                break Some(self.tokens.len());
+            }
+            if super::Group::opened_by(kind).is_some() {
+                match closers.partner(position) {
+                    Some(closer) => position = closer + 1,
+                    None => break None,
+                }
+            } else if super::Group::closed_by(kind).is_some() {
+                break Some(position);
+            } else {
+                position += 1;
+            }
+        };
+        for position in passed {
+            self.level_stops.insert(position, stop);
+        }
+        stop
     }
 
     /// The kind of the token at `index`, the end of input past the last.
@@ -573,12 +933,21 @@ impl<'tokens> Heads<'tokens> {
     /// Whether a nested class's head starts at `index`: `[access] class
     /// Name`, starting at the access modifier where one stands.
     pub(super) fn class_head_starts(&self, index: usize) -> bool {
+        if self.names_a_class(index) {
+            return false;
+        }
         if self.is_access(index) {
             return self.kind(index + 1) == TokenKind::Class && is_name(self.kind(index + 2));
         }
         self.kind(index) == TokenKind::Class
             && is_name(self.kind(index + 1))
             && !(index > 0 && self.is_access(index - 1))
+    }
+
+    /// Whether the token at `index` is the name of a class whose `class`
+    /// stands right before it: `class class`, `class public` name classes.
+    pub(super) fn names_a_class(&self, index: usize) -> bool {
+        index > 0 && self.kind(index - 1) == TokenKind::Class
     }
 
     /// Whether a lazy slot's prefix starts at `index`: `lazy [access]
@@ -1084,7 +1453,10 @@ impl<'tokens> Heads<'tokens> {
                             break;
                         };
                         let whole = closed + 1 == angles && angles == text.len();
-                        let end = if whole || closed + 1 < angles {
+                        // The outermost type ends inside the token where
+                        // a `>` of it follows that closes none of them,
+                        // `<[A]>> of`: the rest is the pattern's.
+                        let end = if whole || (closed + 1 < angles && !open.is_empty()) {
                             position + 1
                         } else {
                             position
