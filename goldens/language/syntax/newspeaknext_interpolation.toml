@@ -1,4 +1,4 @@
-rules = ["semantics.interpolation", "semantics.object.as-string", "syntax.next.interpolation"]
+rules = ["semantics.interpolation", "semantics.object.as-string", "syntax.next.interpolation", "semantics.send.local-setter", "semantics.block.closure", "vm.compiler.value-register"]
 stdout = '''
 x = 7!
 outer inner 2 end
@@ -10,4 +10,9 @@ hello world
 12
 nil and true
 String concatenation (,) requires a String argument, got 42
+abc
+3
+ab
+c
+1
 '''

@@ -7,7 +7,12 @@ NewspeakNext
 /// `printString` its `asString` answers, a name alone, empty texts before,
 /// between and after expressions, `nil` and a Boolean. An expression whose
 /// `asString` answers no String is refused by the String concatenation
-/// that adds it, as `'' , 42` is.
+/// that adds it, as `'' , 42` is, before the expression to its right is
+/// evaluated: the counter and the log stay as they were. An expression
+/// that assigns a local the string has already read leaves the value read
+/// as it was (`protectiveCopy`), a local's implicit setter inside an
+/// interpolation is the assignment it is anywhere (`implicitSetter`), and
+/// a closure inside one writes the local it closes over (`captured`).
 class NewspeakNextInterpolation {
   |
     count ::= 0.
@@ -29,6 +34,29 @@ class NewspeakNextInterpolation {
     public method asString {
       return 42.
     }
+  }
+
+  public method protectiveCopy {
+    |
+      x ::= 'a'.
+    |
+    return x , "\(x:: 'b')".
+  }
+
+  public method implicitSetter {
+    |
+      x ::= 'a'.
+    |
+    "\(x: 'c')".
+    return x.
+  }
+
+  public method captured {
+    |
+      x ::= 0.
+    |
+    "\({x:: x + 1} value)".
+    return x printString.
   }
 
   public method next: label {
@@ -61,7 +89,17 @@ class NewspeakNextInterpolation {
         newLine;
         show: "\(nil) and \(true)";
         newLine;
-        show: ({"\(Odd new)"} on: Error do: {:error | error messageText});
+        show: ({"\(Odd new)\(self next: 'z')"} on: Error do: {:error | error messageText});
+        newLine;
+        show: log;
+        newLine;
+        show: count printString;
+        newLine;
+        show: self protectiveCopy;
+        newLine;
+        show: self implicitSetter;
+        newLine;
+        show: self captured;
         newLine.
   }
 }

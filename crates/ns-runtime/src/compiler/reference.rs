@@ -1238,7 +1238,6 @@ impl<'a> Body<'a> {
         }
     }
 
-    /// The cascade's value is its last send's, produced in `into`.
     /// An interpolated string as the sends `r[semantics.interpolation]`
     /// makes it (`plan_interpolation`), as `send` lowers `'h' , e asString
     /// , 't'` written out: the head's String, then for each part a `,` sent
@@ -1293,6 +1292,7 @@ impl<'a> Body<'a> {
         accumulated
     }
 
+    /// The cascade's value is its last send's, produced in `into`.
     fn cascade(&mut self, cascade: &ast::Cascade, into: Option<u16>) -> u16 {
         let receiver_register = self.value(&cascade.receiver);
         let messages: Vec<&ast::MessageSend> = std::iter::once(&cascade.first)
