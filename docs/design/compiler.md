@@ -997,6 +997,10 @@ expression is lowered by the recursion that lowers that expression, one
 level per nesting, which the parser bounds: an interpolation's head and
 middle open a primary's level (`r[syntax.nesting-limit]`).
 
+Open: [issue 434](../issues/0434-an-interpolated-string-makes-one-intermediate-string-per-part.md),
+an interpolated string makes one intermediate `String` per part, where one
+join could make none.
+
 ## Safepoints and call-site identity
 
 `statement_program_counter` maps each statement index to its instruction range. This is the

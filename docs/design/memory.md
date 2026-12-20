@@ -3445,6 +3445,9 @@ Machine code reads a row through the entry block's
 offset, compiled into the template from the body's base -- never an
 embedded handle ([execution.md](execution.md), "The literal's row").
 
+Open: [issue 436](../issues/0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md),
+optimized code loads a literal made once through a frame node.
+
 ### The allocator of the Rust side
 
 Everything Rust allocates -- the syntax tree, the resolver's and the

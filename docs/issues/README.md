@@ -443,4 +443,7 @@ copy.
 | [429](0429-there-is-no-map-literal.md) | There is no map literal | enhancement | syntax, library | P3 |
 | [431](0431-a-where-clause-is-a-type-language-of-its-own.md) | A where clause is a type language of its own | design-question | syntax, tooling | P3 |
 | [433](0433-the-editors-repair-pass-keeps-fewer-members-than-it-could-on-some-damaged-texts.md) | The editor's repair pass keeps fewer members than it could on some damaged texts | enhancement | syntax | P3 |
+| [434](0434-an-interpolated-string-makes-one-intermediate-string-per-part.md) | An interpolated string makes one intermediate `String` per part, where one join could make none | performance | compiler, jit | P3 |
+| [435](0435-optimized-code-builds-an-array-literal-through-a-frame-node.md) | Optimized code builds an array literal through a frame node, with no node of its own | performance | jit | P3 |
+| [436](0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md) | Optimized code loads a String, Symbol, `LargeInteger` or boxed `Float` literal through a frame node | performance | jit | P3 |
 <!-- end index -->

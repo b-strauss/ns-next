@@ -13543,6 +13543,11 @@ computes. `verify::verify` holds every graph, in a debug build, to its
 SSA form: a value read only where its definition dominates, a phi with
 an input for each way in.
 
+Open: [issue 435](../issues/0435-optimized-code-builds-an-array-literal-through-a-frame-node.md),
+optimized code builds an array literal through a frame node;
+[issue 436](../issues/0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md),
+optimized code loads a literal made once through a frame node.
+
 ### The allocation and the write-back
 
 `liveness.rs` orders the blocks in reverse postorder (`block_order`),
