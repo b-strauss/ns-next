@@ -27,9 +27,8 @@ distinct from every other object's.
 
 r[semantics.object.as-string]
 Every object answers `asString`, which answers what its `printString` answers
-unless its class declares `asString` itself; an interpolated string asks each
-interpolated value for it. A class that declares `printString` thereby changes
-what `asString` answers for its instances.
+unless its class declares `asString` itself. A class that declares
+`printString` thereby changes what `asString` answers for its instances.
 
 r[semantics.value]
 A *value object* is deeply immutable: nothing reachable from it can

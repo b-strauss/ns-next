@@ -199,11 +199,10 @@ class Kernel vmMirror: mirror = Value (
       ^vmMirror objectPrintString: self ifFail: [^super printString].
     )
 
-    /// Describes the receiver as a String, as `printString` does for an
-    /// object whose class does not say otherwise: the method sends
+    /// Answers the receiver's `printString`: the method sends
     /// `printString` to the receiver, so a class that declares its own
-    /// `printString` has `asString` answer it, and a class that declares
-    /// its own `asString` overrides this one.
+    /// `printString` changes what `asString` answers, and a class that
+    /// declares its own `asString` overrides this method.
     ///
     /// @answers what the receiver's `printString` answers.
     /// @see `printString`.
