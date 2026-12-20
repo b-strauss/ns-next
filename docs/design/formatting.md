@@ -289,16 +289,16 @@ asks for nothing to be decided (a long line left long).
     around a binary operator or the bound operator `<:`, after a `;` and
     none before it (rule 25), and between an operand and the word or
     number after it: two types one after the other, `(A; B) JS Array[T]`,
-    and an inference's numbers, `arg 1 of (arg 2)`, `arg -3` -- a `where` clause
-    has a space inside its braces and around its `::`
-    (`where { E <: Number }`), and two tokens that written together would lex
-    as something else are always separated, so a reprinted type reads back
-    as the same tokens. A type is never broken and stays with its name; its
-    spelling is kept and only these spaces are decided. A comment inside a
-    type stays where it stood among its tokens. *Why:* the type is printed
-    from its structure ([frontend.md](frontend.md), "AST"), which decides
-    the tokens; their spacing is decided from the tokens alone, as it was
-    when types were kept as tokens.
+    and an inference's numbers, `arg 1 of (arg 2)`, `arg -3` -- a
+    `where` clause has a space inside its braces and around its `::`
+    (`where { E <: Number }`), and two tokens that written together would
+    lex as something else are always separated, so a reprinted type
+    reads back as the same tokens. A type is never broken and stays with
+    its name; its spelling is kept and only these spaces are decided. A
+    comment inside a type stays where it stood among its tokens. *Why:*
+    the type is printed from its structure ([frontend.md](frontend.md),
+    "AST"), which decides the tokens; their spacing is decided from the
+    tokens alone, as it was when types were kept as tokens.
 21. **Comments** stay with the node they are attached to
     ([frontend.md](frontend.md), "Comments"): a *leading* comment on its own
     lines belongs to the node after it and moves with it; a *trailing* one,
@@ -367,7 +367,8 @@ asks for nothing to be decided (a long line left long).
     `<:` at +4 when too long (rule 3). Nested classes follow the same rules,
     indented.
 25. **Spacing between tokens.** One space around a binary operator, one
-    after a keyword, none before `.` or `;`, `receiver <-: message`.
+    after a keyword, none before `.` or `;` and one after
+    them, `receiver <-: message`.
 26. **A NewspeakNext module in its own brackets.** Every rule above lays
     out a NewspeakNext module as it lays out Newspeak3's, each bracket
     written as the module's dialect writes it: a class body's three

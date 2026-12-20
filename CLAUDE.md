@@ -46,17 +46,20 @@ Rust 1.100.0, edition 2024, seven crates:
   class's name, each inheritance clause evaluated on its own as an
   instance method of the enclosing class on the enclosing object, a
   `return` in it ending that clause alone (`r[semantics.superclass.parenthesized-receiver]`),
-  and its contextual words, `extends` before a
-  `{` a factory's pattern, `with` before a `{` a clause's unary message
-  and `object` before a `{` or `extends` an object literal, refused as
+  its contextual words, `extends` before a
+  `{` a factory's pattern, `with` before a `{` a clause's unary message,
+  `object` before a `{` or `extends` an object literal, refused as
   a gap, `satisfies` after a type parameter's or a where clause entry's
-  name a bound's word, each a name elsewhere -- and Newspeak3's
+  name a bound's word and `method` at a member's start the word every
+  method begins with, each a name elsewhere, its return the word
+  `return` and its return type after `->` -- and Newspeak3's
   elsewhere, and any other id
   is refused; the lexer decides the
   same dialect before the first token (`lexer::dialect_of`) and reads
   NewspeakNext's lexical structure, which is its own -- its numbers,
   bars, strings with escapes and interpolations, raw and multi-line
-  strings and quoted symbols, the `lex.next.*` rules --, its tokens
+  strings and quoted symbols, `return` reserved as a name and `^`
+  refused, the `lex.next.*` rules --, its tokens
   mirrored by the plugin's lexer; every diagnostic names
   the rule of the book that refuses its text (`Diagnostic::rule`),
   `parse`'s in the formal
@@ -67,7 +70,9 @@ Rust 1.100.0, edition 2024, seven crates:
   (`docs/design/formatting.md`), and the converter (`convert.rs`:
   `convert`, `convert_source`) writes a module of one dialect as the
   module of the other that means the same, or refuses what has no form
-  there with its rule and place (`r[syntax.next.conversion]`).
+  there with its rule and place, and refuses its own output where it
+  reads back otherwise than the converted module
+  (`r[syntax.next.conversion]`).
 - `crates/ns-runtime` — resolver, object model, dispatch, the compiler (`compiler/`,
   checked against the reference lowering in `compiler/reference.rs`; a
   parameterless block with temporaries inlined as control flow, its
@@ -550,10 +555,19 @@ Rust 1.100.0, edition 2024, seven crates:
   `dump-syntax`, each file's abstract syntax or refusal as one JSON line
   the formal model reads back byte for byte, a module's with what
   `parse_for_editor` answered beside it (`syntax_dump.rs`);
-  `parse`, `parse-corpus`, `disasm` and `inspect`; and `fmt`, the one command
+  `parse`, `parse-corpus`, `disasm` and `inspect`;
+  `bench-parse`, which times the lexer, `parse` (NewspeakNext apart) and
+  `parse_for_editor` over the `.ns` files `parse` accepts below
+  `corpus`, `goldens`, the core library and `benchmarks`, in a release
+  build only (a debug build refused with exit status 2 but under
+  `NS_NEXT_BENCH_PARSE_DEBUG=1`), `--json` its figures for the nightly
+  run's summary (`commands/bench_parse.rs`; `frontend.md`,
+  "Benchmarks"); and `fmt`, the one command
   that writes, which rewrites `.ns` files in the formatter's layout
   (`--check` only lists the files that would change), converting each
-  module into the other dialect first with `--to <dialect>`. The server's own
+  module first into the dialect `--to` names, `Newspeak3` or
+  `NewspeakNext`, a file the converter refuses reported with its rule
+  and place and left as it was. The server's own
   request `newspeak/breakableLines` answers the lines a line breakpoint
   can stand on, and their block variants, from
   `Interpreter::breakable_statements` (`breakable.rs`), and for a shipped
@@ -705,9 +719,9 @@ and productive
 and the printer's round trip
 (`docs/issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md`);
 its later layers -- the static semantics, the dynamic semantics, the
-runtime's algorithms and a type checker, issues 425 to 428 -- follow
-NewspeakNext's own syntax (issue 421), splitting at a fast path's merge
-and hot swap (`docs/OPEN-WORK.md`, "Next"). The library `FormalModel`,
+runtime's algorithms and a type checker, issues 425 to 428 -- come
+after splitting at a fast path's merge and hot swap (`docs/OPEN-WORK.md`,
+"Next"). The library `FormalModel`,
 whose root `FormalModel.lean` imports every module of the model, holds
 the dialects, `Dialect` and `dialectOfLanguageId`
 (`FormalModel/Dialect.lean`), and the lexical structure under
@@ -746,16 +760,20 @@ abstract syntax, layout changing nothing it says
 (`abstractOf_layout_free`, `Abstract.lean`), every valid tree having one
 (`abstractOf_of_valid`, `AbstractTotal.lean`), and a float literal's
 value the nearest binary64 number, a tie to even
-(`nearestBinary64_isNearest`, `NearestBinary64.lean`); the grammar as a
-declarative relation, `Derives`, one constructor an alternative, each
+(`nearestBinary64_isNearest`, `NearestBinary64.lean`); the grammar of
+both dialects as a declarative relation, `Derives dialect`, one
+constructor an alternative, a rule of NewspeakNext's own a constructor
+holding in its dialect alone, each
 point where the PEG's order, a predicate or a greedy part decides a
 premise of its alternative (`Derivation.lean`), its side conditions on
 the derived tree and a valid module, `Valid` (`Conditions.lean`; "The
 grammar as a declarative relation"); the book's PEG with labeled
-failures as data, `grammarTable` (`PegTable.lean`), its interpreter
+failures as data, `grammarTable` (`PegTable.lean`), one table whose
+NewspeakNext arms hold in its dialect alone, its interpreter
 (`Peg.lean`) and the reference parser `parse`, the table proved
 admissible (`Admissible.lean`; "The reference parser"); the reference
-parser proved sound and strongly complete for the relation
+parser proved, in both dialects, sound and strongly complete for the
+relation
 (`parse_sound`, `parse_complete`, `Exclusion.lean`, on `Weight`,
 `Levels`, `Stability`, `Brackets`, `Semantics`, `FrameLoop`,
 `Soundness`, `Completeness`, `Shapes`, `FirstFollow`, `Starts`,
