@@ -125,6 +125,8 @@ enum Command {
         /// Convert each module into this dialect, `Newspeak3` or
         /// `NewspeakNext`, and write it in the layout; a module with
         /// something that has no form there is reported and left as it is.
+        /// Newspeak source the program holds in strings -- text for a
+        /// MirrorBuilder -- stays in its old dialect.
         #[arg(long = "to", value_enum)]
         target: Option<DialectArgument>,
         paths: Vec<PathBuf>,

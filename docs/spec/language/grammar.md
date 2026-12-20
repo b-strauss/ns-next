@@ -2160,7 +2160,12 @@ written in answers it as it is. The converted text is parsed again
 before it is answered, and where it does not parse or says otherwise
 than the converted module, its first slot, method or class header that
 does is refused under this rule, so that no conversion answers text
-that means something else.
+that means something else. A module means the same as far as its own
+code goes: Newspeak source a program holds as data -- a string handed
+to a MirrorBuilder, which reads it in the dialect of the module it
+edits, or a declaration's source it prints -- is a string like any
+other, kept in its old dialect, so that such a program may run
+otherwise once converted.
 
 ## Gaps
 
