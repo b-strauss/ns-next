@@ -1663,3 +1663,69 @@ fn expression_at_answers_the_send_a_selector_belongs_to() {
     );
     shut_down(&client, server_thread);
 }
+
+#[track_caller]
+fn convert_request(client: &Connection, id: i32, uri: &str, dialect: &str) -> Value {
+    request(
+        client,
+        id,
+        "workspace/executeCommand",
+        json!({ "command": "newspeak.convertDialect", "arguments": [uri, dialect] }),
+    )
+}
+
+/// `newspeak.convertDialect` answers the edit that converts an open
+/// document into the dialect -- one replacement of its whole text -- or,
+/// where something has no form there, no edit and each refusal with its
+/// range, message and rule.
+// spec: syntax.next.conversion
+#[test]
+fn convert_dialect_answers_the_edit_or_the_refusals() {
+    let newspeak3 = "class Module = () ( run = ( ^'it''s' ) )";
+    let next = ns_syntax::convert_source(newspeak3, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    let (client, server_thread) = initialized_server();
+    open_document(&client, URI, newspeak3);
+    let answer = convert_request(&client, 2, URI, "NewspeakNext");
+    assert_eq!(
+        answer,
+        json!({
+            "version": 1,
+            "edit": { "changes": { URI: [{
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": newspeak3.len() },
+                },
+                "newText": next,
+            }] } },
+            "refusals": [],
+        })
+    );
+
+    let refused = "NewspeakNext class Module {} { method run { return '\\r'. } }";
+    open_document(&client, URI, refused);
+    let start = refused.find('\'').expect("a string") as u64;
+    assert_eq!(
+        convert_request(&client, 3, URI, "Newspeak3")["refusals"],
+        json!([{
+            "range": {
+                "start": { "line": 0, "character": start },
+                "end": { "line": 0, "character": start + 4 },
+            },
+            "message": "a string holding U+000D, which is neither visible nor a space, a tab or \
+                        a line feed, has no Newspeak3 form: there it would stand as it is, unseen",
+            "rule": "syntax.next.conversion",
+        }])
+    );
+    assert_eq!(
+        convert_request(&client, 4, URI, "Newspeak3")["edit"],
+        json!(null)
+    );
+    // A document already as the conversion writes it needs no edit.
+    open_document(&client, URI, &next);
+    assert_eq!(
+        convert_request(&client, 5, URI, "NewspeakNext"),
+        json!({ "version": 1, "edit": null, "refusals": [] })
+    );
+    shut_down(&client, server_thread);
+}

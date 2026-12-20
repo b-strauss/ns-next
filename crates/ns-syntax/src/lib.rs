@@ -6,6 +6,7 @@
 pub mod ast;
 mod attach;
 pub mod comment;
+pub mod convert;
 pub mod diagnostic;
 pub mod doc_comment;
 pub mod lexer;
@@ -21,6 +22,7 @@ pub mod token;
 
 pub use ast::Module;
 pub use comment::{Comment, CommentKind};
+pub use convert::{convert, convert_source};
 pub use diagnostic::{Diagnostic, Severity};
 pub use doc_comment::DocComment;
 pub use metadata::{Metadata, MetadataTarget, metadata_of};

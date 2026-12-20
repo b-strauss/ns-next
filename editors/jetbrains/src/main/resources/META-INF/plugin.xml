@@ -196,5 +196,14 @@
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
             <add-to-group group-id="EditorGutterPopupMenu" anchor="last"/>
         </action>
+        <!-- A Newspeak source converted into the other dialect by the language server. -->
+        <action id="io.github.bstrauss.newspeak.ConvertToNewspeakNext"
+                class="io.github.bstrauss.newspeak.lsp.ConvertToNewspeakNextAction">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+        <action id="io.github.bstrauss.newspeak.ConvertToNewspeak3"
+                class="io.github.bstrauss.newspeak.lsp.ConvertToNewspeak3Action">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
     </actions>
 </idea-plugin>

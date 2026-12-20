@@ -41,6 +41,24 @@ impl From<LoweringArgument> for ns_runtime::Lowering {
     }
 }
 
+/// The dialect `fmt --to` converts a module into (`r[syntax.next.conversion]`).
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum DialectArgument {
+    #[value(name = "Newspeak3")]
+    Newspeak3,
+    #[value(name = "NewspeakNext")]
+    NewspeakNext,
+}
+
+impl From<DialectArgument> for ns_syntax::ast::Dialect {
+    fn from(argument: DialectArgument) -> Self {
+        match argument {
+            DialectArgument::Newspeak3 => ns_syntax::ast::Dialect::Newspeak3,
+            DialectArgument::NewspeakNext => ns_syntax::ast::Dialect::NewspeakNext,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Speak the Language Server Protocol on stdin and stdout.
@@ -103,6 +121,11 @@ enum Command {
         /// does.
         #[arg(long)]
         check: bool,
+        /// Convert each module into this dialect, `Newspeak3` or
+        /// `NewspeakNext`, and write it in the layout; a module with
+        /// something that has no form there is reported and left as it is.
+        #[arg(long = "to", value_enum)]
+        target: Option<DialectArgument>,
         paths: Vec<PathBuf>,
     },
     /// Print an artifact's structure: header flags, section offsets, the
@@ -173,7 +196,11 @@ fn execute(command: Command) -> ExitCode {
             class.as_deref(),
             lowering.map(Into::into),
         ),
-        Command::Fmt { check, paths } => commands::fmt::execute(&paths, check),
+        Command::Fmt {
+            check,
+            target,
+            paths,
+        } => commands::fmt::execute(&paths, check, target.map(Into::into)),
         Command::Inspect { artifact, full } => commands::inspect::execute(&artifact, full),
     }
 }

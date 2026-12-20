@@ -64,7 +64,10 @@ Rust 1.100.0, edition 2024, seven crates:
   run compares refusals by rule (`docs/design/frontend.md`, "Errors");
   the printer (`printer/`: `print_module` writes a module back
   as source, `format` parses and reprints one) has one layout and no options
-  (`docs/design/formatting.md`).
+  (`docs/design/formatting.md`), and the converter (`convert.rs`:
+  `convert`, `convert_source`) writes a module of one dialect as the
+  module of the other that means the same, or refuses what has no form
+  there with its rule and place (`r[syntax.next.conversion]`).
 - `crates/ns-runtime` — resolver, object model, dispatch, the compiler (`compiler/`,
   checked against the reference lowering in `compiler/reference.rs`; a
   parameterless block with temporaries inlined as control flow, its
@@ -549,7 +552,8 @@ Rust 1.100.0, edition 2024, seven crates:
   `parse_for_editor` answered beside it (`syntax_dump.rs`);
   `parse`, `parse-corpus`, `disasm` and `inspect`; and `fmt`, the one command
   that writes, which rewrites `.ns` files in the formatter's layout
-  (`--check` only lists the files that would change). The server's own
+  (`--check` only lists the files that would change), converting each
+  module into the other dialect first with `--to <dialect>`. The server's own
   request `newspeak/breakableLines` answers the lines a line breakpoint
   can stand on, and their block variants, from
   `Interpreter::breakable_statements` (`breakable.rs`), and for a shipped
@@ -563,7 +567,10 @@ Rust 1.100.0, edition 2024, seven crates:
   (`method_names.rs`) answer a document's methods by the tools' names,
   with their ranges, and its module's id and version as the loader gives
   them, by which the plugin watches methods (`editor-support.md`,
-  "Method names"); and `newspeak/expressionAt` (`expression_at.rs`) the
+  "Method names"); its command `newspeak.convertDialect`
+  (`workspace/executeCommand`) an open document converted into a
+  dialect, the edit or the refusals (`editor-support.md`, "Converting
+  between the dialects"); and `newspeak/expressionAt` (`expression_at.rs`) the
   expression the debugger's value hint evaluates at a position, a
   selector's send with its receiver, a name read, a cascade's later
   message after the variable it goes to, `null` where nothing is, with
@@ -818,7 +825,8 @@ rule's tests.
 `editors/jetbrains/` — the JetBrains plugin (Kotlin, Gradle wrapper inside): a
 lexer mirroring `ns-syntax`'s, compared against it token by token over every
 module (`LexerComparisonTest`), the connection to `ns-next-analyzer` (Reformat
-Code included, through the server's formatting), a structure view of its
+Code included, through the server's formatting, and Convert to
+NewspeakNext and to Newspeak3, through its `newspeak.convertDialect`), a structure view of its
 own over the server's document symbols, the shipped modules as the
 library "Newspeak Core Library", written by the `ns-next` it runs
 (`library/`), and the debugger (`debugger/`): a

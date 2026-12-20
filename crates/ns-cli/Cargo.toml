@@ -47,6 +47,12 @@ name = "golden_round_trips"
 harness = false
 
 # One trial per golden and lowering (`libtest-mimic`), as `run_goldens`:
+# each Newspeak3 golden converted to NewspeakNext and run.
+[[test]]
+name = "converted_goldens"
+harness = false
+
+# One trial per golden and lowering (`libtest-mimic`), as `run_goldens`:
 # the debugger's metadata of every body, compiled again in process.
 [[test]]
 name = "debug_metadata"

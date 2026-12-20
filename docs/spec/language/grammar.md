@@ -2102,6 +2102,56 @@ the word before a bound, and a name everywhere else
 decide `class`, `extends`, `with` and `object`, and one `method` and
 `satisfies`: no reading of them is tried and dropped.
 
+r[syntax.next.conversion]
+A module of either dialect converts into the other as the module that
+means the same, its comments where they stood, or is refused, each
+refusal naming the rule that leaves its construct without a form there
+and the place it stands at. Converted to NewspeakNext, a module takes
+the language id `NewspeakNext`; its class headers, bodies, methods,
+returns, return types, bounds, closures, tuples and bars are written as
+NewspeakNext writes them; a string keeps its spelling where NewspeakNext
+reads it alike, and is otherwise written in the quote it does not hold
+or with `\'`, raw (`r'…'`, `r"…"`, `r#"…"#`) where it holds a `\`, and
+as a multi-line string, raw where it holds a `\` and no carriage return,
+where it holds a line break; a quoted symbol keeps its spelling or is
+written with escapes; a number keeps its spelling; and a name `object`
+that NewspeakNext would read as an object literal's word is put in
+parentheses ([`syntax.next.unreserved-word`](#r-syntax.next.unreserved-word)).
+Refused are a name `return` where a name stands
+([`syntax.reserved-word`](#r-syntax.reserved-word)), a factory `extends`
+followed by anything but the class body
+([`syntax.next.class-declaration`](#r-syntax.next.class-declaration)),
+and a superclass clause's unary message `with` followed by anything but
+the class body, outside parentheses and after no `outer`
+([`syntax.next.inheritance-clause`](#r-syntax.next.inheritance-clause)).
+Converted to Newspeak3, a module takes the language id `Newspeak3`; a
+string or a quoted symbol is written in single quotes, each quote in it
+doubled and each escape as the character it stands for; a number is
+written without its separators and with a base prefix as its radix,
+`0x1F` as `16r1F` and `-0x1F` as `16r-1F`; and an interpolated string as
+the concatenation it means
+([`semantics.interpolation`](semantics.md#r-semantics.interpolation)),
+`"x = \(a + 1)!"` as `('x = ' , (a + 1) asString , '!')`, its head kept
+when empty and every later empty text left out, in parentheses of its
+own unless it stands in some. Refused are a string, a quoted symbol or
+an interpolation's text holding a character that is neither visible nor
+a space, a tab or a line feed -- a control character, a carriage return
+among them, a whitespace character, a format character such as a
+bidirectional override, and every other default ignorable code point --,
+which Newspeak3 would hold as it stands, unseen, under this rule; a
+superclass clause's parenthesized receiver
+([`syntax.next.inheritance-clause.parenthesized`](#r-syntax.next.inheritance-clause.parenthesized));
+and an object literal
+([`syntax.gap.object-literal`](#r-syntax.gap.object-literal)). A
+selector of bars, `|||`, `||=` or `|>`, is one in both dialects
+([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)) and
+converts as it is. A comment between tokens one dialect writes and the
+other does not stands where the other dialect's attachment puts it: one
+before a class's `=` without a superclass clause leads the class body,
+and one between a method's `=` and its body stands before the
+NewspeakNext body's `{`. Converting into the dialect a module is
+written in answers it as it is.
+
 ## Gaps
 
 r[syntax.gap.object-literal]

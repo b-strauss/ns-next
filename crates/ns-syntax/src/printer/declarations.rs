@@ -758,6 +758,73 @@ pub(super) fn temporary(dialect: Dialect, temporary: &SlotDeclaration) -> Docume
     }
 }
 
+/// How many own tokens `class`'s header counts in `dialect` before its
+/// `=` -- NewspeakNext's `extends`, or the instance side where it has no
+/// superclass clause --, as `class_header` counts them: the converter
+/// moves the comments after that point where the dialects count the
+/// `=` differently (`crate::convert`).
+pub(crate) fn class_tokens_before_inheritance(dialect: Dialect, class: &ClassDeclaration) -> u32 {
+    let mut tokens = OwnTokens::new(&[]);
+    if class.access.is_some() {
+        tokens.next();
+    }
+    // `class` and the name.
+    tokens.next();
+    tokens.next();
+    if let Some(type_parameters) = &class.type_parameters {
+        types::type_parameters(dialect, type_parameters, &mut tokens);
+    }
+    if let Some(pattern) = &class.factory {
+        pattern_parts(dialect, pattern, &mut tokens, true);
+    }
+    if let Some(return_type) = &class.factory_return_type {
+        tokens.next();
+        types::annotation(dialect, return_type, &mut tokens, "");
+    }
+    if let Some(where_clause) = &class.factory_where_clause {
+        types::where_clause(dialect, where_clause, &mut tokens);
+    }
+    tokens.count()
+}
+
+/// How many own tokens `method` counts in `dialect` before its body --
+/// Newspeak3's `=`, NewspeakNext's `{` --, as `method_declaration` counts
+/// them, NewspeakNext's word `method` among them: the converter moves
+/// the comments after that point, where the dialects count the word and
+/// the `=` differently (`crate::convert`).
+pub(crate) fn method_tokens_before_body(dialect: Dialect, method: &MethodDeclaration) -> u32 {
+    let mut tokens = OwnTokens::new(&[]);
+    if method.access.is_some() {
+        tokens.next();
+    }
+    if dialect == Dialect::NewspeakNext {
+        tokens.next();
+    }
+    pattern_parts(dialect, &method.pattern, &mut tokens, false);
+    if let Some(return_type) = &method.return_type {
+        tokens.next();
+        types::annotation(dialect, return_type, &mut tokens, "");
+    }
+    if let Some(where_clause) = &method.where_clause {
+        types::where_clause(dialect, where_clause, &mut tokens);
+    }
+    tokens.count()
+}
+
+/// Whether a slot section or temporaries of `slots` between `delimiters`
+/// is written by the printer, and with two bars on each side: it is kept
+/// -- it declares a slot or holds a comment -- and simultaneous. Only
+/// then does Newspeak3 count four bars where NewspeakNext counts two
+/// tokens `||` (`r[syntax.vertical-bar]`, `r[syntax.next.vertical-bar]`).
+pub(crate) fn kept_simultaneous_section(
+    slots: &[SlotDeclaration],
+    delimiters: Option<Delimiters>,
+    comments: &[AttachedComment],
+) -> bool {
+    let kept = !slots.is_empty() || holds_a_comment(delimiters, comments);
+    kept && bars_of(slots, delimiters) == 2
+}
+
 /// How many bars delimit a slot section on each side: two for a
 /// simultaneous one, else one. An empty section kept for the comment it
 /// holds has no slot to say which it is; its opening delimiter tells, a

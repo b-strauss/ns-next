@@ -600,6 +600,49 @@ linear in the output.
   syntax error is left alone, its diagnostics printed, the exit status 1,
   and the other files are still formatted. A UTF-8 byte-order mark is
   kept: the text after it is formatted and the mark written back in front.
+- `ns_syntax::convert(&Module, Dialect) -> Result<Module, Vec<Diagnostic>>`
+  and `ns_syntax::convert_source(&str, Dialect) -> Result<String,
+  Vec<Diagnostic>>` -- the converter between the dialects
+  (`crates/ns-syntax/src/convert.rs`; `r[syntax.next.conversion]`): a
+  module written as the module of the other dialect that means the same,
+  or every refusal, in source order, of what has no form there, each
+  naming its rule and its place. The printer writes each dialect's own
+  brackets, words and bars from the module's dialect, so the converter
+  changes only what the tree keeps as written -- the language id and the
+  spellings of strings, symbols and numbers --, an interpolation, which
+  Newspeak3 gets as the concatenation it means, a name `object` that
+  NewspeakNext would read as an object literal's word, put in
+  parentheses, and the comments' anchors between the own tokens one
+  dialect counts and the other does not (`attach.rs`): the language id a
+  Newspeak3 module may leave out, a method's word `method` and the `=`
+  before its body, a class header's `=` without a superclass clause and
+  a simultaneous section's bars, counted by the printer's own counters
+  (`printer::method_tokens_before_body`,
+  `printer::class_tokens_before_inheritance`). A comment between two
+  tokens of which the other dialect writes only one lands where that
+  dialect's attachment puts it, so a round trip may move it across the
+  `=`. A string goes to NewspeakNext readably: as written where
+  NewspeakNext reads it alike, in the quote it does not hold or with
+  `\'`, raw where it holds a `\`, and multi-line where it holds a line
+  break, its closing `"""` at the start of its line so that no line of
+  the value is read as indentation. `convert_source` parses, converts and
+  prints with the source's line ending; converting into the module's own
+  dialect answers it as it is. Two properties hold it
+  (`crates/ns-syntax/tests/convert.rs`): every Newspeak3 module of the
+  repository converted to NewspeakNext and back says what it said, but
+  for its strings' spellings and the language id, and every NewspeakNext
+  module converted to Newspeak3 parses as the tree the converter made;
+  and every Newspeak3 golden converted to NewspeakNext runs to its
+  recorded outcome under both lowerings
+  (`crates/ns-cli/tests/converted_goldens.rs`), but for the goldens
+  whose program holds Newspeak source as its data, which that test lists.
+- `ns-next-analyzer fmt --to <Newspeak3|NewspeakNext> [--check]
+  [paths…]` -- as `fmt`, each module converted into the dialect first; a
+  module with something that has no form there is left as it is, its
+  refusals printed with their places, and the exit status is 1.
+- `workspace/executeCommand` `newspeak.convertDialect` -- the server's
+  conversion of an open document ([editor-support.md](editor-support.md),
+  "Converting between the dialects").
 - `textDocument/formatting` -- the server announces
   `documentFormattingProvider` and answers one `TextEdit` replacing the open
   document's whole text, or none when it is formatted already or does not

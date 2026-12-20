@@ -14,17 +14,17 @@ use lsp_types::notification::{
     Notification as NotificationKind, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, DocumentSymbolRequest, FoldingRangeRequest, Formatting, HoverRequest,
-    Request as RequestKind, SemanticTokensFullRequest,
+    CodeActionRequest, DocumentSymbolRequest, ExecuteCommand, FoldingRangeRequest, Formatting,
+    HoverRequest, Request as RequestKind, SemanticTokensFullRequest,
 };
 use lsp_types::{
     CodeActionParams, CodeActionProviderCapability, Diagnostic, DiagnosticSeverity,
-    DocumentFormattingParams, DocumentSymbolParams, DocumentSymbolResponse, FoldingRangeParams,
-    FoldingRangeProviderCapability, HoverParams, HoverProviderCapability, LogMessageParams,
-    MessageType, OneOf, PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensParams, SemanticTokensServerCapabilities,
-    ServerCapabilities, TextDocumentIdentifier, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextEdit, Uri,
+    DocumentFormattingParams, DocumentSymbolParams, DocumentSymbolResponse, ExecuteCommandOptions,
+    ExecuteCommandParams, FoldingRangeParams, FoldingRangeProviderCapability, HoverParams,
+    HoverProviderCapability, LogMessageParams, MessageType, OneOf, PublishDiagnosticsParams, Range,
+    SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
+    SemanticTokensServerCapabilities, ServerCapabilities, TextDocumentIdentifier,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
 };
 use ns_syntax::{Severity, Span};
 
@@ -108,6 +108,10 @@ fn capabilities() -> ServerCapabilities {
         document_formatting_provider: Some(OneOf::Left(true)),
         code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
+        execute_command_provider: Some(ExecuteCommandOptions {
+            commands: vec![CONVERT_DIALECT.to_string()],
+            ..ExecuteCommandOptions::default()
+        }),
         ..ServerCapabilities::default()
     }
 }
@@ -166,6 +170,7 @@ fn answer(
         method_names::METHOD => method_names_of(documents, request),
         method_names::IDENTITY_METHOD => module_identity_of(documents, request),
         expression_at::METHOD => expression_at_of(documents, request),
+        ExecuteCommand::METHOD => executed_command_of(documents, request),
         _ => Response::new_err(
             request.id,
             ErrorCode::MethodNotFound as i32,
@@ -237,6 +242,128 @@ fn formatting_of(documents: &HashMap<String, Document>, request: Request) -> Res
         .into_iter()
         .collect();
     Response::new_ok(request.id, edits)
+}
+
+/// The command that converts an open document into the other dialect
+/// (`r[syntax.next.conversion]`), which the plugin's "Convert to
+/// NewspeakNext" and "Convert to Newspeak3" send.
+pub const CONVERT_DIALECT: &str = "newspeak.convertDialect";
+
+/// A `workspace/executeCommand`: only `CONVERT_DIALECT` is one.
+fn executed_command_of(documents: &HashMap<String, Document>, request: Request) -> Response {
+    let params: ExecuteCommandParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                error.to_string(),
+            );
+        }
+    };
+    if params.command != CONVERT_DIALECT {
+        return Response::new_err(
+            request.id,
+            ErrorCode::InvalidParams as i32,
+            format!("ns-next-analyzer has no command {}", params.command),
+        );
+    }
+    let (uri, dialect) = match params.arguments.as_slice() {
+        [
+            serde_json::Value::String(uri),
+            serde_json::Value::String(dialect),
+        ] => (uri.as_str(), dialect.as_str()),
+        _ => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                format!("{CONVERT_DIALECT} takes a document's URI and a dialect"),
+            );
+        }
+    };
+    let dialect = match dialect {
+        "Newspeak3" => ns_syntax::ast::Dialect::Newspeak3,
+        "NewspeakNext" => ns_syntax::ast::Dialect::NewspeakNext,
+        _ => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                format!("{dialect} is no dialect: Newspeak3 or NewspeakNext"),
+            );
+        }
+    };
+    let Some(document) = documents.get(uri) else {
+        return Response::new_err(
+            request.id,
+            ErrorCode::InvalidParams as i32,
+            format!("{uri} is not open"),
+        );
+    };
+    match converted_document(uri, document, dialect) {
+        Some(answer) => Response::new_ok(request.id, answer),
+        None => Response::new_err(
+            request.id,
+            ErrorCode::InternalError as i32,
+            "the converter failed on this document".to_string(),
+        ),
+    }
+}
+
+/// An open document converted into `dialect`: `{ "version", "edit",
+/// "refusals" }`, the document's version it answers for, so that the
+/// plugin applies no edit to text the server has not heard of yet, the
+/// edit replacing its whole text -- none where it is already as the
+/// conversion writes it, or where something refuses -- and each refusal
+/// with its range, message and rule: the parser's, or the converter's of
+/// what has no form in `dialect`. Like formatting, it reads only an open
+/// editor buffer, and a panic in the converter or the printer answers
+/// `None` (`formatted_guarded`).
+fn converted_document(
+    uri: &str,
+    document: &Document,
+    dialect: ns_syntax::ast::Dialect,
+) -> Option<serde_json::Value> {
+    let text = &document.text;
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ns_syntax::convert_source(text, dialect)
+    }))
+    .ok()?;
+    let position = |offset: u32| document.line_index.position(text, offset);
+    match outcome {
+        Ok(converted) => {
+            let edit = (converted != *text).then(|| {
+                let end = position(u32::try_from(text.len()).unwrap_or(u32::MAX));
+                serde_json::json!({
+                    "changes": {
+                        uri: [TextEdit {
+                            range: Range::new(lsp_types::Position::new(0, 0), end),
+                            new_text: converted,
+                        }],
+                    },
+                })
+            });
+            Some(serde_json::json!({ "version": document.version, "edit": edit, "refusals": [] }))
+        }
+        Err(refusals) => {
+            let refusals: Vec<serde_json::Value> = refusals
+                .iter()
+                .map(|refusal| {
+                    let range =
+                        Range::new(position(refusal.span.start), position(refusal.span.end));
+                    serde_json::json!({
+                        "range": range,
+                        "message": refusal.message,
+                        "rule": refusal.rule,
+                    })
+                })
+                .collect();
+            Some(serde_json::json!({
+                "version": document.version,
+                "edit": null,
+                "refusals": refusals,
+            }))
+        }
+    }
 }
 
 /// `text` as `formatter` writes it, or `None` when it does not parse or the

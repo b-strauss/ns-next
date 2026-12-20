@@ -11,6 +11,10 @@ use crate::ast::Module;
 use crate::diagnostic::Diagnostic;
 use document::layout;
 
+pub(crate) use declarations::{
+    class_tokens_before_inheritance, kept_simultaneous_section, method_tokens_before_body,
+};
+
 /// The width every printed line is held to, in `char`s.
 const WIDTH: u32 = 100;
 

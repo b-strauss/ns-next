@@ -1493,6 +1493,33 @@ server's one thread under `catch_unwind`, as the analysis does
 ("Robustness"): a panic in the printer answers no edit and leaves the
 document as it is.
 
+### Converting between the dialects
+
+`workspace/executeCommand` with the command `newspeak.convertDialect`,
+which the server announces in `executeCommandProvider`, converts an open
+document into the dialect its arguments name, `[uri, "Newspeak3" |
+"NewspeakNext"]`, with `ns_syntax::convert_source`
+([formatting.md](formatting.md), "Entry points";
+`r[syntax.next.conversion]`). It answers `{ "version", "edit", "refusals"
+}`: the document's version it converted, the workspace edit replacing
+its whole text -- null where the text is already as the conversion
+writes it or something is refused -- and each refusal with its range,
+message and rule, the parser's for a document that does not parse and
+otherwise the converter's of what has no form in the dialect. Like
+formatting it converts only an open editor buffer, and runs under
+`catch_unwind`: a panic answers an internal error and leaves the
+document as it is.
+
+The plugin's "Convert to NewspeakNext" and "Convert to Newspeak3"
+(`lsp/DialectConversion.kt`), in the editor's context menu of a Newspeak
+source written in the other dialect -- the plugin's lexer decides the
+dialect as `dialect_of` does --, send the command off the event dispatch
+thread and apply the answered edit as one undoable command; an answer
+for another version of the document than the client holds, no answer in
+time, or no server yet applies nothing and says so, and a refusal is
+shown with its line and message. The plugin parses no Newspeak, so the
+conversion is the server's, as formatting is.
+
 ### Breakable lines
 
 The custom request `newspeak/breakableLines` answers the lines of an open
