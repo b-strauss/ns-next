@@ -1289,6 +1289,29 @@ fn a_type_closed_inside_a_double_angle_ends_where_the_pattern_begins() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A `<` right after a class's name begins the factory's binary pattern,
+/// as the head's reader reads it, never a type: a `>` its clause sends
+/// later, before a closure, closes no type and leaves no group of the
+/// clause to close.
+// spec: syntax.class-declaration
+// spec: syntax.next.class-declaration
+#[test]
+fn a_binary_factory_patterns_angle_opens_no_type() {
+    let source = indoc! {"
+        NewspeakNext
+        class A {} {
+          class E < b extends (c > { :x | x }) D with M.
+          method m { return 1 }
+        }
+    "};
+    assert!(
+        crate::parse_but_for_object_literal_gaps(source).is_some(),
+        "{source}"
+    );
+    let failures = placement_failures(source, source);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A skeleton group's closer dropped because a code group stands open
 /// above it is named for the skeleton group it would end too early, and
 /// stands under that group's rule.

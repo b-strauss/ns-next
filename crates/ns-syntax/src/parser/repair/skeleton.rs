@@ -1455,16 +1455,23 @@ impl<'tokens> Heads<'tokens> {
     /// head, where the pass reads its factory's pattern's types as the
     /// head's reader does.
     pub(super) fn reads_type(&mut self, index: usize, steps: &mut usize) -> bool {
-        self.type_end(index, steps).is_some()
+        self.type_may_open(index) && self.type_end(index, steps).is_some()
     }
 
     /// Whether the `<` at `index` may begin a type: after a name, or after
     /// a return type's `^` in Newspeak3 and `->` in NewspeakNext
-    /// (`r[syntax.next.return-type]`).
+    /// (`r[syntax.next.return-type]`) -- but right after a class's name,
+    /// where it begins the factory's binary pattern, `class A < b`, unless
+    /// it opens Newspeak3's type parameters, `<[K]>`, as the head's reader
+    /// reads it (`read_class_head`).
     fn type_may_open(&self, index: usize) -> bool {
         let Some(before) = index.checked_sub(1) else {
             return false;
         };
+        if self.names_a_class(before) {
+            return self.dialect == Dialect::Newspeak3
+                && self.kind(index + 1) == TokenKind::LeftBracket;
+        }
         let kind = self.kind(before);
         is_name(kind)
             || match self.dialect {

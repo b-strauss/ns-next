@@ -1522,7 +1522,7 @@ inside a member are the parser's.
   and wrapped as a class nested in another, places the class's groups
   alike, a text that either reading reads token by token, or whose
   nested skeleton the pass forgot, left out; it runs over every text in
-  the nextest profile `release-checks` (794,099 texts, 438,320 compared)
+  the nextest profile `release-checks` (794,099 texts, 438,236 compared)
   and over every 256th in the default profile.
   A class's head has one reader, `ClassReader`, which a class's
   skeleton, the pass at a member level and a code group's class take:
