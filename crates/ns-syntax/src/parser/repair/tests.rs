@@ -2762,22 +2762,19 @@ fn nesting_texts(sample: usize) -> (Vec<(String, String)>, usize) {
 /// A class nested as the one member of an outer class's instance side is
 /// placed as the module's class it was -- its header, its sides, its
 /// members and their bodies, at every depth, at the same offsets from its
-/// `class` -- wherever the pass counted its skeleton both times: the one
-/// rule (`Skeleton::count`) reads the module's class and a nested one
-/// alike. Where the class's extent does not close in one of the two texts
-/// -- an unpaired bracket in it, or a closer at its level other than its
-/// side's --, the pass reads its head token by token, where the module's
-/// class is never ended early and a nested one is, so that the two differ
-/// by construction; those texts, and only they, are left out. Over every
-/// `sample`th of `nesting_texts`.
+/// `class` -- the one rule (`Skeleton::count`) reading the module's class
+/// and a nested one alike. Over the texts `parse` accepts, but for the
+/// object literals it leaves as gaps, every `sample`th of
+/// `nesting_texts`: how many members the pass keeps on damaged text is
+/// best effort, and a damaged text is held only to the hard properties --
+/// decision 16, nothing invented, promise 3, linear time and the stack
+/// bound --, which their own tests check.
 fn check_nesting(sample: usize) {
     let (texts, count) = nesting_texts(sample);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     let failures = std::sync::Mutex::new(Vec::new());
     let compared = std::sync::atomic::AtomicUsize::new(0);
-    let token_by_token = std::sync::atomic::AtomicUsize::new(0);
-    let modules_token_by_token = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
@@ -2786,22 +2783,16 @@ fn check_nesting(sample: usize) {
                     let Some((label, source)) = texts.get(index) else {
                         break;
                     };
+                    if crate::parse_but_for_object_literal_gaps(source).is_none() {
+                        continue;
+                    }
                     let Some((wrapped, top_offset, nested_offset)) = wrapped_in_outer(source)
                     else {
                         continue;
                     };
                     let length = source[top_offset..].trim_end().len();
-                    let (top, top_counted) = class_placements(source, top_offset, length);
-                    let (nested, nested_counted) =
-                        class_placements(&wrapped, nested_offset, length);
-                    if !(top_counted && nested_counted) {
-                        token_by_token.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if !label.contains("generated-programs") {
-                            modules_token_by_token
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        continue;
-                    }
+                    let (top, _) = class_placements(source, top_offset, length);
+                    let (nested, _) = class_placements(&wrapped, nested_offset, length);
                     compared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if top != nested {
                         failures
@@ -2818,11 +2809,9 @@ fn check_nesting(sample: usize) {
         std::fs::write(path, failures.join("\n")).expect("the failures write");
     }
     println!(
-        "{} of {count} texts, {} compared, {} read token by token ({} of the modules'), {} failures",
+        "{} of {count} texts, {} compared, {} failures",
         texts.len(),
         compared.into_inner(),
-        token_by_token.into_inner(),
-        modules_token_by_token.into_inner(),
         failures.len()
     );
     assert!(

@@ -1524,8 +1524,9 @@ impl<'a> Parser<'a> {
 
     /// In the editor's mode, the end of a class's head, read with its
     /// first group as the end of input: what the head's parse left before
-    /// the group is skipped, with one diagnostic, and the bound lifted. A token there that cannot continue the head moves
-    /// neither the header nor the sides R placed.
+    /// the group is skipped, with one diagnostic, and the bound lifted. A
+    /// token there that cannot continue the head moves neither the header
+    /// nor the sides R placed.
     fn leave_class_head(&mut self) {
         if !self.at_kind(TokenKind::EndOfInput) {
             let token = self.current();
