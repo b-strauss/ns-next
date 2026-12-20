@@ -2318,3 +2318,62 @@ fn an_object_literal_in_the_editors_tree_prints_as_a_class_after_its_name() {
         "}
     );
 }
+
+/// A NewspeakNext class header is one line while it fits the width; a
+/// one-line header too wide breaks outside in, as rule 3 breaks
+/// Newspeak3's -- before `extends` first, the `with` chain kept on the
+/// `extends` line while it fits there, else before each `with` -- each
+/// word at +4 as a broken keyword message's further keywords stand; and a
+/// broken header that fits is joined onto one line again.
+// spec: syntax.next.class-declaration
+// spec: syntax.next.inheritance-clause
+// spec: syntax.next.mixin-application
+#[test]
+fn a_newspeaknext_class_header_breaks_when_too_wide_and_joins_when_it_fits() {
+    formats_to_the_same_tree(
+        indoc! {"
+            NewspeakNext class A {} {
+            class Medium usingPlatform: platform extends Collection new: platform with Enumerable with Printing {} {}
+            class Wide usingPlatform: platform extends Collection new: platform collections size with Enumerable over: platform with Printing in: platform transcript {} {}
+            class Applied extends SomeRatherLongSuperclassName with FirstMixinWithAVeryLongName with SecondMixinWithAnEvenLongerName.
+            }
+        "},
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              class Medium usingPlatform: platform
+                  extends Collection new: platform with Enumerable with Printing {} {}
+
+              class Wide usingPlatform: platform
+                  extends Collection new: platform collections size
+                  with Enumerable over: platform
+                  with Printing in: platform transcript {} {}
+
+              class Applied
+                  extends SomeRatherLongSuperclassName
+                  with FirstMixinWithAVeryLongName
+                  with SecondMixinWithAnEvenLongerName.
+            }
+        "},
+    );
+    formats_to_the_same_tree(
+        indoc! {"
+            NewspeakNext class A {} {
+            class Short usingPlatform: platform
+                extends Object
+                with Mixin {} {}
+            class Applied
+                extends Base
+                with Mixin.
+            }
+        "},
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              class Short usingPlatform: platform extends Object with Mixin {} {}
+
+              class Applied extends Base with Mixin.
+            }
+        "},
+    );
+}

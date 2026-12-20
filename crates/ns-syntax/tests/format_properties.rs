@@ -98,45 +98,65 @@ fn formatting_preserves_the_module() {
     }
 }
 
+/// The NewspeakNext fixtures `parse` accepts and refuses. Each fixture is
+/// pinned by count, so that one that turns refused -- and would leave the
+/// properties unchecked on it -- or a new one fails until it is counted.
+const ACCEPTED_FIXTURES: usize = 53;
+const REFUSED_FIXTURES: usize = 92;
+
 /// Every NewspeakNext module of the repository that `parse` accepts: the
-/// goldens, which `all_sources` holds too, and the formal model's fixtures
-/// and the analyzer's syntax fixtures, which hold the dialect's corners --
-/// escapes, raw and multi-line strings, interpolations, numbers, bars,
-/// headers -- written by hand and formatted by no one. A refused fixture
-/// is skipped: it pins a refusal, not a module the printer reads.
+/// goldens, which `all_sources` holds too and which must all be accepted,
+/// and the formal model's syntax fixtures and the analyzer's, which hold
+/// the dialect's corners -- escapes, raw and multi-line
+/// strings, interpolations, numbers, bars, headers -- written by hand and
+/// formatted by no one. A refused fixture pins a refusal, not a module the
+/// printer reads, and is counted rather than checked.
 fn newspeak_next_sources() -> Vec<(PathBuf, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = Vec::new();
+    let mut goldens = Vec::new();
+    collect(&root.join("goldens"), &mut goldens);
+    let mut fixtures = Vec::new();
     for directory in [
-        "goldens",
         "formal-model/fixtures/syntax/modules",
-        "formal-model/fixtures/lexical",
         "crates/ns-analyzer/tests/fixtures/syntax",
     ] {
-        collect(&root.join(directory), &mut files);
+        collect(&root.join(directory), &mut fixtures);
     }
-    files.sort();
-    let sources: Vec<(PathBuf, String)> = files
-        .into_iter()
-        .filter_map(|path| {
-            let source = std::fs::read_to_string(&path).expect("a readable source");
-            let accepted = ns_syntax::lexer::dialect_of(&source)
-                == ns_syntax::ast::Dialect::NewspeakNext
-                && ns_syntax::parse(&source).is_ok();
-            accepted.then_some((path, source))
-        })
-        .collect();
-    let goldens = sources
-        .iter()
-        .filter(|(path, _)| path.components().any(|part| part.as_os_str() == "goldens"))
-        .count();
-    assert!(goldens >= 20, "found only {goldens} NewspeakNext goldens");
+    let newspeak_next = |paths: Vec<PathBuf>| {
+        let mut sources: Vec<(PathBuf, String)> = paths
+            .into_iter()
+            .map(|path| {
+                let source = std::fs::read_to_string(&path).expect("a readable source");
+                (path, source)
+            })
+            .filter(|(_, source)| {
+                ns_syntax::lexer::dialect_of(source) == ns_syntax::ast::Dialect::NewspeakNext
+            })
+            .collect();
+        sources.sort();
+        sources
+    };
+    let goldens = newspeak_next(goldens);
+    for (path, source) in &goldens {
+        if let Err(diagnostics) = ns_syntax::parse(source) {
+            panic!("{} parses: {diagnostics:?}", path.display());
+        }
+    }
     assert!(
-        sources.len() >= 70,
-        "found only {} NewspeakNext sources",
-        sources.len()
+        goldens.len() >= 20,
+        "found only {} NewspeakNext goldens",
+        goldens.len()
     );
-    sources
+    let (accepted, refused): (Vec<_>, Vec<_>) = newspeak_next(fixtures)
+        .into_iter()
+        .partition(|(_, source)| ns_syntax::parse(source).is_ok());
+    assert_eq!(
+        (accepted.len(), refused.len()),
+        (ACCEPTED_FIXTURES, REFUSED_FIXTURES),
+        "the NewspeakNext fixtures accepted and refused changed; refused: {:?}",
+        refused.iter().map(|(path, _)| path).collect::<Vec<_>>()
+    );
+    goldens.into_iter().chain(accepted).collect()
 }
 
 /// NewspeakNext's modules are fixed points after one format, as

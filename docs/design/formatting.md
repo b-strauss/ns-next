@@ -378,9 +378,15 @@ asks for nothing to be decided (a long line left long).
     expression where Newspeak3 writes `^` (`r[syntax.next.return]`); a class header
     without `=`, `extends` where Newspeak3 writes `=` before the
     superclass clause and `with` where it writes `<:`, a class with no
-    superclass clause written without either, and a header too long for
-    its line broken before `extends` and each `with` at +4, as rule 24
-    breaks before `=` and `<:` (`r[syntax.next.class-declaration]`,
+    superclass clause written without either, and a header broken as
+    rule 3 breaks Newspeak3's, and a body-less application as rule 24
+    does, `extends` where they break before `=` and `with` where they
+    break before `<:`: on one line while it fits, else outside in --
+    first before `extends`, the `with` chain kept on the `extends` line
+    while it fits there, else before each `with` -- each such word
+    starting its line at +4, as a broken keyword message's further
+    keywords do (rule 13), and a broken header that fits again joined
+    onto one line (`r[syntax.next.class-declaration]`,
     `r[syntax.next.mixin-application]`); a block type in braces and a
     tuple type in brackets, laid out as Newspeak3's tuple and block types
     are, and `satisfies` where Newspeak3 writes `<:` before a bound
@@ -662,8 +668,11 @@ permissions and replaces a symlink with a file.
   `formatting_is_idempotent`, over every source in `corpus/modules`,
   `goldens`, `benchmarks` and the core library (more than 590), and
   `formatting_a_newspeak_next_module_is_idempotent`, over every
-  NewspeakNext module `parse` accepts among the goldens, the formal
-  model's fixtures and the analyzer's syntax fixtures.
+  NewspeakNext golden, each of which `parse` must accept, and every
+  NewspeakNext module `parse` accepts among the formal model's and the
+  analyzer's syntax fixtures, the fixtures accepted and refused pinned
+  by count, so that a fixture turning refused fails rather than drops
+  out.
 - **Preserving.** The formatted source parses to the same tree as the
   original, compared by `Module::without_positions` (spans, a block
   comment's column and each comment's `Placement` erased, since they are
