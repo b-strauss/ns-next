@@ -13,9 +13,11 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
  * delimiters `NewspeakNextStrings` reads.
  *
  * An interpolated string is a head, the expression's own tokens and a tail,
- * a middle between two: the head opens the string at its quote, the tail
- * closes it with the head's closing delimiter, and neither the head nor a
- * middle, which end at an interpolation's `\(`, is a string left open. A
+ * a middle between two, the highlighter answering each interpolation's
+ * `\(` and `)` as tokens of their own: the head opens the string at its
+ * quote, the tail closes it with the head's closing delimiter, and neither
+ * the head nor a middle, which end before an interpolation's `\(`, is a
+ * string left open. A
  * raw string's quote stands after its `r` and `#`s, and its closing quote
  * before as many `#`s. A NewspeakNext string is closed only by its own
  * delimiter that no `\` escapes, so a lone `"""` is a string left open.
@@ -49,8 +51,9 @@ class NewspeakQuoteHandler : SimpleTokenSetQuoteHandler(Types.STRING, Types.STRI
         val delimiters = if (type == Types.STRING_TAIL) {
             val head = headOfTail(iterator) ?: return true
             val opening = NewspeakNextStrings.openingOf(Types.STRING_HEAD, head)
-            // The tail's text begins past the `)` that closed the interpolation.
-            NewspeakNextStrings.Delimiters(1, opening.closing, raw = false)
+            // The highlighter answers the `)` that closed the interpolation
+            // as a token of its own, so the tail's text begins at its start.
+            NewspeakNextStrings.Delimiters(0, opening.closing, raw = false)
         } else {
             NewspeakNextStrings.openingOf(type, text)
         }

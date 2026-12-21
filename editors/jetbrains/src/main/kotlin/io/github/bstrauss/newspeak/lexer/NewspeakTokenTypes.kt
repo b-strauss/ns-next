@@ -56,6 +56,16 @@ object NewspeakTokenTypes {
     @JvmField val STRING_MIDDLE = mirrored("StringMiddle")
     /** The last interpolation's closing `)` through the string's closing quote. */
     @JvmField val STRING_TAIL = mirrored("StringTail")
+    /**
+     * An interpolation's `\(` in a NewspeakNext string, split off a
+     * [STRING_HEAD] or a [STRING_MIDDLE], and its closing `)`, split off a
+     * [STRING_MIDDLE] or a [STRING_TAIL]: only the highlighting lexer
+     * (`NewspeakHighlightingLexer`) answers them, so that the delimiters
+     * take a colour of their own; the parsing lexer keeps each in its
+     * string's token, as the Rust lexer does.
+     */
+    @JvmField val INTERPOLATION_OPENING = NewspeakTokenType("InterpolationOpening", null)
+    @JvmField val INTERPOLATION_CLOSING = NewspeakTokenType("InterpolationClosing", null)
     @JvmField val SYMBOL = mirrored("Symbol")
     /** A `(* ... *)` comment, nested ones included. The Rust lexer skips comments. */
     @JvmField val COMMENT = NewspeakTokenType("Comment", null)

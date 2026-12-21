@@ -2026,8 +2026,8 @@ Components:
   single token, so the lexer restarts in state 0 at any token boundary outside
   a NewspeakNext interpolation, which the platform's incremental lexing needs.
   An interpolated string is a head, the expression's own tokens and a tail,
-  a middle between two (`r[lex.next.string.interpolation]`), all three
-  coloured as strings, and which `)` closes an interpolation depends on the
+  a middle between two (`r[lex.next.string.interpolation]`), and which
+  `)` closes an interpolation depends on the
   interpolations open before it, which the lexer keeps as a stack of its
   own, as the Rust lexer does: an immutable list, the innermost first, a
   counted parenthesis a new innermost frame sharing the outer ones, so
@@ -2104,9 +2104,24 @@ Components:
   which the parsing lexer answers as a reserved word, the highlighting lexer
   answers as a `RETURN` of its own, mirrored as an `Identifier`, coloured as
   Newspeak3's `^` is, the statement it begins being the same
-  (`r[syntax.next.return]`); `method` and NewspeakNext's other contextual
-  words are the server's to colour ("Classification"), since the lexer cannot
-  tell a word from a name.
+  (`r[syntax.next.return]`). An interpolated string's head, middles and
+  tail it answers as the string's text and the interpolations' delimiters
+  apart: the `\(` that ends a head or a middle an `INTERPOLATION_OPENING`,
+  the `)` that begins a middle or a tail an `INTERPOLATION_CLOSING`, and
+  what stands between them a head, a middle or a tail as before, none
+  where nothing does, so that the text is coloured as a string, the
+  expression as code and the delimiters by the key "String interpolation"
+  (*Editor | Color Scheme | Newspeak*), the keyword colour by default, as
+  Kotlin, JavaScript and Swift colour their template delimiters; the
+  color settings page's demo text is NewspeakNext for it, and for
+  `return`. A piece after a token's first cannot be restarted at, so its
+  state is never 0 or 1 -- the parsing lexer's own from 2 up inside an
+  interpolation, `PIECE`, 2, outside every one -- and a start in a state
+  from 2 up lexes the buffer from its start to the offset through the
+  pieces. The quote handler reads a tail as beginning past its `)`.
+  `method` and NewspeakNext's other contextual words are the server's to
+  colour ("Classification"), since the lexer cannot tell a word from a
+  name.
 - **Rendered doc comments** — every doc comment, and only those, renders in
   place as Java's do: `NewspeakInlineDocumentationProvider`, the platform's
   `inlineDocumentationProvider` extension point (every language's, so it
@@ -2133,8 +2148,8 @@ Components:
   arguments' brackets too, a `Commenter` for `///` lines and `(* *)` blocks, a
   `QuoteHandler`. Not for `<>`: `<` and `>` are also binary selectors, and
   pairing a comparison with a type's closing bracket would be worse than
-  pairing nothing. An interpolation's `\(` and `)` stand inside the string's
-  head and tail tokens and pair with nothing. The quote handler pairs and
+  pairing nothing. An interpolation's `\(` and `)`, tokens of the
+  highlighting lexer's own, pair with nothing. The quote handler pairs and
   steps over the quotes of every string: Newspeak3's, and NewspeakNext's of
   either quote, a raw string's after its `r` and `#`s and before as many `#`s,
   and an interpolated string's, opened by its head and closed by its tail,
@@ -2889,9 +2904,11 @@ The server's own tests are described under its section, above ("Testing").
   lines merge into a doc comment (a block of two and of three, at the
   text's start and end, and not a single line, a block split by a blank
   line or code, a trailing remark, or a line beside a `(* *)` comment), the
-  state of each token, restarts over the goldens, and, over every golden,
+  state of each token, restarts over the goldens, an interpolation's
+  delimiters split off and restarts at every piece, and, over every golden,
   benchmark and core-library module, the parsing lexer's tokens wherever it
-  merges nothing and a block's lines where it does;
+  merges and splits nothing, a block's lines where it merges one and the
+  string's tokens where the delimiters, joined again, were split off;
 - plugin tests on `BasePlatformTestCase` (`NewspeakEditorTest`) — file type,
   brace matching, commenting; `NewspeakOneLineMethodFoldingTest`, the
   one-line methods' folds (which bodies fold and which stay open, the

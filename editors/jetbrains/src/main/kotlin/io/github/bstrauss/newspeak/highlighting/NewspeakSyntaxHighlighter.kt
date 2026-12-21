@@ -45,6 +45,8 @@ class NewspeakSyntaxHighlighter : SyntaxHighlighterBase() {
             Types.STRING_HEAD to NewspeakColors.STRING,
             Types.STRING_MIDDLE to NewspeakColors.STRING,
             Types.STRING_TAIL to NewspeakColors.STRING,
+            Types.INTERPOLATION_OPENING to NewspeakColors.STRING_INTERPOLATION,
+            Types.INTERPOLATION_CLOSING to NewspeakColors.STRING_INTERPOLATION,
             Types.SYMBOL to NewspeakColors.SYMBOL,
             Types.COMMENT to NewspeakColors.COMMENT,
             Types.LINE_COMMENT to NewspeakColors.COMMENT,

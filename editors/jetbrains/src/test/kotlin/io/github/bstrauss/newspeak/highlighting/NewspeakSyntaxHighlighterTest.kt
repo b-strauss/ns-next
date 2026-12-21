@@ -83,18 +83,48 @@ class NewspeakSyntaxHighlighterTest : BasePlatformTestCase() {
         assertEquals(listOf(NewspeakColors.IDENTIFIER), newspeak3.single { (text, _) -> text == "return" }.second)
     }
 
+    /** The string's text is a string's, its delimiters the interpolation's, the expression code. */
     fun testAnInterpolationIsHighlightedAsAStringWithItsExpressionAsCode() {
         val tokens = colours("NewspeakNext\nclass M {} {\n  method run {\n    return \"x = \\(a + 1)!\"\n  }\n}")
-        val string = tokens.dropWhile { (text, _) -> text != "return" }.drop(1).take(5)
+        val string = tokens.dropWhile { (text, _) -> text != "return" }.drop(1).take(7)
         assertEquals(
             listOf(
-                "\"x = \\(" to listOf(NewspeakColors.STRING),
+                "\"x = " to listOf(NewspeakColors.STRING),
+                "\\(" to listOf(NewspeakColors.STRING_INTERPOLATION),
                 "a" to listOf(NewspeakColors.IDENTIFIER),
                 "+" to listOf(NewspeakColors.BINARY_SELECTOR),
                 "1" to listOf(NewspeakColors.NUMBER),
-                ")!\"" to listOf(NewspeakColors.STRING),
+                ")" to listOf(NewspeakColors.STRING_INTERPOLATION),
+                "!\"" to listOf(NewspeakColors.STRING),
             ),
             string,
+        )
+    }
+
+    /** A middle between two interpolations, and one with no text, and a string nested in an interpolation. */
+    fun testEveryInterpolationsDelimitersAreHighlighted() {
+        val tokens = colours("NewspeakNext\nclass M {} {\n  method run {\n    return 'a\\(b) c \\(\"\\(d)\")\\(e)'\n  }\n}")
+        val string = tokens.dropWhile { (text, _) -> text != "return" }.drop(1).takeWhile { (text, _) -> text != "}" }
+        assertEquals(
+            listOf(
+                "'a" to NewspeakColors.STRING,
+                "\\(" to NewspeakColors.STRING_INTERPOLATION,
+                "b" to NewspeakColors.IDENTIFIER,
+                ")" to NewspeakColors.STRING_INTERPOLATION,
+                " c " to NewspeakColors.STRING,
+                "\\(" to NewspeakColors.STRING_INTERPOLATION,
+                "\"" to NewspeakColors.STRING,
+                "\\(" to NewspeakColors.STRING_INTERPOLATION,
+                "d" to NewspeakColors.IDENTIFIER,
+                ")" to NewspeakColors.STRING_INTERPOLATION,
+                "\"" to NewspeakColors.STRING,
+                ")" to NewspeakColors.STRING_INTERPOLATION,
+                "\\(" to NewspeakColors.STRING_INTERPOLATION,
+                "e" to NewspeakColors.IDENTIFIER,
+                ")" to NewspeakColors.STRING_INTERPOLATION,
+                "'" to NewspeakColors.STRING,
+            ),
+            string.map { (text, keys) -> text to keys.single() },
         )
     }
 

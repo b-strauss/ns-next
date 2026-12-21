@@ -37,6 +37,13 @@ object NewspeakColors {
     @JvmField val ASSIGNMENT = createTextAttributesKey("NEWSPEAK_ASSIGNMENT", Default.OPERATION_SIGN)
     @JvmField val NUMBER = createTextAttributesKey("NEWSPEAK_NUMBER", Default.NUMBER)
     @JvmField val STRING = createTextAttributesKey("NEWSPEAK_STRING", Default.STRING)
+    /**
+     * An interpolation's `\(` and closing `)` in a NewspeakNext string,
+     * which the highlighting lexer splits off the string's tokens: in the
+     * keyword colour, as Kotlin, JavaScript and Swift colour their template
+     * delimiters, so that where the string stops and the code starts shows.
+     */
+    @JvmField val STRING_INTERPOLATION = createTextAttributesKey("NEWSPEAK_STRING_INTERPOLATION", Default.KEYWORD)
     @JvmField val SYMBOL = createTextAttributesKey("NEWSPEAK_SYMBOL", Default.CONSTANT)
     @JvmField val COMMENT = createTextAttributesKey("NEWSPEAK_COMMENT", Default.BLOCK_COMMENT)
     /**
@@ -65,7 +72,7 @@ object NewspeakColors {
 
     val ALL: List<TextAttributesKey> = listOf(
         KEYWORD, RESERVED_WORD, RETURN, IDENTIFIER, KEYWORD_SELECTOR, SETTER_KEYWORD, BINARY_SELECTOR, ANGLE_BRACKET, ASSIGNMENT,
-        NUMBER, STRING, SYMBOL, COMMENT, DOC_COMMENT, PARENTHESES, BRACKETS, BRACES, SLOT_BARS, DOT, SEMICOLON,
+        NUMBER, STRING, STRING_INTERPOLATION, SYMBOL, COMMENT, DOC_COMMENT, PARENTHESES, BRACKETS, BRACES, SLOT_BARS, DOT, SEMICOLON,
         BAD_CHARACTER, PARAMETER, LOCAL_VARIABLE, SLOT, IMMUTABLE_SLOT, CLASS_NAME, METHOD_DECLARATION, SEND,
     )
 }

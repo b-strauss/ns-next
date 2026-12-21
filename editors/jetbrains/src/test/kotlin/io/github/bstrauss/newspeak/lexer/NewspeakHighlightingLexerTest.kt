@@ -3,9 +3,14 @@ package io.github.bstrauss.newspeak.lexer
 import com.intellij.psi.TokenType
 import com.intellij.psi.tree.IElementType
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.DOC_COMMENT
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.INTERPOLATION_CLOSING
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.INTERPOLATION_OPENING
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.LINE_COMMENT
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RESERVED_WORD
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RETURN
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_HEAD
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_MIDDLE
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_TAIL
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.nio.file.Files
@@ -28,7 +33,83 @@ private fun highlightingTokens(text: String): List<Pair<IElementType, String>> {
 private fun comments(text: String): List<Pair<IElementType, String>> =
     highlightingTokens(text).filter { (type, _) -> type == DOC_COMMENT || type == LINE_COMMENT }
 
+/**
+ * [tokens] with every interpolation's `\\(` joined to the head or middle
+ * before it and every `)` to the middle or tail after it, as the parsing
+ * lexer answers them: a `)` before a `\\(` is a middle without text, and
+ * one before neither a middle nor a tail a tail without text.
+ */
+private fun joinedInterpolations(tokens: List<Pair<IElementType, String>>): List<Pair<IElementType, String>> {
+    val joined = mutableListOf<Pair<IElementType, String>>()
+    var closing: String? = null
+    for ((type, text) in tokens) {
+        val before = closing
+        closing = null
+        when {
+            type == INTERPOLATION_CLOSING -> {
+                if (before != null) joined += STRING_TAIL to before
+                closing = text
+            }
+            type == INTERPOLATION_OPENING && before != null -> joined += STRING_MIDDLE to before + text
+            type == INTERPOLATION_OPENING -> {
+                val (lastType, lastText) = joined.removeLast()
+                assertEquals("a `\\(` follows a head or a middle", true, lastType == STRING_HEAD || lastType == STRING_MIDDLE)
+                joined += lastType to lastText + text
+            }
+            before != null && (type == STRING_MIDDLE || type == STRING_TAIL) -> joined += type to before + text
+            else -> {
+                if (before != null) joined += STRING_TAIL to before
+                joined += type to text
+            }
+        }
+    }
+    closing?.let { text -> joined += STRING_TAIL to text }
+    return joined
+}
+
 class NewspeakHighlightingLexerTest {
+    /** An interpolation's delimiters are tokens of their own, the string's text left in its head, middle and tail. */
+    @Test fun anInterpolationsDelimitersAreSplitOff() {
+        assertEquals(
+            listOf(
+                STRING_HEAD to "'a",
+                INTERPOLATION_OPENING to "\\(",
+                NewspeakTokenTypes.IDENTIFIER to "b",
+                INTERPOLATION_CLOSING to ")",
+                STRING_MIDDLE to " c ",
+                INTERPOLATION_OPENING to "\\(",
+                NewspeakTokenTypes.IDENTIFIER to "d",
+                INTERPOLATION_CLOSING to ")",
+                INTERPOLATION_OPENING to "\\(",
+                NewspeakTokenTypes.IDENTIFIER to "e",
+                INTERPOLATION_CLOSING to ")",
+                STRING_TAIL to "'",
+            ),
+            highlightingTokens("NewspeakNext\n'a\\(b) c \\(d)\\(e)'").drop(2),
+        )
+    }
+
+    /** Joined again, the pieces are the parsing lexer's tokens, a tail or a middle without text among them. */
+    @Test fun thePiecesJoinAsTheParsingLexersTokens() {
+        for (text in listOf("NewspeakNext\n'a\\(b)\\(c)'", "NewspeakNext\n\"\\(x)", "NewspeakNext\n'\\(x)\\(", "NewspeakNext\nr'\\(x)'")) {
+            assertEquals(text, lexAll(text), joinedInterpolations(highlightingTokens(text)))
+        }
+    }
+
+    /** Every piece restarts, and none but a string's first piece in a state the editor relexes from. */
+    @Test fun restartsAtEveryPiece() {
+        val text = "NewspeakNext\n'a\\(b) c \\(\"\\(d)\")\\(e)' x\n'\\(1)'"
+        assertRestartsCorrectly(text, "fixture", ::NewspeakHighlightingLexer)
+        val lexer = NewspeakHighlightingLexer()
+        lexer.start(text, 0, text.length, 0)
+        while (lexer.tokenType != null) {
+            if (lexer.tokenType == INTERPOLATION_OPENING || lexer.tokenType == INTERPOLATION_CLOSING) {
+                assertEquals(true, lexer.state > NewspeakHighlightingLexer.MID_LINE)
+            }
+            lexer.advance()
+        }
+    }
+
     /** `return` is reserved only in NewspeakNext, where it begins a return statement. */
     @Test fun newspeakNextsReturnIsAReturn() {
         assertEquals(listOf(RETURN to "return"), highlightingTokens("NewspeakNext\nreturn").filter { (type, _) -> type == RETURN })
@@ -110,18 +191,23 @@ class NewspeakHighlightingLexerTest {
     /**
      * Over every source of the repository: the tokens restart correctly, and
      * a doc comment, lexed again by the parsing lexer, is its lines and the
-     * whitespace between them, and NewspeakNext's `return` the parsing
-     * lexer's reserved word -- every other token is the parsing lexer's.
+     * whitespace between them, NewspeakNext's `return` the parsing
+     * lexer's reserved word and an interpolation's delimiters, joined
+     * again, the parsing lexer's string tokens -- every other token is the
+     * parsing lexer's.
      */
     @Test fun agreesWithTheParsingLexerOverEverySource() {
         val root = Path.of(System.getProperty("nsNext.repositoryRoot"))
         var blocks = 0
         var returns = 0
+        var interpolations = 0
         for (directory in listOf("goldens", "crates/ns-runtime/core-library", "benchmarks")) {
             Files.walk(root.resolve(directory)).use { paths ->
                 paths.filter { path -> path.toString().endsWith(".ns") }.forEach { path ->
                     val text = Files.readString(path)
-                    val expanded = highlightingTokens(text).flatMap { (type, tokenText) ->
+                    val highlighted = highlightingTokens(text)
+                    interpolations += highlighted.count { (type, _) -> type == INTERPOLATION_OPENING }
+                    val expanded = joinedInterpolations(highlighted).flatMap { (type, tokenText) ->
                         if (type == RETURN) {
                             returns += 1
                             return@flatMap listOf(RESERVED_WORD to tokenText)
@@ -145,6 +231,7 @@ class NewspeakHighlightingLexerTest {
         }
         assertEquals("the sources hold doc comments", true, blocks > 100)
         assertEquals("the sources hold NewspeakNext's returns", true, returns > 0)
+        assertEquals("the sources hold interpolations", true, interpolations > 0)
     }
 
     /** A restart from every token is quadratic in a file's tokens, so only the goldens, as `LexerRestartTest`. */

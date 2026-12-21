@@ -28,6 +28,7 @@ class NewspeakColorSettingsPage : ColorSettingsPage {
         AttributesDescriptor(NewspeakBundle.lazyMessage("color.settings.operators.assignment"), NewspeakColors.ASSIGNMENT),
         AttributesDescriptor(NewspeakBundle.lazyMessage("color.settings.literals.number"), NewspeakColors.NUMBER),
         AttributesDescriptor(NewspeakBundle.lazyMessage("color.settings.literals.string"), NewspeakColors.STRING),
+        AttributesDescriptor(NewspeakBundle.lazyMessage("color.settings.literals.string.interpolation"), NewspeakColors.STRING_INTERPOLATION),
         AttributesDescriptor(NewspeakBundle.lazyMessage("color.settings.literals.symbol"), NewspeakColors.SYMBOL),
         AttributesDescriptor(NewspeakBundle.lazyMessage("color.settings.comment"), NewspeakColors.COMMENT),
         AttributesDescriptor(NewspeakBundle.lazyMessage("color.settings.doc.comment"), NewspeakColors.DOC_COMMENT),
@@ -64,23 +65,28 @@ class NewspeakColorSettingsPage : ColorSettingsPage {
         "lazy" to NewspeakColors.KEYWORD,
     )
 
+    /**
+     * In NewspeakNext, whose strings interpolate and whose `return` has its
+     * colour, as Newspeak3's `^` has the same.
+     */
     override fun getDemoText(): String = """
+        NewspeakNext
         /// Counts up to a limit.
         /// Reports each step.
-        class <class>Counter</class> usingPlatform: <parameter>platform</parameter> = Object <send>new</send> (
+        class <class>Counter</class> usingPlatform: <parameter>platform</parameter> extends Object <send>new</send> {
           /// A counter. TODO: reset
           | private <slot>count</slot> ::= 0. private <immutable>limit</immutable> = 16rFF. |
-        ) (
-          public <declaration>increment:</declaration> <parameter>step</parameter> = (
+        } {
+          public method <declaration>increment:</declaration> <parameter>step</parameter> {
             | <local>next</local> |
             <local>next::</local> <slot>count</slot> <send>+</send> <parameter>step</parameter>.
-            <local>next</local> <send>></send> <immutable>limit</immutable> <send>ifTrue:</send> [^nil].
+            <local>next</local> <send>></send> <immutable>limit</immutable> <send>ifTrue:</send> {return nil}.
             <slot>count::</slot> <local>next</local>.
-            ^self <send>report:</send> #counted <send>with:</send> 'done' <send>and:</send> "!"
-          )
+            return self <send>report:</send> #counted <send>with:</send> 'done \(<local>next</local>) of \(<immutable>limit</immutable> <send>printString</send>)' <send>and:</send> "!"
+          }
           <lazy>lazy</lazy> public <immutable>total</immutable> = <slot>count</slot> <send>*</send> 2.
           private <lazy>lazy</lazy> <slot>cache</slot> ::= <immutable>limit</immutable> <send>printString</send>.
-          public <declaration>report:</declaration> <parameter>what</parameter> with: <parameter>text</parameter> and: <parameter>mark</parameter> = ( ^{ <parameter>what</parameter>. <parameter>text</parameter>. <parameter>mark</parameter> } )
-        ) : ()
+          public method <declaration>report:</declaration> <parameter>what</parameter> with: <parameter>text</parameter> and: <parameter>mark</parameter> { return [<parameter>what</parameter>. <parameter>text</parameter>. <parameter>mark</parameter>] }
+        } : {}
     """.trimIndent()
 }

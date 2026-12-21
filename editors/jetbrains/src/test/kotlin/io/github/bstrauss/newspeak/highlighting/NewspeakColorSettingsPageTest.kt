@@ -34,6 +34,22 @@ class NewspeakColorSettingsPageTest {
         assertEquals(1, docComments)
     }
 
+    /** The page shows the interpolation's colour only where its highlighter splits the delimiters off. */
+    @Test fun theDemoTextHasAnInterpolation() {
+        val text = page.getDemoText().replace(Regex("</?[a-z]+>"), "")
+        val lexer = page.highlighter.highlightingLexer
+        lexer.start(text, 0, text.length, 0)
+        val delimiters = mutableListOf<String>()
+        while (true) {
+            val type = lexer.tokenType ?: break
+            if (NewspeakColors.STRING_INTERPOLATION in page.highlighter.getTokenHighlights(type)) {
+                delimiters += text.substring(lexer.tokenStart, lexer.tokenEnd)
+            }
+            lexer.advance()
+        }
+        assertEquals(listOf("\\(", ")", "\\(", ")"), delimiters)
+    }
+
     @Test fun everyKeyHasADescriptor() {
         val described = page.getAttributeDescriptors().map { descriptor -> descriptor.key }.toSet()
         assertEquals((NewspeakColors.ALL + LINKED_STATEMENT_COLORS).toSet(), described)
