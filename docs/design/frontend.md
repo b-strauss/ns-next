@@ -1594,9 +1594,8 @@ inside a member are the parser's.
   type, while a bracket a type lost that pairs outside it, with the
   closer of a group of its kind around the type, `( m ^<(Integer> = (
   ^1 ) )`, leaves the outermost such group's opener unpaired). The
-  class's reader
-  classifies the head's groups up to the first candidate for the
-  skeleton; from there every group of the body bracket is one, so that a
+  class's reader classifies the head's groups up to the first candidate
+  for the skeleton; from there every group of the body bracket is one, so that a
   stray token in the head moves no group. The last candidate is the
   instance side, or the class side where a `:` came before it; the one
   before the instance side the header; three without a `:`, the first
