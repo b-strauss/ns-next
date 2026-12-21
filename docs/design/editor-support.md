@@ -1235,7 +1235,8 @@ allows, one `_` between two digits, and the fix keeps the digits',
 Open: [issue 437](../issues/0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md),
 the server does not warn where a name read in a superclass or mixin
 clause's receiver is also a factory parameter, which §6.3 keeps out of
-scope there.
+scope there; [issue 443](../issues/0443-the-editor-cannot-turn-a-string-concatenation-into-an-interpolation.md),
+no action rewrites a string concatenation as an interpolation.
 
 ### Structure
 

@@ -448,4 +448,5 @@ copy.
 | [436](0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md) | Optimized code loads a String, Symbol, `LargeInteger` or boxed `Float` literal through a frame node | performance | jit | P3 |
 | [437](0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md) | The editor does not warn of a factory parameter's name read in a superclass or mixin clause | enhancement | analyzer | P3 |
 | [442](0442-printing-diagnostics-is-quadratic-in-their-number.md) | Printing diagnostics is quadratic in their number | performance | tooling | P3 |
+| [443](0443-the-editor-cannot-turn-a-string-concatenation-into-an-interpolation.md) | The editor cannot turn a string concatenation into an interpolation | enhancement | analyzer, plugin | P3 |
 <!-- end index -->
