@@ -15,10 +15,13 @@ and exit code 143, in the middle of `lake build`, without naming a
 module. The development machine has far more memory and passes the same
 build.
 
-**The budget: every module builds in at most 3 GB.** The `lean` gate
-holds it: while its `lake build` runs, `xtask/src/lean_memory.rs` reads
-each `lean` process's peak resident memory, prints every module's figure,
-the largest first, and fails naming each module over 3 GB. It measures
+**The budget: every module builds in at most 3 GB of private
+memory.** The `lean` gate holds it: while its `lake build` runs,
+`xtask/src/lean_memory.rs` samples each `lean` process's private
+resident memory -- never the pages of the `.olean`s it maps, which the
+four `lean`s share and the system can reclaim -- prints every module's
+largest sample, the largest first, and fails naming each module over
+3 GB. It measures
 only what Lake rebuilt; a module Lake took unchanged was measured when it
 was built. A module you add, or one your change grows, is therefore
 measured by the gate of the commit that adds or grows it -- read the
@@ -30,7 +33,8 @@ budget.
 The gate measures a module only when Lake rebuilds it. To measure one
 on its own -- a copy you are bisecting, or a module Lake would not
 rebuild -- `measure.ps1`, next to this file, builds one or more files
-one after another and watches the `lean` process's working set:
+one after another and samples the `lean` process's private working
+set, as the gate does on Windows:
 
 ```powershell
 pwsh .claude/skills/lean-memory-budget/measure.ps1 FormalModel/Grammar/Examples.lean

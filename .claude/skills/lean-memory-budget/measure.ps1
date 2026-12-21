@@ -1,7 +1,9 @@
-# Measures the peak working set of each Lean file built alone, one after
-# another, by polling every `lean` process while `lake env lean <file>`
-# runs. Run it while no other build runs, after `lake build`, so that the
-# files' imports are built.
+# Measures the peak private working set of each Lean file built alone,
+# one after another, by polling every `lean` process's performance
+# counters while `lake env lean <file>` runs: the quantity the `lean`
+# gate measures (`xtask/src/lean_memory.rs`), which leaves out the pages
+# of the mapped `.olean`s. Run it while no other build runs, after
+# `lake build`, so that the files' imports are built.
 param(
     [Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)]
     [string[]] $Files
@@ -11,6 +13,10 @@ $modelDirectory = if (Test-Path 'lakefile.toml') { (Get-Location).Path } else { 
 if (-not (Test-Path (Join-Path $modelDirectory 'lakefile.toml'))) {
     throw "run from the repository root or from formal-model/"
 }
+
+# The first query of the counters takes seconds; made here, it delays no
+# measurement.
+$null = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "Name like 'lean%'"
 
 $results = foreach ($file in $Files) {
     $path = (Resolve-Path $file).Path
@@ -23,10 +29,10 @@ $results = foreach ($file in $Files) {
         -RedirectStandardOutput $output -RedirectStandardError $errors
     $peak = 0
     while (-not $process.HasExited) {
-        Get-Process -Name lean -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_.WorkingSet64 -gt $peak) { $peak = $_.WorkingSet64 }
+        Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "Name like 'lean%'" | ForEach-Object {
+            if ([uint64]$_.WorkingSetPrivate -gt $peak) { $peak = [uint64]$_.WorkingSetPrivate }
         }
-        Start-Sleep -Milliseconds 200
+        Start-Sleep -Milliseconds 50
     }
     $process.WaitForExit()
     [pscustomobject]@{

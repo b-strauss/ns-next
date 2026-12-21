@@ -3173,7 +3173,7 @@ library `FormalModel` holds the model, and eight executables run it:
 `generate-grammar` (`formal-model/README.md`, "The layout").
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`,
-each module's peak resident memory measured as it builds and held to
+each module's peak private memory measured as it builds and held to
 3 GB (below); `lake exe check-axioms` ("Trust"); the book's grammar
 and lexical
 blocks held to what `lake exe generate-grammar` prints ("The book"); the
@@ -3205,27 +3205,45 @@ where the model is built, six of them the generated
 inputs, and about two minutes more where `lake build` builds it from a
 clean library.
 The memory check (`xtask/src/lean_memory.rs`) holds every module of
-the model, the executables' roots among them, to 3 GB of resident
-memory, the user's decision of 2026-12-21: the CI's runner has 16 GB
-and Lake elaborates up to four modules at once, and a runner out of
-memory ends the job with a shutdown signal and exit code 143, naming no
-module, where the development machine passes the same build. While
-`lake build` runs, a sampler polls the process table every 50
-milliseconds and keeps, for each `lean` process whose command line names
-a source of the model, the operating system's high-water mark of its
-resident memory -- `VmHWM` in `/proc/<pid>/status` on Linux, the peak
-working set Windows keeps, read through CIM by one PowerShell that runs
-for the whole build. A high-water mark needs a sample after the peak,
-not at it, so the build is measured, not repeated. Lake runs the `lean`
-of its own toolchain, and a wrapper in its place needs a sysroot of its
-own, whose Lean Lake hashes into every trace; Lean's `-M` refuses past a
-limit but names no figure; and a child's peak read after it ends needs a
-platform call, which xtask, forbidding `unsafe`, does not make. The
-modules Lake rebuilt are those whose `.olean` changed; one the sampler
-did not see is measured again alone, through `lake env lean`, and one
-still unmeasured fails the check, as does every module over the budget,
-each named with its figure. The gate prints every figure it took, the
-largest first, or says that Lake rebuilt nothing. A module taken
+the model, the executables' roots among them, to 3 GB of private
+resident memory, the user's decision of 2026-12-21: the CI's runner has
+16 GB and Lake elaborates up to four modules at once, and a runner out
+of memory ends the job with a shutdown signal and exit code 143, naming
+no module, where the development machine passes the same build. Private
+memory, because Lean maps every `.olean` it imports: the mapped files'
+pages count in a resident figure -- `VmHWM` gave 466 MB on Linux for
+`Dialect.lean`, whose private memory is 46 MB -- yet are shared between
+the four `lean`s at once and reclaimable, and are not what takes the
+runner down. While `lake build` runs, a sampler polls the process table
+and keeps, for each `lean` process whose command line names a source
+of the model, the largest private resident memory it saw: on Linux
+`RssAnon` and `RssShmem` in `/proc/<pid>/status`, every 50
+milliseconds; on Windows the private working set of the process
+performance counters, read through CIM with the command lines by one
+PowerShell that runs for the whole build, about every 150. A source
+a command line names relative is read against the process's working
+directory on Linux and names no module on Windows, whose sampler reads
+none, so that a `lean` run by hand on a copy under `.temp/` is never
+taken for the model's module; Lake names every source absolute. Neither
+system keeps a peak of it, so a peak shorter than an interval can fall
+between two samples, and the growth in a process's last interval is
+missed; Lean's memory grows over a module and seldom falls, so the
+largest sample lies within one interval's growth of the peak. The
+peaks Windows keeps count the mapped files: the peak working set their
+touched pages, the peak private commit, `PeakPageFileUsage`, every
+copy-on-write view of an `.olean`, touched or not -- 3,891 MB for the
+lexical model's examples, whose private working set peaked at 1,769
+MB and whose `RssAnon` on Linux at 1,625 MB. The build is measured,
+not repeated. Lake runs the `lean` of its own toolchain, and a wrapper
+in its place needs a sysroot of its own, whose Lean Lake hashes into
+every trace; Lean's `-M` refuses past a limit but names no figure; and
+a child's peak read after it ends needs a platform call, which xtask,
+forbidding `unsafe`, does not make. The modules Lake rebuilt are those
+whose `.olean` changed; one the sampler did not see is measured again
+alone, through `lake env lean`, and one still unmeasured fails the
+check, as does every module over the budget, each named with its
+figure. The gate prints every figure it took, the largest first, or
+says that Lake rebuilt nothing. A module taken
 unchanged from Lake's directory was measured by the build that wrote it:
 Lake rebuilds a module whenever its source, an import or the toolchain
 changed, so every module a pull request changes, and every module that
@@ -3256,11 +3274,15 @@ alternative (`AbstractTotal.lean`); and `separatorBetween_joins`
 (`GenerateProofs.lean`) evaluates the pairs of a dialect's catalogue as
 Booleans, one group of first atoms at a time, each an evaluation of
 its own, never as a decision over both memberships. Measured by the
-check from a clean library on the development machine on 2026-12-21:
-the generated-text steps 1.9, 2.3 and 1.3 GB, from 5.4 GB in one
-module; `GenerateProofs.lean` 1.5 GB, from 3.2 GB; the grammar's
-examples' three modules 1.3, 1.9 and 1.7 GB, from 15.3 GB in one;
-`AbstractTotal.lean` 1.8 GB, from 6.8 GB.
+check from a clean library on the development machine on 2026-12-21,
+as private memory: the generated-text steps 1.1, 1.5 and 0.5 GB;
+`GenerateProofs.lean` 0.7 GB; the grammar's examples' three modules
+0.5, 1.2 and 1.0 GB; `AbstractTotal.lean` 1.1 GB; the largest module,
+`SiteCheck.lean`, 2.0 GB, and Linux's figures within a tenth of
+these. Before the splits, measured as peak working sets, which count
+the mapped `.olean`s too, the steps took 5.4 GB in one module,
+`GenerateProofs.lean` 3.2 GB, the examples 15.3 GB in one and
+`AbstractTotal.lean` 6.8 GB.
 
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the

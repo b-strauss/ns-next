@@ -483,7 +483,7 @@ issues, every open issue to a link from a document outside `docs/issues/`,
 and the index to the files. The group `lean` builds the formal model
 (`lake build` in `formal-model/`, which elaborates it, the kernel
 checking every declaration, and refuses a `sorry` through
-`warningAsError`, each module's peak resident memory measured as it
+`warningAsError`, each module's peak private memory measured as it
 builds and held to 3 GB, `xtask/src/lean_memory.rs`) and runs
 `lake exe check-axioms`, which fails naming
 every constant the model's modules declare, theorems, definitions and
