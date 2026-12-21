@@ -1152,16 +1152,49 @@ fn the_modules_groups_read_the_classs_clause_as_the_pass_does() {
     ]);
 }
 
+/// The types a head's `>` ends, as the static pairs read them
+/// (`Heads::head_types`), and whether those pairs hold: every opener
+/// outside the types has its partner, and no bracket of `source` shifts
+/// the pairs around it.
+fn static_pairs(source: &str) -> (Vec<(usize, usize)>, bool) {
+    let (tokens, _) = run(source);
+    let end = tokens
+        .iter()
+        .position(|token| token.kind == TokenKind::EndOfInput)
+        .unwrap_or(tokens.len());
+    let mut heads = super::skeleton::Heads::new(source, &tokens[..end], dialect_of(source));
+    let mut steps = 0;
+    let (types, closers) = heads.head_types(&mut steps);
+    let in_type = |index: usize| {
+        types
+            .iter()
+            .any(|(angle, last)| (*angle..=*last).contains(&index))
+    };
+    let paired = (0..end).all(|index| {
+        super::Group::opened_by(tokens[index].kind).is_none()
+            || in_type(index)
+            || closers.partner(index).is_some()
+    });
+    let hold = paired && closers.pairs_hold_from(0);
+    (types, hold)
+}
+
 /// An expression's comparisons, `( z < y ) + ( w > ( v ) )`, are no
 /// head's type, though a `<` after a name and a `>` before the body
-/// bracket read as one: the text pairs the groups they stand in across
-/// them, which a type's groups never are, so that the static pairs keep
-/// the text's. Read as a type that lost a bracket, the stretch unpaired
-/// the groups around it, and a class after a binary factory's pattern
-/// placed its instance side as its header and none of its members.
+/// bracket read as one: on a text whose every opener pairs, the text
+/// pairs the groups they stand in across them, which a type's groups
+/// never are, and an interpolation's pieces, which no type holds, end
+/// the stretch -- so that the static pairs keep the text's. Read as a
+/// type that lost a bracket, the stretch unpaired the groups around it,
+/// and a class after a binary factory's pattern placed its instance side
+/// as its header and none of its members. Both dialects, the `>` alone,
+/// touching an `=` and doubled.
 // spec: syntax.class-declaration
+// spec: syntax.next.class-declaration
 // spec: syntax.binary-operator
 // spec: syntax.method
+// spec: syntax.next.method
+// spec: lex.next.string.interpolation
 #[test]
 fn an_expressions_comparisons_are_no_heads_type() {
     let mut failures = Vec::new();
@@ -1170,14 +1203,86 @@ fn an_expressions_comparisons_are_no_heads_type() {
         "class A = of = ( ) ( class B = ( z < y + ( w > ( v ) ) ) ( ) )",
         "class A = of = ( ) ( class B = ( ( z < y ) | ( w > ( v ) ) ) ( ) m = ( ) )",
         "class A = of = ( ) ( class B = ( x: ( z < y ) + ( w > ( v ) ) ) ( ) )",
+        "class A = of = ( ) ( class B = ( ( z < y ) + ( w >= ( v ) ) ) ( ) )",
+        "class A = of = ( ) ( class B = ( ( z < y ) + ( w >> ( v ) ) ) ( ) )",
+        "class A = () ( m = ( ^( z < y ) + ( w > ( v ) ) ) n = ( ^2 ) )",
+        "NewspeakNext class A {} { class B {} { method m { return ( z < y ) + ( w > { v } ) } } }",
+        "NewspeakNext class A {} { class B {} { method m { return z < y + ( w > { v } ) } } }",
+        "NewspeakNext class A {} { method m { return z < '\\(w > {v})' } method n { return 1 } }",
+        "NewspeakNext class A {} { method m { return '\\(z < y)b\\(w > {v})c' } method n { return 1 } }",
     ] {
+        assert!(
+            crate::parse_but_for_object_literal_gaps(source).is_some(),
+            "{source} is well formed"
+        );
         let wrapped = nested(source).expect("the class nests");
         for (label, text) in [
             (source.to_string(), source),
             (format!("{source}, nested"), &wrapped),
         ] {
+            let (types, hold) = static_pairs(text);
+            if !hold {
+                failures.push(format!(
+                    "{label}: the static pairs do not hold, types {types:?}"
+                ));
+            }
             failures.extend(evidence_failures(&label, text));
             failures.extend(placement_failures(&label, text));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A type that lost the closer of a group of the kind of a group around
+/// it, `( m ^<(Integer> = ( ^1 ) )`, is still a head's type: the text's
+/// own scan pairs the lost closer's opener with the closer of the group
+/// around the type, which leaves an opener before the type unpaired, and
+/// the static pairs then close the group at the type's `>`, as the pass
+/// does (`Pass::type_closes`). They hold, and the pass places what it
+/// places on the text with the closer -- at the top and nested.
+// spec: syntax.type
+// spec: syntax.next.type
+// spec: syntax.next.return-type
+// spec: syntax.method
+// spec: syntax.next.method
+#[test]
+fn a_type_that_lost_a_closer_of_its_sides_kind_closes_it_at_its_angle() {
+    let mut failures = Vec::new();
+    for (declaration, closer) in [
+        ("class A = () ( m ^<(Integer> = ( ^1 ) n = ( ^2 ) )", ")"),
+        (
+            "NewspeakNext class A {} { method m: f <{:Integer | Integer> { return f } method n { return 2 } }",
+            "}",
+        ),
+        (
+            "NewspeakNext class A {} { method m -> <{:Integer | Integer> { return f } method n { return 2 } }",
+            "}",
+        ),
+    ] {
+        let wrapped = if let Some(class) = declaration.strip_prefix("NewspeakNext ") {
+            format!("NewspeakNext class O {{}} {{ {class} }}")
+        } else {
+            format!("class O = () ( {declaration} )")
+        };
+        for source in [declaration.to_string(), wrapped] {
+            let (types, hold) = static_pairs(&source);
+            let (tokens, _) = run(&source);
+            let angle = tokens
+                .iter()
+                .position(|token| token.kind == TokenKind::LessThan)
+                .expect("a type");
+            if !hold || !types.iter().any(|(start, _)| *start == angle) {
+                failures.push(format!("{source}: types {types:?}, pairs hold {hold}"));
+            }
+            let closed = source.replacen("Integer>", &format!("Integer{closer}>"), 1);
+            let (_, damaged) = run(&source);
+            let (_, whole) = run(&closed);
+            if damaged.placed != whole.placed {
+                failures.push(format!(
+                    "{source}: placed {:?}, with the closer {:?}",
+                    damaged.placed, whole.placed
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

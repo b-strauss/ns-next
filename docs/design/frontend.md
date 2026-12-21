@@ -1585,11 +1585,16 @@ inside a member are the parser's.
   closes, a closer no opener takes (`FreeClosers`), but for an opener
   inside a head's type whose `>` ends the head, which the pass closes
   there (`Heads::head_types`, read as the pass reads a type, a class
-  head's factory types included; a type read as one that lost a
-  bracket is a head's only where no pair of the text's own crosses it,
-  `Nesting`, since a lost bracket pairs with none outside the type,
-  while an expression's `( a < b ) + ( c > ( d ) )`, which the pass
-  reads as no type, stands across the text's pairs). The class's reader
+  head's factory types included, and no type holding an
+  interpolation's piece; a type read as one that lost a bracket is a
+  head's only where no pair of the text's own crosses it, `Nesting`, or
+  where the text leaves an opener before it unpaired: on a text whose
+  every opener pairs, a stretch a pair crosses is no type, as an
+  expression's `( a < b ) + ( c > ( d ) )`, which the pass reads as no
+  type, while a bracket a type lost that pairs outside it, with the
+  closer of a group of its kind around the type, `( m ^<(Integer> = (
+  ^1 ) )`, leaves the outermost such group's opener unpaired). The
+  class's reader
   classifies the head's groups up to the first candidate for the
   skeleton; from there every group of the body bracket is one, so that a
   stray token in the head moves no group. The last candidate is the

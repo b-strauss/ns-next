@@ -174,7 +174,8 @@ impl FreeClosers {
 
 /// The text's own nesting: the pairs the free-closer scan makes reading
 /// no type, which nest, so that a stretch of tokens whose brackets the
-/// text pairs only among themselves is told from one a pair crosses.
+/// text pairs only among themselves is told from one a pair crosses, and
+/// the openers the scan leaves unpaired.
 pub(super) struct Nesting {
     /// For each position, the number of pairs open before its token; one
     /// entry past the last token.
@@ -182,6 +183,9 @@ pub(super) struct Nesting {
     /// For each position, the closer of the innermost pair open before
     /// its token; `u32::MAX` where none is.
     enclosing: Vec<u32>,
+    /// For each position, the number of openers before it the scan
+    /// leaves unpaired.
+    unpaired_before: Vec<u32>,
     /// The scan that made the pairs.
     pairs: FreeClosers,
 }
@@ -195,11 +199,17 @@ impl Nesting {
         let pairs = FreeClosers::count(tokens, &[], steps);
         let mut depth = vec![0u32; length + 1];
         let mut enclosing = vec![u32::MAX; length];
+        let mut unpaired_before = vec![0u32; length + 1];
         let mut open: Vec<usize> = Vec::new();
+        let mut unpaired = 0u32;
         for index in 0..length {
             *steps += 1;
             depth[index] = to_u32(open.len());
             enclosing[index] = open.last().map_or(u32::MAX, |closer| to_u32(*closer));
+            unpaired_before[index] = unpaired;
+            if Group::opened_by(tokens[index].kind).is_some() && pairs.partner(index).is_none() {
+                unpaired += 1;
+            }
             // A string's middle closes the interpolation before it, then
             // opens the next.
             if open.last() == Some(&index) {
@@ -210,9 +220,11 @@ impl Nesting {
             }
         }
         depth[length] = to_u32(open.len());
+        unpaired_before[length] = unpaired;
         Nesting {
             depth,
             enclosing,
+            unpaired_before,
             pairs,
         }
     }
@@ -232,6 +244,13 @@ impl Nesting {
                 .enclosing
                 .get(first)
                 .is_some_and(|closer| *closer == u32::MAX || *closer as usize > last)
+    }
+
+    /// Whether the scan leaves an opener before `index` unpaired.
+    pub(super) fn unpaired_before(&self, index: usize) -> bool {
+        self.unpaired_before
+            .get(index)
+            .is_some_and(|count| *count > 0)
     }
 }
 

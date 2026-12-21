@@ -1410,11 +1410,16 @@ impl<'tokens> Heads<'tokens> {
     /// holds pair among themselves. A type read as one that lost a
     /// bracket -- read past a closer of no bracket it opened, or ended
     /// with brackets open -- is a head's only where no pair of the text's
-    /// own crosses it (`Nesting`): a bracket the text lost pairs with
-    /// none outside the type, while an expression's operators, `( a < b
-    /// ) + ( c > ( d ) )`, which the pass never reads as a type in code,
-    /// stand across pairs the text makes, and read as a type they
-    /// unpaired the groups around them. One walk over the tokens, each
+    /// own crosses it (`Nesting`), or where the text leaves an opener
+    /// before it unpaired. A type's groups lie inside it, so on a text
+    /// whose every opener pairs, a stretch a pair crosses is no type: an
+    /// expression's operators, `( a < b ) + ( c > ( d ) )`, which the
+    /// pass never reads as a type in code, and which read as a type
+    /// unpaired the groups around them. A bracket a type lost may still
+    /// pair outside it, with the closer of a group of its kind around
+    /// the type, `( m ^<(Integer> = ( ^1 ) )`; the group whose closer it
+    /// took then takes the next one out, and the outermost is left
+    /// unpaired, before the type. One walk over the tokens, each
     /// type read once (`type_end`), the nesting scanned only where such a
     /// type ends a head. With the types, the free closers of the tokens:
     /// the scan the nesting made where no type holds an opener, which it
@@ -1431,10 +1436,10 @@ impl<'tokens> Heads<'tokens> {
                 && let Some(end) = self.type_end(position, steps)
                 && end > position + 1
                 && self.type_ends_head(end - 1)
-                && (!self.type_tolerant[position]
-                    || nesting
-                        .get_or_insert_with(|| Nesting::count(self.tokens, steps))
-                        .holds_within(position, end - 1))
+                && (!self.type_tolerant[position] || {
+                    let nesting = nesting.get_or_insert_with(|| Nesting::count(self.tokens, steps));
+                    nesting.holds_within(position, end - 1) || nesting.unpaired_before(position)
+                })
             {
                 found.push((position, end - 1));
                 position = end;
@@ -1590,12 +1595,17 @@ impl<'tokens> Heads<'tokens> {
                 // A tuple type's elements are separated by `.`; a `;` is a
                 // type operator, as `|` and `/` are.
                 TokenKind::Dot if brackets > base => {}
+                // No type holds a string, so none holds an interpolation's
+                // piece, which pairs as a bracket does.
                 TokenKind::EndOfInput
                 | TokenKind::Equals
                 | TokenKind::Caret
                 | TokenKind::Dot
                 | TokenKind::Class
-                | TokenKind::ColonColonEquals => break true,
+                | TokenKind::ColonColonEquals
+                | TokenKind::StringHead
+                | TokenKind::StringMiddle
+                | TokenKind::StringTail => break true,
                 _ => {}
             }
             position += 1;
