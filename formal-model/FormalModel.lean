@@ -15,7 +15,9 @@ import FormalModel.Lexical.Projection
 import FormalModel.Lexical.TextDialect
 import FormalModel.Lexical.Generate
 import FormalModel.Lexical.GenerateSteps
+import FormalModel.Lexical.GenerateOperatorSteps
 import FormalModel.Lexical.GenerateNumberSteps
+import FormalModel.Lexical.GenerateNextNumberSteps
 import FormalModel.Lexical.GenerateOwnSteps
 import FormalModel.Lexical.GenerateProofs
 import FormalModel.Lexical.GenerateInterpolations
@@ -25,6 +27,7 @@ import FormalModel.Grammar.Derivation
 import FormalModel.Grammar.Conditions
 import FormalModel.Grammar.ExampleTactics
 import FormalModel.Grammar.Examples
+import FormalModel.Grammar.SplitExamples
 import FormalModel.Grammar.NextExamples
 import FormalModel.Grammar.Peg
 import FormalModel.Grammar.PegMemo

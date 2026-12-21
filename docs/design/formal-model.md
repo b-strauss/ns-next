@@ -873,7 +873,8 @@ named by the declarations that state it in a `-- spec:` line, about
   `Examples.lean` states the book's near ties as named theorems of
   Newspeak3, whose rules they pin -- `a:=`, `x::=`, `16rZZ`, `2r`, `1e`,
   `1.`, `-16rFF`, `>>`, `|||`, `#||`, `#||///`, `////`, `""""`, `(* (*
-  *)`, `'it''s'`, `#'abc`, `#(` among them.
+  *)`, `'it''s'`, `#'abc`, `#(` among them, each segmentation built
+  apart (`prove_apart`, "The project and its gate").
 - **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex dialect
   text`, one total function, a scanner a production, every call a tail
   call, which terminates by the bytes left to read without fuel, the
@@ -992,7 +993,8 @@ named by the declarations that state it in a `-- spec:` line, about
   production states one rule and takes no dialect: a NewspeakNext rule
   that differs is a `LexicalName` of its own, `lex.next.*`.
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
-  `GenerateNumberSteps.lean`, `GenerateOwnSteps.lean`, `GenerateProofs.lean`,
+  `GenerateOperatorSteps.lean`, `GenerateNumberSteps.lean`,
+  `GenerateNextNumberSteps.lean`, `GenerateOwnSteps.lean`, `GenerateProofs.lean`,
   `GenerateInterpolations.lean`): "The
   differential run", below.
 
@@ -1524,8 +1526,9 @@ its messages make, and an outer send, `outer [typeArguments] name
 [typeArguments]`, is the expression `Outer`, the receiver of the
 messages after it, as the projection of `ns-syntax`'s tree has both.
 
-`formal-model/FormalModel/Grammar/Examples.lean` proves the texts the
-book decides by these points and the splits, each a named theorem with
+`formal-model/FormalModel/Grammar/Examples.lean` and, from the splits
+on, `SplitExamples.lean` prove the texts the book decides by these
+points and the splits, each a named theorem with
 its tree or its refusal: `class Pair = other = Object new () ()` has the
 binary factory, `class A = p = S foo bar () ()` the superclass clause `p
 = S foo bar`, `[:x | || x + 1]` an empty temporary section, `lazy public
@@ -2242,7 +2245,8 @@ then follows (`followed_of_placedIn`).
 
 It settles all 28 obligations the first token left in each dialect, so
 that `nodeResidue` is empty at every nonterminal, which the kernel
-checks (`nodeResidue_empty_check`): the items two or three tokens settle
+checks, a quarter of the nonterminals at a time
+(`nodeResidue_empty_check`): the items two or three tokens settle
 -- alternatives that share a leading `<-:` or `name`, or that part at
 the token after a `.`, in `message`, `messages`, `cascade`,
 `keywordMessage`, `keywordArgument`, `inferenceExpr`,
@@ -2704,7 +2708,8 @@ number never becomes its sign. Such a sequence prints as a text `lex`
 reads back, in its dialect, into exactly its pieces
 (`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
 itself before whatever its boundary allows, `GenerateSteps.lean`,
-`GenerateNumberSteps.lean` and `GenerateOwnSteps.lean`), so a
+`GenerateOperatorSteps.lean`, `GenerateNumberSteps.lean`,
+`GenerateNextNumberSteps.lean` and `GenerateOwnSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
 text stand seven near misses, about which nothing is claimed: a
 character deleted, doubled or swapped at a boundary between two atoms, a
@@ -3258,31 +3263,37 @@ every such theorem; `prove_apart` (`ProveApart.lean`) runs a tactic in
 a metavariable context of its own without information trees and closes
 the goal by the proof as an auxiliary theorem, the kernel checking the
 same proof. The grammar's examples prove each search and each
-inversion apart, the lexical model's generated-text steps each atom of
-a group (`GenerateSteps.lean` and the two after it), and both
+inversion apart, the lexical model's examples each segmentation
+(`Lexical/Examples.lean`), its generated-text steps each atom of a
+group (`GenerateSteps.lean` and the four after it), and all of them
 elaborate one theorem after another (`Elab.async` off), so that the
 peaks of their largest theorems never add up. Writing a module's
 `.olean` at its end takes memory as the module's proofs grow, about
-1.2 GB for the grammar's examples' 175 MB, so that a module whose
-proofs are large is split where its theorems fall apart: the examples'
+half a gigabyte for 70 MB of `.olean`, so that a module whose proofs
+are large is split where its theorems fall apart: the examples'
 tactics and case analyses (`ExampleTactics.lean`), Newspeak3's texts
-(`Examples.lean`) and NewspeakNext's (`NextExamples.lean`), and the
-catalogue's atoms (`GenerateSteps.lean`), the numbers, the largest
-groups (`GenerateNumberSteps.lean`), and each dialect's own
-(`GenerateOwnSteps.lean`). The abstract syntax's totality declares a lemma for each
-alternative (`AbstractTotal.lean`); and `separatorBetween_joins`
-(`GenerateProofs.lean`) evaluates the pairs of a dialect's catalogue as
-Booleans, one group of first atoms at a time, each an evaluation of
-its own, never as a decision over both memberships. Measured by the
-check from a clean library on the development machine on 2026-12-21,
-as private memory: the generated-text steps 1.1, 1.5 and 0.5 GB;
-`GenerateProofs.lean` 0.7 GB; the grammar's examples' three modules
-0.5, 1.2 and 1.0 GB; `AbstractTotal.lean` 1.1 GB; the largest module,
-`SiteCheck.lean`, 2.0 GB, and Linux's figures within a tenth of
-these. Before the splits, measured as peak working sets, which count
-the mapped `.olean`s too, the steps took 5.4 GB in one module,
-`GenerateProofs.lean` 3.2 GB, the examples 15.3 GB in one and
-`AbstractTotal.lean` 6.8 GB.
+at the PEG points (`Examples.lean`) and at the splits and after
+(`SplitExamples.lean`) and NewspeakNext's (`NextExamples.lean`), and
+the catalogue's words, keywords, strings, whitespace and comments
+(`GenerateSteps.lean`), its selectors and punctuation
+(`GenerateOperatorSteps.lean`), its numbers
+(`GenerateNumberSteps.lean`), NewspeakNext's numbers
+(`GenerateNextNumberSteps.lean`) and each dialect's other own atoms
+(`GenerateOwnSteps.lean`). The abstract syntax's totality declares a
+lemma for each alternative (`AbstractTotal.lean`); and an evaluation
+by the kernel over a list, which keeps what it computes until it ends,
+takes the list a part at a time, each an evaluation of its own:
+`separatorBetween_joins` (`GenerateProofs.lean`) the pairs of a
+dialect's catalogue as Booleans, one group of first atoms at a time,
+never as a decision over both memberships, and
+`nodeResidue_empty_check` (`SiteCheck.lean`) a quarter of the
+nonterminals at a time. Measured from a clean library on the development
+machine on 2026-12-21 as peak working sets, which count the mapped
+`.olean`s too and so lie above the check's private memory, no module
+takes more than 1.9 GB, the largest `AbstractTotal.lean`, from 6.8 GB;
+before, the grammar's examples took 15.3 GB in one module, the
+generated-text steps 5.4 GB, `GenerateProofs.lean` 3.2 GB, the lexical
+model's examples 2.5 GB and `SiteCheck.lean` 2.3 GB.
 
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
@@ -3313,8 +3324,9 @@ seconds on 2026-12-14, the length of the chain of imports from
 `Characters.lean` through the lexical model's determinism and the
 reference parser's proofs to `Composition.lean`, each module of which
 waits for the one before; the longest modules off that chain, the
-lexical model's generated-text steps (`GenerateSteps.lean`, about
-three and a half minutes, elaborated one theorem at a time), the
+lexical model's generated-text steps (`GenerateSteps.lean` and the
+four after it, about two and a half minutes in a chain of three
+modules, each elaborated one theorem at a time), the
 grammar's examples and the abstract syntax's totality
 (`AbstractTotal.lean`, about 55 seconds, most of it the alternatives'
 lemmas), finish while it runs or after it. A change to one proof module rebuilds it and what

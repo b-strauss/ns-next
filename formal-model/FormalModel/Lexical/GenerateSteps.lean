@@ -7,16 +7,18 @@ import FormalModel.ProveApart
 
 At an atom's start, followed by the end of the text or by any character
 its boundary allows, the lexer's longest candidate is the atom
-(`ReadsAsItself`), and no string's head
-stands there, so that no interpolation opens (`headAt`). It is computed for each
-atom of the catalogue (`Generate.lean`) by unfolding the lexer's
-scanners over the atom's concrete characters, the character after it
-left symbolic where the boundary's test decides every scanner that
-reaches it, and taken one first character of the catalogue at a time
-where it does not. The numbers are `GenerateNumberSteps.lean`'s, and
-each dialect's own atoms and the whole catalogue
-(`catalogue_reads_as_itself`) `GenerateOwnSteps.lean`'s, on which
-`GenerateProofs.lean` builds the round trip of a whole sequence.
+(`ReadsAsItself`), and no string's head stands there, so that no
+interpolation opens (`headAt`). It is computed for each atom of the
+catalogue (`Generate.lean`) by unfolding the lexer's scanners over the
+atom's concrete characters, the character after it left symbolic where
+the boundary's test decides every scanner that reaches it, and taken
+one first character of the catalogue at a time where it does not. The
+selectors and the punctuation are `GenerateOperatorSteps.lean`'s, the
+numbers `GenerateNumberSteps.lean`'s and NewspeakNext's
+`GenerateNextNumberSteps.lean`'s, and each dialect's own atoms and the
+whole catalogue (`catalogue_reads_as_itself`) `GenerateOwnSteps.lean`'s,
+on which `GenerateProofs.lean` builds the round trip of a whole
+sequence.
 -/
 
 -- Each group's theorem is elaborated after the one before it, never
@@ -343,24 +345,6 @@ theorem wordAtoms_read_as_themselves : GroupReadsAsItself dialect wordAtoms :=
 
 theorem keywordAtoms_read_as_themselves : GroupReadsAsItself dialect keywordAtoms :=
   ⟨by group_reads_at_end keywordAtoms, by group_reads_before keywordAtoms⟩
-
--- The group's proof computes the lexer over each of its atoms and,
--- before each, over every first character its boundary allows, so its
--- work grows with the group: it needs between 200,000 and 250,000 heartbeats
--- (measured on 2026-12-14), the default being 200,000, so the limit
--- stands at about twice that.
-set_option maxHeartbeats 500000 in
-theorem selectorAtoms_read_as_themselves : GroupReadsAsItself dialect selectorAtoms :=
-  ⟨by group_reads_at_end selectorAtoms, by group_reads_before selectorAtoms⟩
-
--- The group's proof computes the lexer over each of its atoms and,
--- before each, over every first character its boundary allows, so its
--- work grows with the group: it needs between 250,000 and 300,000 heartbeats
--- (measured on 2026-12-14), the default being 200,000, so the limit
--- stands at about twice that.
-set_option maxHeartbeats 600000 in
-theorem punctuationAtoms_read_as_themselves : GroupReadsAsItself dialect punctuationAtoms :=
-  ⟨by group_reads_at_end punctuationAtoms, by group_reads_before punctuationAtoms⟩
 
 -- The group's proof computes the lexer over each of its atoms and,
 -- before each, over every first character its boundary allows, and in

@@ -1,5 +1,5 @@
 import FormalModel.Grammar.Admissible
-import FormalModel.Grammar.Examples
+import FormalModel.Grammar.SplitExamples
 import FormalModel.Grammar.NextExamples
 
 /-!

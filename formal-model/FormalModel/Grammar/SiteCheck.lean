@@ -805,7 +805,18 @@ nonterminal's alternatives that are no PEG point leave one, in either
 dialect. -/
 theorem nodeResidue_empty_check (dialect : Dialect) :
     (allNonterminals.all fun owner => (nodeResidue dialect owner).isEmpty) = true := by
-  cases dialect <;> decide +kernel
+  -- a quarter of the nonterminals at a time, each its own evaluation:
+  -- the kernel keeps what one evaluation computes until it ends, so
+  -- that all of them at once would take gigabytes
+  cases dialect <;>
+  · rw [← List.take_append_drop 22 allNonterminals, List.all_append, Bool.and_eq_true]
+    refine ⟨by decide +kernel, ?_⟩
+    rw [← List.take_append_drop 22 (List.drop 22 allNonterminals), List.all_append,
+      Bool.and_eq_true]
+    refine ⟨by decide +kernel, ?_⟩
+    rw [← List.take_append_drop 22 (List.drop 22 (List.drop 22 allNonterminals)),
+      List.all_append, Bool.and_eq_true]
+    exact ⟨by decide +kernel, by decide +kernel⟩
 
 /-- Every nonterminal's obligations the checks settle. -/
 theorem nodeResidue_empty (dialect : Dialect) (owner : Nonterminal) :

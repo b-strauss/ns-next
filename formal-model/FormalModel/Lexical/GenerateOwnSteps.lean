@@ -1,13 +1,15 @@
+import FormalModel.Lexical.GenerateOperatorSteps
 import FormalModel.Lexical.GenerateNumberSteps
+import FormalModel.Lexical.GenerateNextNumberSteps
 
 /-!
 # Each dialect's own atoms read as themselves
 
 The whole catalogue reads as itself (`catalogue_reads_as_itself`), its
-groups `GenerateSteps.lean`'s and `GenerateNumberSteps.lean`'s; each
-dialect's own atoms -- Newspeak3's `||`, `<:` and strings,
+groups `GenerateSteps.lean`'s, `GenerateOperatorSteps.lean`'s and
+`GenerateNumberSteps.lean`'s; each dialect's own atoms -- Newspeak3's `||`, `<:` and strings,
 NewspeakNext's bars, strings, multi-line and raw strings, its numbers
-`GenerateNumberSteps.lean`'s -- read as themselves in their dialect,
+`GenerateNextNumberSteps.lean`'s -- read as themselves in their dialect,
 computed as the catalogue's atoms are, and with the catalogue every
 atom of a dialect's catalogue (`catalogueOf_reads_as_itself`), which
 `GenerateProofs.lean` builds the round trip of a whole sequence on.

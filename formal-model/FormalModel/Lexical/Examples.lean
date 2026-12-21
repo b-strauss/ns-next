@@ -1,5 +1,6 @@
 import Lean
 import FormalModel.Lexical.Determinism
+import FormalModel.ProveApart
 
 /-!
 # The segmentation of the near ties and the refusals
@@ -12,6 +13,11 @@ every production on the concrete text shows. `Segments.unique` makes the
 stated segmentation the only one. Each is Newspeak3's, the dialect the
 `lex.*` rules it names are written for.
 -/
+
+-- Each theorem is elaborated after the one before it, never beside it:
+-- the inversions' peaks, a few hundred megabytes each, would otherwise
+-- add up over the theorems elaborated at once.
+set_option Elab.async false
 
 namespace FormalModel.Lexical
 
@@ -271,11 +277,12 @@ macro_rules
       | (apply LexicalRefusal.symbolExpected <;> close_premise))
 
 /-- Builds the segmentation of a concrete text into stated pieces, or
-into a refusal that no lexeme precedes. -/
+into a refusal that no lexeme precedes, apart (`prove_apart`), so that
+what the inversions build is dropped once the segmentation is found. -/
 syntax "segments" : tactic
 macro_rules
   | `(tactic| segments) =>
-    `(tactic| (
+    `(tactic| prove_apart (
       refine Segments.read (by decide) ?_
       repeat (first
         | (apply SegmentsFrom.finish; decide)
@@ -299,10 +306,11 @@ is not followed by `=`. -/
 -- spec: lex.assignment-refused
 theorem identifier_then_assignment :
     Segments .newspeak3 "a:=" (.error ⟨.assignment, 1⟩) := by
-  refine Segments.read (by decide) ?_
-  lexeme_then .token ⟨.identifier, 0, 1, false⟩
-  apply SegmentsFrom.refuse
-  refusal
+  prove_apart
+    refine Segments.read (by decide) ?_
+    lexeme_then .token ⟨.identifier, 0, 1, false⟩
+    apply SegmentsFrom.refuse
+    refusal
 
 /-- `x::=` is the identifier `x` and the punctuation `::=`: a setter
 keyword's `::` is not followed by `=`. -/
@@ -433,10 +441,11 @@ which reaches the end unclosed. -/
 -- spec: lex.string.double-quoted
 theorem four_double_quotes :
     Segments .newspeak3 "\"\"\"\"" (.error ⟨.doubleQuotedString, 3⟩) := by
-  refine Segments.read (by decide) ?_
-  lexeme_then .token ⟨.doubleQuotedString, 0, 3, false⟩
-  apply SegmentsFrom.refuse
-  refusal
+  prove_apart
+    refine Segments.read (by decide) ?_
+    lexeme_then .token ⟨.doubleQuotedString, 0, 3, false⟩
+    apply SegmentsFrom.refuse
+    refusal
 
 /-- `"""" "` is the one-character string `"""` and the one-character
 string holding a space. -/

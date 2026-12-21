@@ -1,5 +1,5 @@
 import FormalModel.Grammar.Completeness
-import FormalModel.Grammar.Examples
+import FormalModel.Grammar.SplitExamples
 
 /-!
 # Completeness's hypotheses on the relation's examples
