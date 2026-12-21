@@ -2,7 +2,7 @@
 //! state of a class it reads (`r[syntax.class-declaration]`, §6), and the
 //! side level's token tests for a member's head.
 
-use super::free_closers::FreeClosers;
+use super::free_closers::{FreeClosers, Nesting};
 use crate::ast::{Dialect, SidePlace};
 use crate::parser::is_name;
 use crate::token::{Token, TokenKind};
@@ -796,6 +796,11 @@ pub(super) struct Heads<'tokens> {
     /// The position after the type whose `<` is at a position, `Some(None)`
     /// where none ends it; `None` while undecided.
     type_ends: Vec<Option<Option<usize>>>,
+    /// Whether the walk that ended the type whose `<` is at a position
+    /// read past a closer of no bracket it opened, or left brackets open
+    /// at the `>` that ends a head: whether it took the text to have lost
+    /// a bracket.
+    type_tolerant: Vec<bool>,
     /// The position after the keyword parts starting at a keyword,
     /// `Some(None)` where a part lacks its parameter; `None` while
     /// undecided.
@@ -822,6 +827,7 @@ impl<'tokens> Heads<'tokens> {
             module: true,
             heads: Vec::new(),
             type_ends: Vec::new(),
+            type_tolerant: Vec::new(),
             keyword_ends: Vec::new(),
             touching_ends: Vec::new(),
             class_heads: std::collections::HashMap::new(),
@@ -1401,9 +1407,21 @@ impl<'tokens> Heads<'tokens> {
     /// Every type a head's `>` ends (`type_ends_head`), its `<` after a
     /// name or a return type's `^` or `->`, as `(<, >)`: the pass closes
     /// every group still open in it at its `>`, so that the groups it
-    /// holds pair among themselves. One walk over the tokens, each type
-    /// read once (`type_end`).
-    pub(super) fn head_types(&mut self, steps: &mut usize) -> Vec<(usize, usize)> {
+    /// holds pair among themselves. A type read as one that lost a
+    /// bracket -- read past a closer of no bracket it opened, or ended
+    /// with brackets open -- is a head's only where no pair of the text's
+    /// own crosses it (`Nesting`): a bracket the text lost pairs with
+    /// none outside the type, while an expression's operators, `( a < b
+    /// ) + ( c > ( d ) )`, which the pass never reads as a type in code,
+    /// stand across pairs the text makes, and read as a type they
+    /// unpaired the groups around them. One walk over the tokens, each
+    /// type read once (`type_end`), the nesting scanned only where such a
+    /// type ends a head. With the types, the free closers of the tokens:
+    /// the scan the nesting made where no type holds an opener, which it
+    /// pairs as that scan did (`FreeClosers::count`), and otherwise one
+    /// that reads the types.
+    pub(super) fn head_types(&mut self, steps: &mut usize) -> (Vec<(usize, usize)>, FreeClosers) {
+        let mut nesting: Option<Nesting> = None;
         let mut found = Vec::new();
         let mut position = 1;
         while position < self.tokens.len() {
@@ -1413,6 +1431,10 @@ impl<'tokens> Heads<'tokens> {
                 && let Some(end) = self.type_end(position, steps)
                 && end > position + 1
                 && self.type_ends_head(end - 1)
+                && (!self.type_tolerant[position]
+                    || nesting
+                        .get_or_insert_with(|| Nesting::count(self.tokens, steps))
+                        .holds_within(position, end - 1))
             {
                 found.push((position, end - 1));
                 position = end;
@@ -1420,7 +1442,21 @@ impl<'tokens> Heads<'tokens> {
             }
             position += 1;
         }
-        found
+        let free_closers = match nesting {
+            Some(nesting) if !self.any_opener_in(&found, steps) => nesting.into_pairs(),
+            _ => FreeClosers::count(self.tokens, &found, steps),
+        };
+        (found, free_closers)
+    }
+
+    /// Whether a token of one of `types`, each `(<, >)`, opens a group.
+    fn any_opener_in(&self, types: &[(usize, usize)], steps: &mut usize) -> bool {
+        types.iter().any(|&(angle, end)| {
+            (angle..end).any(|position| {
+                *steps += 1;
+                super::Group::opened_by(self.kind(position)).is_some()
+            })
+        })
     }
 
     /// Whether a type begins at the `<` at `index` and ends: in a class's
@@ -1465,15 +1501,19 @@ impl<'tokens> Heads<'tokens> {
     fn type_end(&mut self, index: usize, steps: &mut usize) -> Option<usize> {
         if self.type_ends.is_empty() {
             self.type_ends = vec![None; self.tokens.len() + 1];
+            self.type_tolerant = vec![false; self.tokens.len() + 1];
         }
         if let Some(Some(known)) = self.type_ends.get(index) {
             return *known;
         }
-        // The `<`s open, each with the brackets open where it stands.
-        let mut open: Vec<(usize, usize)> = vec![(index, 0)];
+        // The `<`s open, each with the brackets open where it stands and
+        // the times the walk took the text to have lost a bracket before
+        // it: a type is tolerant where the walk did so since its `<`.
+        let mut open: Vec<(usize, usize, usize)> = vec![(index, 0, 0)];
         let mut brackets = 0usize;
+        let mut tolerances = 0usize;
         let mut position = index + 1;
-        let closes_open = |heads: &Self, open: &[(usize, usize)], position: usize| {
+        let closes_open = |heads: &Self, open: &[(usize, usize, usize)], position: usize| {
             open.len() == 1 && heads.type_ends_head(position)
         };
         let failed = loop {
@@ -1481,22 +1521,25 @@ impl<'tokens> Heads<'tokens> {
             let Some(token) = self.tokens.get(position) else {
                 break true;
             };
-            let base = open.last().map_or(0, |(_, base)| *base);
+            let base = open.last().map_or(0, |(_, base, _)| *base);
             match token.kind {
                 TokenKind::LessThan => match self.type_ends.get(position).copied().flatten() {
                     Some(Some(end)) => {
+                        tolerances += usize::from(self.type_tolerant[position]);
                         position = end;
                         continue;
                     }
                     Some(None) => break true,
-                    None => open.push((position, brackets)),
+                    None => open.push((position, brackets, tolerances)),
                 },
                 TokenKind::GreaterThan => {
                     if brackets != base && !closes_open(self, &open, position) {
                         break true;
                     }
-                    if let Some((angle, _)) = open.pop() {
+                    tolerances += usize::from(brackets != base);
+                    if let Some((angle, _, before)) = open.pop() {
                         self.type_ends[angle] = Some(Some(position + 1));
+                        self.type_tolerant[angle] = tolerances > before;
                     }
                     if open.is_empty() {
                         break false;
@@ -1514,8 +1557,9 @@ impl<'tokens> Heads<'tokens> {
                     if brackets != base && !(angles == 1 && closes_open(self, &open, position)) {
                         break true;
                     }
+                    tolerances += usize::from(brackets != base);
                     for closed in 0..angles {
-                        let Some((angle, _)) = open.pop() else {
+                        let Some((angle, _, before)) = open.pop() else {
                             break;
                         };
                         let whole = closed + 1 == angles && angles == text.len();
@@ -1528,6 +1572,7 @@ impl<'tokens> Heads<'tokens> {
                             position
                         };
                         self.type_ends[angle] = Some(Some(end));
+                        self.type_tolerant[angle] = tolerances > before;
                     }
                     if open.is_empty() {
                         break false;
@@ -1539,6 +1584,7 @@ impl<'tokens> Heads<'tokens> {
                 // A closer of no bracket the type opened is a surplus one,
                 // read past as between a head's tokens.
                 TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace => {
+                    tolerances += usize::from(brackets == base);
                     brackets = brackets.saturating_sub(1).max(base);
                 }
                 // A tuple type's elements are separated by `.`; a `;` is a
@@ -1555,7 +1601,7 @@ impl<'tokens> Heads<'tokens> {
             position += 1;
         };
         if failed {
-            for (angle, _) in open {
+            for (angle, _, _) in open {
                 self.type_ends[angle] = Some(None);
             }
         }

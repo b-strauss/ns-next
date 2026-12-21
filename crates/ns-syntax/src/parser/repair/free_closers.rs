@@ -172,6 +172,69 @@ impl FreeClosers {
     }
 }
 
+/// The text's own nesting: the pairs the free-closer scan makes reading
+/// no type, which nest, so that a stretch of tokens whose brackets the
+/// text pairs only among themselves is told from one a pair crosses.
+pub(super) struct Nesting {
+    /// For each position, the number of pairs open before its token; one
+    /// entry past the last token.
+    depth: Vec<u32>,
+    /// For each position, the closer of the innermost pair open before
+    /// its token; `u32::MAX` where none is.
+    enclosing: Vec<u32>,
+    /// The scan that made the pairs.
+    pairs: FreeClosers,
+}
+
+impl Nesting {
+    /// One scan of `tokens` for their pairs, then one walk forward that
+    /// holds the closers of the pairs open, each pushed and popped once,
+    /// which `steps` counts.
+    pub(super) fn count(tokens: &[Token], steps: &mut usize) -> Nesting {
+        let length = tokens.len();
+        let pairs = FreeClosers::count(tokens, &[], steps);
+        let mut depth = vec![0u32; length + 1];
+        let mut enclosing = vec![u32::MAX; length];
+        let mut open: Vec<usize> = Vec::new();
+        for index in 0..length {
+            *steps += 1;
+            depth[index] = to_u32(open.len());
+            enclosing[index] = open.last().map_or(u32::MAX, |closer| to_u32(*closer));
+            // A string's middle closes the interpolation before it, then
+            // opens the next.
+            if open.last() == Some(&index) {
+                open.pop();
+            }
+            if let Some(closer) = pairs.partner(index) {
+                open.push(closer);
+            }
+        }
+        depth[length] = to_u32(open.len());
+        Nesting {
+            depth,
+            enclosing,
+            pairs,
+        }
+    }
+
+    /// The scan that made the pairs, which reads no type.
+    pub(super) fn into_pairs(self) -> FreeClosers {
+        self.pairs
+    }
+
+    /// Whether the text pairs every bracket from `first` to `last`, both
+    /// included, that it pairs at all with one of them: as many pairs are
+    /// open after the stretch as before it, and the innermost open before
+    /// it closes after it.
+    pub(super) fn holds_within(&self, first: usize, last: usize) -> bool {
+        self.depth.get(last + 1) == self.depth.get(first)
+            && self
+                .enclosing
+                .get(first)
+                .is_some_and(|closer| *closer == u32::MAX || *closer as usize > last)
+    }
+}
+
 /// Whether `kind` is `)`, `]` or `}`.
 pub(super) fn is_bracket_closer(kind: TokenKind) -> bool {
     matches!(

@@ -1152,6 +1152,37 @@ fn the_modules_groups_read_the_classs_clause_as_the_pass_does() {
     ]);
 }
 
+/// An expression's comparisons, `( z < y ) + ( w > ( v ) )`, are no
+/// head's type, though a `<` after a name and a `>` before the body
+/// bracket read as one: the text pairs the groups they stand in across
+/// them, which a type's groups never are, so that the static pairs keep
+/// the text's. Read as a type that lost a bracket, the stretch unpaired
+/// the groups around it, and a class after a binary factory's pattern
+/// placed its instance side as its header and none of its members.
+// spec: syntax.class-declaration
+// spec: syntax.binary-operator
+// spec: syntax.method
+#[test]
+fn an_expressions_comparisons_are_no_heads_type() {
+    let mut failures = Vec::new();
+    for source in [
+        "class A = of = ( ) ( class B = ( ( z < y ) + ( w > ( v ) ) ) ( ) )",
+        "class A = of = ( ) ( class B = ( z < y + ( w > ( v ) ) ) ( ) )",
+        "class A = of = ( ) ( class B = ( ( z < y ) | ( w > ( v ) ) ) ( ) m = ( ) )",
+        "class A = of = ( ) ( class B = ( x: ( z < y ) + ( w > ( v ) ) ) ( ) )",
+    ] {
+        let wrapped = nested(source).expect("the class nests");
+        for (label, text) in [
+            (source.to_string(), source),
+            (format!("{source}, nested"), &wrapped),
+        ] {
+            failures.extend(evidence_failures(&label, text));
+            failures.extend(placement_failures(&label, text));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// An object literal in a NewspeakNext class's clause holds its own
 /// groups -- its header, its instance side and a class side after a `:`
 /// -- and its clause is read as a class's, so that none of them is a
@@ -1681,9 +1712,9 @@ fn the_pass_is_linear() {
 /// entry's own `crate::editor_read`. Measured by
 /// `editor_work_per_token_stays_below_the_bound_on_every_damage` over
 /// every single deletion of a closer or a `.` in every module under
-/// `goldens/` and `corpus/` and over the adversarial shapes, 130,160
+/// `goldens/` and `corpus/` and over the adversarial shapes, 131,216
 /// texts: at most 7.50 steps per token on a shape, whose walks back stop
-/// at a touching `> =`, and at most 6.96 on a deletion, rounded up to a
+/// at a touching `> =`, and at most 7.56 on a deletion, rounded up to a
 /// power of two.
 const EDITOR_STEPS_PER_TOKEN: usize = 8;
 

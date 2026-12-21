@@ -148,8 +148,7 @@ pub(crate) fn repair(
     // ends, which pair their groups among themselves, read first.
     let mut heads = Heads::new(source, tokens_before_end, dialect);
     heads.module = start == RepairStart::Module;
-    let head_types = heads.head_types(&mut steps);
-    let free_closers = FreeClosers::count(tokens_before_end, &head_types, &mut steps);
+    let (head_types, free_closers) = heads.head_types(&mut steps);
     let root = match start {
         RepairStart::Module => root_skeleton(&mut heads, &free_closers, &mut steps),
         RepairStart::Side(_) => None,
