@@ -260,10 +260,12 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
 - `modules/text-089.ns`, `class A = () ( m = ( ^1_000 + 0x1F ) )`: the
   same spellings in Newspeak3, numbers followed by unary sends
   (`lex.number`).
-- `modules/text-090.ns`, `NewspeakNext class A {} { method m { return {:x | || t = x. || t} } }`: a closure's parameters ended by `|` and its
-  temporaries a simultaneous section between two `||`
-  (`syntax.next.slot-section`, `syntax.next.block`).
-- `modules/text-091.ns`, `NewspeakNext class A {} { method ||| other { return other } }`: a binary method `|||`, one selector in NewspeakNext
+- `modules/text-090.ns`, `NewspeakNext class A {} { method m { return {:x | || t = x. || t} } }`:
+  a closure's parameters ended by `|` and its temporaries a simultaneous
+  section between two `||` (`syntax.next.slot-section`,
+  `syntax.next.block`).
+- `modules/text-091.ns`, `NewspeakNext class A {} { method ||| other { return other } }`:
+  a binary method `|||`, one selector in NewspeakNext
   (`lex.next.binary-selector`).
 - `modules/text-092.ns`, `class A = () ( ||| other = ( ^other ) )`: the
   same method in Newspeak3, `||` and `|` joined into one selector
@@ -272,14 +274,16 @@ Review Focus 5: a `-` beside a number, and radix numbers out of range:
   mixin operator in NewspeakNext, `<` and `:` two tokens, refused at
   the `<` after the superclass clause (`lex.next.binary-selector`,
   `syntax.next.inheritance-clause`).
-- `modules/text-094.ns`, `NewspeakNext class A {} { method m { return {:x <A>||| x} } }`: no closing `>` split off the selector `>|||`, since a
-  closing `>` splits no token in NewspeakNext, refused where the type's
-  `>` is expected (`syntax.next.closing-angle`).
+- `modules/text-094.ns`, `NewspeakNext class A {} { method m { return {:x <A>||| x} } }`:
+  no closing `>` split off the selector `>|||`, since a closing `>`
+  splits no token in NewspeakNext, refused where the type's `>` is
+  expected (`syntax.next.closing-angle`).
 - `modules/text-095.ns`, `class A = () ( m = ( ^[:x <A>||| x] ) )`: the
   same in Newspeak3, the rest read as `||` and `|`
   (`syntax.closing-angle`, `syntax.vertical-bar`).
-- `modules/text-096.ns`, `NewspeakNext class A {} { method m { return {:x <A>|| t | t} } }`: no closing `>` split off `>||` in NewspeakNext,
-  which splits no token, refused where the type's `>` is expected
+- `modules/text-096.ns`, `NewspeakNext class A {} { method m { return {:x <A>|| t | t} } }`:
+  no closing `>` split off `>||` in NewspeakNext, which splits no token,
+  refused where the type's `>` is expected
   (`syntax.next.closing-angle`).
 - `modules/text-097.ns`, a NewspeakNext method answering a tuple of
   strings and symbols with escapes, of either quote: their values are

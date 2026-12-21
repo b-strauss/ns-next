@@ -5422,7 +5422,8 @@ Plan: [attach-on-demand](superpowers/plans/2026-10-17-1049-attach-on-demand.md);
 [frontend.md](design/frontend.md), "Comments" and "The corpus as a parser gate";
 [memory.md](design/memory.md), "The allocator of the Rust side".
 
-- **A corpus benchmark.** `cargo bench -p ns-syntax --bench corpus` times
+- **A corpus benchmark.** A benchmark of the syntax crate's, which
+  `ns-next-analyzer bench-parse --per-file` has since replaced, timed
   `lex`, `parse` and `parse_for_editor` over every corpus module, per
   module and in total, with tokens and time per token. It showed the
   comment attachment at 38 % of a parse.

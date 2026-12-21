@@ -69,9 +69,10 @@ const DIRECTIONS: [Direction; 2] = [
     },
 ];
 
-/// The Newspeak3 goldens, by name below `goldens/`, that name something
-/// `return`, which NewspeakNext reserves (`r[syntax.reserved-word]`), so
-/// that the converter refuses them.
+/// The Newspeak3 goldens, by name below `goldens/`, that the converter
+/// refuses by a decided refusal -- a name `return`, which NewspeakNext
+/// reserves (`r[syntax.reserved-word]`); no golden does today, and one
+/// that did would be listed here with its reason.
 const TO_NEWSPEAK_NEXT_REFUSALS: [(&str, &str); 0] = [];
 
 /// The NewspeakNext goldens, by name below `goldens/`, that hold what has

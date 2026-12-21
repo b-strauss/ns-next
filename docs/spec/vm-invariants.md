@@ -2540,8 +2540,8 @@ every scope given the same object; a closure creation while an
 eliminated block is live exits. A send through which the block may be
 eliminated, one whose every way inlines its callee, is a send the graph
 lays out inline: a site the graph sends -- a lexical send past depth 0,
-whose receiver it does not test, among them -- inlines no callee in the
-plan.
+whose receiver it does not test, among them -- has no inlined scope in
+the plan.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
