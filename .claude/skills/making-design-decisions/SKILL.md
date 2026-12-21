@@ -24,20 +24,27 @@ principles that decide between options are in `docs/design/README.md`,
    state how widely it was searched. Where cheap, probe the runtime's current
    behaviour with a small program before calling something a deviation.
 2. **The prior art.** For each relevant system under `prior-art/`, say what it
-   actually does, with file and line citations: Cog/OpenSmalltalk for
-   activations and dispatch, Primordial Soup, Eurasia (Gilad Bracha's Rust VM, Soup's successor as
-   the reference implementation), Eastasia (his high-performance native VM
-   sharing Eurasia's contract) and SOMns for Newspeak itself,
-   Strongtalk for inline caches and deoptimization, Nova for Rust arenas and
-   handles, V8 (`v8`) and HotSpot (`jdk`) for the JIT tiers: baseline
-   compilation, tiering, code caches and deoptimization.
+   actually does, with file and line citations:
+
+   - Cog/OpenSmalltalk for activations and dispatch,
+   - Primordial Soup, Eurasia (Gilad Bracha's Rust VM, Soup's successor as the
+     reference implementation), Eastasia (his high-performance native VM
+     sharing Eurasia's contract) and SOMns for Newspeak itself,
+   - Strongtalk for inline caches and deoptimization,
+   - Nova for Rust arenas and handles,
+   - V8 (`v8`) and HotSpot (`jdk`) for the JIT tiers: baseline compilation,
+     tiering, code caches and deoptimization.
+
    `prior-art/PROVENANCE.md` says what each of them is for. A plain clone
    does not fetch them: `git submodule update --init <name>`, by name, since
-   `jdk` alone is ~840 MB and `opensmalltalk-vm` ~255 MB. Nothing there is compiled or linked;
-   copying code out of one is a licensing decision (`nova` is MPL-2.0, the
-   most restrictive), made so far only for `num-bigint` and `num-integer`
-   under MIT, with notices in `THIRD-PARTY-NOTICES.md` and a header in every
-   adapted file.
+   `jdk` alone is ~840 MB and `opensmalltalk-vm` ~255 MB. Nothing there is
+   compiled or linked; copying code out of one is a licensing decision (`nova`
+   is MPL-2.0, the most restrictive), made so far only for `num-bigint` and
+   `num-integer` under MIT, with notices in `THIRD-PARTY-NOTICES.md` and a
+   header in every adapted file.
+
+   The reading is recorded in the evidence table ("The evidence table",
+   below), which is part of the answer the user gets.
 3. **The constraints the repository already fixes.** Read the design document
    for the aspect (`docs/design/README.md` maps them) and `CLAUDE.md`'s
    invariants; an option that breaks one is not an option. Read the open
@@ -62,7 +69,51 @@ principles that decide between options are in `docs/design/README.md`,
    benchmarks: an option that fixes only the shape a finding showed, or
    that leaves a case out because "it does not occur here", is a symptom
    fix (`solving-at-the-cause`).
-5. **One recommendation**, stated once, with the reasoning above behind it.
+5. **One recommendation**, stated once, with the reasoning above behind it,
+   and only once the evidence table has no open cell.
+
+## The evidence table
+
+The table has one row an aspect and one column a system. An aspect is a
+mechanism that an option changes or relies on. The rows are collected before
+the prior art is read, from three places, so that none is forgotten:
+
+1. the rules of `docs/spec/` and the invariants of `CLAUDE.md` that an option
+   would change or has to keep,
+2. the sections of the design document that describe what it changes,
+3. the open issues of the areas.
+
+For the frames of optimized code that gives the frame's layout, how arguments
+are passed, calls between the tiers, what the collector reads, exceptions and
+non-local return, blocks and their home, reified activations and the
+debugger, and code that becomes invalid.
+
+| Aspect                   | HotSpot | V8  | Strongtalk                                                | Cog          |
+| ------------------------ | ------- | --- | --------------------------------------------------------- | ------------ |
+| What the collector reads | ...     | ... | every word of the frame, all tagged (`frame.cpp:342-350`) | **not read** |
+
+- **The columns** are the systems step 2 names for the aspect. A question
+  about the JIT has HotSpot, V8, Strongtalk and Cog, and Eastasia where it
+  has the mechanism.
+- **A cell holds one of three things:** what the code does, with the file
+  and line read; "does not have it", with where that was looked for; or
+  **not read**. A comment, a file's name, a search hit whose surrounding
+  code was not read, and what one remembers of the system are **not read**.
+- **The table is a file** under `.temp/`, written as the reading goes on, a
+  cell at a time, since a summary of the conversation drops the places.
+  Findings from a summary count with the file and line it gives; without one
+  they are **not read**.
+- **A subagent's finding** counts with its file and line, and the lines the
+  recommendation rests on are opened again before it is made.
+- **While a cell is "not read", the answer holds no recommendation** and
+  puts no decision to the user. Read on. If the reading cannot go on, show
+  the table with its open cells and say what is missing. That the user waits,
+  or that the open cells are named in the answer, changes nothing.
+- **When the user's own words ask for a view before the table is full**, give
+  it, called provisional, with the table and the open cells that could turn
+  it over. It is not put to them as the decision, and the reading goes on.
+- **Every claim about a system in the options** comes from a cell. A claim
+  without a cell is left out or read up.
 
 ## Quick reference
 
@@ -81,6 +132,12 @@ principles that decide between options are in `docs/design/README.md`,
 - **Options derived from the ns-next tree alone.** Prior art repeatedly changed
   the answer rather than decorating it; a one-line nod per option is not the
   research.
+- **A few finds taken for the analysis.** One function read in HotSpot and
+  one in V8 say nothing about their other mechanisms. A comparison that
+  names every system reads as complete, so the user cannot see the gap;
+  the open cells show it.
+- **Reading until the favoured option is confirmed.** Fill the cells that
+  could speak against it first.
 - **A recommendation attached to each round of options.** When the research
   happens between rounds, the recommendation shifts, and a shifting
   recommendation is worse than none. Finish steps 1–4 first.
@@ -113,12 +170,12 @@ Until the user has approved the plan there is no branch and no change to
 code or tests. A step the design puts first is part of the plan like
 every other.
 
-| Thought | What holds |
-|---|---|
-| "They agreed that this small step comes first, so I start it" | They agreed to the order. The step goes into the plan. |
-| "It is only a few lines and helps at once" | Size decides nothing here; it came out of a design, so it goes through the plan. |
-| "A quick prototype shows whether it works" | Ask for the prototype first, as a throwaway one. |
-| "They said yes to the design, so they want it built" | Ask. Design and building are two questions. |
+| Thought                                                       | What holds                                                                       |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| "They agreed that this small step comes first, so I start it" | They agreed to the order. The step goes into the plan.                           |
+| "It is only a few lines and helps at once"                    | Size decides nothing here; it came out of a design, so it goes through the plan. |
+| "A quick prototype shows whether it works"                    | Ask for the prototype first, as a throwaway one.                                 |
+| "They said yes to the design, so they want it built"          | Ask. Design and building are two questions.                                      |
 
 A small change the user asks for directly, outside a design, needs none
 of this.
