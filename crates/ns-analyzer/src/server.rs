@@ -244,9 +244,12 @@ fn formatting_of(documents: &HashMap<String, Document>, request: Request) -> Res
     Response::new_ok(request.id, edits)
 }
 
-/// The command that converts an open document into the other dialect
+/// The command that converts a document into the other dialect
 /// (`r[syntax.next.conversion]`), which the plugin's "Convert to
-/// NewspeakNext" and "Convert to Newspeak3" send.
+/// NewspeakNext" and "Convert to Newspeak3" send: `[uri, dialect]` for an
+/// open document, or `[uri, dialect, text]` for a file the client holds
+/// and the server has not opened -- the project view's conversion of
+/// files no editor shows -- whose answer then names no version.
 pub const CONVERT_DIALECT: &str = "newspeak.convertDialect";
 
 /// A `workspace/executeCommand`: only `CONVERT_DIALECT` is one.
@@ -268,16 +271,23 @@ fn executed_command_of(documents: &HashMap<String, Document>, request: Request) 
             format!("ns-next-analyzer has no command {}", params.command),
         );
     }
-    let (uri, dialect) = match params.arguments.as_slice() {
+    let (uri, dialect, given_text) = match params.arguments.as_slice() {
         [
             serde_json::Value::String(uri),
             serde_json::Value::String(dialect),
-        ] => (uri.as_str(), dialect.as_str()),
+        ] => (uri.as_str(), dialect.as_str(), None),
+        [
+            serde_json::Value::String(uri),
+            serde_json::Value::String(dialect),
+            serde_json::Value::String(text),
+        ] => (uri.as_str(), dialect.as_str(), Some(text.as_str())),
         _ => {
             return Response::new_err(
                 request.id,
                 ErrorCode::InvalidParams as i32,
-                format!("{CONVERT_DIALECT} takes a document's URI and a dialect"),
+                format!(
+                    "{CONVERT_DIALECT} takes a document's URI, a dialect and optionally its text"
+                ),
             );
         }
     };
@@ -292,14 +302,25 @@ fn executed_command_of(documents: &HashMap<String, Document>, request: Request) 
             );
         }
     };
-    let Some(document) = documents.get(uri) else {
-        return Response::new_err(
-            request.id,
-            ErrorCode::InvalidParams as i32,
-            format!("{uri} is not open"),
-        );
+    let answer = if let Some(text) = given_text {
+        converted_document(uri, text, &LineIndex::new(text), None, dialect)
+    } else {
+        let Some(document) = documents.get(uri) else {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                format!("{uri} is not open"),
+            );
+        };
+        converted_document(
+            uri,
+            &document.text,
+            &document.line_index,
+            Some(document.version),
+            dialect,
+        )
     };
-    match converted_document(uri, document, dialect) {
+    match answer {
         Some(answer) => Response::new_ok(request.id, answer),
         None => Response::new_err(
             request.id,
@@ -309,29 +330,33 @@ fn executed_command_of(documents: &HashMap<String, Document>, request: Request) 
     }
 }
 
-/// An open document converted into `dialect`: `{ "version", "edit",
-/// "refusals" }`, the document's version it answers for, so that the
-/// plugin applies no edit to text the server has not heard of yet, the
+/// A document's `text` converted into `dialect`: `{ "version", "edit",
+/// "refusals" }`, the open document's version it answers for, so that the
+/// plugin applies no edit to text the server has not heard of yet -- null
+/// for a text the client sent with the command, which the client checks
+/// itself --, the
 /// edit replacing its whole text -- none where it is already as the
 /// conversion writes it, or where something refuses -- and each refusal
 /// with its range, message and rule: the parser's, or the converter's of
-/// what has no form in `dialect`. Like formatting, it reads only an open
-/// editor buffer, and a panic in the converter or the printer answers
-/// `None` (`formatted_guarded`).
+/// what has no form in `dialect`. Like formatting, it reads only text the
+/// client holds, an open editor buffer or the text sent with the command,
+/// never a file on disk, and a panic in the converter or the printer
+/// answers `None` (`formatted_guarded`).
 fn converted_document(
     uri: &str,
-    document: &Document,
+    text: &str,
+    line_index: &LineIndex,
+    version: Option<i32>,
     dialect: ns_syntax::ast::Dialect,
 ) -> Option<serde_json::Value> {
-    let text = &document.text;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ns_syntax::convert_source(text, dialect)
     }))
     .ok()?;
-    let position = |offset: u32| document.line_index.position(text, offset);
+    let position = |offset: u32| line_index.position(text, offset);
     match outcome {
         Ok(converted) => {
-            let edit = (converted != *text).then(|| {
+            let edit = (converted != text).then(|| {
                 let end = position(u32::try_from(text.len()).unwrap_or(u32::MAX));
                 serde_json::json!({
                     "changes": {
@@ -342,7 +367,7 @@ fn converted_document(
                     },
                 })
             });
-            Some(serde_json::json!({ "version": document.version, "edit": edit, "refusals": [] }))
+            Some(serde_json::json!({ "version": version, "edit": edit, "refusals": [] }))
         }
         Err(refusals) => {
             let refusals: Vec<serde_json::Value> = refusals
@@ -358,7 +383,7 @@ fn converted_document(
                 })
                 .collect();
             Some(serde_json::json!({
-                "version": document.version,
+                "version": version,
                 "edit": null,
                 "refusals": refusals,
             }))

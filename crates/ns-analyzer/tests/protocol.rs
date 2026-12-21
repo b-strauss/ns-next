@@ -1729,3 +1729,50 @@ fn convert_dialect_answers_the_edit_or_the_refusals() {
     );
     shut_down(&client, server_thread);
 }
+
+/// A file the server has not opened is converted from the text the
+/// client sends with the command, its answer naming no version, as the
+/// plugin's project view converts files no editor shows.
+// spec: syntax.next.conversion
+#[test]
+fn convert_dialect_converts_a_text_sent_with_the_command() {
+    let newspeak3 = "class Module = () ( run = ( ^1 ) )";
+    let next = ns_syntax::convert_source(newspeak3, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    let (client, server_thread) = initialized_server();
+    let closed = "file:///C:/project/Closed.ns";
+    let convert = |id: i32, dialect: &str, text: &str| {
+        request(
+            &client,
+            id,
+            "workspace/executeCommand",
+            json!({ "command": "newspeak.convertDialect", "arguments": [closed, dialect, text] }),
+        )
+    };
+    assert_eq!(
+        convert(2, "NewspeakNext", newspeak3),
+        json!({
+            "version": null,
+            "edit": { "changes": { closed: [{
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": newspeak3.len() },
+                },
+                "newText": next,
+            }] } },
+            "refusals": [],
+        })
+    );
+    let refused = convert(
+        3,
+        "Newspeak3",
+        "NewspeakNext class Module {} { method run { return '\\r'. } }",
+    );
+    assert_eq!(refused["version"], json!(null));
+    assert_eq!(refused["edit"], json!(null));
+    assert_eq!(
+        refused["refusals"][0]["rule"],
+        json!("syntax.next.conversion")
+    );
+    shut_down(&client, server_thread);
+}

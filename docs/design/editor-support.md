@@ -1551,32 +1551,52 @@ document as it is.
 ### Converting between the dialects
 
 `workspace/executeCommand` with the command `newspeak.convertDialect`,
-which the server announces in `executeCommandProvider`, converts an open
-document into the dialect its arguments name, `[uri, "Newspeak3" |
-"NewspeakNext"]`, with `ns_syntax::convert_source`
-([formatting.md](formatting.md), "Entry points";
-`r[syntax.next.conversion]`). It answers `{ "version", "edit", "refusals"
-}`: the document's version it converted, the workspace edit replacing
-its whole text -- null where the text is already as the conversion
-writes it or something is refused -- and each refusal with its range,
-message and rule, the parser's for a document that does not parse and
+which the server announces in `executeCommandProvider`, converts a
+document into the dialect its arguments name with
+`ns_syntax::convert_source` ([formatting.md](formatting.md), "Entry
+points"; `r[syntax.next.conversion]`): `[uri, "Newspeak3" |
+"NewspeakNext"]` an open document, and `[uri, dialect, text]` the text
+sent with it, a file the client holds and the server has not opened. It
+answers `{ "version", "edit", "refusals" }`: the open document's version
+it converted, null for a text sent with the command, the workspace edit
+replacing the whole text -- null where the text is already as the
+conversion writes it or something is refused -- and each refusal with its
+range, message and rule, the parser's for a text that does not parse and
 otherwise the converter's of what has no form in the dialect. Like
-formatting it converts only an open editor buffer, and runs under
-`catch_unwind`: a panic answers an internal error and leaves the
-document as it is.
+formatting it converts only text the client holds, never a file on disk,
+and runs under `catch_unwind`: a panic answers an internal error and
+leaves the document as it is.
 
 The plugin's "Convert to NewspeakNext" and "Convert to Newspeak3"
-(`lsp/DialectConversion.kt`), in the editor's context menu of a Newspeak
-source written in the other dialect -- the plugin's lexer decides the
-dialect as `dialect_of` does --, send the command off the event dispatch
-thread and apply the answered edit as one undoable command; an answer
+(`lsp/DialectConversion.kt`) stand in a "Newspeak" submenu
+(`NewspeakActionGroup`), in the main menu's *Code*, where Kotlin's
+"Convert Java File to Kotlin File" stands, in the editor's context menu
+and in the project view's, hidden wherever neither action is shown. In
+an editor an action is shown for a Newspeak source written in the other
+dialect -- the plugin's lexer decides the dialect as `dialect_of` does --
+and sends the command for the open document off the event dispatch
+thread, applying the answered edit as one undoable command; an answer
 for another version of the document than the client holds, a document
 changed while the answer was on its way -- its modification stamp
 compared again inside the command, so that nothing typed meanwhile is
 overwritten --, no answer in time, or no server yet applies nothing and
-says so, and a refusal is shown with its line, message and rule. The
-plugin parses no Newspeak, so the conversion is the server's, as
-formatting is.
+says so, and a refusal is shown with its line, message and rule.
+
+Elsewhere -- the project view -- an action is shown where the selection
+holds a `.ns` file or a folder, and converts every selected `.ns` file
+and every `.ns` file under a selected folder, ignored files and folders
+passed over (`newspeakFilesOf`), in a background task with its progress.
+Each file's text is read from the platform's document of it, whether an
+editor shows it or not, and sent with the command, so that a file no
+editor shows needs no document opened in the server; a file already in
+the dialect asked for is skipped unsent. The answered edits are applied
+on the event dispatch thread as one command undoable as a whole from
+wherever the user stands (`withGlobalUndo`), a file changed since its
+text was read left as it is, a refused file too; one notification then
+says how many files were converted and lists each refusal with its file,
+line, message and rule and each file the server gave no answer for
+(`reportText`). The plugin parses no Newspeak, so the conversion is the
+server's, as formatting is.
 
 ### Breakable lines
 
