@@ -2537,7 +2537,11 @@ else, is read by no frame node, return, operand or type-case, and is
 made by the exit that finds it live -- one closure per block per exit,
 its home reified and married in place, every register that holds it in
 every scope given the same object; a closure creation while an
-eliminated block is live exits.
+eliminated block is live exits. A send through which the block may be
+eliminated, one whose every way inlines its callee, is a send the graph
+lays out inline: a site the graph sends -- a lexical send past depth 0,
+whose receiver it does not test, among them -- inlines no callee in the
+plan.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
@@ -3773,7 +3777,7 @@ rules whose breach it finds.
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
 | optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
 | held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a graph that is no twin's, none in a graph said to hold none, no node that may define one in a graph built without one, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph` |
-| eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused. | `vm.machine.eliminated-block-made-once` |
+| eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused, and so is a site the graph builder sends at which the plan inlined a scope. | `vm.machine.eliminated-block-made-once` |
 | scope order check | debug | The exit's walk asserts that each scope's current class is computed before its header is written. | `vm.machine.inlined-scope-current-class` |
 | zone entry check | debug | A compaction of the code zone asserts that no entry into machine code is in progress. | `vm.machine.zone-compacted-at-safepoint` |
 | kept evaluation check | debug | At a run's end it is asserted that no debugger evaluation kept with its raised depth limit outlives the run. | `vm.activation.evaluation-depth-bounded`, `vm.machine.safepoint-request-bits` |

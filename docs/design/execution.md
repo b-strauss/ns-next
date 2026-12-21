@@ -14363,6 +14363,19 @@ application, any other by the scope's known receiver, `self`, whose
 application the arm must be -- and the `value`-family send of a block
 the compile eliminates have one arm taken without a test
 (`FallThrough::Unguarded`, `Planner::unguarded`), the receiver known.
+A lexical send past depth 0 is sent, its callee never taken
+(`Planner::gather`): its receiver is the enclosing object the send's
+own walk out finds, which the graph does not test
+(`build::Laying::lowered`), so a block handed to it escapes through it
+and is created. The plan and the graph must agree on every site that
+inlines: the escape analysis counts a block handed to an inlined site
+as reaching only inlined code, and a site the plan took but the graph
+sends hands its callee the `nil` the eliminated block's register holds
+-- in a release build wrong output, a `doesNotUnderstand: #value`
+where the callee values it, with nothing to refuse it. A debug build
+refuses both sides: the graph builder a site it sends at which the
+plan inlined a scope, and the built graph a read of an eliminated
+block (`r[vm.machine.eliminated-block-made-once]`).
 
 **Always inlined**, charged nothing: a slot's getter and setter, a load
 (`Node::FieldLoad`) and a store through the inline write barrier

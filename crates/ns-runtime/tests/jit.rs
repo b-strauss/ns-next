@@ -1431,6 +1431,52 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `chosen` hands a block to `evaluate:`, a lexical send past depth 0 --
+/// its receiver the enclosing `Subject`, which only the send's own walk
+/// out finds -- and the block's non-local return answers `chosen`'s
+/// value; `run` sends `chosen` in a loop, so that a copy holding the send
+/// is optimized.
+const A_BLOCK_HANDED_TO_A_LEXICAL_SEND_PAST_DEPTH_ZERO: &str = indoc! {"
+    class Subject = Object new () (
+      class Holder = () (
+        public chosen = (
+          ^(evaluate: [^7]) + 100
+        )
+      )
+      evaluate: block = (
+        block value.
+        ^0
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          holder ::= Holder new.
+        |
+        [index < 100000] whileTrue: [
+          sum:: sum + holder chosen.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A block handed to a lexical send past depth 0 is created: the
+    /// graph sends such a site, whose receiver it does not test, so the
+    /// plan inlines nothing there and lets the block escape through it,
+    /// and the send hands `evaluate:` the closure, never the `nil` an
+    /// eliminated block's register holds.
+    // spec: vm.machine.eliminated-block-made-once
+    fn a_block_handed_to_a_lexical_send_past_depth_zero_is_created(lowering) {
+        let (answers, statistics, _) =
+            run_optimizing(A_BLOCK_HANDED_TO_A_LEXICAL_SEND_PAST_DEPTH_ZERO, lowering, 3);
+        assert_eq!(answers, vec![700_000; 3]);
+        assert_some_optimized(&statistics, lowering);
+    }
+}
+
 /// `run` makes two blocks over `sum` before its loop, which reifies its
 /// frame, keeps them in slots, and adds every index through one of them;
 /// `afterwards`, sent after `run` returned, adds through the one and
