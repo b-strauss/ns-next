@@ -40,10 +40,11 @@ object NewspeakColors {
     /**
      * An interpolation's `\(` and closing `)` in a NewspeakNext string,
      * which the highlighting lexer splits off the string's tokens: in the
-     * keyword colour, as Kotlin, JavaScript and Swift colour their template
-     * delimiters, so that where the string stops and the code starts shows.
+     * valid escape colour, as Kotlin colours its template delimiters, since
+     * `\(` begins with the escape character, so that where the string stops
+     * and the code starts shows.
      */
-    @JvmField val STRING_INTERPOLATION = createTextAttributesKey("NEWSPEAK_STRING_INTERPOLATION", Default.KEYWORD)
+    @JvmField val STRING_INTERPOLATION = createTextAttributesKey("NEWSPEAK_STRING_INTERPOLATION", Default.VALID_STRING_ESCAPE)
     @JvmField val SYMBOL = createTextAttributesKey("NEWSPEAK_SYMBOL", Default.CONSTANT)
     @JvmField val COMMENT = createTextAttributesKey("NEWSPEAK_COMMENT", Default.BLOCK_COMMENT)
     /**

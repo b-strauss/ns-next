@@ -92,6 +92,14 @@ class NewspeakColorSettingsPageTest {
         assertEquals("one in each module", 2, docComments)
     }
 
+    /** An interpolation's delimiters fall back on the valid escape colour, as `\(` begins with the escape character. */
+    @Test fun theInterpolationsColourFallsBackOnTheEscapeColour() {
+        assertEquals(
+            com.intellij.openapi.editor.DefaultLanguageHighlighterColors.VALID_STRING_ESCAPE,
+            NewspeakColors.STRING_INTERPOLATION.fallbackAttributeKey,
+        )
+    }
+
     /** The page shows the interpolation's colour only where its highlighter splits the delimiters off. */
     @Test fun theDemoTextHasAnInterpolation() {
         val text = page.getDemoText().replace(Regex("</?[a-z]+>"), "")

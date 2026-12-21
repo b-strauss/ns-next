@@ -2122,8 +2122,9 @@ Components:
   what stands between them a head, a middle or a tail as before, none
   where nothing does, so that the text is coloured as a string, the
   expression as code and the delimiters by the key "String interpolation"
-  (*Editor | Color Scheme | Newspeak*), the keyword colour by default, as
-  Kotlin, JavaScript and Swift colour their template delimiters. The
+  (*Editor | Color Scheme | Newspeak*), the valid escape colour by default,
+  as Kotlin colours its template delimiters, since `\(` begins with the
+  escape character. The
   color settings page's demo text is two modules, a Newspeak3 one with its
   `^` and a NewspeakNext one with its `return` and an interpolated string,
   every colour but the bad character's shown in one of them; a lexer
