@@ -1572,9 +1572,9 @@ The plugin's "Convert to NewspeakNext" and "Convert to Newspeak3"
 (`NewspeakActionGroup`), in the main menu's *Code*, where Kotlin's
 "Convert Java File to Kotlin File" stands, in the editor's context menu
 and in the project view's, hidden wherever neither action is shown:
-beside another language's file, beside Newspeak files all in the dialect
-asked for (read for up to 20 selected files), and on a folder of a
-project whose index holds no Newspeak file. In
+beside another language's file and on a folder of a project whose index
+holds no Newspeak file. A Newspeak file shows the action into the other
+dialect only, the dialect read for up to 20 selected files. In
 an editor an action is shown for a Newspeak source written in the other
 dialect -- the plugin's lexer decides the dialect as `dialect_of` does --
 and sends the command for the open document off the event dispatch
@@ -2965,13 +2965,16 @@ The server's own tests are described under its section, above ("Testing").
   through the platform's converter, its classes kept and its cells'
   Markdown rendered;
   `DialectConversionTest`, the editor's conversion (the edit applied and
-  undone as one, an answer for changed text, a refusal, no answer), and
-  `DialectConversionFilesTest`, the "Newspeak" submenu's placement and
-  when its actions show, and the project view's conversion (a folder's
-  files converted, refused or skipped, several files undone as one,
-  ignored and excluded folders passed over, cancellation, a read-only
-  file and a file changed meanwhile left as they are, a server that does
-  not answer asked once, and the report cut at 20 lines), beside
+  undone as one, an answer for changed text or for another version, a
+  refusal, no answer), and `DialectConversionFilesTest`, the "Newspeak"
+  submenu's placement and when its actions show, and the project view's
+  conversion (a folder's files converted, refused or skipped, several
+  files undone as one, ignored, excluded and library folders passed over,
+  a symbolic link not followed, cancellation, the text sent as the third
+  argument, a file without a document, a read-only file and a file
+  changed meanwhile left as they are, a server that fails or does not
+  answer asked once, and the report cut at 20 lines), each with only the
+  round trip to the server faked (`ServerRoundTrip`), beside
   `protocol.rs`'s tests of `newspeak.convertDialect` in both forms, its
   malformed arguments refused; `NewspeakColorSettingsPageTest` is plain
   JUnit,

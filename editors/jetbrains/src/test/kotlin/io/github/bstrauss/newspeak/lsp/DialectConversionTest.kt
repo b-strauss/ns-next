@@ -40,7 +40,7 @@ class DialectConversionTest : BasePlatformTestCase() {
     fun testTheAnsweredEditIsAppliedAndUndoneAsOne() {
         val document = document("class Module = () ()\n")
         val next = "NewspeakNext\nclass Module {} {}\n"
-        conversion.server = { asked, target ->
+        conversion.server = fakeServer { asked, target ->
             assertEquals(NewspeakDialect.NEWSPEAK_NEXT, target)
             wholeText(asked, next)
         }
@@ -56,7 +56,7 @@ class DialectConversionTest : BasePlatformTestCase() {
     fun testAnAnswerForTextChangedMeanwhileIsNotApplied() {
         val document = document("class Module = () ()\n")
         val typed = "class Module = () ( x = () )\n"
-        conversion.server = { asked, _ ->
+        conversion.server = fakeServer { asked, _ ->
             WriteCommandAction.runWriteCommandAction(project) { asked.setText(typed) }
             wholeText(asked, "NewspeakNext\nclass Module {} {}\n")
         }
@@ -67,7 +67,7 @@ class DialectConversionTest : BasePlatformTestCase() {
     fun testARefusalIsShownWithItsLineAndLeavesTheTextAsItIs() {
         val text = "NewspeakNext\nclass Module {} { method run { return '\\r'. } }\n"
         val document = document(text)
-        conversion.server = { _, _ ->
+        conversion.server = fakeServer { _, _ ->
             ConversionAnswer(
                 version = 1,
                 refusals = listOf(ConversionRefusal(Range(Position(1, 38), Position(1, 42)), "a string holding U+000D", "syntax.next.conversion")),
@@ -82,9 +82,19 @@ class DialectConversionTest : BasePlatformTestCase() {
         assertEquals(text, document.text)
     }
 
+    /** An answer for another version of the document than the client holds is not applied. */
+    fun testAnAnswerForAnotherVersionIsNotApplied() {
+        val document = document("class Module = () ()\n")
+        conversion.server = fakeServer { asked, _ ->
+            ConversionAnswer(version = 2, edit = wholeText(asked, "NewspeakNext\nclass Module {} {}\n").edit, refusals = emptyList())
+        }
+        assertEquals(DialectConversion.Outcome.Unanswered, conversion.convert(document, NewspeakDialect.NEWSPEAK_NEXT))
+        assertEquals("class Module = () ()\n", document.text)
+    }
+
     fun testNoAnswerLeavesTheTextAsItIs() {
         val document = document("class Module = () ()\n")
-        conversion.server = { _, _ -> null }
+        conversion.server = fakeServer { _, _ -> null }
         assertEquals(DialectConversion.Outcome.Unanswered, conversion.convert(document, NewspeakDialect.NEWSPEAK_NEXT))
         assertEquals("class Module = () ()\n", document.text)
     }

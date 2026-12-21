@@ -37,6 +37,8 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileVisitor
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientManager
 import io.github.bstrauss.newspeak.NewspeakBundle
 import io.github.bstrauss.newspeak.NewspeakFileType
@@ -56,9 +58,14 @@ import org.eclipse.lsp4j.TextEdit
  */
 @Service(Service.Level.PROJECT)
 class DialectConversion(private val project: Project) {
-    /** Answers in place of the server, for a document and the dialect asked for. Tests set it. */
+    /**
+     * The round trip to the server in place of the language client's, so
+     * that everything around it -- the arguments, the wait, the version
+     * check and the reading of the answer -- runs as it does with a server.
+     * Tests set it.
+     */
     @Volatile
-    internal var server: ((Document, NewspeakDialect) -> ConversionAnswer?)? = null
+    internal var server: ServerRoundTrip? = null
 
     /**
      * [document] converted into [target], asked off the event dispatch
@@ -92,9 +99,18 @@ class DialectConversion(private val project: Project) {
         return if (applied || edits.isEmpty()) Outcome.Converted else Outcome.Unanswered
     }
 
-    private fun ask(document: Document, target: NewspeakDialect, text: String?): ConversionAnswer? {
-        val fake = server
-        return if (fake != null) fake(document, target) else askServer(document, target, text)
+    private fun ask(document: Document, target: NewspeakDialect, text: String?): ConversionAnswer? = askServer(document, target, text)
+
+    /** The client's round trip, or null with no client yet, one being started. */
+    private fun clientRoundTrip(): ServerRoundTrip? {
+        val client = LspClientManager.getInstance(project)
+            .getClients(NewspeakLspIntegrationProvider::class.java)
+            .firstOrNull()
+        if (client == null) {
+            NewspeakLspIntegrationProvider.registered()?.startClient(project)
+            return null
+        }
+        return ClientRoundTrip(client)
     }
 
     /**
@@ -194,34 +210,26 @@ class DialectConversion(private val project: Project) {
      */
     private fun askServer(document: Document, target: NewspeakDialect, text: String?): ConversionAnswer? {
         val file = FileDocumentManager.getInstance().getFile(document) ?: return null
-        val client = LspClientManager.getInstance(project)
-            .getClients(NewspeakLspIntegrationProvider::class.java)
-            .firstOrNull()
-        if (client == null) {
-            NewspeakLspIntegrationProvider.registered()?.startClient(project)
-            return null
-        }
-        val uri = client.getDocumentIdentifier(file).uri
+        val roundTrip = server ?: clientRoundTrip() ?: return null
+        val uri = roundTrip.uriOf(file)
         if (text != null) {
             val parameters = ExecuteCommandParams(CONVERT_DIALECT, listOf(uri, target.languageId, text))
             val result = try {
                 runBlockingCancellable {
-                    withTimeoutOrNull(REQUEST_TIMEOUT_MILLISECONDS.toLong()) {
-                        client.sendRequest { server -> server.workspaceService.executeCommand(parameters) }
-                    }
+                    withTimeoutOrNull(REQUEST_TIMEOUT_MILLISECONDS.toLong()) { roundTrip.execute(parameters) }
                 }
             } catch (cancelled: ProcessCanceledException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                // Reported to the user as no answer, to be tried again; the log keeps why.
+                thisLogger().warn("$CONVERT_DIALECT failed for ${file.presentableUrl}", failure)
                 null
             } ?: return null
             return answerOf(result)
         }
-        val expectedVersion = client.getDocumentVersion(document)
+        val expectedVersion = roundTrip.versionOf(document)
         val parameters = ExecuteCommandParams(CONVERT_DIALECT, listOf(uri, target.languageId))
-        val result = client.sendRequestSync(REQUEST_TIMEOUT_MILLISECONDS) { server ->
-            server.workspaceService.executeCommand(parameters)
-        } ?: return null
+        val result = roundTrip.executeSync(parameters, REQUEST_TIMEOUT_MILLISECONDS) ?: return null
         val answer = answerOf(result)
         if (answer.version != expectedVersion) return null
         return answer
@@ -295,6 +303,34 @@ class DialectConversion(private val project: Project) {
             return offset.takeIf { it <= document.getLineEndOffset(position.line) }
         }
     }
+}
+
+/** The server's side of a conversion: how it names a document, and the command sent to it. */
+internal interface ServerRoundTrip {
+    /** The URI the server knows [file] by. */
+    fun uriOf(file: VirtualFile): String
+
+    /** The version of [document] the server holds, which an answer for an open document names. */
+    fun versionOf(document: Document): Int?
+
+    /** The command's result, or null without one within [timeoutMilliseconds]. */
+    fun executeSync(parameters: ExecuteCommandParams, timeoutMilliseconds: Int): Any?
+
+    /** The command's result, waited for as long as the caller lets it. */
+    suspend fun execute(parameters: ExecuteCommandParams): Any?
+}
+
+/** The round trip through the plugin's language client. */
+private class ClientRoundTrip(private val client: LspClient) : ServerRoundTrip {
+    override fun uriOf(file: VirtualFile): String = client.getDocumentIdentifier(file).uri
+
+    override fun versionOf(document: Document): Int? = client.getDocumentVersion(document)
+
+    override fun executeSync(parameters: ExecuteCommandParams, timeoutMilliseconds: Int): Any? =
+        client.sendRequestSync(timeoutMilliseconds) { server -> server.workspaceService.executeCommand(parameters) }
+
+    override suspend fun execute(parameters: ExecuteCommandParams): Any? =
+        client.sendRequest { server -> server.workspaceService.executeCommand(parameters) }
 }
 
 /**
