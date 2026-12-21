@@ -483,7 +483,9 @@ issues, every open issue to a link from a document outside `docs/issues/`,
 and the index to the files. The group `lean` builds the formal model
 (`lake build` in `formal-model/`, which elaborates it, the kernel
 checking every declaration, and refuses a `sorry` through
-`warningAsError`) and runs `lake exe check-axioms`, which fails naming
+`warningAsError`, each module's peak resident memory measured as it
+builds and held to 3 GB, `xtask/src/lean_memory.rs`) and runs
+`lake exe check-axioms`, which fails naming
 every constant the model's modules declare, theorems, definitions and
 instances alike, whatever its namespace, that depends on an axiom
 beyond `propext`, `Classical.choice` and `Quot.sound` -- a `sorry` or a

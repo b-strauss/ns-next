@@ -13,17 +13,24 @@ peaks add up. A runner that runs out of memory is not shown as an error
 in Lean. The job ends with "The runner has received a shutdown signal"
 and exit code 143, in the middle of `lake build`, without naming a
 module. The development machine has far more memory and passes the same
-build, so the local `lean` gate cannot catch it.
+build.
 
-**The budget: every module builds in at most 3 GB**, built alone. A
-module you add, or one your change grows, is measured before the commit
-that adds or grows it.
+**The budget: every module builds in at most 3 GB.** The `lean` gate
+holds it: while its `lake build` runs, `xtask/src/lean_memory.rs` reads
+each `lean` process's peak resident memory, prints every module's figure,
+the largest first, and fails naming each module over 3 GB. It measures
+only what Lake rebuilt; a module Lake took unchanged was measured when it
+was built. A module you add, or one your change grows, is therefore
+measured by the gate of the commit that adds or grows it -- read the
+figures it prints, not only its verdict, and act on a module nearing the
+budget.
 
 ## Measuring
 
-Build one file alone and watch the `lean` process's peak working set.
-`measure.ps1`, next to this file, does it for one or more files, one
-after another:
+The gate measures a module only when Lake rebuilds it. To measure one
+on its own -- a copy you are bisecting, or a module Lake would not
+rebuild -- `measure.ps1`, next to this file, builds one or more files
+one after another and watches the `lean` process's working set:
 
 ```powershell
 pwsh .claude/skills/lean-memory-budget/measure.ps1 FormalModel/Grammar/Examples.lean
@@ -62,15 +69,17 @@ import), named in `formal-model/README.md`, "The layout", and in
 
 | Situation | Do |
 |---|---|
-| A Lean file gained declarations | Measure it before committing |
-| A module measures over 3 GB | Find the declaration by bisecting a copy under `.temp/`, then apply the remedy for its cause |
-| "formal model" ended with exit 143 or a shutdown signal | It ran out of memory: measure every module and fix those over budget; never re-run in the hope it passes |
+| A Lean file gained declarations | Run the `lean` gate and read its figure for the module |
+| The `lean` gate names a module over 3 GB | Find the declaration by bisecting a copy under `.temp/` with `measure.ps1`, then apply the remedy for its cause |
+| "formal model" ended with exit 143 or a shutdown signal | It ran out of memory: run the `lean` gate locally from a clean `formal-model/.lake/build` and fix every module it names; never re-run in the hope it passes |
 | A subagent writes Lean | Its brief names this budget and the script |
 
 ## Common mistakes
 
-- **Trusting the local `lean` gate.** It passes on a machine with more
-  memory than the runner. Only the measurement shows the budget.
+- **Reading only the gate's verdict.** A module at 2.9 GB passes, and
+  the next declaration takes it over. The figures show it coming.
+- **Taking "nothing to measure" for a pass of every module.** The gate
+  measures what Lake rebuilt; a module built earlier was judged then.
 - **Taking the shutdown signal for an outage.** Two runs ending at the
   same module are memory, not GitHub.
 - **Raising heartbeats or splitting files before measuring.** Neither

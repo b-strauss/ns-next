@@ -3169,8 +3169,10 @@ library `FormalModel` holds the model, and eight executables run it:
 `syntax-round-trip`, `syntax-differential`, `generate-syntax` and
 `generate-grammar` (`formal-model/README.md`, "The layout").
 
-The group `cargo xtask gates lean` runs, in this order: `lake build`;
-`lake exe check-axioms` ("Trust"); the book's grammar and lexical
+The group `cargo xtask gates lean` runs, in this order: `lake build`,
+each module's peak resident memory measured as it builds and held to
+3 GB (below); `lake exe check-axioms` ("Trust"); the book's grammar
+and lexical
 blocks held to what `lake exe generate-grammar` prints ("The book"); the
 compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep,
 an identifier of one mebibyte, a mebibyte of signed numbers, `-1`
@@ -3199,6 +3201,34 @@ run"). On the development machine the group takes about seven minutes
 where the model is built, six of them the generated
 inputs, and about two minutes more where `lake build` builds it from a
 clean library.
+The memory check (`xtask/src/lean_memory.rs`) holds every module of
+the model, the executables' roots among them, to 3 GB of resident
+memory, the user's decision of 2026-12-21: the CI's runner has 16 GB
+and Lake elaborates up to four modules at once, and a runner out of
+memory ends the job with a shutdown signal and exit code 143, naming no
+module, where the development machine passes the same build. While
+`lake build` runs, a sampler polls the process table every 50
+milliseconds and keeps, for each `lean` process whose command line names
+a source of the model, the operating system's high-water mark of its
+resident memory -- `VmHWM` in `/proc/<pid>/status` on Linux, the peak
+working set Windows keeps, read through CIM by one PowerShell that runs
+for the whole build. A high-water mark needs a sample after the peak,
+not at it, so the build is measured, not repeated. Lake runs the `lean`
+of its own toolchain, and a wrapper in its place needs a sysroot of its
+own, whose Lean Lake hashes into every trace; Lean's `-M` refuses past a
+limit but names no figure; and a child's peak read after it ends needs a
+platform call, which xtask, forbidding `unsafe`, does not make. The
+modules Lake rebuilt are those whose `.olean` changed; one the sampler
+did not see is measured again alone, through `lake env lean`, and one
+still unmeasured fails the check, as does every module over the budget,
+each named with its figure. The gate prints every figure it took, the
+largest first, or says that Lake rebuilt nothing. A module taken
+unchanged from Lake's directory was measured by the build that wrote it:
+Lake rebuilds a module whenever its source, an import or the toolchain
+changed, so every module a pull request changes, and every module that
+imports one, is measured by its run, whatever Lake directory the CI
+restored.
+
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
 syntax dump, the runtime's reader of number literals and the

@@ -14,7 +14,9 @@ directory:
 
 - `lake build`, which elaborates the library `FormalModel`, the kernel
   checking every declaration, and with `warningAsError` refuses a
-  `sorry`, which Lean reports only as a warning;
+  `sorry`, which Lean reports only as a warning; each module's peak
+  resident memory is measured as it builds, every figure printed, and
+  a module over 3 GB fails the gate (`xtask/src/lean_memory.rs`);
 - `lake exe check-axioms`, which fails naming every constant a module of
   the model declares -- theorems, definitions and instances alike,
   whatever its namespace and `private` ones included -- that depends on
