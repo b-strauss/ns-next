@@ -1328,6 +1328,15 @@ still recurses (`docs/issues/0277-valid-method-whose-body-is-one-long-chain.md`)
 
 ## Working in this repository
 
+Larger work goes in this order: the design, its decisions put to the user
+one at a time (`making-design-decisions`); the user's approval of the
+design; the question whether it is to be built now; if so, a written plan
+(`superpowers:writing-plans`); the user's approval of the plan; then its
+implementation (`superpowers:subagent-driven-development`). A "yes" to
+a decision is that decision and no order to build. Before the plan is
+approved there is no branch and no change to code or tests. A small,
+self-contained change the user asks for directly needs no plan.
+
 The suites run under `cargo-nextest` (`cargo install cargo-nextest --locked`),
 and the commit gate builds the specification with mdBook 0.5.4
 (`cargo install mdbook --locked --version 0.5.4`).

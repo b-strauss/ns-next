@@ -1,6 +1,6 @@
 ---
 name: making-design-decisions
-description: Use when an ns-next architecture or semantics question needs an answer or a set of options for the user — how a mechanism should work, which of several designs to build, whether the specification requires something, or whether a measurement argues against a technique other engines use — and when a bug, a test failure, a CI failure or a review finding turns out to need a choice between designs, or shows that something an earlier decision assumed no longer holds.
+description: Use when an ns-next architecture or semantics question needs an answer or a set of options for the user — how a mechanism should work, which of several designs to build, whether the specification requires something, or whether a measurement argues against a technique other engines use — and when a bug, a test failure, a CI failure or a review finding turns out to need a choice between designs, or shows that something an earlier decision assumed no longer holds. Use also when the user answers a design question ("ja", "ok", "option B") or agrees to a recommendation, before doing anything with that answer.
 ---
 
 # Making design decisions in ns-next
@@ -91,6 +91,37 @@ principles that decide between options are in `docs/design/README.md`,
   decision's frame miss the one that drops it.
 - **Settled vs. proposed.** When summarizing, list as decided only what the
   user decided; own proposals stay marked open.
+
+## After the user's answer
+
+A "yes" answers the question that was asked, and nothing else. It is the
+decision, never the order to build it. What comes next depends on what is
+open:
+
+1. **Another decision is open:** record the answer as decided and put the
+   next decision to the user, one at a time.
+2. **Every decision is made:** write the design down, have the user
+   approve it, and ask whether it is to be built now, as a question of
+   its own. A design may stand without being built.
+3. **The user says it is not to be built now:** the design stays in its
+   document and its work in an issue ("Afterwards", below). Stop there.
+4. **The user says it is to be built:** `superpowers:writing-plans`, then
+   the user's approval of the plan, then
+   `superpowers:subagent-driven-development`.
+
+Until the user has approved the plan there is no branch and no change to
+code or tests. A step the design puts first is part of the plan like
+every other.
+
+| Thought | What holds |
+|---|---|
+| "They agreed that this small step comes first, so I start it" | They agreed to the order. The step goes into the plan. |
+| "It is only a few lines and helps at once" | Size decides nothing here; it came out of a design, so it goes through the plan. |
+| "A quick prototype shows whether it works" | Ask for the prototype first, as a throwaway one. |
+| "They said yes to the design, so they want it built" | Ask. Design and building are two questions. |
+
+A small change the user asks for directly, outside a design, needs none
+of this.
 
 ## Afterwards
 
